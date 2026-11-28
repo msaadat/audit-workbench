@@ -119,6 +119,15 @@ const departsWithoutReason = computed(() => {
   )
 })
 const rcmRows = computed(() => planning.value?.rcm ?? [])
+// The cycle's steps in order, so the list groups tests as the RCM groups risks.
+const cycleOrder = computed(() => {
+  const cycle = planning.value?.planning?.cycle
+  if (!cycle?.steps?.length) return []
+  const names = cycle.steps.map(step => String(step.name ?? '').trim()).filter(Boolean)
+  const cross = String(cycle.cross_cutting?.name ?? '').trim()
+  if (cross && !names.includes(cross)) names.push(cross)
+  return names
+})
 const rcmOptions = computed(() => rcmRows.value.map(row => ({ label: `${row.id} · ${row.risk}`, value: row.id })))
 
 // Only offer a facet that can actually split the list. With one engine and two
@@ -742,7 +751,13 @@ onUnmounted(unsubscribe)
           />
         </div>
         <div class="list-body">
-          <DataTestList :tests="visibleTests" :selectedId="selectedId" @select="selectTest" />
+          <DataTestList
+            :tests="visibleTests"
+            :selectedId="selectedId"
+            :rcm="rcmRows"
+            :cycleOrder="cycleOrder"
+            @select="selectTest"
+          />
         </div>
       </section>
 
@@ -783,6 +798,10 @@ onUnmounted(unsubscribe)
              has looked at. -->
         <footer class="decision">
           <div class="decision-copy">
+            <p class="decision-label">
+              Conclusion<span v-if="selected.evaluation.reasons.length" class="decision-count aw-figure">
+                {{ selected.evaluation.reasons.length - unruledGroups.length }} of {{ selected.evaluation.reasons.length }} reasons ruled</span>
+            </p>
             <p v-if="conclusionState" class="decision-state" :data-by="conclusionState.by">
               <template v-if="conclusionState.by === 'you'">
                 <i class="aw-icon aw-icon-circle-check" aria-hidden="true" />Concluded <b>{{ conclusionState.label }}</b> by you
@@ -814,7 +833,7 @@ onUnmounted(unsubscribe)
           </div>
           <span class="decision-actions">
             <span v-if="canAccept && unruledGroups.length" class="decision-hint">
-              Rule {{ unruledGroups.length === 1 ? 'the exception group' : `the ${unruledGroups.length} exception groups` }} to conclude
+              Rule each reason in the checks to conclude
             </span>
             <span v-else-if="canAccept && hasDoubt" class="decision-hint">The run doubts this test</span>
             <Button
@@ -973,6 +992,8 @@ onUnmounted(unsubscribe)
   display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .625rem;
   padding: .75rem 1.375rem; border-top: 1px solid var(--aw-border); background: var(--aw-canvas);
 }
+.decision-label { display: flex; align-items: baseline; gap: .625rem; margin: 0 0 .125rem; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.decision-count { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 500; letter-spacing: 0; text-transform: none; }
 .decision-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1 1 20rem; min-width: 0; }
 .decision-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-left: auto; }
 .decision-state { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.45; }

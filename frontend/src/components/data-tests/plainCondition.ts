@@ -137,7 +137,7 @@ function clause(text: string): { words: string; subject: string | null } | null 
  * pass through with their column names made readable.
  */
 export function plainCondition(label: string): string | null {
-  const already = /^([A-Z][A-Z0-9_]*) is (missing|present)$/.exec(label.trim())
+  const already = /^([A-Za-z][A-Za-z0-9_]*) is (missing|present)$/.exec(label.trim())
   if (already) return capitalise(`${humanizeColumn(already[1])} is ${already[2]}`)
 
   const body = unwrap(label)

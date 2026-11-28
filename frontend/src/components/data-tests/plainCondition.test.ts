@@ -5,6 +5,7 @@ import { firstSentence, humanizeColumn, plainCondition, recordNoun } from './pla
 describe('plainCondition', () => {
   it('reads a run’s own column labels in words', () => {
     expect(plainCondition('SUPERVISOR_APPROVAL_ID is missing')).toBe('Supervisor approval ID is missing')
+    expect(plainCondition('linked_receipt_found is missing')).toBe('Linked receipt found is missing')
   })
 
   it('reads a text comparison, dropping the clean-ups that change nothing', () => {

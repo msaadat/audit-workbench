@@ -25,7 +25,7 @@ const emit = defineEmits<{
  * found, so there is no second list regrouping the same rows by condition.
  */
 
-const view = ref<'check' | 'record'>('check')
+const view = defineModel<'check' | 'record'>('view', { default: 'check' })
 const opened = ref<Set<string>>(new Set())
 const codeShown = ref<Set<string>>(new Set())
 watch(() => props.reading, () => { opened.value = new Set(); codeShown.value = new Set() })
@@ -148,19 +148,10 @@ const byRecord = computed(() => recordFrame({
 const recordLabels = computed(() => ({
   [byRecord.value.columns[0]]: columnLabels.value[byRecord.value.columns[0]] ?? 'Record',
 }))
-const hasRecords = computed(() => props.reading.checks.some(check => check.records.length))
 </script>
 
 <template>
   <section class="checks-part" aria-label="Checks">
-    <div class="checks-bar">
-      <p class="part-label">Checks</p>
-      <span v-if="hasRecords" class="switch" role="group" aria-label="Show results">
-        <button type="button" :aria-pressed="view === 'check'" @click="view = 'check'">By check</button>
-        <button type="button" :aria-pressed="view === 'record'" @click="view = 'record'">By {{ reading.nounOne }}</button>
-      </span>
-    </div>
-
     <ol v-if="view === 'check'" class="checks">
       <li v-for="check in reading.checks" :key="check.key" class="check" :data-tone="check.status" :data-doubted="check.doubted">
         <button
@@ -292,16 +283,6 @@ const hasRecords = computed(() => props.reading.checks.some(check => check.recor
 
 <style scoped>
 .checks-part { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
-.checks-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
-.part-label { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.switch { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
-.switch button {
-  padding: .2rem .6rem; border: 0; border-radius: 6px; background: none;
-  color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
-}
-.switch button[aria-pressed='true'] { background: var(--aw-panel); color: var(--aw-ink-strong); box-shadow: 0 0 0 1px var(--aw-border); }
-.switch button:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
-
 .checks { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
 .check + .check { border-top: 1px solid var(--aw-border); }
 .check-head {

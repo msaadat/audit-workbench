@@ -153,12 +153,13 @@ describe('DataTestResultPanel disclosures', () => {
     expect(wrapper.find('.check-label').text()).toBe('Approval present')
     expect(wrapper.find('.check-result').text()).toContain('4 rows')
 
+    // Everything off the way to a conclusion is behind one link.
     const links = wrapper.findAll('.disclosure-link')
-    expect(links.map(node => node.text()))
-      .toEqual(['Summary output', 'What the test was written from'])
-    await links[1].trigger('click')
-    // Provenance is a question asked once per engagement, not a permanent rail.
+    expect(links.map(node => node.text())).toEqual(['More about this test'])
+    expect(wrapper.find('.rail').exists()).toBe(false)
+    await links[0].trigger('click')
     expect(wrapper.find('.rail').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Summary output')
   })
 
   it('offers no link to a block that has nothing behind it', () => {

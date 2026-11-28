@@ -108,7 +108,13 @@ const tests = [failing, dataTest('DAT-B'), dataTest('DAT-C', { semantic_warnings
 function mountTab(findings: unknown[] = []) {
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
     if (url.endsWith('/data-tests')) return { items: tests.map(item => ({ ...item })) }
-    if (url.endsWith('/planning')) return { rcm: [], findings }
+    if (url.endsWith('/planning')) {
+      return {
+        rcm: [{ id: 'RCM-1', process: 'Invoice', risk: 'Risk', control: 'Control', execution_rollup: {} }],
+        planning: { cycle: { steps: [{ name: 'Order' }, { name: 'Invoice' }] } },
+        findings,
+      }
+    }
     if (url.includes('/runs/')) return { exception_profile: null, statistics: [], step_results: [], semantic_issues: [] }
     throw new Error(`Unexpected URL: ${url}`)
   })
@@ -179,12 +185,12 @@ describe('DataTestsTab review bar', () => {
 })
 
 describe('DataTestsTab list', () => {
-  it('groups the tests by what each needs from a person', async () => {
+  it('groups the tests by their risk’s cycle stage, most work first inside it', async () => {
     const wrapper = mountTab()
     await flushPromises()
 
     expect(wrapper.findAll('.list .group-head').map(node => node.text().replace(/\s+/g, ' ')))
-      .toEqual(['Exceptions to rule 1', 'Not run 2'])
+      .toEqual(['Invoice3 tests · 1 to rule'])
     expect(wrapper.findAll('.list .mark').map(node => node.text())).toEqual(['2', '–', '–'])
     // The run's own doubt about a test is a mark on its row.
     expect(wrapper.findAll('.list .row')[2].find('.warn').exists()).toBe(true)
@@ -244,7 +250,7 @@ describe('DataTestsTab conclusion', () => {
     const conclude = wrapper.findAll('.decision button')
       .find(node => node.text().includes('Conclude Ineffective'))
     expect(conclude?.attributes('disabled')).toBeDefined()
-    expect(wrapper.get('.decision-hint').text()).toBe('Rule the exception group to conclude')
+    expect(wrapper.get('.decision-hint').text()).toBe('Rule each reason in the checks to conclude')
   })
 
   it('asks for a reason before concluding on a test the run doubts', async () => {
