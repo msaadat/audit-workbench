@@ -329,3 +329,126 @@ def test_the_graph_route_answers_and_reflects_a_later_edit():
     assert drawn["name"] == "Procure-to-pay"
     assert drawn["steps"][0]["documents"][0]["document_type"] == "purchase_order"
     assert drawn["created_by"] == "user"
+
+
+def test_shared_role_owns_card_on_anchor_step_and_borrows_elsewhere():
+    """Like Treasury's Execute/Capture steps: the anchor step owns the full
+    document card and the other step shows a borrowed reference."""
+
+    ws = _with_schemas(_workspace())
+    ws.update_planning({"cycle": {
+        "name": "Procure-to-pay",
+        "steps": [
+            {
+                "name": "Draft order",
+                "roles": [{"name": "order", "document_type": "purchase_order", "fields": ["order_number"]}],
+                "populations": [{"table": "po_data"}],
+                "themes": [],
+            },
+            {
+                "name": "Approve order",
+                "roles": [{"name": "order", "document_type": "purchase_order", "fields": ["total_amount"]}],
+                "populations": [{"table": "po_data", "anchor": True}],
+                "themes": [],
+            },
+            {
+                "name": "Invoice processing",
+                "roles": [{"name": "invoice", "document_type": "vendor_invoice"}],
+                "populations": [{"table": "invoice_data"}],
+                "themes": [],
+            },
+        ],
+        "cross_cutting": None,
+    }}, agent=True)
+    ws = _with_ruleset(workspaces.load_workspace(ws.id))
+    graph = planning_cycle_graph.cycle_graph(ws)
+
+    draft_doc = graph["steps"][0]["documents"][0]
+    approve_doc = graph["steps"][1]["documents"][0]
+    assert draft_doc["borrowed"] is True
+    assert draft_doc["owner_step"] == "Approve order"
+    assert draft_doc["fields"] == []
+    assert draft_doc["step_fields"] == ["order_number"]
+    assert not approve_doc.get("borrowed")
+    assert len(approve_doc["fields"]) == 2
+    anchor = next(edge for edge in graph["edges"] if edge["kind"] == "anchor")
+    assert anchor["from"]["step"] == "Approve order"
+    assert anchor["to"]["step"] == "Approve order"
+
+
+def test_the_anchor_step_takes_only_the_anchor_roles_card():
+    """A step holding the anchor population owns the card of the role the
+    anchor binds, not every shared role it happens to list."""
+
+    ws = _with_schemas(_workspace())
+    ws.update_planning({"cycle": {
+        "name": "Procure-to-pay",
+        "steps": [
+            {
+                "name": "Invoice received",
+                "roles": [{"name": "invoice", "document_type": "vendor_invoice"}],
+                "populations": [{"table": "invoice_data"}],
+                "themes": [],
+            },
+            {
+                "name": "Order and match",
+                "roles": [
+                    {"name": "order", "document_type": "purchase_order"},
+                    {"name": "invoice", "document_type": "vendor_invoice"},
+                ],
+                "populations": [{"table": "po_data", "anchor": True}],
+                "themes": [],
+            },
+        ],
+        "cross_cutting": None,
+    }}, agent=True)
+    ws = _with_ruleset(workspaces.load_workspace(ws.id))  # anchors role "order"
+    graph = planning_cycle_graph.cycle_graph(ws)
+
+    first, second = graph["steps"]
+    assert not first["documents"][0].get("borrowed")
+    by_node = {document["node"]: document for document in second["documents"]}
+    assert not by_node["order"].get("borrowed")
+    assert by_node["invoice"]["borrowed"] is True
+    assert by_node["invoice"]["owner_step"] == "Invoice received"
+
+
+def test_a_table_repeated_across_steps_is_drawn_whole_once():
+    """Steps dating one row in different columns share the table: the owner
+    draws it, the others note the columns that date them there."""
+
+    ws = _with_schemas(_workspace())
+    ws.update_planning({"cycle": {
+        "name": "Procure-to-pay",
+        "steps": [
+            {
+                "name": "Purchase order",
+                "roles": [{"name": "order", "document_type": "purchase_order"}],
+                "populations": [{"table": "po_data", "anchor": True}],
+                "themes": [],
+            },
+            {
+                "name": "Goods receipt",
+                "roles": [],
+                "populations": [{"table": "po_data", "dates": ["GRN_ID"]}],
+                "themes": [],
+            },
+            {
+                "name": "Invoice",
+                "roles": [{"name": "invoice", "document_type": "vendor_invoice"}],
+                "populations": [{"table": "invoice_data"}],
+                "themes": [],
+            },
+        ],
+        "cross_cutting": None,
+    }}, agent=True)
+    ws = _with_ruleset(workspaces.load_workspace(ws.id))
+    graph = planning_cycle_graph.cycle_graph(ws)
+
+    owner = graph["steps"][0]["populations"][0]
+    repeat = graph["steps"][1]["populations"][0]
+    assert owner["borrowed"] is False and "owner_step" not in owner
+    assert repeat["borrowed"] is True
+    assert repeat["owner_step"] == "Purchase order"
+    assert repeat["columns"] == ["GRN_ID"]
+    assert graph["steps"][2]["populations"][0]["borrowed"] is False

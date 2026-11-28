@@ -166,8 +166,10 @@ def test_duplicate_role_and_rule_ids_are_rejected(ws):
         ]))
 
 
-def test_two_roles_may_share_a_document_type(ws):
-    """The addressing scheme is roles, so an original and a revision both fit."""
+def test_two_single_record_roles_may_not_share_a_document_type(ws):
+    """Records bind to roles by document type, so two cardinality-one roles of
+    one type bind the same record (or conflict where two are reached): an
+    alias, never an original and a revision."""
 
     payload = _payload(
         roles=[
@@ -184,6 +186,11 @@ def test_two_roles_may_share_a_document_type(ws):
             "right": {"role": "revised_invoice", "field": "total_amount"},
         }],
     )
+    with pytest.raises(RulesetError, match="bind the same record"):
+        cycle_rulesets.save(ws, payload)
+
+    # A position holding many records of the type is not an alias.
+    payload["roles"][1]["cardinality"] = "many"
     record = cycle_rulesets.save(ws, payload)
     assert {role["document_type"] for role in record["roles"]} == {"vendor_invoice"}
 
@@ -313,3 +320,20 @@ def test_missing_ruleset_reads_as_absent(ws):
 def test_unsafe_ruleset_id_is_refused(ws):
     with pytest.raises(RulesetError, match="Invalid ruleset id"):
         cycle_rulesets.load(ws, "../escape")
+
+
+def test_assertions_exceeding_max_assertions_are_refused(ws):
+    from app import cycle_vouching
+
+    assert cycle_vouching.MAX_ASSERTIONS == cycle_rulesets.MAX_ASSERTIONS
+    too_many = [
+        {
+            "id": f"as_{i}",
+            "requirement": f"Check {i}.",
+            "left": {"role": "invoice", "field": "total_amount"},
+            "right": {"role": "order", "field": "total_amount"},
+        }
+        for i in range(cycle_rulesets.MAX_ASSERTIONS + 1)
+    ]
+    with pytest.raises(RulesetError, match=f"at most {cycle_rulesets.MAX_ASSERTIONS} assertions"):
+        cycle_rulesets.save(ws, _payload(assertions=too_many))

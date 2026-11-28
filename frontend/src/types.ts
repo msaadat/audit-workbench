@@ -306,6 +306,19 @@ export interface CycleRuleset {
   concerns: CycleRulesetConcern[]
   /** Absent on a ruleset proposed before the field-pair floor existed. */
   declined_pairs?: CycleDeclinedPair[]
+  /** Comparisons the rules establish through a chain of neighbouring rules
+   *  (`via`) rather than state. Absent before chains were folded. */
+  implied_pairs?: CycleImpliedPair[]
+}
+
+export interface CycleImpliedPair {
+  id: string
+  left: CycleOperandRef
+  right: CycleOperandRef
+  basis: string
+  /** The assertions it is chained through; a requirement citing it runs these. */
+  via: string[]
+  reason: string
 }
 
 /** What a cycle test can be built on in a workspace with approved rules.
@@ -1302,6 +1315,12 @@ export interface CycleDocumentNode {
   fields: Array<{ name: string; role: string }>
   /** Null before any ruleset exists; false for a role the rules could not bind. */
   bound: boolean | null
+  /** True when another step owns this shared document role's full card. */
+  borrowed?: boolean
+  /** Step name that owns the full card when `borrowed` is true. */
+  owner_step?: string
+  /** Optional fields or signature block this step owns on a shared document. */
+  step_fields?: string[]
 }
 
 export interface CyclePopulationNode {
@@ -1311,6 +1330,9 @@ export interface CyclePopulationNode {
   /** True where the step reads a few columns of another step's table. */
   borrowed: boolean
   anchor: boolean
+  /** Set where another step draws this same table whole; this step's rows are
+   *  the same rows, dated by `columns`. */
+  owner_step?: string
 }
 
 export type CycleEdgeKind = 'join' | 'assert' | 'anchor' | 'table_join'

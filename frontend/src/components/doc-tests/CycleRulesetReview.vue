@@ -222,6 +222,23 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
           <p class="rule__why">{{ pair.reason }}</p>
         </div>
       </section>
+
+      <section v-if="selected.implied_pairs?.length" class="rule-group">
+        <h4>Implied field pairs</h4>
+        <p class="rule-group__why">
+          The same vendor, currency or address compared between neighbouring
+          documents already establishes these, so they are not separate rules.
+          A requirement naming one is tested by the rules it is chained through.
+        </p>
+        <div v-for="pair in selected.implied_pairs" :key="pair.id" class="rule">
+          <div class="rule__what">
+            <span class="aw-figure">{{ pair.left.role }}.{{ pair.left.field }}</span>
+            <span aria-hidden="true">↔</span>
+            <span class="aw-figure">{{ pair.right.role }}.{{ pair.right.field }}</span>
+          </div>
+          <p class="rule__why">Through {{ pair.via.join(', ') }}</p>
+        </div>
+      </section>
     </template>
 
     <template #footer>

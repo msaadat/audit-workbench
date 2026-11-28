@@ -179,9 +179,14 @@ function edgeTitle(edge: { kind: CycleEdgeKind; label: string }): string {
             :style="box(node)"
             :data-testid="`cycle-node-${node.id}`"
           >
-            No population of its own: recorded on
-            <code>{{ node.title }}</code>
-            as {{ node.columns.join(', ') }}.
+            <template v-if="node.kind === 'document' || node.sharedWith">
+              {{ node.note }}
+            </template>
+            <template v-else>
+              No population of its own: recorded on
+              <code>{{ node.title }}</code>
+              as {{ node.columns.join(', ') }}.
+            </template>
           </p>
           <article
             v-else

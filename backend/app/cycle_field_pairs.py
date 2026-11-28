@@ -57,6 +57,35 @@ _NUMERIC = frozenset({"amount", "number"})
 def _compatible(left: str, right: str) -> bool:
     return left == right or (left in _NUMERIC and right in _NUMERIC)
 
+
+# Words naming a value that is the *same thing* wherever it is stated — the
+# currency a figure is in, the address a party is at — rather than a quantity
+# or a description each document is free to restate within tolerance.
+IDENTITY_WORDS = frozenset({"currency", "address"})
+
+
+def _transitive(
+    left: Mapping[str, object], right: Mapping[str, object], shared: set[str]
+) -> bool:
+    """Whether agreement between these two fields composes along a chain.
+
+    A pair implied by a chain of other pairs is only as sound as the relation
+    is transitive. Two documents naming one vendor and a third naming the same
+    vendor as the second name it as the first: a party is an identity. An
+    amount is not — the requirements these pairs become read "accounts for the
+    order total, with partial billing explained", and an invoice within
+    tolerance of an order within tolerance of a requisition says nothing about
+    the invoice against the requisition. Quantities, dates and descriptions
+    are the same. So only a party on both sides, or a text value both names
+    call a currency or an address, may be folded into a chain.
+    """
+
+    if str(left.get("value_type") or "") != "text" or str(right.get("value_type") or "") != "text":
+        return False
+    if str(left.get("role") or "") == "party" and str(right.get("role") or "") == "party":
+        return True
+    return bool(shared & IDENTITY_WORDS)
+
 # A large engagement can propose more pairs than a turn can review well. The
 # floor keeps the strongest, same-name first, and says how many it left out.
 MAX_CANDIDATES = 80
@@ -138,8 +167,10 @@ def candidates(
     """Pairs of fields across the cycle's document types that share a name.
 
     Returns ``{"pairs": [...], "omitted": n}``. Each pair is
-    ``{id, left: {role, field}, right: {role, field}, value_type, basis, words}``
-    where ``basis`` is ``same_name`` or ``shared_word``.
+    ``{id, left: {role, field}, right: {role, field}, value_type, basis, words,
+    transitive}`` where ``basis`` is ``same_name`` or ``shared_word``, and
+    ``transitive`` says whether agreement on this pair composes along a chain
+    (see ``_transitive``), which is what ``spanning_chain`` may fold.
 
     Compatible value types on both sides — the same one, or ``amount`` with
     ``number`` — and a name either identical or sharing a
@@ -189,6 +220,7 @@ def candidates(
             lefts = [field for field in by_type[left_type] if _eligible(field)]
             rights = [field for field in by_type[right_type] if _eligible(field)]
             scores: dict[tuple[str, str], tuple[int, str, list[str]]] = {}
+            transitive: dict[tuple[str, str], bool] = {}
             for left in lefts:
                 for right in rights:
                     value_type = str(left.get("value_type") or "")
@@ -196,6 +228,9 @@ def candidates(
                         continue
                     left_name = str(left.get("name") or "")
                     right_name = str(right.get("name") or "")
+                    transitive[(left_name, right_name)] = _transitive(
+                        left, right, words(left, left_type) & words(right, right_type)
+                    )
                     if left_name == right_name:
                         scores[(left_name, right_name)] = (100, "same_name", [])
                         continue
@@ -227,6 +262,7 @@ def candidates(
                         "value_type": types.get(left_name, ""),
                         "basis": basis,
                         "words": shared,
+                        "transitive": transitive.get((left_name, right_name), False),
                     },
                 ))
     found.sort(key=lambda item: (item[0], item[1]))
@@ -381,3 +417,133 @@ def signature(assertion: Mapping[str, object]) -> frozenset:
         for side in ("left", "right")
         if isinstance(assertion.get(side), Mapping)
     )
+
+
+def spanning_chain(
+    pairs: Sequence[Mapping[str, object]],
+    roles: Sequence[Mapping[str, object]],
+    *,
+    forced: Iterable[str] = (),
+) -> tuple[list[dict], list[dict]]:
+    """Fold transitive shortcuts out of the kept pairs, flow neighbours first.
+
+    When one value appears on *n* documents along the cycle, all-pairs
+    matching yields *n(n-1)/2* pairs where *n-1* neighbour comparisons are
+    enough: once A = B and B = C hold, A = C is implied. Taking a spanning
+    forest over ``(role, field)`` vertices, closest roles in flow order first
+    and ``same_name`` before ``shared_word``, keeps every neighbour comparison
+    and returns the shortcuts as ``implied``.
+
+    Only a pair marked ``transitive`` (see ``_transitive``) takes part. Every
+    other pair is kept as it stands: agreement within tolerance does not
+    compose, so nothing can imply it, and it implies nothing.
+
+    ``forced`` names pairs that must stay rules whatever the forest says — a
+    pair the review rewrote in its own words is a rule it chose to state, and
+    is placed in the forest before anything else rather than folded away.
+    """
+
+    role_pos = {
+        str(role.get("name") or ""): index
+        for index, role in enumerate(roles)
+        if str(role.get("name") or "")
+    }
+    fallback = len(role_pos)
+    pinned = {str(value) for value in forced}
+
+    def sort_key(item: tuple[int, Mapping[str, object]]) -> tuple:
+        index, pair = item
+        left = pair.get("left") or {}
+        right = pair.get("right") or {}
+        l_pos = role_pos.get(str(left.get("role") or ""), fallback)
+        r_pos = role_pos.get(str(right.get("role") or ""), fallback)
+        basis_rank = 0 if str(pair.get("basis") or "") == "same_name" else 1
+        words = pair.get("words") or []
+        return (
+            0 if str(pair.get("id") or "") in pinned else 1,
+            abs(l_pos - r_pos),
+            basis_rank,
+            -len(words),
+            min(l_pos, r_pos),
+            max(l_pos, r_pos),
+            str(pair.get("id") or ""),
+            index,
+        )
+
+    parent: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def find(vertex: tuple[str, str]) -> tuple[str, str]:
+        while parent.get(vertex, vertex) != vertex:
+            parent[vertex] = parent.get(parent[vertex], parent[vertex])
+            vertex = parent[vertex]
+        return vertex
+
+    def union(a: tuple[str, str], b: tuple[str, str]) -> bool:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return False
+        parent[ra] = rb
+        return True
+
+    implied_indices: set[int] = set()
+    for index, pair in sorted(enumerate(pairs), key=sort_key):
+        if not pair.get("transitive"):
+            continue
+        left = pair.get("left") or {}
+        right = pair.get("right") or {}
+        u = (str(left.get("role") or ""), str(left.get("field") or ""))
+        v = (str(right.get("role") or ""), str(right.get("field") or ""))
+        if not all((*u, *v)):
+            continue
+        joined = union(u, v)
+        if not joined and str(pair.get("id") or "") not in pinned:
+            implied_indices.add(index)
+
+    kept = [dict(pair) for index, pair in enumerate(pairs) if index not in implied_indices]
+    implied = [dict(pair) for index, pair in enumerate(pairs) if index in implied_indices]
+    return kept, implied
+
+
+def chain_path(
+    edges: Iterable[tuple[str, Mapping[str, object], Mapping[str, object]]],
+    start: Mapping[str, object],
+    end: Mapping[str, object],
+) -> list[str] | None:
+    """The ids of the edges joining two operands, shortest first; ``None`` if none.
+
+    ``edges`` are ``(id, left, right)`` with ``{role, field}`` operands. This is
+    the chain an implied pair is shown through: each comparison on it is a rule
+    that runs, and agreement along all of them is agreement end to end.
+    """
+
+    def vertex(side: Mapping[str, object]) -> tuple[str, str]:
+        return (str(side.get("role") or ""), str(side.get("field") or ""))
+
+    graph: dict[tuple[str, str], list[tuple[tuple[str, str], str]]] = {}
+    for edge_id, left, right in edges:
+        a, b = vertex(left), vertex(right)
+        graph.setdefault(a, []).append((b, str(edge_id)))
+        graph.setdefault(b, []).append((a, str(edge_id)))
+    source, target = vertex(start), vertex(end)
+    if source == target:
+        return None
+    previous: dict[tuple[str, str], tuple[tuple[str, str], str]] = {}
+    frontier = [source]
+    seen = {source}
+    while frontier:
+        following: list[tuple[str, str]] = []
+        for node in frontier:
+            for neighbour, edge_id in sorted(graph.get(node, [])):
+                if neighbour in seen:
+                    continue
+                seen.add(neighbour)
+                previous[neighbour] = (node, edge_id)
+                if neighbour == target:
+                    path: list[str] = []
+                    while neighbour != source:
+                        neighbour, used = previous[neighbour]
+                        path.append(used)
+                    return list(reversed(path))
+                following.append(neighbour)
+        frontier = following
+    return None

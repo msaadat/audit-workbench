@@ -3958,14 +3958,22 @@ invent a step it does not describe, and do not merge two it separates.
   separates one from the next.
 - `roles` are the document types that record the step, chosen from DOCUMENT
   TYPES HELD and spelled exactly as listed. A role's `name` is a short
-  lowercase identifier for the position it fills in the cycle (`order`,
-  `receipt`, `invoice`), unique across the whole cycle, and is not the type id
-  repeated. A role may say `"cardinality": "many"` where one transaction
-  carries several records of it (several confirmations of one deal), and
-  `"required": false` where a transaction may lawfully have none; both are
-  one record, required, when omitted. A step no held document type records
-  has no roles; say so by leaving the list empty rather than by naming a type
-  the engagement lacks.
+  lowercase identifier for the document position it fills in the cycle
+  (`requisition`, `order`, `receipt`, `invoice`), and is not the type id
+  repeated. **A role is a document, not a step.** When several steps are
+  signatures, reviews, or approvals on the same physical form (for example,
+  raising, verifying, and financially approving one purchase requisition, or
+  executing and capturing one deal ticket), **reuse the same role name** across
+  those steps — optionally listing `"fields": [...]` on a step to name the
+  fields or signature block that step owns — rather than inventing alias roles
+  for the same document type or joining a document to itself. Do not declare
+  multiple `cardinality: "one"` roles for the same document type. A role may
+  say `"cardinality": "many"` where one transaction carries several records of
+  it (several confirmations or ledger entries for one deal), and
+  `"required": false` where a transaction may lawfully have none; both are one
+  record, required, when omitted. A step no held document type records has no
+  roles; say so by leaving the list empty rather than by naming a type the
+  engagement lacks.
 - `populations` are the tables whose rows *are* that step, chosen from TABLES
   and spelled exactly. Where a step's records live on another step's table,
   give that table with the `columns` that hold them. A step with no table has
@@ -4058,10 +4066,13 @@ must fall in an order rather than be equal, say so in the requirement.
 
 Propose only what the fields support. A rule naming a field a type does not
 carry cannot run, and a plausible rule that never runs is worse than an absent
-one — it reads as a passing test. Give every join key and assertion a short
-lower_snake_case `id` (letters, digits and underscores, starting with a
-letter) and a one-sentence `rationale` saying why it holds; the rationale is
-what the approver reads.
+one — it reads as a passing test. Keep the ruleset concise: a ruleset may hold
+at most {cycle_rulesets.MAX_ASSERTIONS} assertions (transitive field-pair
+comparisons along the flow order are automatically folded into implied pairs,
+so focus on the assertions that genuinely test controls). Give every join key
+and assertion a short lower_snake_case `id` (letters, digits and underscores,
+starting with a letter) and a one-sentence `rationale` saying why it holds; the
+rationale is what the approver reads.
 
 Return {{"name", "steps", "cross_cutting", "rules"}} where
   rules = {{"anchor": {{"role", "field", "column"}},
@@ -4221,11 +4232,21 @@ def _validate_cycle_rules(
         }
         for schema in schemas
     }
-    declared = [
-        role
-        for step in shape.get("steps") or []
-        for role in step.get("roles") or []
-    ]
+    # A role several steps share is one document. ``validate_cycle_shape``
+    # has already refused a shared role whose steps disagree on its type,
+    # cardinality or requirement, and copied what any step stated onto every
+    # occurrence, so the first occurrence speaks for all of them.
+    declared_by_name: dict[str, dict[str, Any]] = {}
+    for step in shape.get("steps") or []:
+        for role in step.get("roles") or []:
+            name = str(role["name"])
+            declared_by_name.setdefault(name, {
+                "name": name,
+                "document_type": role["document_type"],
+                "cardinality": str(role.get("cardinality") or "one"),
+                "required": bool(role.get("required", True)),
+            })
+    declared = list(declared_by_name.values())
     schema_roles = [role for role in declared if role["document_type"] in by_type]
     anchor_population = _anchor_population(shape)
     has_population = any(step.get("populations") for step in shape.get("steps") or [])
@@ -4244,7 +4265,7 @@ def _validate_cycle_rules(
             "link the documents your roles name."
         )
     rules = cycle_rules.parse_rules(raw_rules)
-    declared_names = {role["name"] for role in declared}
+    declared_names = set(declared_by_name)
     problems: list[str] = []
     unreachable: dict[str, str] = {}
     for item in rules["unreachable"]:
@@ -4258,12 +4279,7 @@ def _validate_cycle_rules(
     if problems:
         raise WorkerResponseValidationError(problems)
     roles = [
-        {
-            "name": role["name"],
-            "document_type": role["document_type"],
-            "cardinality": str(role.get("cardinality") or "one"),
-            "required": bool(role.get("required", True)),
-        }
+        dict(role)
         for role in schema_roles
         if role["name"] not in unreachable
     ]
@@ -4271,6 +4287,7 @@ def _validate_cycle_rules(
         # Every role was declared unreachable: the documents cannot be linked,
         # which is a finding about the evidence rather than a defect to repair.
         return {"roles": [], "unreachable": rules["unreachable"]}
+    cycle_rules.refuse_duplicate_one_roles(roles)
     role_types = {role["name"]: role["document_type"] for role in roles}
     cycle_rules.refuse_malformed_ids(rules)
     cycle_rules.check_fields(rules, role_types, by_type)
@@ -4294,6 +4311,13 @@ def _validate_cycle_rules(
         schemas=schemas,
         roles=roles,
     )
+    if len(rules["assertions"]) > cycle_rulesets.MAX_ASSERTIONS:
+        raise WorkerResponseValidationError(
+            f"The cycle ruleset contains {len(rules['assertions'])} assertions, "
+            f"exceeding the maximum of {cycle_rulesets.MAX_ASSERTIONS}. Drop "
+            "redundant assertions or decline field pairs that do not test "
+            "distinct controls."
+        )
     return {
         "cycle_label": str(shape.get("name") or ""),
         "roles": roles,
@@ -4301,6 +4325,7 @@ def _validate_cycle_rules(
         "join_keys": rules["join_keys"],
         "assertions": rules["assertions"],
         "declined_pairs": rules["declined_pairs"],
+        "implied_pairs": rules.get("implied_pairs") or [],
         "unreachable": rules["unreachable"],
     }
 

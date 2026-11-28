@@ -100,6 +100,8 @@ export interface LaidOutNode {
   /** False for a role the rules could not bind; null before any rules exist. */
   bound: boolean | null
   note: string
+  /** A population drawn whole on this step: the same rows, dated differently. */
+  sharedWith?: string
 }
 
 export interface LaidOutColumn {
@@ -224,9 +226,13 @@ function marks(graph: CycleGraph): Marks {
 function documentNodes(step: CycleGraphStep, marks: Marks, showAllFields: boolean): LaidOutNode[] {
   return step.documents.map(document => {
     const key = placementKey(step.name, document.node)
-    const names = showAllFields
-      ? document.fields.map(field => field.name)
-      : marks.shown.get(key) ?? []
+    const touched = marks.shown.get(key) ?? []
+    const placeholder = Boolean(document.borrowed) && touched.length === 0
+    const names = placeholder
+      ? []
+      : showAllFields
+        ? document.fields.map(field => field.name)
+        : touched
     const byName = new Map(document.fields.map(field => [field.name, field]))
     const fields: LaidOutField[] = names.map((name, index) => ({
       name,
@@ -236,9 +242,16 @@ function documentNodes(step: CycleGraphStep, marks: Marks, showAllFields: boolea
       linked: marks.linked.has(markKey(step.name, document.node, name)),
       y: fieldY(index),
     }))
-    const hiddenFieldCount = Math.max(0, document.fields.length - fields.length)
-    const note = document.bound === false ? 'Not in the rules · nothing links here' : ''
-    const pending = fields.length ? 0 : 1
+    const hiddenFieldCount = placeholder ? 0 : Math.max(0, document.fields.length - fields.length)
+    const stepFields = document.step_fields ?? []
+    const note = placeholder
+      ? (stepFields.length
+          ? `Same ${document.document_type} as ${document.owner_step ?? document.node}: ${stepFields.join(', ')}.`
+          : `Same ${document.document_type} as ${document.owner_step ?? document.node}.`)
+      : document.bound === false
+        ? 'Not in the rules · nothing links here'
+        : ''
+    const pending = placeholder || fields.length ? 0 : 1
     return {
       id: document.node,
       step: step.name,
@@ -250,13 +263,15 @@ function documentNodes(step: CycleGraphStep, marks: Marks, showAllFields: boolea
       fields,
       hiddenFieldCount,
       hasSchema: document.fields.length > 0,
-      placeholder: false,
-      columns: [],
+      placeholder,
+      columns: placeholder ? stepFields : [],
       slot: 0,
       x: 0,
       y: 0,
       width: METRICS.columnWidth,
-      height: nodeHeight(fields.length, pending + (note ? 1 : 0) + (hiddenFieldCount ? 1 : 0)),
+      height: placeholder
+        ? METRICS.placeholderHeight
+        : nodeHeight(fields.length, pending + (note ? 1 : 0) + (hiddenFieldCount ? 1 : 0)),
       anchor: false,
       bound: document.bound,
       note,
@@ -288,9 +303,11 @@ function populationNodes(step: CycleGraphStep, marks: Marks, showAllFields: bool
     }))
     const rows = population.rows
     const hiddenFieldCount = placeholder ? 0 : Math.max(0, population.columns.length - fields.length)
-    const note = population.borrowed
-      ? `No population of its own: recorded on ${population.table} as ${population.columns.join(', ')}.`
-      : ''
+    const note = population.owner_step
+      ? `Same ${population.table} rows as ${population.owner_step}, dated here by ${population.columns.join(', ')}.`
+      : population.borrowed
+        ? `No population of its own: recorded on ${population.table} as ${population.columns.join(', ')}.`
+        : ''
     return {
       id: population.table,
       step: step.name,
@@ -314,6 +331,7 @@ function populationNodes(step: CycleGraphStep, marks: Marks, showAllFields: bool
       anchor: population.anchor,
       bound: null,
       note,
+      ...(population.owner_step ? { sharedWith: population.owner_step } : {}),
     }
   })
 }

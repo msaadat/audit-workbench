@@ -400,6 +400,7 @@ def _cycle_result(
                 and item.get("proposed_by") == "schema_names"
             ),
             "declined_pairs": len(list(ruleset.get("declined_pairs") or [])),
+            "implied_pairs": len(list(ruleset.get("implied_pairs") or [])),
         })
     return ExecutorResult(
         executor_id=request.executor_id,

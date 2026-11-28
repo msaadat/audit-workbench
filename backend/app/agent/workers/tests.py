@@ -153,13 +153,18 @@ def _model_transaction_manifest(value: object) -> object:
             "table": (value.get("anchor") or {}).get("table"),
             "column": (value.get("anchor") or {}).get("column"),
         },
+        # Implied pairs are listed with the rules: a requirement naming one is
+        # answered by the chain in ``implied_by``, which is what then runs.
         "assertions": [
             {
                 key: item.get(key)
-                for key in ("id", "label", "left", "right", "requirement")
+                for key in ("id", "label", "left", "right", "requirement", "implied_by")
                 if item.get(key) is not None or key == "right"
             }
-            for item in value.get("assertions") or []
+            for item in [
+                *(value.get("assertions") or []),
+                *(value.get("implied_assertions") or []),
+            ]
             if isinstance(item, Mapping)
         ],
         "reach": value.get("reach") or {},
@@ -674,7 +679,10 @@ four.
 approved roles' names: each record it says must agree with another, or must
 state something. `assertion_ids` lists every approved assertion the
 requirement needs — one for each thing it says must agree or be stated, not
-the first of them. A requirement that the confirmation match the deal on five
+the first of them. An assertion carrying `implied_by` is a comparison the
+rules establish through a chain of neighbouring ones rather than state
+directly; cite it by its id where the requirement names those two fields, and
+the chain is what runs. A requirement that the confirmation match the deal on five
 terms is five assertions; one that a record be matched to two others needs
 assertions reading all three. Every role in reads must be read by one of the
 assertions named, and every assertion named must read a role in reads. Every
@@ -1104,8 +1112,16 @@ def _answered_requirements(
         if isinstance(role, Mapping)
     }
     role_types = {name: str(role.get("document_type") or "") for name, role in roles.items()}
+    # An implied pair is citable like a rule: the comparison it records is
+    # answered at run time by the chain of rules it was folded into
+    # (``cycle_linking.answering_assertions``).
     assertions = [
-        dict(item) for item in candidate.get("assertions") or [] if isinstance(item, Mapping)
+        dict(item)
+        for item in [
+            *(candidate.get("assertions") or []),
+            *(candidate.get("implied_assertions") or []),
+        ]
+        if isinstance(item, Mapping)
     ]
     by_id = {str(item.get("id") or ""): item for item in assertions}
     contract: dict[str, dict] = {}

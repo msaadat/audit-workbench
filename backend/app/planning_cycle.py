@@ -76,7 +76,8 @@ def validate_cycle_shape(
 
     steps: list[dict] = []
     step_names: dict[str, str] = {}
-    role_names: dict[str, str] = {}
+    role_specs: dict[str, tuple[str, str]] = {}
+    shared_attributes: dict[str, dict[str, tuple[object, str]]] = {}
     themes_seen: dict[str, str] = {}
     anchors = 0
     for index, raw in enumerate(raw_steps):
@@ -90,6 +91,7 @@ def validate_cycle_shape(
         step_names[step_name.casefold()] = step_name
 
         roles = []
+        step_role_names: set[str] = set()
         for raw_role in raw.get("roles") or []:
             if not isinstance(raw_role, Mapping):
                 problems.append(f"A role of '{step_name}' must be an object.")
@@ -100,13 +102,6 @@ def validate_cycle_shape(
                     f"Role '{role_name}' of '{step_name}' must be a lowercase "
                     "identifier such as 'purchase_order'."
                 )
-            owner = role_names.get(role_name)
-            if owner is not None:
-                problems.append(
-                    f"Role '{role_name}' is declared by both '{owner}' and "
-                    f"'{step_name}'; a role fills one position in the cycle."
-                )
-            role_names[role_name] = step_name
             document_type = str(raw_role.get("document_type") or "").strip()
             if document_type == "other" or document_type not in allowed_types:
                 problems.append(
@@ -114,7 +109,25 @@ def validate_cycle_shape(
                     f"'{document_type}', which this engagement does not hold; "
                     f"choose from: {', '.join(sorted(allowed_types)) or 'none held'}."
                 )
-            role = {"name": role_name, "document_type": document_type}
+            if role_name in step_role_names:
+                problems.append(
+                    f"Role '{role_name}' is listed twice on '{step_name}'; "
+                    "a role fills one position in the cycle."
+                )
+            else:
+                step_role_names.add(role_name)
+                prior = role_specs.get(role_name)
+                if prior is not None:
+                    owner, prior_type = prior
+                    if prior_type != document_type:
+                        problems.append(
+                            f"Role '{role_name}' is declared by both '{owner}' "
+                            f"({prior_type}) and '{step_name}' ({document_type}); "
+                            "a role fills one position in the cycle."
+                        )
+                else:
+                    role_specs[role_name] = (step_name, document_type)
+            role: dict = {"name": role_name, "document_type": document_type}
             # How many records of the type fill the position, and whether a
             # linked set must hold one. Optional: the rules the cycle design
             # proposes read them, and a role that never says is one record,
@@ -130,6 +143,35 @@ def validate_cycle_shape(
                     role["cardinality"] = cardinality
             if raw_role.get("required") is not None:
                 role["required"] = bool(raw_role.get("required"))
+            # A role shared by several steps is one position, so what it says
+            # about how many records fill it must be one answer. A step that
+            # omits an attribute inherits the one another step stated; two
+            # steps stating different values is refused rather than settled
+            # by whichever came first.
+            stated = shared_attributes.setdefault(role_name, {})
+            for attribute in ("cardinality", "required"):
+                if attribute not in role:
+                    continue
+                earlier = stated.get(attribute)
+                if earlier is None:
+                    stated[attribute] = (role[attribute], step_name)
+                elif earlier[0] != role[attribute]:
+                    problems.append(
+                        f"Role '{role_name}' has {attribute} "
+                        f"{earlier[0]!r} on '{earlier[1]}' and "
+                        f"{role[attribute]!r} on '{step_name}'; a role shared "
+                        "by several steps is one document and takes one value."
+                    )
+            # Optional fields this step owns on a shared document (for example,
+            # the verification or financial-approval signature block on one
+            # requisition form).
+            fields = raw_role.get("fields")
+            if isinstance(fields, (list, tuple)):
+                cleaned_fields = [
+                    str(field).strip() for field in fields if str(field).strip()
+                ]
+                if cleaned_fields:
+                    role["fields"] = list(dict.fromkeys(cleaned_fields))
             roles.append(role)
 
         populations = []
@@ -231,6 +273,13 @@ def validate_cycle_shape(
 
     if problems:
         raise CycleShapeError(" ".join(problems))
+    # Every occurrence of a shared role carries what any step stated, so a
+    # reader taking the first occurrence reads the same role as one taking
+    # the last.
+    for step in steps:
+        for role in step.get("roles") or []:
+            for attribute, (value, _) in shared_attributes.get(role["name"], {}).items():
+                role.setdefault(attribute, value)
     return {"name": name, "steps": steps, "cross_cutting": cross_cutting}
 
 

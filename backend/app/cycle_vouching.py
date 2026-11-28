@@ -29,6 +29,7 @@ from typing import Iterable, Mapping
 import polars as pl
 
 from .currencies import ISO_CURRENCIES
+from .cycle_rulesets import MAX_ASSERTIONS
 
 
 
@@ -117,7 +118,6 @@ MAX_GRAPH_HOPS = 6
 MAX_CYCLE_RECORDS = 25
 MAX_TRAVERSED_EDGES = 100
 MAX_ROLES = 20
-MAX_ASSERTIONS = 50
 MAX_ITEMS = 500
 MAX_GRID_PAGE_SIZE = 200
 MAX_GRID_RELATED_ITEMS = 25
@@ -1220,8 +1220,9 @@ def grid_projection(
         for assertion in ruleset.get("assertions") or []
     }
     if len(assertion_values) > MAX_ASSERTIONS:
-        # validate_cycle_test enforces this too; retaining the projection guard
-        # makes the no-silent-column-truncation property explicit here.
+        # cycle_rulesets.validate enforces this ceiling on every newly proposed,
+        # edited or approved ruleset; retaining the projection guard here keeps
+        # the no-silent-column-truncation property explicit for legacy rulesets.
         raise CycleSchemaError(
             f"A cycle grid may project at most {MAX_ASSERTIONS} assertions."
         )

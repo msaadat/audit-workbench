@@ -321,6 +321,20 @@ describe('layoutCycle', () => {
     expect(borrowed.fields).toHaveLength(0)
   })
 
+  it('notes a table another step draws whole as the same rows, dated here', () => {
+    const shared = graph()
+    const population = shared.steps[2].populations[0]
+    population.owner_step = shared.steps[0].name
+    const layout = layoutCycle(shared)
+    const repeat = layout.columns[2].nodes.find(node => node.kind === 'population')!
+
+    expect(repeat.placeholder).toBe(true)
+    expect(repeat.sharedWith).toBe(shared.steps[0].name)
+    expect(repeat.note).toBe(
+      `Same ${population.table} rows as ${shared.steps[0].name}, dated here by GRN_ID.`,
+    )
+  })
+
   it('draws the flow with no fields at all before any schema exists', () => {
     const bare = graph()
     for (const step of bare.steps) {
@@ -456,5 +470,33 @@ describe('visibleAssertions and crossing time budget', () => {
     expect(laidOut.edges).toHaveLength(50)
     // Must stay bounded well below a multi-second main-thread stall.
     expect(elapsed).toBeLessThan(300)
+  })
+
+  it('draws a shared document role as a compact placeholder on borrowed steps', () => {
+    const shared = graph()
+    shared.steps.splice(1, 0, {
+      name: 'Approve order',
+      documents: [{
+        node: 'order',
+        document_type: 'purchase_order',
+        label: 'Purchase order',
+        count: 14,
+        fields: [],
+        bound: true,
+        borrowed: true,
+        owner_step: 'Purchase order',
+        step_fields: ['po_date'],
+      }],
+      populations: [],
+      themes: [],
+      stated: [],
+    })
+    const laidOut = layoutCycle(shared, { visibleAssertions: new Set() })
+    const borrowed = laidOut.columns[1].nodes.find(node => node.id === 'order')!
+
+    expect(borrowed.placeholder).toBe(true)
+    expect(borrowed.note).toContain('Same purchase_order as Purchase order')
+    expect(borrowed.note).toContain('po_date')
+    expect(borrowed.fields).toHaveLength(0)
   })
 })

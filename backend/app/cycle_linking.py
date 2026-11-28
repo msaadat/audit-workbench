@@ -29,6 +29,7 @@ from collections import deque
 from typing import Iterable, Mapping
 
 from . import (
+    cycle_field_pairs,
     cycle_measurement,
     cycle_rulesets,
     document_classification,
@@ -1018,12 +1019,11 @@ def assertion_scope(
     required = required_comparisons_for(rcm_row, refs)
     if not required:
         return None
-    roles = {str(role.get("name")): role for role in ruleset.get("roles") or []}
-    return sorted(
-        str(assertion["id"])
-        for assertion in ruleset.get("assertions") or []
-        if any(assertion_covers(assertion, comparison, roles) for comparison in required)
-    )
+    return sorted({
+        assertion_id
+        for comparison in required
+        for assertion_id in answering_assertions(ruleset, comparison)
+    })
 
 
 def _inputs_sha1(
@@ -1813,6 +1813,9 @@ def candidate(workspace) -> dict:
             }
             for item in ruleset.get("assertions") or []
         ],
+        # Comparisons the rules establish through a chain rather than state;
+        # a requirement may cite one, and is then answered by the chain.
+        "implied_assertions": implied_assertions(ruleset),
         "reach": reach,
         "selection_confirmation": selection_confirmation(reach),
     }
@@ -2329,14 +2332,11 @@ def uncovered_comparisons(
     """
 
     roles = {str(role.get("name")): role for role in ruleset.get("roles") or []}
-    assertions = list(ruleset.get("assertions") or [])
     join_keys = list(ruleset.get("join_keys") or [])
     return [
         dict(comparison)
         for comparison in comparisons or []
-        if not any(
-            assertion_covers(assertion, comparison, roles) for assertion in assertions
-        )
+        if not answering_assertions(ruleset, comparison)
         # A requirement that two documents reference each other is answered by
         # the join that binds them. See ``join_key_covers``: the assertion it
         # would otherwise demand is one that cannot fail.
@@ -2344,6 +2344,93 @@ def uncovered_comparisons(
             join_key_covers(join_key, comparison, roles) for join_key in join_keys
         )
     ]
+
+
+def implied_chain(
+    ruleset: Mapping[str, object], implied: Mapping[str, object]
+) -> list[str] | None:
+    """The assertions an implied pair is shown through, if they still show it.
+
+    An implied pair is a comparison the rules do not state because a chain of
+    rules they do state establishes it (``cycle_field_pairs.spanning_chain``).
+    Its ``via`` names that chain. It is honoured only while every assertion it
+    names is a two-sided rule of this ruleset and together they still join the
+    pair's two fields — the chain is read from the hashed assertions, not taken
+    on the word of a list kept beside them.
+    """
+
+    by_id = {
+        str(item.get("id") or ""): item
+        for item in ruleset.get("assertions") or []
+        if isinstance(item, Mapping) and isinstance(item.get("right"), Mapping)
+    }
+    via = [str(value) for value in implied.get("via") or []]
+    if not via or any(value not in by_id for value in via):
+        return None
+    edges = [(value, by_id[value]["left"], by_id[value]["right"]) for value in via]
+    left, right = implied.get("left"), implied.get("right")
+    if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+        return None
+    path = cycle_field_pairs.chain_path(edges, left, right)
+    return sorted(set(path)) if path else None
+
+
+def implied_assertions(ruleset: Mapping[str, object]) -> list[dict]:
+    """The implied pairs a requirement may cite, in assertion shape.
+
+    Each is answered by the rules it is chained through, which is what
+    ``implied_by`` names and what a test citing it runs.
+    """
+
+    out = []
+    for implied in ruleset.get("implied_pairs") or []:
+        if not isinstance(implied, Mapping):
+            continue
+        chain = implied_chain(ruleset, implied)
+        if not chain:
+            continue
+        out.append({
+            "id": str(implied.get("id") or ""),
+            "label": f"Implied: {implied.get('left', {}).get('field')} = "
+                     f"{implied.get('right', {}).get('field')}",
+            "left": dict(implied.get("left") or {}),
+            "right": dict(implied.get("right") or {}),
+            "requirement": (
+                "The two fields state the same value; shown by "
+                + ", ".join(chain)
+                + ", which compare it between neighbouring documents."
+            ),
+            "implied_by": chain,
+        })
+    return out
+
+
+def answering_assertions(
+    ruleset: Mapping[str, object], comparison: Mapping[str, object]
+) -> list[str]:
+    """The assertions that answer one required comparison; empty if none do.
+
+    An assertion reading exactly the comparison's two fields answers it. Where
+    none does, an implied pair reading them is answered by the chain of
+    assertions it was folded into — the comparison is tested, by the rules
+    that compose to it, and those are what decide the item.
+    """
+
+    roles = {str(role.get("name")): role for role in ruleset.get("roles") or []}
+    direct = sorted(
+        str(assertion.get("id") or "")
+        for assertion in ruleset.get("assertions") or []
+        if isinstance(assertion, Mapping)
+        and assertion_covers(assertion, comparison, roles)
+    )
+    if direct:
+        return direct
+    for implied in ruleset.get("implied_pairs") or []:
+        if isinstance(implied, Mapping) and assertion_covers(implied, comparison, roles):
+            chain = implied_chain(ruleset, implied)
+            if chain:
+                return chain
+    return []
 
 
 def unanswerable_comparisons(workspace, comparisons: Iterable[Mapping[str, object]]) -> list[dict]:

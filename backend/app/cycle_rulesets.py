@@ -25,7 +25,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, Sequence
 
 from . import document_schemas, document_types
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
@@ -63,6 +63,11 @@ STATUSES = frozenset({"proposed", "approved", "rejected", "superseded"})
 MATCH_MODES = frozenset({"normalized_equal", "exact_equal"})
 
 CARDINALITIES = frozenset({"one", "many"})
+
+#: Hard ceiling on assertions in a single cycle ruleset, shared with the grid
+#: projection and action gates so a ruleset that cannot be displayed is refused
+#: at proposal time instead of after approval.
+MAX_ASSERTIONS = 50
 
 #: Who made a ruleset effective. ``auditor`` is a person acting through the
 #: review screen; ``agent`` is an ``mode: auto`` run approving rules it wrote,
@@ -124,6 +129,38 @@ def _text(value: object, label: str) -> str:
 # --------------------------------------------------------------------------- #
 # validation
 # --------------------------------------------------------------------------- #
+def duplicate_one_role_problems(roles: Sequence[Mapping[str, object]]) -> list[str]:
+    """Two or more single-record roles over one document type, as problems.
+
+    A role is a document position, not a process step. Records are bound to
+    roles by document type (``cycle_linking.bind_roles``), so several
+    ``cardinality: 'one'`` roles of one type always bind the same record —
+    a requisition raised, verified and approved bound three times, joined to
+    itself, its comparisons split across three aliases. Steps acting on one
+    form share one role instead.
+    """
+
+    by_type: dict[str, list[str]] = {}
+    for role in roles:
+        if str(role.get("cardinality") or "one") != "one":
+            continue
+        document_type = str(role.get("document_type") or "")
+        name = str(role.get("name") or "")
+        if document_type and name:
+            by_type.setdefault(document_type, []).append(name)
+    return [
+        (
+            f"Roles {', '.join(repr(name) for name in names)} all hold "
+            f"'{document_type}' with cardinality 'one', so they bind the same "
+            "record. A role is a document, not a step: reuse one role name "
+            "across the steps that act on that form (recording each step's "
+            "fields on the step) and drop any join between those aliases."
+        )
+        for document_type, names in by_type.items()
+        if len(names) > 1
+    ]
+
+
 def _validate_roles(value: object, workspace: Workspace) -> list[dict]:
     if not isinstance(value, (list, tuple)) or not value:
         raise RulesetError("A ruleset needs at least one role.")
@@ -154,6 +191,9 @@ def _validate_roles(value: object, workspace: Workspace) -> list[dict]:
             "cardinality": cardinality,
             "required": bool(item.get("required", True)),
         })
+    problems = duplicate_one_role_problems(roles)
+    if problems:
+        raise RulesetError(problems[0])
     return roles
 
 
@@ -241,6 +281,12 @@ def _validate_assertions(
 ) -> list[dict]:
     if not isinstance(value, (list, tuple)) or not value:
         raise RulesetError("A ruleset needs at least one assertion.")
+    if len(value) > MAX_ASSERTIONS:
+        raise RulesetError(
+            f"A cycle ruleset may hold at most {MAX_ASSERTIONS} assertions "
+            f"({len(value)} provided). Trim redundant assertions or decline "
+            "unneeded field pairs."
+        )
     assertions: list[dict] = []
     seen: set[str] = set()
     for index, raw in enumerate(value):
@@ -313,6 +359,38 @@ def _declined_pairs(value: object) -> list[dict]:
             "reason": str(item.get("reason") or "").strip(),
         })
     return declined
+
+
+def _implied_pairs(value: object) -> list[dict]:
+    """Transitive field pairs implied by a spanning chain along flow order.
+
+    Outside ``ruleset_hash`` for the same reason ``declined_pairs`` is: these
+    are not executed assertions, but keeping them lets an approver see why a
+    non-adjacent pair (for example order-to-payment vendor) was omitted once
+    adjacent links already cover the chain.
+    """
+
+    implied: list[dict] = []
+    for item in value or []:
+        if not isinstance(item, Mapping):
+            continue
+        left = item.get("left") if isinstance(item.get("left"), Mapping) else {}
+        right = item.get("right") if isinstance(item.get("right"), Mapping) else {}
+        implied.append({
+            "id": str(item.get("id") or ""),
+            "left": {"role": str(left.get("role") or ""), "field": str(left.get("field") or "")},
+            "right": {"role": str(right.get("role") or ""), "field": str(right.get("field") or "")},
+            "basis": str(item.get("basis") or ""),
+            # The assertions this pair is chained through. A requirement naming
+            # the pair is answered by these running; see
+            # ``cycle_linking.answering_assertions``.
+            "via": [str(value) for value in item.get("via") or [] if str(value)],
+            "reason": str(
+                item.get("reason")
+                or "Implied by the rules it is chained through."
+            ).strip(),
+        })
+    return implied
 
 
 def coverage_assertion_ids(entry: Mapping) -> list[str]:
@@ -455,6 +533,7 @@ def validate(workspace: Workspace, payload: object) -> dict:
         # auditor's signature refer to something else.
         "cycle_sha1": _cycle_sha1(workspace),
         "declined_pairs": _declined_pairs(item.get("declined_pairs")),
+        "implied_pairs": _implied_pairs(item.get("implied_pairs")),
     }
     record["ruleset_hash"] = canonical_sha256(definition_of(record))
     return record

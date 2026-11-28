@@ -250,6 +250,19 @@ def check_fields(
     field_of(rules["anchor"], "The anchor")
 
 
+def refuse_duplicate_one_roles(roles: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse two single-record roles over one document type, before commit.
+
+    The rule itself is ``cycle_rulesets.duplicate_one_role_problems``, which
+    every stored ruleset is held to; raised here as a worker error so the
+    repair turn is told while it can still answer.
+    """
+
+    problems = cycle_rulesets.duplicate_one_role_problems(roles)
+    if problems:
+        raise WorkerResponseValidationError(problems)
+
+
 def require_every_role_reachable(rules: Mapping[str, Any], roles: Iterable[str]) -> None:
     """Every role must be reachable from the anchor by join keys.
 
@@ -418,10 +431,34 @@ def apply_field_pairs(
                 "linked records state instead."
             )
 
+    surviving = [pair for pair in pairs if pair["id"] not in declined]
+    # A pair the review rewrote is a rule it chose to state in its own words,
+    # so it stays one: it is placed in the chain first rather than folded.
+    _, implied_pairs = cycle_field_pairs.spanning_chain(
+        surviving, roles, forced=replaced
+    )
+    implied_ids = {pair["id"] for pair in implied_pairs}
+    # Each implied pair carries the rules it is shown through, so a matrix
+    # requirement naming it can be answered by those rules running — the chain
+    # is drawn over the transitive pairs that stayed rules, under the ids they
+    # are stored with (a rewritten pair under its author's id). A pair no chain
+    # reaches is not implied by anything and stays a rule.
+    chain = [
+        (replaced.get(pair["id"], pair["id"]), pair["left"], pair["right"])
+        for pair in surviving
+        if pair.get("transitive") and pair["id"] not in implied_ids
+    ]
+    via_of: dict[str, list[str]] = {}
+    for pair in implied_pairs:
+        via = cycle_field_pairs.chain_path(chain, pair["left"], pair["right"])
+        if via:
+            via_of[pair["id"]] = via
+    implied_pairs = [pair for pair in implied_pairs if pair["id"] in via_of]
+    implied_ids = set(via_of)
     kept = [
         cycle_field_pairs.as_assertion(pair, schemas, roles)
-        for pair in pairs
-        if pair["id"] not in declined and pair["id"] not in replaced
+        for pair in surviving
+        if pair["id"] not in implied_ids and pair["id"] not in replaced
     ]
     assertions = authored + kept
     if not assertions and not problems:
@@ -444,6 +481,20 @@ def apply_field_pairs(
         }
         for pair in pairs
         if pair["id"] in declined
+    ]
+    result["implied_pairs"] = [
+        {
+            "id": pair["id"],
+            "left": dict(pair["left"]),
+            "right": dict(pair["right"]),
+            "basis": pair["basis"],
+            "via": via_of[pair["id"]],
+            "reason": (
+                "Implied by the rules it is chained through, which compare the "
+                "same value between neighbouring documents."
+            ),
+        }
+        for pair in implied_pairs
     ]
     return result
 

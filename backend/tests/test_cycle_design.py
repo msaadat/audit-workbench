@@ -344,3 +344,130 @@ def test_the_cycle_now_waits_for_the_schemas():
     assert "documents.schemas_stamped" in audit.dependencies("planning.cycle_ready")
     assert audit.dependencies("tests.cycle_ruleset_approved") == ("planning.cycle_ready",)
     assert "tests.cycle_ruleset_proposed" not in {item.id for item in REGISTRY.all()}
+
+
+def test_multiple_steps_may_share_one_document_role_and_deduplicate_in_rules():
+    """Steps signing one form share one role name rather than creating alias roles."""
+
+    design = {
+        "name": "Procure to pay",
+        "steps": [
+            {
+                "name": "Raise order", "themes": [], "populations": [],
+                "roles": [{"name": "order", "document_type": "purchase_order", "fields": ["order_number"]}],
+            },
+            {
+                "name": "Approve order", "themes": [], "populations": [],
+                "roles": [{"name": "order", "document_type": "purchase_order", "fields": ["total_amount"]}],
+            },
+            {
+                "name": "Invoice", "themes": [],
+                "populations": [{"table": "register", "anchor": True}],
+                "roles": [{"name": "invoice", "document_type": "vendor_invoice"}],
+            },
+        ],
+        "rules": {
+            "anchor": {"role": "invoice", "field": "invoice_number", "column": "INVOICE_NO"},
+            "join_keys": [{
+                "id": "jk_order",
+                "left": {"role": "invoice", "field": "order_number"},
+                "right": {"role": "order", "field": "order_number"},
+                "rationale": "An invoice cites the order it bills against.",
+            }],
+            "assertions": [],
+        },
+    }
+    proposal = _validate(design)
+    assert [role["name"] for role in proposal["rules"]["roles"]] == ["order", "invoice"]
+    assert proposal["steps"][0]["roles"][0]["fields"] == ["order_number"]
+    assert proposal["steps"][1]["roles"][0]["fields"] == ["total_amount"]
+
+
+def test_duplicate_cardinality_one_roles_for_same_type_are_refused():
+    """Declaring separate cardinality:one aliases for one document type is rejected."""
+
+    design = {
+        "name": "Procure to pay",
+        "steps": [
+            {
+                "name": "Raise order", "themes": [], "populations": [],
+                "roles": [{"name": "draft_order", "document_type": "purchase_order"}],
+            },
+            {
+                "name": "Approve order", "themes": [], "populations": [],
+                "roles": [{"name": "approved_order", "document_type": "purchase_order"}],
+            },
+            {
+                "name": "Invoice", "themes": [],
+                "populations": [{"table": "register", "anchor": True}],
+                "roles": [{"name": "invoice", "document_type": "vendor_invoice"}],
+            },
+        ],
+        "rules": {
+            "anchor": {"role": "invoice", "field": "invoice_number", "column": "INVOICE_NO"},
+            "join_keys": [
+                {"id": "jk_self",
+                 "left": {"role": "draft_order", "field": "order_number"},
+                 "right": {"role": "approved_order", "field": "order_number"},
+                 "rationale": "Same order."},
+                {"id": "jk_order",
+                 "left": {"role": "invoice", "field": "order_number"},
+                 "right": {"role": "approved_order", "field": "order_number"},
+                 "rationale": "Invoice cites order."},
+            ],
+            "assertions": [],
+        },
+    }
+    with pytest.raises(WorkerResponseValidationError, match="all hold 'purchase_order' with cardinality 'one'"):
+        _validate(design)
+
+
+def test_rules_exceeding_max_assertions_are_refused_in_the_turn():
+    many = [
+        {
+            "id": f"as_{i}",
+            "label": f"Check {i}",
+            "left": {"role": "invoice", "field": "approval"},
+            "right": None,
+            "requirement": f"Approval check {i}.",
+            "rationale": "Control check.",
+        }
+        for i in range(cycle_rulesets.MAX_ASSERTIONS + 1)
+    ]
+    with pytest.raises(WorkerResponseValidationError, match=f"exceeding the maximum of {cycle_rulesets.MAX_ASSERTIONS}"):
+        _validate(_design(assertions=many))
+
+
+def _shared_order_shape(first: dict, second: dict) -> dict:
+    return {
+        "name": "Procure to pay",
+        "steps": [
+            {"name": "Raise order", "themes": [], "populations": [],
+             "roles": [{"name": "order", "document_type": "purchase_order", **first}]},
+            {"name": "Approve order", "themes": [], "populations": [],
+             "roles": [{"name": "order", "document_type": "purchase_order", **second}]},
+        ],
+    }
+
+
+def test_a_shared_role_takes_one_cardinality_and_requirement():
+    from app import planning_cycle
+
+    vocab = {"allowed_types": {"purchase_order"}, "base_tables": set()}
+    with pytest.raises(planning_cycle.CycleShapeError, match="has cardinality 'one' on 'Raise order'"):
+        planning_cycle.validate_cycle_shape(
+            _shared_order_shape({"cardinality": "one"}, {"cardinality": "many"}), **vocab
+        )
+    with pytest.raises(planning_cycle.CycleShapeError, match="has required"):
+        planning_cycle.validate_cycle_shape(
+            _shared_order_shape({"required": False}, {"required": True}), **vocab
+        )
+
+    # A step that says nothing inherits what another step stated, on every
+    # occurrence, so no reader can see the role two ways.
+    shape = planning_cycle.validate_cycle_shape(
+        _shared_order_shape({}, {"cardinality": "many", "required": False}), **vocab
+    )
+    for step in shape["steps"]:
+        assert step["roles"][0]["cardinality"] == "many"
+        assert step["roles"][0]["required"] is False

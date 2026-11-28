@@ -563,3 +563,211 @@ def test_a_local_type_is_named_by_its_own_words():
     assert document_types.mentioned(
         "The loan agreement states the facility limit.", ["local.loan_agreement"]
     ) == ["local.loan_agreement"]
+
+
+# ----------------------------------------------------------- spanning chains
+def test_spanning_chain_keeps_flow_neighbours_and_marks_shortcuts_implied():
+    """Vendor across 4 documents yields 6 all-pairs; flow-order spanning chain
+    keeps the 3 adjacent links and records the 3 transitive shortcuts."""
+
+    payment = {"document_type": "payment_voucher", "fields": [
+        _field("payment_number", "identifier", "identifier"),
+        _field("vendor_name", role="party"),
+        _field("payment_amount", "amount"),
+    ]}
+    invoice = {**INVOICE, "fields": [
+        *INVOICE["fields"],
+        _field("supplier_name", role="party"),
+        _field("supplier_address", role="party"),
+    ]}
+    roles = [
+        {"name": "order", "document_type": "purchase_order"},
+        {"name": "receipt", "document_type": "goods_receipt"},
+        {"name": "invoice", "document_type": "vendor_invoice"},
+        {"name": "payment", "document_type": "payment_voucher"},
+    ]
+    all_pairs = cycle_field_pairs.candidates([ORDER, RECEIPT, invoice, payment], roles)["pairs"]
+    # Simulate the model declining false address-to-name cross-matches.
+    clean = [
+        pair for pair in all_pairs
+        if not (
+            {"vendor_address", "supplier_address"}
+            & {pair["left"]["field"], pair["right"]["field"]}
+            and {"vendor_name", "supplier_name"}
+            & {pair["left"]["field"], pair["right"]["field"]}
+        )
+    ]
+    kept, implied = cycle_field_pairs.spanning_chain(clean, roles)
+
+    kept_edges = {
+        frozenset([
+            (p["left"]["role"], p["left"]["field"]),
+            (p["right"]["role"], p["right"]["field"]),
+        ])
+        for p in kept
+    }
+    implied_edges = {
+        frozenset([
+            (p["left"]["role"], p["left"]["field"]),
+            (p["right"]["role"], p["right"]["field"]),
+        ])
+        for p in implied
+    }
+    # Adjacent links survive: order-receipt, receipt-invoice, invoice-payment.
+    assert frozenset([("order", "vendor_name"), ("receipt", "vendor_name")]) in kept_edges
+    assert frozenset([("receipt", "vendor_name"), ("invoice", "supplier_name")]) in kept_edges
+    assert frozenset([("invoice", "supplier_name"), ("payment", "vendor_name")]) in kept_edges
+    # Distinct concepts survive: quantity and address.
+    assert frozenset([("order", "quantity"), ("receipt", "quantity_received")]) in kept_edges
+    assert frozenset([("order", "vendor_address"), ("invoice", "supplier_address")]) in kept_edges
+    # Non-adjacent vendor shortcuts move to implied: a party is an identity.
+    assert frozenset([("order", "vendor_name"), ("invoice", "supplier_name")]) in implied_edges
+    assert frozenset([("order", "vendor_name"), ("payment", "vendor_name")]) in implied_edges
+    assert frozenset([("receipt", "vendor_name"), ("payment", "vendor_name")]) in implied_edges
+    # An amount agrees within tolerance, which does not compose: the order
+    # total against the payment stays a rule however the chain runs.
+    assert frozenset([("order", "po_total"), ("payment", "payment_amount")]) in kept_edges
+    assert not any(pair["value_type"] in {"amount", "number", "date"} for pair in implied)
+
+
+def test_a_rewritten_pair_stays_a_rule_and_the_chain_runs_through_it():
+    """A pair the review rewrote in its own words is a rule it chose to state:
+    it is never folded away. The chain is built around it instead, and the
+    shortcut that does fold records the rules it is shown through."""
+
+    invoice = {**INVOICE, "fields": [
+        *INVOICE["fields"],
+        _field("supplier_name", role="party"),
+    ]}
+    request = _Request(schemas=(ORDER, RECEIPT, invoice))
+    design = _design(
+        declined_pairs=[
+            {"id": VENDOR_ADDRESS_TO_NAME, "reason": "Address is not a name."},
+            {
+                "id": "pair_purchase_order_vendor_address_vendor_invoice_supplier_name",
+                "reason": "Address is not a name.",
+            },
+        ],
+        assertions=[
+            {
+                "id": "order_vendor_on_invoice",
+                "label": "Order and invoice vendor",
+                "left": {"role": "order", "field": "vendor_name"},
+                "right": {"role": "invoice", "field": "supplier_name"},
+                "requirement": "The invoice is from the vendor the order was placed with.",
+                "rationale": "Match vendor.",
+            },
+            {
+                "id": "order_before_receipt",
+                "label": "Order before receipt",
+                "left": {"role": "order", "field": "po_date"},
+                "right": {"role": "receipt", "field": "receipt_date"},
+                "requirement": "Receipt does not predate order.",
+                "rationale": "Sequence check.",
+            },
+        ],
+    )
+    rules = _review(design, request)
+    ids = set(_ids(rules))
+    assert {"order_vendor_on_invoice", "order_before_receipt"} <= ids
+    implied = {item["id"]: item for item in rules["implied_pairs"]}
+    assert "pair_purchase_order_vendor_name_vendor_invoice_supplier_name" not in implied
+    shortcut = implied["pair_goods_receipt_vendor_name_vendor_invoice_supplier_name"]
+    assert set(shortcut["via"]) == {
+        "order_vendor_on_invoice",
+        "pair_purchase_order_vendor_name_goods_receipt_vendor_name",
+    }
+    assert set(shortcut["via"]) <= ids
+
+
+def test_chain_path_finds_the_rules_between_two_fields():
+    edges = [
+        ("a_b", {"role": "a", "field": "x"}, {"role": "b", "field": "x"}),
+        ("b_c", {"role": "b", "field": "x"}, {"role": "c", "field": "y"}),
+        ("c_d", {"role": "c", "field": "y"}, {"role": "d", "field": "z"}),
+    ]
+    assert cycle_field_pairs.chain_path(
+        edges, {"role": "a", "field": "x"}, {"role": "d", "field": "z"}
+    ) == ["a_b", "b_c", "c_d"]
+    assert cycle_field_pairs.chain_path(
+        edges, {"role": "a", "field": "x"}, {"role": "e", "field": "x"}
+    ) is None
+
+
+def test_implied_pairs_answer_a_requirement_through_their_chain():
+    """A matrix requirement naming an implied pair is answered by the rules it
+    is chained through — and only while those rules still join it."""
+
+    from app import cycle_linking
+
+    roles = [
+        {"name": "order", "document_type": "purchase_order"},
+        {"name": "receipt", "document_type": "goods_receipt"},
+        {"name": "invoice", "document_type": "vendor_invoice"},
+    ]
+    assertions = [
+        {"id": "order_receipt_vendor",
+         "left": {"role": "order", "field": "vendor_name"},
+         "right": {"role": "receipt", "field": "vendor_name"}},
+        {"id": "receipt_invoice_vendor",
+         "left": {"role": "receipt", "field": "vendor_name"},
+         "right": {"role": "invoice", "field": "supplier_name"}},
+        {"id": "quantity",
+         "left": {"role": "order", "field": "quantity"},
+         "right": {"role": "receipt", "field": "quantity_received"}},
+    ]
+    implied = {
+        "id": "order_invoice_vendor",
+        "left": {"role": "order", "field": "vendor_name"},
+        "right": {"role": "invoice", "field": "supplier_name"},
+        "via": ["order_receipt_vendor", "receipt_invoice_vendor"],
+    }
+    ruleset = {"roles": roles, "assertions": assertions, "implied_pairs": [implied], "join_keys": []}
+    wanted = {
+        "key": "vendor",
+        "left": {"document_type": "vendor_invoice", "field": "supplier_name"},
+        "right": {"document_type": "purchase_order", "field": "vendor_name"},
+    }
+
+    assert cycle_linking.answering_assertions(ruleset, wanted) == [
+        "order_receipt_vendor", "receipt_invoice_vendor",
+    ]
+    assert cycle_linking.uncovered_comparisons(ruleset, [wanted]) == []
+    citable = cycle_linking.implied_assertions(ruleset)
+    assert [item["id"] for item in citable] == ["order_invoice_vendor"]
+    assert citable[0]["implied_by"] == ["order_receipt_vendor", "receipt_invoice_vendor"]
+
+    # A chain naming a rule the ruleset no longer holds answers nothing.
+    broken = {**ruleset, "assertions": assertions[:1] + assertions[2:]}
+    assert cycle_linking.answering_assertions(broken, wanted) == []
+    assert cycle_linking.uncovered_comparisons(broken, [wanted]) == [wanted]
+    assert cycle_linking.implied_assertions(broken) == []
+
+
+def test_implied_pairs_are_stored_outside_the_ruleset_hash():
+    workspace = workspaces.create_workspace("Implied pair store")
+    for schema in (ORDER, INVOICE):
+        document_schemas.save_schema(workspace, schema["document_type"], schema["fields"])
+    workspace = workspaces.load_workspace(workspace.id)
+    payload = {
+        "cycle_label": "P2P",
+        "roles": [{"name": "order", "document_type": "purchase_order"},
+                  {"name": "invoice", "document_type": "vendor_invoice"}],
+        "anchor": {"table": "invoices", "column": "INVOICE_ID",
+                   "role": "invoice", "field": "invoice_number"},
+        "join_keys": [{"id": "order_to_invoice",
+                       "left": {"role": "order", "field": "order_reference"},
+                       "right": {"role": "invoice", "field": "purchase_reference"}}],
+        "assertions": [{"id": "pair_x", "label": "x", "requirement": "x",
+                        "left": {"role": "order", "field": "po_total"},
+                        "right": {"role": "invoice", "field": "invoice_amount"}}],
+    }
+    plain = cycle_rulesets.validate(workspace, payload)
+    with_implied = cycle_rulesets.validate(workspace, {**payload, "implied_pairs": [{
+        "id": "pair_shortcut", "left": {"role": "order", "field": "vendor_name"},
+        "right": {"role": "invoice", "field": "invoice_currency"},
+        "basis": "shared_word",
+    }]})
+
+    assert len(with_implied["implied_pairs"]) == 1
+    assert with_implied["ruleset_hash"] == plain["ruleset_hash"]

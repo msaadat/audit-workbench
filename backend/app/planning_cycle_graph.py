@@ -110,13 +110,46 @@ def cycle_graph(workspace: Workspace) -> dict:
         str(role.get("name")): role for role in ruleset.get("roles") or []
     }
 
-    # Which node each role sits on, so an edge between two fields can name the
-    # step it leaves and the step it enters. A role the shape declares but the
-    # rules dropped as unreachable is still a node — the step still happens.
+    # Which step owns each role's full document card, so an edge between two
+    # fields names the step it leaves and the step it enters. When several steps
+    # share one document role (raising, verifying and approving one requisition
+    # form), the first step declaring it owns the card and the rest show a
+    # compact reference — except the anchor's role, whose card belongs to the
+    # step holding the anchor population, so the vertical anchor arrow stays
+    # inside one column.
+    anchor_role = str((ruleset.get("anchor") or {}).get("role") or "")
     step_of_role: dict[str, str] = {}
     for step in cycle["steps"]:
+        step_name = str(step.get("name") or "")
+        anchors_here = any(
+            bool(pop.get("anchor")) for pop in step.get("populations") or []
+        )
         for role in step.get("roles") or []:
-            step_of_role[str(role.get("name"))] = str(step.get("name"))
+            role_name = str(role.get("name") or "")
+            if not role_name:
+                continue
+            if role_name not in step_of_role or (
+                anchors_here and role_name == anchor_role
+            ):
+                step_of_role[role_name] = step_name
+
+    # The same for tables. Steps acting on one record often date it on one
+    # table — a requisition's raising, verification and approval are columns of
+    # one row — and drawing that table in full under each repeats it. The
+    # anchor population owns its table, else the first step naming it whole;
+    # another step naming it whole draws a note of the columns that date it
+    # there. A population already narrowed to ``columns`` is a note as before.
+    table_owner: dict[str, str] = {}
+    for step in cycle["steps"]:
+        for population in step.get("populations") or []:
+            table = str(population.get("table") or "")
+            if table and population.get("anchor"):
+                table_owner[table] = str(step.get("name") or "")
+    for step in cycle["steps"]:
+        for population in step.get("populations") or []:
+            table = str(population.get("table") or "")
+            if table and not population.get("columns"):
+                table_owner.setdefault(table, str(step.get("name") or ""))
 
     edges: list[dict] = []
     stated: set[tuple[str, str]] = set()
@@ -169,21 +202,45 @@ def cycle_graph(workspace: Workspace) -> dict:
             role_name = str(role.get("name") or "")
             document_type = str(role.get("document_type") or "")
             declared = roles.get(role_name)
-            documents.append({
+            owner_step = step_of_role.get(role_name, step_name)
+            borrowed = owner_step != step_name
+            step_fields = [
+                str(field).strip()
+                for field in role.get("fields") or []
+                if str(field).strip()
+            ]
+            entry = {
                 "node": role_name,
                 "document_type": document_type,
                 "label": labels.get(document_type, document_type),
                 "count": counts.get(document_type, 0),
-                "fields": schemas.get(document_type, []),
+                "fields": [] if borrowed else schemas.get(document_type, []),
                 # A position the shape holds that the rules could not bind. The
                 # page greys it and says why rather than hiding a step of the
                 # process.
                 "bound": bool(declared) if ruleset else None,
-            })
+            }
+            if borrowed:
+                entry["borrowed"] = True
+                entry["owner_step"] = owner_step
+            if step_fields:
+                entry["step_fields"] = step_fields
+            documents.append(entry)
         populations = []
         for population in step.get("populations") or []:
             table = str(population.get("table") or "")
             named = [str(value) for value in population.get("columns") or []]
+            dated = [str(value) for value in population.get("dates") or []]
+            # Another step draws this table whole; this one shows where on it
+            # its own records are dated.
+            repeated = (
+                not named
+                and not population.get("anchor")
+                and bool(dated)
+                and table_owner.get(table, step_name) != step_name
+            )
+            if repeated:
+                named = dated
             populations.append({
                 "table": table,
                 "rows": _table_rows(workspace, table),
@@ -193,6 +250,7 @@ def cycle_graph(workspace: Workspace) -> dict:
                 "columns": named or _population_columns(workspace, table),
                 "borrowed": bool(named),
                 "anchor": bool(population.get("anchor")),
+                **({"owner_step": table_owner[table]} if repeated else {}),
             })
             if population.get("anchor") and anchor_role in step_of_role:
                 edges.append({
@@ -217,7 +275,7 @@ def cycle_graph(workspace: Workspace) -> dict:
             "themes": [str(theme) for theme in step.get("themes") or []],
             "stated": sorted(
                 {field for node, field in stated if node in
-                 {document["node"] for document in documents}}
+                 {document["node"] for document in documents if not document.get("borrowed")}}
             ),
         })
 
