@@ -40,9 +40,9 @@ MODEL_PREVIEW_ROWS = 40
 # Full results streamed to the browser (local) are capped only to stay light.
 ARTIFACT_ROWS = 200
 
-# Conversation history is text-only and deliberately small.
-HISTORY_MAX_MESSAGES = 8
-HISTORY_MAX_CHARACTERS = 12_000
+# Conversation history is text-only and deliberately bounded.
+HISTORY_MAX_MESSAGES = 12
+HISTORY_MAX_CHARACTERS = 16_000
 HISTORY_MAX_MESSAGE_CHARACTERS = 2_000
 
 def table_metadata(
@@ -496,7 +496,7 @@ class Commander:
     # The hand-off to the steering loop, and the only way this turn reaches
     # anything a registered command does not already cover. Optional so a
     # caller that has not opted into it gets the single mutating tool.
-    launch_loop: Callable[[str], dict] | None = None
+    launch_loop: Callable[..., dict] | None = None
 
 
 _COMMAND_TOOL_HANDLERS = {
@@ -596,17 +596,23 @@ class _Session:
     def __init__(
         self, workspace: Workspace, *, chat_id: str | None = None,
         commander: Commander | None = None,
+        record_artifacts: bool = True,
+        isolate_python: bool = False,
     ):
         self.workspace = workspace
         self.chat_id = str(chat_id or "").strip() or None
         self.commander = commander
+        self.record_artifacts = bool(record_artifacts)
+        self.isolate_python = bool(isolate_python)
         # The outcome of the one run this message was allowed to start, if it
         # started one. Read by :func:`ask` to report what the turn actually did.
         self.started_run: dict | None = None
+        self.handed_off: bool = False
         self._frames: dict[str, pl.DataFrame] = {}
         self.artifacts: list[dict] = []
         self.steps: list[dict] = []
         self.step_details: list[dict] = []
+        self._handoff_entries: list[dict] = []
         # The action planner's artifact reads, minus the operations block: this
         # session answers questions and hands work over as a brief, so the
         # action vocabulary is one it cannot spend. The empty catalog is what
@@ -1090,7 +1096,11 @@ class _Session:
 
     def run_python(self, args: dict):
         code = str(args.get("code") or "")
-        result, stdout = sandbox.run(code, self.all_frames())
+        result, stdout = (
+            sandbox.run(code, self.all_frames(), isolated=True)
+            if self.isolate_python
+            else sandbox.run(code, self.all_frames())
+        )
         artifact = self._artifact(
             tool="run_python",
             title=args.get("title") or "Python result",
@@ -1110,6 +1120,8 @@ class _Session:
         return content, artifact
 
     def _artifact(self, *, tool, title, table, kind, spec, viz, frame, extra=None):
+        if not self.record_artifacts:
+            return None
         artifact = {
             "id": uuid.uuid4().hex[:8],
             "tool": tool,
@@ -1126,6 +1138,44 @@ class _Session:
             artifact.update(extra)
         self.artifacts.append(artifact)
         return artifact
+
+    def record_handoff(
+        self,
+        name: str,
+        label: str,
+        safe_args: dict,
+        ok: bool,
+        summary: str,
+        content: object,
+        raw_args: dict | None = None,
+    ) -> None:
+        """Keep a bounded, row-free digest of this turn's reads/compute for ``take_action``."""
+        if len(self._handoff_entries) >= 8:
+            return
+        # Strip row arrays before persisting handoff notes into durable run
+        # records: shape, columns, numeric summary, stats, and code carry what
+        # the loop needs without writing table rows into run.json.
+        sanitized = _strip_frame_rows(content)
+        try:
+            encoded = json.dumps(sanitized, default=str, ensure_ascii=False)
+        except Exception:
+            encoded = str(sanitized)
+        entry: dict = {
+            "tool": str(name),
+            "label": str(label)[:120],
+            "ok": bool(ok),
+            "summary": str(summary)[:160],
+            "excerpt": " ".join(encoded.split())[:400],
+        }
+        if safe_args:
+            entry["args"] = {str(k): str(v)[:100] for k, v in list(safe_args.items())[:4]}
+        if name == "run_python" and isinstance(raw_args, dict) and raw_args.get("code"):
+            entry["code"] = " ".join(str(raw_args["code"]).split())[:400]
+        self._handoff_entries.append(entry)
+
+    def handoff_notes(self) -> list[dict]:
+        """Return bounded findings gathered earlier in this turn before handoff."""
+        return [dict(item) for item in self._handoff_entries]
 
     def _guard_single_run(self) -> None:
         """One message may start at most one run.
@@ -1165,7 +1215,13 @@ class _Session:
         brief = str(args.get("brief") or "").strip()
         if not brief:
             raise WorkspaceError("Say what the agent should carry out.")
-        self.started_run = self.commander.launch_loop(brief)
+        notes = self.handoff_notes()
+        self.started_run = (
+            self.commander.launch_loop(brief, handoff_notes=notes)
+            if notes
+            else self.commander.launch_loop(brief)
+        )
+        self.handed_off = True
         return dict(self.started_run), None
 
     def dispatch(self, name: str, args: dict):
@@ -1175,6 +1231,21 @@ class _Session:
         if name in _COMMAND_TOOL_HANDLERS:
             return getattr(self, _COMMAND_TOOL_HANDLERS[name])(args)
         return {"error": f"Unknown tool '{name}'."}, None
+
+
+def _strip_frame_rows(value: object) -> object:
+    """Remove raw row previews from a tool result before storing it in handoff notes."""
+    if not isinstance(value, dict):
+        return value
+    cleaned = {}
+    for key, item in value.items():
+        if key in {"result", "summary"} and isinstance(item, dict) and "rows" in item:
+            cleaned[key] = {k: v for k, v in item.items() if k != "rows"}
+        elif key == "rows" and isinstance(item, list):
+            continue
+        else:
+            cleaned[key] = item
+    return cleaned
 
 
 def _default_viz(df: pl.DataFrame, aggregated: bool) -> dict:
@@ -1539,6 +1610,12 @@ def ask(
                 "summary": summary,
                 "error": error_text,
             })
+            if (
+                name not in _COMMAND_TOOL_HANDLERS
+                and session.commander is not None
+                and session.commander.launch_loop is not None
+            ):
+                session.record_handoff(name, label, safe_args, ok, summary, content, raw_args=args)
             _emit(
                 "tool_end",
                 {
@@ -1559,6 +1636,26 @@ def ask(
                     "content": json.dumps(content, default=str),
                 }
             )
+        # Once ``take_action`` succeeds and hands work off to the durable loop,
+        # stop here rather than spending an extra LLM round-trip just to write a
+        # one-sentence acknowledgment.
+        if session.handed_off and session.started_run is not None:
+            existing_prose = str(message.get("content") or "").strip()
+            if existing_prose:
+                answer = existing_prose
+            else:
+                kind = str(session.started_run.get("kind") or "")
+                if kind == "steering_delivered":
+                    answer = "Sent your update to the active agent run."
+                elif kind == "command_queued":
+                    if session.started_run.get("waiting_on_status") == "paused":
+                        answer = "Queued behind the paused run — resume or stop it to let this start."
+                    else:
+                        answer = "Queued behind the active run — it will start once the current run finishes."
+                else:
+                    answer = "Handed off to the agent."
+                _emit("delta", {"text": answer})
+            break
     else:
         answer = answer or (
             "Stopped after reaching the tool-call limit. Here is what was "
@@ -1613,8 +1710,10 @@ def ask(
 def _bounded_history(prior_turns: list[dict]) -> list[dict]:
     """Return the newest contiguous, text-only history within all budgets.
 
-    Eligibility is decided by the durable chat service. This final choke point accepts only completed text
-    roles and never tool messages, frames, traces, citations, or artifacts.
+    Eligibility is decided by the durable chat service. This final choke point
+    accepts only completed user/assistant text turns (which may include compact
+    inline summaries of prior chat artifacts) and never raw tool messages,
+    frames, traces, or citations.
     """
     if not isinstance(prior_turns, list):
         raise WorkspaceError("prior_turns must be an array.")

@@ -138,7 +138,13 @@ class AgentLoop(BaseRunner):
         self._read_names = {
             str(schema["function"]["name"]) for schema in loop_tool_schemas()
         }
-        self._read_only_turn_names = self._read_names | {"describe_action"}
+        # Exploratory compute tools (query_table, run_python) are active work
+        # (e.g., refining a Polars check before editing a Data Test) rather than
+        # passive workspace reads, so they do not trip the read-only nudge; the
+        # loop's turn and tool-call budgets still cap them.
+        self._read_only_turn_names = (
+            self._read_names - {"query_table", "run_python"}
+        ) | {"describe_action"}
         self._finish: dict | None = None
         # Consecutive turns whose every tool call was a read. Reading is the
         # cheapest thing a model can always do next, and a request no outcome
@@ -400,6 +406,7 @@ class AgentLoop(BaseRunner):
             if str(value).strip()
         ]
         ui_ctx = (self.run.get("context") or {}).get("ui_context")
+        handoff_notes = (self.run.get("context") or {}).get("handoff_notes")
         notes: list[str] = []
         if attached_docs:
             notes.append(f"Attached document IDs: {', '.join(attached_docs)}")
@@ -411,6 +418,37 @@ class AgentLoop(BaseRunner):
             ]
             if parts:
                 notes.append(f"Currently viewing in UI: {' · '.join(parts)}")
+        if isinstance(handoff_notes, list) and handoff_notes:
+            lines: list[str] = []
+            budget = 3_000
+            for item in handoff_notes[:8]:
+                if not isinstance(item, dict) or budget <= 0:
+                    break
+                label = str(item.get("label") or item.get("tool") or "").strip()
+                summary = str(item.get("summary") or "").strip()
+                excerpt = " ".join(str(item.get("excerpt") or "").split())
+                code = " ".join(str(item.get("code") or "").split())
+                raw_args = item.get("args") if isinstance(item.get("args"), dict) else {}
+                arg_text = ", ".join(
+                    f"{k}={v}" for k, v in list(raw_args.items())[:4] if str(v).strip()
+                )
+                status_prefix = "[failed] " if item.get("ok") is False else ""
+                head = f"{label} ({arg_text})" if label and arg_text else (label or arg_text)
+                parts = [p for p in (head, summary) if p]
+                line = f"- {status_prefix}{' — '.join(parts)}" if parts else f"- {status_prefix}".rstrip()
+                if code:
+                    line += f" | code: {code}"
+                if excerpt:
+                    line += f" | result: {excerpt}"
+                line = line[:budget]
+                lines.append(line)
+                budget -= len(line)
+            if lines:
+                notes.append(
+                    "Findings already gathered in chat before handoff "
+                    "(reuse these rather than repeating identical reads unless "
+                    "workspace state changed):\n" + "\n".join(lines)
+                )
         if request and notes:
             request = f"{request}\n\n" + "\n".join(notes)
         if request:

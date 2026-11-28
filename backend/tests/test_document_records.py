@@ -291,12 +291,15 @@ def test_reading_records_appends_content_free_provenance(ws):
     assert event["response_hash"] is None
 
 
-def test_the_loop_may_read_records_and_still_may_not_query_tables():
+def test_the_loop_shares_read_and_bounded_compute_tools():
     from app import assistant_tools
 
     assert "get_document_records" in assistant_tools.LOOP_READ_TOOL_NAMES
     assert "get_document_records" in assistant_tools.TOOL_LABELS
-    assert "query_table" not in assistant_tools.LOOP_READ_TOOL_NAMES
+    assert {"query_table", "run_python"} <= set(
+        assistant_tools.LOOP_READ_TOOL_NAMES
+    )
+    assert "run_analytics" not in assistant_tools.LOOP_READ_TOOL_NAMES
     assert "get_document_records" in {
         schema["function"]["name"] for schema in assistant_tools.loop_tool_schemas()
     }

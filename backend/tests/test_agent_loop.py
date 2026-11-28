@@ -1199,6 +1199,151 @@ def test_the_coordinator_is_lent_take_action_and_seeds_the_loop(
     ] == ["start_command"]
 
 
+def test_take_action_carries_coordinator_findings_and_skips_extra_ack_turn(
+    monkeypatch, workspace_with_data
+):
+    ws = workspace_with_data
+    chat = assistant_chats.create_chat(ws)
+    script = LoopScript(finish_turn("Used prior Polars findings."))
+    coordinator_calls: list[dict] = []
+
+    def coordinator(messages, tools=None, **kwargs):
+        coordinator_calls.append({"messages": messages, "tools": tools})
+        if len(coordinator_calls) == 1:
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_py_fail",
+                        "type": "function",
+                        "function": {
+                            "name": "run_python",
+                            "arguments": json.dumps(
+                                {
+                                    "title": "Bad attempt",
+                                    "code": "result = nonexistent_table.head(1)",
+                                }
+                            ),
+                        },
+                    },
+                    {
+                        "id": "call_py",
+                        "type": "function",
+                        "function": {
+                            "name": "run_python",
+                            "arguments": json.dumps(
+                                {
+                                    "title": "High-value check",
+                                    "code": "filtered = transactions.filter(\n    pl.col('amount') > 0\n)\nresult = filtered",
+                                }
+                            ),
+                        },
+                    },
+                ],
+            }
+        return {
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_take",
+                    "type": "function",
+                    "function": {
+                        "name": "take_action",
+                        "arguments": json.dumps(
+                            {"brief": "Author a Data Test for positive transactions."}
+                        ),
+                    },
+                }
+            ],
+        }
+
+    fake = FakeAgentLLM({"agent:loop": script})
+
+    def chat_llm(messages, **kwargs):
+        system = str(messages[0].get("content") or "")
+        if system.startswith("[agent:"):
+            return fake(messages, **kwargs)
+        return coordinator(messages, **kwargs)
+
+    monkeypatch.setattr(llm, "chat", chat_llm)
+    monkeypatch.setattr(
+        llm, "status", lambda: {"configured": True, "backend": "fake", "model": "fake"}
+    )
+    monkeypatch.setattr(
+        llm, "agent_status", lambda: {"configured": True, "backend": "fake", "model": "fake"}
+    )
+
+    result = assistant_chats.send_message(
+        ws,
+        chat["id"],
+        {
+            "content": "Check positive transactions and make a Data Test for them.",
+            "intent": "auto",
+            "mode": "auto",
+            "request_id": "req-handoff-notes-1",
+            "source": "composer",
+        },
+    )
+
+    # Short-circuited after take_action: only 2 coordinator turns (run_python + take_action), no 3rd ack turn.
+    assert len(coordinator_calls) == 2
+    outcome = result.get("outcome") or {}
+    assert outcome["kind"] == "run_started"
+    run = wait_run(ws, outcome["run_id"], timeout=60)
+    notes = run["context"].get("handoff_notes") or []
+    assert len(notes) == 2
+    assert notes[0]["ok"] is False
+    assert notes[1]["tool"] == "run_python"
+    assert notes[1]["ok"] is True
+    assert "\n" not in notes[1]["code"]
+    assert '"rows"' not in notes[1]["excerpt"]
+    conversation = agent_loop.ConversationStore(ws, run["id"]).load()["messages"]
+    opening_user = [item for item in conversation if item["role"] == "user"][-1]["content"]
+    assert "Findings already gathered in chat before handoff" in opening_user
+    assert "- [failed]" in opening_user
+    assert "transactions.filter(" in opening_user
+    # Every bullet stays single-line even when source code was multi-line.
+    bullet_section = opening_user.split("Findings already gathered in chat before handoff", 1)[1]
+    assert all(line.startswith("- ") for line in bullet_section.splitlines()[1:] if line.strip())
+
+
+def test_agent_loop_can_run_bounded_read_only_compute_without_chat_artifacts(
+    monkeypatch, workspace_with_data
+):
+    ws = workspace_with_data
+    script = LoopScript(
+        tool_turn("query_table", {"table": "transactions", "limit": 5}, "call_q"),
+        tool_turn(
+            "run_python",
+            {"title": "Row count", "code": "result = transactions.select(pl.len().alias('n'))"},
+            "call_p",
+        ),
+        finish_turn("Checked the table directly."),
+    )
+    configured(monkeypatch, script)
+
+    started = start_loop(ws, "Inspect transactions before editing a test")
+    run = wait_run(ws, started["id"], timeout=60)
+
+    assert run["status"] == "completed"
+    trace = run.get("loop_trace") or []
+    assert [item["tool"] for item in trace[:2]] == ["query_table", "run_python"]
+    assert all(item["ok"] for item in trace[:2])
+    # ReadToolSession runs with record_artifacts=False and isolate_python=True.
+    loop_instance = agent_loop.AgentLoop(ws, run, None)
+    assert loop_instance.reads._assistant.record_artifacts is False
+    assert loop_instance.reads._assistant.isolate_python is True
+    loop_instance.reads.dispatch("query_table", {"table": "transactions", "limit": 2})
+    assert loop_instance.reads._assistant.artifacts == []
+    # Compute tools do not count toward max_read_turns.
+    assert "query_table" not in loop_instance._read_only_turn_names
+    assert "run_python" not in loop_instance._read_only_turn_names
+    # Isolated subprocess enforces timeout even in single-user mode.
+    monkeypatch.setenv("WORKBENCH_SANDBOX_TIMEOUT_SECONDS", "1")
+    with pytest.raises(Exception, match="longer than 1s|stopped"):
+        loop_instance.reads.dispatch("run_python", {"code": "while True:\n    pass\nresult = transactions"})
+
+
 def test_the_finished_loops_offers_come_before_readiness_suggestions(
     monkeypatch, workspace_with_data
 ):

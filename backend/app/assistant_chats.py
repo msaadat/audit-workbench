@@ -378,19 +378,82 @@ def _document_snapshot(workspace: Workspace, document_ids: list[str], *, manifes
     }
 
 
-def _context_matches(current: dict, prior: dict | None) -> bool:
-    if not prior:
-        return not current["document_ids"]
-    if current["document_ids"] != list(prior.get("document_ids") or []):
-        return False
-    return current["sources"] == list(prior.get("sources") or [])
+def _append_within_budget(text: str, suffix: str, limit: int) -> str:
+    """Keep ``suffix`` intact when bounding ``text + suffix`` to ``limit`` chars."""
+    if not suffix:
+        return text[:limit]
+    max_suffix = max(1, limit // 2)
+    clipped_suffix = suffix[:max_suffix]
+    body_limit = max(0, limit - len(clipped_suffix))
+    if len(text) <= body_limit:
+        return text + clipped_suffix
+    if body_limit <= 1:
+        return clipped_suffix[:limit]
+    return text[: body_limit - 1].rstrip() + "…" + clipped_suffix
 
 
-def _eligible_history(record: dict, current: dict) -> list[dict]:
+def _artifact_history_note(workspace: Workspace, chat_id: str, message: dict) -> str:
+    """Compact summary of chat artifacts attached to a prior assistant turn."""
+    artifact_ids = list(message.get("artifact_ids") or [])
+    if not artifact_ids:
+        return ""
+    notes: list[str] = []
+    for artifact_id in artifact_ids[:3]:
+        try:
+            artifact = _artifact(workspace, chat_id, str(artifact_id))
+        except WorkspaceError:
+            continue
+        title = str(artifact.get("title") or artifact.get("tool") or artifact_id).strip()
+        kind = str(artifact.get("kind") or artifact.get("tool") or "").strip()
+        table = str(artifact.get("table") or "").strip()
+        rows = artifact.get("total_rows")
+        parts = [f"{title} ({kind})" if kind else title]
+        if table:
+            parts.append(f"table={table}")
+        if isinstance(rows, int):
+            parts.append(f"{rows} rows")
+        code = str(artifact.get("code") or (artifact.get("spec") or {}).get("code") or "").strip()
+        if code:
+            compact_code = " ".join(code.split())[:220]
+            parts.append(f"code: {compact_code}")
+        notes.append("; ".join(parts))
+    if not notes:
+        return ""
+    return "\n[Artifacts produced: " + " | ".join(notes) + "]"
+
+
+def _detached_document_note(
+    current_doc_ids: set[str] | None, prior_context: dict | None
+) -> str:
+    """Remind the model not to cite pages from documents no longer attached."""
+    if current_doc_ids is None or not isinstance(prior_context, dict):
+        return ""
+    prior_ids = {str(v) for v in (prior_context.get("document_ids") or []) if str(v)}
+    if not prior_ids or prior_ids <= current_doc_ids:
+        return ""
+    return (
+        "\n[Note: this earlier reply used document(s) no longer attached; "
+        "do not cite their pages unless re-attached or retrieved via search_documents.]"
+    )
+
+
+def _eligible_history(
+    record: dict,
+    *,
+    current_doc_ids: list[str] | None = None,
+    workspace: Workspace | None = None,
+    chat_id: str | None = None,
+) -> list[dict]:
+    """Recent completed Q&A turns, preserved across document-attachment changes.
+
+    Prior turns stay in history when the auditor attaches or detaches documents
+    so conversation continuity is not silently wiped; turns that relied on now-
+    detached documents carry an inline reminder not to cite omitted pages.
+    """
     messages = [item for item in record.get("messages") or [] if item.get("state") == "complete"]
     selected: list[tuple[dict, dict]] = []
     index = len(messages) - 1
-    while index >= 1 and len(selected) < 4:
+    while index >= 1 and len(selected) < 6:
         answer, user = messages[index], messages[index - 1]
         # A coordinated turn that started a run resolves to "act" but still
         # produced an ordinary text reply, and it is exactly the context a
@@ -403,17 +466,30 @@ def _eligible_history(record: dict, current: dict) -> list[dict]:
             and user.get("kind") == answer.get("kind") == "text"
         ):
             break
-        if not _context_matches(current, user.get("document_context")):
-            break
-        if not _context_matches(current, answer.get("document_context")):
-            break
         selected.append((user, answer))
         index -= 2
+    current_set = (
+        {str(v) for v in current_doc_ids if str(v)}
+        if current_doc_ids is not None
+        else None
+    )
     turns = []
     for user, answer in reversed(selected):
+        answer_text = answer.get("content") or ""
+        suffix = ""
+        if workspace is not None and chat_id:
+            suffix += _artifact_history_note(workspace, chat_id, answer)
+        suffix += _detached_document_note(
+            current_set, answer.get("document_context") or user.get("document_context")
+        )
         turns.extend([
             {"role": "user", "content": user.get("content") or ""},
-            {"role": "assistant", "content": answer.get("content") or ""},
+            {
+                "role": "assistant",
+                "content": _append_within_budget(
+                    answer_text, suffix, assistant.HISTORY_MAX_MESSAGE_CHARACTERS
+                ),
+            },
         ])
     return turns
 
@@ -1222,17 +1298,27 @@ def _commander(
             run_context=context or None,
         )
 
-    def launch_loop(brief: str) -> dict:
+    def launch_loop(
+        brief: str, *, handoff_notes: list[dict] | None = None
+    ) -> dict:
         attached_docs = list(
             (user.get("document_context") or {}).get("document_ids") or []
         )
+        cleaned_notes = [
+            dict(item)
+            for item in (handoff_notes or [])[:8]
+            if isinstance(item, dict)
+        ]
         return _launch_command(
             workspace, chat_id, user, record, mode, text=brief,
             source=store.LOOP_COMMAND_SOURCE,
             run_context={
-                "conversation_seed": _conversation_seed(record, user),
+                "conversation_seed": _conversation_seed(
+                    record, user, workspace=workspace, chat_id=chat_id
+                ),
                 **({"document_ids": attached_docs} if attached_docs else {}),
                 **({"ui_context": ui_context} if ui_context else {}),
+                **({"handoff_notes": cleaned_notes} if cleaned_notes else {}),
                 # Whether the whole workspace may be regenerated is decided
                 # here, from what the auditor actually wrote, and never by the
                 # loop reading its own brief: the brief is the coordinator's
@@ -1264,12 +1350,19 @@ SEED_TURNS = 6
 SEED_TURN_CHARS = 1_200
 
 
-def _conversation_seed(record: dict, user: dict) -> list[dict]:
+def _conversation_seed(
+    record: dict,
+    user: dict,
+    *,
+    workspace: Workspace | None = None,
+    chat_id: str | None = None,
+) -> list[dict]:
     """The coordinator's turns so far, bounded, as the loop's opening context.
 
     The loop is carrying out something the auditor said in a conversation, and
     the sentence the coordinator hands over is rarely the whole of it — "redraft
-    it" means what the turn before said. Text turns only, and the current
+    it" means what the turn before said. Text turns only (plus compact artifact
+    references for turns that produced query/Python artifacts), and the current
     message is left out: the command text is that message.
     """
 
@@ -1281,7 +1374,10 @@ def _conversation_seed(record: dict, user: dict) -> list[dict]:
         content = str(message.get("content") or "").strip()
         if role not in ("user", "assistant") or not content:
             continue
-        seed.append({"role": role, "content": content[:SEED_TURN_CHARS]})
+        suffix = ""
+        if role == "assistant" and workspace is not None and chat_id:
+            suffix = _artifact_history_note(workspace, chat_id, message)
+        seed.append({"role": role, "content": _append_within_budget(content, suffix, SEED_TURN_CHARS)})
     return seed[-SEED_TURNS:]
 
 
@@ -1355,8 +1451,9 @@ def _process_message(
         if not llm.status().get("configured"):
             raise llm.LLMError("The read-only assistant model is not configured.")
         doc_ids = list(record.get("composer_context", {}).get("document_ids") or [])
-        current = _document_snapshot(workspace, doc_ids)
-        history = _eligible_history(record, current)
+        history = _eligible_history(
+            record, current_doc_ids=doc_ids, workspace=workspace, chat_id=chat_id
+        )
         # An explicit Ask is a promise the workspace will not change, so the
         # coordinator is lent no mutating capability for it.
         commander = (

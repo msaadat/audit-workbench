@@ -1313,3 +1313,75 @@ def test_mention_candidates_do_not_starve_artifacts_and_store_prunes_waiters(wor
         assert run["id"] not in store._async_event_waiters
 
     asyncio.run(check_sse_closes_immediately())
+
+
+def test_history_survives_document_attachment_changes_and_carries_artifact_summaries(
+    workspace_with_data, monkeypatch
+):
+    from app import documents
+
+    ws = workspace_with_data
+    configured(monkeypatch)
+    doc = documents.add_document(ws, "policy.txt", b"All invoices over 5000 require VP approval.")
+    chat = assistant_chats.create_chat(ws)
+    seen_history: list[list[dict]] = []
+
+    def fake_ask(workspace, question, document_ids, *, prior_turns, chat_id=None, commander=None):
+        seen_history.append(list(prior_turns))
+        if len(seen_history) == 1:
+            return {
+                # Long answer (>2,500 chars) to verify artifact summary is NOT truncated away.
+                "answer": "Found 3 high-value transactions. " + ("Detailed commentary. " * 140),
+                "steps": [{"tool": "run_python", "args": {"code": "result = transactions.head(3)"}, "ok": True}],
+                "artifacts": [{
+                    "id": "temp-1", "tool": "run_python", "title": "High-value rows",
+                    "table": "transactions", "kind": "python",
+                    "spec": {"code": "result = transactions.head(3)"},
+                    "viz": {"type": "table"}, "frame": {"columns": [], "dtypes": [], "rows": []},
+                    "total_rows": 3, "error": None,
+                    "code": "result = transactions.head(3)", "stdout": None,
+                }],
+                "citations": [], "document_context": None,
+            }
+        return {
+            "answer": "Compared against policy.",
+            "steps": [], "artifacts": [], "citations": [], "document_context": None,
+        }
+
+    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
+    assistant_chats.send_message(ws, chat["id"], {
+        "content": "Find high-value transactions.",
+        "intent": "ask", "mode": "auto", "request_id": "req-hist-1", "source": "composer",
+    })
+
+    # Attach a document before the follow-up turn; history must NOT be wiped,
+    # and the artifact summary must survive the 2,000-char per-message cap.
+    assistant_chats.update_chat(ws, chat["id"], {"document_ids": [doc["id"]]})
+    assistant_chats.send_message(ws, chat["id"], {
+        "content": "Do those violate the attached policy?",
+        "intent": "ask", "mode": "auto", "request_id": "req-hist-2", "source": "composer",
+    })
+
+    assert len(seen_history) == 2
+    assert len(seen_history[1]) == 2
+    assert seen_history[1][0]["content"] == "Find high-value transactions."
+    assert len(seen_history[1][1]["content"]) <= assistant_chats.assistant.HISTORY_MAX_MESSAGE_CHARACTERS
+    assert "High-value rows" in seen_history[1][1]["content"]
+    assert "transactions.head(3)" in seen_history[1][1]["content"]
+
+    # Detaching the document keeps history intact AND appends the non-citation reminder.
+    assistant_chats.update_chat(ws, chat["id"], {"document_ids": []})
+    assistant_chats.send_message(ws, chat["id"], {
+        "content": "Summarize what we checked.",
+        "intent": "ask", "mode": "auto", "request_id": "req-hist-3", "source": "composer",
+    })
+    assert len(seen_history[2]) == 4
+    assert "no longer attached" in seen_history[2][3]["content"]
+
+    # _conversation_seed also keeps the artifact summary inside SEED_TURN_CHARS (1,200).
+    record = assistant_chats._read(ws, chat["id"])
+    seed = assistant_chats._conversation_seed(
+        record, record["messages"][-1], workspace=ws, chat_id=chat["id"]
+    )
+    assert all(len(item["content"]) <= assistant_chats.SEED_TURN_CHARS for item in seed)
+    assert any("High-value rows" in item["content"] for item in seed)

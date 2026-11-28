@@ -80,10 +80,16 @@ population. It is stored in the result's evidence sidecar under the same
 
 The choke points are the assistant context builders and the bounded agent
 context bundles. The machinery is named `ContextPrivacy` in code, which predates
-this framing. The one boundary here that *is* a security boundary is the
-multi-user sandbox under **Sandboxed execution** below, which runs
-auditor- and model-authored Python with no network and no access to the dotenv
-file or the workspace tree.
+this framing. Interactive scratch compute (`query_table` and `run_python`) in
+both the assistant coordinator and `AgentLoop`'s `ReadToolSession` runs outside
+the worker `ContextPrivacy` bundles: computation still runs locally in Polars or
+the guarded sandbox and returns bounded `model_context.project_frame` previews
+(capped at `MODEL_PREVIEW_ROWS = 40`, reporting `truncated`), while durable
+`handoff_notes` stored on `run.json` strip raw `rows` arrays and keep only
+schema/shape/summary metadata and code. The one boundary here that *is* a
+security boundary is the multi-user sandbox under **Sandboxed execution** below,
+which runs auditor- and model-authored Python with no network and no access to
+the dotenv file or the workspace tree.
 
 **Current product shape:** The original data-workbench surfaces still exist
 (`Data`, `Query`, saved analyses), but the shipped product is
@@ -500,10 +506,19 @@ frontend/src/
     `act`, or clarification, stores local artifacts, and projects linked runs
     back into the transcript.
 - The read tools are registered once in `assistant.READ_TOOLS`; the steering
-  loop takes a subset of the same registry through `assistant_tools`, excluding
-  only the three compute tools (`query_table`, `run_analytics`, `run_python`)
-  because they preview real rows and produce chat artifacts a loop turn has
-  nowhere to put.
+  loop shares the same registry through `assistant_tools`, including bounded
+  read-only local compute (`query_table`, `run_python`) run with
+  `record_artifacts=False` and `isolate_python=True` (enforcing subprocess
+  timeout isolation even in single-user mode so a runaway snippet cannot wedge
+  the workspace worker thread). `run_analytics` remains a registered compute
+  action through `run_action`. When the coordinator hands off via `take_action`,
+  it forwards a bounded, row-free digest of its current-turn reads/compute
+  (`handoff_notes`) alongside `conversation_seed` and stops without an extra
+  acknowledgment turn. Chat history in `_eligible_history` is intentionally
+  preserved across document-attachment changes (rather than silently wiping
+  prior turns), annotating earlier replies whose documents are no longer
+  attached so the model does not cite omitted pages, and reserving budget for
+  compact artifact summaries so long replies never cut them off.
 - `list_artifacts` and `get_artifact` reach every audit artifact the index
   holds — including data tests, document tests and their question items,
   observations, suggested finding consolidations and validation rulesets, none

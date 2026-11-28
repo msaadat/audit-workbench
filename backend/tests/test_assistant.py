@@ -130,7 +130,7 @@ def _commander(**overrides) -> assistant.Commander:
         calls.append(("command", command_id))
         return {"kind": "run_started", "run_id": "20260801-000000-abcdef"}
 
-    def launch_loop(brief):
+    def launch_loop(brief, **_kwargs):
         calls.append(("loop", brief))
         return {"kind": "run_started", "run_id": "20260801-000000-abcdef"}
 
@@ -247,6 +247,84 @@ def test_take_action_hands_the_brief_to_the_loop(workspace_with_data):
     assert calls == [("loop", "Redraft test DT-1 and check the result.")]
     with pytest.raises(WorkspaceError, match="already started"):
         session.dispatch("take_action", {"brief": "And another thing."})
+
+
+def test_take_action_early_stop_branches_and_failed_handoff_guard(
+    monkeypatch, workspace_with_data
+):
+    # 1. steering_delivered, command_queued (active & paused), and prose-present branches
+    cases = [
+        ({"kind": "steering_delivered", "run_id": "r1"}, "", "Sent your update to the active agent run.", True),
+        ({"kind": "command_queued", "run_id": "r1", "waiting_on_status": "executing"}, "", "Queued behind the active run — it will start once the current run finishes.", True),
+        ({"kind": "command_queued", "run_id": "r1", "waiting_on_status": "paused"}, "", "Queued behind the paused run — resume or stop it to let this start.", True),
+        ({"kind": "run_started", "run_id": "r1"}, "On it — handing off now.", "On it — handing off now.", False),
+    ]
+    for outcome, prose, expected, expect_delta in cases:
+        llm_calls = []
+        emitted = []
+
+        def fake_chat(messages, tools=None, **kwargs):
+            llm_calls.append(messages)
+            return {
+                "content": prose,
+                "tool_calls": [{
+                    "id": "call_take",
+                    "type": "function",
+                    "function": {"name": "take_action", "arguments": json.dumps({"brief": "Fix DT-1"})},
+                }],
+            }
+
+        monkeypatch.setattr(assistant.llm, "chat", fake_chat)
+        cmd = _commander(launch_loop=lambda _brief, **_kw: dict(outcome))
+        res = assistant.ask(
+            workspace_with_data,
+            "Fix DT-1",
+            commander=cmd,
+            on_event=lambda kind, data: emitted.append((kind, data)),
+        )
+        assert len(llm_calls) == 1
+        assert res["answer"] == expected
+        delta_events = [data["text"] for kind, data in emitted if kind == "delta"]
+        assert bool(delta_events) is expect_delta
+
+    # 2. Failed take_action after start_command must NOT trigger early stop or claim hand-off
+    calls = []
+
+    def fake_chat_after_start(messages, tools=None, **kwargs):
+        calls.append(messages)
+        if len(calls) == 1:
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "start_command", "arguments": json.dumps({"command_id": "generate_report"})},
+                    },
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "take_action", "arguments": json.dumps({"brief": "Also do X"})},
+                    },
+                ],
+            }
+        return {"content": "Started the report; the second action was skipped."}
+
+    monkeypatch.setattr(assistant.llm, "chat", fake_chat_after_start)
+    res = assistant.ask(workspace_with_data, "Generate report", commander=_commander())
+    assert len(calls) == 2
+    assert res["answer"] == "Started the report; the second action was skipped."
+
+    # 3. Ask-only turns (no commander) do not record handoff notes, and record_handoff strips rows.
+    session = assistant._Session(workspace_with_data, commander=_commander())
+    session.record_handoff(
+        "query_table", "Querying table: transactions", {"table": "transactions"}, True, "3 rows",
+        {"result": {"shape": [3, 2], "columns": ["id", "amount"], "rows": [[1, 100], [2, 200]]}},
+    )
+    notes = session.handoff_notes()
+    assert len(notes) == 1
+    assert '"rows"' not in notes[0]["excerpt"]
+    assert '"shape": [3, 2]' in notes[0]["excerpt"]
 
 
 def test_ask_loop_can_start_a_run_and_reports_it(monkeypatch, workspace_with_data):

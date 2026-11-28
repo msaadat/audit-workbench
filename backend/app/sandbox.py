@@ -547,15 +547,21 @@ def run_isolated(code: str, frames: dict[str, pl.DataFrame]) -> tuple[pl.DataFra
         shutil.rmtree(exchange, ignore_errors=True)
 
 
-def run(code: str, frames: dict[str, pl.DataFrame]) -> tuple[pl.DataFrame, str]:
+def run(
+    code: str, frames: dict[str, pl.DataFrame], *, isolated: bool = False
+) -> tuple[pl.DataFrame, str]:
     """Execute ``code`` against ``frames``; return (result frame, captured stdout).
 
     ``frames`` maps table name -> DataFrame. Each is also exposed as a bare
     variable when its name is a valid identifier. Raises :class:`SandboxError`
     on unsafe constructs, a runtime failure, or when execution is disabled.
+
+    Pass ``isolated=True`` to enforce subprocess timeout/resource limits even in
+    single-user mode (used by background agent runs so a runaway snippet cannot
+    wedge the workspace worker thread).
     """
     require_execution()
-    if isolation_mode() == MODE_INPROCESS:
+    if not isolated and isolation_mode() == MODE_INPROCESS:
         return execute_locally(code, frames)
     return run_isolated(code, frames)
 

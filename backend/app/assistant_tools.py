@@ -22,12 +22,13 @@ from typing import Any
 
 from .workspaces import Workspace
 
-#: The reads the loop is given. Deliberately a subset of the coordinator's:
-#: the loop steers capabilities and reads state, and the three compute tools
-#: (``query_table``, ``run_analytics``, ``run_python``) answer a different kind
-#: of question — they preview real rows and produce chat artifacts, neither of
-#: which a loop turn has anywhere to put. A loop that needs data analysed runs
-#: the analysis capability, which commits its answer.
+#: The reads the loop is given. Includes bounded read-only local compute
+#: (``query_table``, ``run_python``) so the steering loop can inspect data
+#: hypotheses or test Polars logic before authoring or editing Data Tests,
+#: findings, or revisions (``run_analytics`` is already a registered compute
+#: action reachable through ``run_action``). These calls run locally with
+#: ``record_artifacts=False`` and return bounded model previews without creating
+#: chat artifacts or mutating the workspace.
 LOOP_READ_TOOL_NAMES = (
     "get_audit_progress",
     "get_latest_run",
@@ -38,6 +39,8 @@ LOOP_READ_TOOL_NAMES = (
     "read_document",
     "get_table_schemas",
     "get_table_profile",
+    "query_table",
+    "run_python",
     "list_artifacts",
     "get_artifact",
 )
@@ -61,6 +64,8 @@ TOOL_LABELS = {
     "read_document": "Reading a written document",
     "get_table_schemas": "Reading table schemas",
     "get_table_profile": "Profiling a table",
+    "query_table": "Querying a table",
+    "run_python": "Running a Polars check",
     "list_artifacts": "Listing current artifacts",
     "get_artifact": "Reading an artifact",
 }
@@ -103,7 +108,9 @@ class ReadToolSession:
 
         self.workspace = workspace
         self.names = tuple(names)
-        self._assistant = assistant._Session(workspace, chat_id=chat_id)
+        self._assistant = assistant._Session(
+            workspace, chat_id=chat_id, record_artifacts=False, isolate_python=True
+        )
         # The action planner's catalog argument only feeds
         # ``get_action_definitions``, which is not one of the reads offered
         # here; the artifact reads it also owns need nothing from it.
