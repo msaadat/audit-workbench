@@ -33,7 +33,6 @@ import UiDefinitionDrawer from './ui/UiDefinitionDrawer.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
 import UiReviewBar from './ui/UiReviewBar.vue'
-import UiVerdictBar from './ui/UiVerdictBar.vue'
 import {
   DATA_TEST_CHIPS, dataTestStatus, filterDataTests,
 } from './data-tests/dataTestStatus'
@@ -140,14 +139,14 @@ const coverage = computed(() => findingCoverage(
 const status = computed(() => dataTestStatus(
   tests.value, planning.value?.findings ?? [], planning.value?.observations ?? [],
 ))
-const aiTestsSummary = computed(() => {
-  const total = tests.value.length
-  if (!total) return null
-  const aiCount = tests.value.filter(test => test.created_by === 'agent').length
-  const runCount = tests.value.filter(test => Boolean(test.last_run)).length
-  const auditorConcluded = tests.value.filter(test => test.control_conclusion_source === 'auditor').length
-  return { total, aiCount, runCount, auditorConcluded }
-})
+/** How many tests a person has concluded, for the header's count. */
+const ruledCount = computed(() => tests.value.filter(test => test.control_conclusion_source === 'auditor').length)
+/**
+ * The bar keeps the three meters — run, concluded, written up — and one chip,
+ * the write-ups owed. The list below already groups the tests by what each
+ * needs, so the chips that restated those groups are gone.
+ */
+const BAR_CHIPS = DATA_TEST_CHIPS.filter(chip => chip.filter === 'missing_finding')
 const statusBusy = computed(() => running.value || runningAll.value || generatingFindings.value)
 const canRunAgent = computed(() => !agent.isActive.value)
 // Folded rather than combined: each narrowing runs the same predicate over
@@ -180,38 +179,8 @@ const findingsPending = computed(() => tests.value.filter(test =>
   && !coverage.value.spokenFor(test.id)))
 const staleTestIds = computed(() => tests.value.filter(test => test.result_stale).map(test => test.id))
 
-/* ---- What the verdict bar says ---------------------------------------- */
+/* ---- What the conclusion bar says ---------------------------------------- */
 
-/**
- * The population reading, from the stored result where there is one.
- *
- * `exception_profile` is the only place the population lives, so a test whose
- * result is not loaded states what it found without pretending to know what it
- * found it out of.
- */
-const found = computed(() => {
-  const test = selected.value
-  if (!test) return null
-  const profile = result.value?.exception_profile ?? null
-  const failed = profile?.record_count ?? test.evaluation.exception_count
-  const population = profile?.population ?? null
-  const rate = population ? Math.round((failed / population) * 100) : null
-  return {
-    ran: test.evaluation.state !== 'not_run',
-    failed,
-    population,
-    rate,
-    open: test.open_exception_count,
-    at: test.last_run?.run_at ? new Date(test.last_run.run_at).toLocaleString() : null,
-    error: result.value?.error ?? null,
-  }
-})
-const verdictTone = computed<'ok' | 'warn' | 'bad' | 'neutral'>(() => {
-  const test = selected.value
-  if (!test || test.evaluation.state === 'not_run') return 'neutral'
-  if (test.evaluation.state === 'inconclusive') return 'warn'
-  return test.evaluation.exception_count ? 'bad' : 'ok'
-})
 /**
  * Whether the run's own reading is still on offer.
  *
@@ -231,6 +200,54 @@ const staleSentence = computed(() => (selected.value?.control_conclusion_stale
   : selected.value?.result_stale
     ? 'The definition or the data has changed since this run. Everything below describes the earlier state.'
     : undefined))
+/**
+ * The exception groups nobody has ruled on yet. A ruling the AI recorded is a
+ * suggestion, not a ruling; one made against evidence that has since moved
+ * counts as undecided. Concluding waits until each group has a person's ruling,
+ * so a conclusion is never accepted over rows nobody looked at.
+ */
+const unruledGroups = computed(() => {
+  const test = selected.value
+  if (!test) return []
+  const byKey = new Map(test.exception_dispositions.map(item => [item.key, item]))
+  return test.evaluation.reasons.filter(reason => {
+    const ruling = byKey.get(reason.label)
+    return !ruling || ruling.stale || ruling.state === 'pending' || ruling.source !== 'auditor'
+  })
+})
+/**
+ * The run doubts its own test — a comparison that can never match, two checks
+ * that are one — and nobody has said the doubt does not matter. Concluding is
+ * still possible, but not in one click: it opens the form, so the reason for
+ * relying on the result anyway is asked for where it will be recorded.
+ */
+const hasDoubt = computed(() => {
+  const test = selected.value
+  if (!test) return false
+  const doubted = test.semantic_warnings.length > 0 || test.last_run?.semantic_valid === false
+  return doubted && !test.semantic_review
+})
+function concludeWithReason(event: Event) {
+  const test = selected.value
+  if (!test || !conclusionDraft.value) return
+  conclusionDraft.value.control_conclusion = test.evaluation.suggested_control_conclusion
+  changePanel.value?.toggle(event)
+}
+/** Where the conclusion stands, and who put it there. */
+const conclusionState = computed(() => {
+  const test = selected.value
+  if (!test) return null
+  if (test.control_conclusion_source === 'auditor' && test.control_conclusion !== 'no_conclusion') {
+    return { by: 'you', label: conclusionLabel(test.control_conclusion) }
+  }
+  if (test.control_conclusion_source === 'agent' && test.control_conclusion !== 'no_conclusion') {
+    return { by: 'ai', label: conclusionLabel(test.control_conclusion) }
+  }
+  if (test.evaluation.state !== 'not_run') {
+    return { by: 'run', label: conclusionLabel(test.evaluation.suggested_control_conclusion) }
+  }
+  return { by: 'none', label: '' }
+})
 const findingNote = computed(() => {
   const test = selected.value
   if (!test) return ''
@@ -600,18 +617,34 @@ function findingSeverity(id: string) {
 // The occasional actions, behind one menu rather than four more buttons in the
 // header. Each was already a control on this page; none is frequent enough to
 // stand permanently beside the one that says what is outstanding.
+/** This test's own occasional actions, behind one menu on its header. */
+const detailMenu = computed(() => [
+  {
+    label: 'Edit the definition',
+    icon: 'aw-icon aw-icon-sliders-horizontal',
+    disabled: !selected.value,
+    command: () => openDefinition(),
+  },
+  {
+    label: 'Redraft with AI',
+    icon: 'aw-icon aw-icon-sparkles',
+    disabled: !selected.value?.rcm_id || redrafting.value,
+    command: () => void redraftTest(),
+  },
+  { separator: true },
+  {
+    label: 'Delete this test',
+    icon: 'aw-icon aw-icon-trash-2',
+    disabled: !selected.value,
+    command: () => deleteTest(),
+  },
+])
 const menuItems = computed(() => [
   {
     label: `Re-run ${plural(staleTestIds.value.length, 'stale test')}`,
     icon: 'aw-icon aw-icon-refresh-cw',
     disabled: !staleTestIds.value.length || statusBusy.value,
     command: () => void runAllTests(staleTestIds.value),
-  },
-  {
-    label: 'Delete this test',
-    icon: 'aw-icon aw-icon-trash-2',
-    disabled: !selected.value,
-    command: () => deleteTest(),
   },
 ])
 
@@ -636,14 +669,10 @@ onUnmounted(unsubscribe)
          outstanding is the primary when anything is; otherwise the page's
          ordinary next act takes the slot. -->
     <header class="page-head">
-      <div class="head-copy">
-        <h1>Data tests</h1>
-        <span v-if="aiTestsSummary && aiTestsSummary.aiCount > 0" class="ai-corpus-pill">
-          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          {{ aiTestsSummary.aiCount }} AI tests · {{ aiTestsSummary.runCount }} run locally
-          <template v-if="aiTestsSummary.auditorConcluded"> · {{ aiTestsSummary.auditorConcluded }} auditor signed-off</template>
-        </span>
-      </div>
+      <h1>Data tests</h1>
+      <span v-if="tests.length" class="head-count">
+        {{ plural(tests.length, 'test') }} · you have concluded {{ ruledCount }}
+      </span>
       <span class="grow" />
       <!-- With no tests the empty state offers the first one, and there is
            nothing to run; the header holds back both. -->
@@ -664,6 +693,8 @@ onUnmounted(unsubscribe)
         :label="`Draft ${plural(findingsPending.length, 'finding')}`"
         icon="aw-icon aw-icon-flag"
         size="small"
+        outlined
+        severity="secondary"
         :disabled="statusBusy || !canRunAgent"
         @click="draftPendingFindings()"
       />
@@ -672,6 +703,8 @@ onUnmounted(unsubscribe)
         label="Run all"
         icon="aw-icon aw-icon-play"
         size="small"
+        outlined
+        severity="secondary"
         :loading="runningAll"
         :disabled="running || runningAll"
         @click="runAllTests()"
@@ -682,7 +715,7 @@ onUnmounted(unsubscribe)
     <UiReviewBar
       v-if="tests.length"
       :lanes="status.lanes"
-      :chips="DATA_TEST_CHIPS"
+      :chips="BAR_CHIPS"
       :filters="status.filters"
       allLabel="All tests"
       :total="tests.length"
@@ -716,86 +749,82 @@ onUnmounted(unsubscribe)
       <section v-if="selected" class="detail">
         <header class="detail-head">
           <div class="detail-copy">
-            <div class="detail-id-row">
-              <span v-if="selected.created_by === 'agent'" class="ai-badge">
-                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI authored
-              </span>
-              <p class="detail-id">{{ selected.id }}</p>
-            </div>
             <h2>{{ selected.title }}</h2>
-            <p class="objective">{{ selected.objective }}</p>
+            <p class="detail-meta">
+              <button v-if="selected.rcm_id" type="button" class="quiet-link" @click="openRcm">
+                For risk {{ selected.rcm_id }}<i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
+              </button>
+              <span class="detail-id">{{ selected.id }}</span>
+            </p>
           </div>
-          <Button
-            v-if="selected.rcm_id"
-            :label="selected.rcm_id"
-            icon="aw-icon aw-icon-map"
-            size="small"
-            outlined
-            class="rcm-chip"
-            @click="openRcm"
-          />
-          <Button label="Edit definition" icon="aw-icon aw-icon-sliders-horizontal" size="small" outlined severity="secondary" @click="openDefinition" />
           <Button label="Run" icon="aw-icon aw-icon-play" size="small" outlined severity="secondary" :loading="running" :disabled="runningAll" @click="runTest" />
-          <Button
-            v-if="selected.rcm_id"
-            label="Redraft"
-            icon="aw-icon aw-icon-pencil"
-            size="small"
-            outlined
-            severity="secondary"
-            :loading="redrafting"
-            @click="redraftTest"
-          />
+          <UiOverflowMenu :items="detailMenu" tooltip="Test actions" />
         </header>
+        <p v-if="staleSentence" class="stale">
+          <i class="aw-icon aw-icon-history" aria-hidden="true" />{{ staleSentence }}
+        </p>
 
-        <!-- What the run found, and what is recorded. Twice, never four
-             times: the status chip, the headline, the rail heading and the
-             Result block all said one of these two things. -->
-        <UiVerdictBar :tone="verdictTone" :stale="staleSentence">
-          <template #found>
-            <template v-if="found?.error">
-              <span class="failed">{{ found.error }}</span>
-            </template>
-            <template v-else-if="!found?.ran">
-              <span>This test has not been run yet.</span>
-            </template>
-            <template v-else>
-              <span class="aw-figure">
-                {{ found.failed }}<template v-if="found.population"> of {{ found.population }}</template>
-                {{ found.failed === 1 && !found.population ? 'record' : 'records' }} failed
-              </span>
-              <span v-if="found.rate !== null" class="rate aw-figure" :data-heavy="found.rate >= 10">{{ found.rate }}%</span>
-              <span class="meta aw-figure">
-                <template v-if="found.open">· {{ found.open }} still open </template>
-                <template v-if="found.at">· run {{ found.at }}</template>
-              </span>
-            </template>
-          </template>
+        <!-- What was tested, how, and what it found. -->
+        <div class="detail-body">
+          <DataTestResultPanel
+            :test="selected"
+            :result="result"
+            :busy="saving"
+            :workspaceId="workspace.id"
+            :tables="workspace.tables"
+            @rule="ruleExceptionGroup"
+            @review-semantics="reviewSemantics"
+            @edit-code="openDefinition"
+          />
+        </div>
 
-          <template #recorded>
-            <template v-if="selected.control_conclusion_source === 'none' || selected.control_conclusion === 'no_conclusion'">
-              Not concluded.
-              <template v-if="found?.ran">
-                The run reads this as <b>{{ conclusionLabel(selected.evaluation.suggested_control_conclusion) }}</b>.
+        <!-- The conclusion: what the AI suggests, and what a person decides.
+             It waits on the rulings, so nothing is accepted over rows nobody
+             has looked at. -->
+        <footer class="decision">
+          <div class="decision-copy">
+            <p v-if="conclusionState" class="decision-state" :data-by="conclusionState.by">
+              <template v-if="conclusionState.by === 'you'">
+                <i class="aw-icon aw-icon-circle-check" aria-hidden="true" />Concluded <b>{{ conclusionState.label }}</b> by you
               </template>
-            </template>
-            <template v-else-if="selected.control_conclusion_source === 'agent'">
-              Concluded <b>{{ conclusionLabel(selected.control_conclusion) }}</b> by an unattended run.
-              <span class="by-agent">No auditor has read it.</span>
-            </template>
-            <template v-else>
-              Concluded <b>{{ conclusionLabel(selected.control_conclusion) }}</b> by an auditor.
-            </template>
-          </template>
-
-          <template #actions>
+              <template v-else-if="conclusionState.by === 'ai'">
+                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI suggests <b>{{ conclusionState.label }}</b> · not yet concluded by you
+              </template>
+              <template v-else-if="conclusionState.by === 'run'">
+                The run reads this as <b>{{ conclusionState.label }}</b> · not concluded
+              </template>
+              <template v-else>Not run yet</template>
+            </p>
+            <p class="decision-finding">
+              <template v-if="linkedFindings.length">
+                <button
+                  v-for="finding in linkedFindings"
+                  :key="finding.id"
+                  type="button"
+                  class="finding-flag"
+                  :data-severity="findingSeverity(finding.id)"
+                  :title="finding.title"
+                  @click="openFinding(finding.id)"
+                >
+                  <i class="aw-icon aw-icon-flag" aria-hidden="true" />Finding<template v-if="findingSeverity(finding.id)"> · {{ findingSeverity(finding.id) }}</template>
+                </button>
+              </template>
+              <template v-else>{{ findingNote }}</template>
+            </p>
+          </div>
+          <span class="decision-actions">
+            <span v-if="canAccept && unruledGroups.length" class="decision-hint">
+              Rule {{ unruledGroups.length === 1 ? 'the exception group' : `the ${unruledGroups.length} exception groups` }} to conclude
+            </span>
+            <span v-else-if="canAccept && hasDoubt" class="decision-hint">The run doubts this test</span>
             <Button
-              v-if="canAccept"
-              label="Accept conclusion"
-              icon="aw-icon aw-icon-check"
+              v-if="selected.rcm_id && selected.last_run && (selected.status === 'completed_with_exception' || linkedFindings.length)"
+              :label="linkedFindings.length ? 'Regenerate finding' : 'Draft finding'"
+              :icon="linkedFindings.length ? 'aw-icon aw-icon-refresh-cw' : 'aw-icon aw-icon-sparkles'"
               size="small"
-              :loading="saving"
-              @click="acceptRunReading"
+              outlined
+              severity="secondary"
+              @click="draftFinding(linkedFindings.length > 0)"
             />
             <Button
               label="Change"
@@ -807,46 +836,26 @@ onUnmounted(unsubscribe)
               aria-haspopup="true"
               @click="changePanel?.toggle($event)"
             />
-          </template>
-        </UiVerdictBar>
-
-        <DataTestResultPanel
-          :test="selected"
-          :result="result"
-          :busy="saving"
-          :workspaceId="workspace.id"
-          @rule="ruleExceptionGroup"
-          @review-semantics="reviewSemantics"
-        />
-
-        <span class="grow" />
-
-        <!-- The write-up, on the row that closes the record. -->
-        <div class="footer-row">
-          <p class="aw-label">Finding</p>
-          <template v-if="linkedFindings.length">
-            <button
-              v-for="finding in linkedFindings"
-              :key="finding.id"
-              type="button"
-              class="finding-chip"
-              @click="openFinding(finding.id)"
-            >
-              <span class="finding-id">{{ finding.id }}</span>{{ findingSeverity(finding.id) }}
-            </button>
-          </template>
-          <p v-else class="finding-note">{{ findingNote }}</p>
-          <span class="grow" />
-          <Button
-            :label="linkedFindings.length ? 'Regenerate' : 'Generate finding'"
-            :icon="linkedFindings.length ? 'aw-icon aw-icon-refresh-cw' : 'aw-icon aw-icon-sparkles'"
-            size="small"
-            outlined
-            severity="secondary"
-            :disabled="!selected.rcm_id || !selected.last_run"
-            @click="draftFinding(linkedFindings.length > 0)"
-          />
-        </div>
+            <Button
+              v-if="canAccept && hasDoubt && !unruledGroups.length"
+              :label="`Conclude ${conclusionLabel(selected.evaluation.suggested_control_conclusion)} anyway…`"
+              size="small"
+              outlined
+              severity="secondary"
+              aria-haspopup="true"
+              @click="concludeWithReason($event)"
+            />
+            <Button
+              v-else-if="canAccept"
+              :label="`Conclude ${conclusionLabel(selected.evaluation.suggested_control_conclusion)}`"
+              icon="aw-icon aw-icon-check"
+              size="small"
+              :loading="saving"
+              :disabled="unruledGroups.length > 0"
+              @click="acceptRunReading"
+            />
+          </span>
+        </footer>
       </section>
       <UiEmptyState
         v-else
@@ -885,6 +894,9 @@ onUnmounted(unsubscribe)
         <!-- Departing from the run is the judgement a working paper most wants
              to show, so the prompt stays. It does not block the save: deciding
              and writing up are separate acts. -->
+        <small v-if="hasDoubt" class="needs-reason">
+          The run doubts this test. Say above why its result can still be relied on.
+        </small>
         <small v-if="departsWithoutReason" class="needs-reason">
           This departs from the run — a written reason above is worth having.
         </small>
@@ -923,16 +935,7 @@ onUnmounted(unsubscribe)
 .data-tests { display: flex; flex-direction: column; gap: .75rem; min-width: 0; max-width: 100%; min-height: 0; height: 100%; }
 
 .grow { flex: 1; }
-.head-copy { display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; min-width: 0; }
-.ai-corpus-pill {
-  display: inline-flex; align-items: center; gap: .35rem;
-  padding: .15rem .6rem;
-  border: 1px solid var(--aw-accent-line);
-  border-radius: var(--aw-radius-pill);
-  background: var(--aw-accent-soft);
-  color: var(--aw-accent);
-  font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap;
-}
+.head-count { color: var(--aw-muted); font-size: var(--aw-text-sm); }
 
 .layout { display: grid; grid-template-columns: 18.75rem minmax(0, 1fr); gap: .875rem; flex: 1; min-height: 12rem; }
 
@@ -941,53 +944,55 @@ onUnmounted(unsubscribe)
 .list-head :deep(.p-iconfield), .list-head :deep(.p-inputtext), .list-head :deep(.p-select) { width: 100%; }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
-/* One panel for the whole detail column: the rail is gone, so nothing inside
-   it competes for width and nothing scrolls independently of the row it
-   belongs to. */
+/* The test, then its conclusion: the body scrolls, the decision stays put. */
 .detail {
-  display: flex; flex-direction: column; gap: 1rem;
-  min-width: 0; max-width: 100%; min-height: 100%;
-  padding: 1.125rem 1.375rem;
+  display: flex; flex-direction: column;
+  min-width: 0; max-width: 100%; min-height: 0;
   border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
   background: var(--aw-panel);
   container: master-detail-content / inline-size;
-  overflow-y: auto;
+  overflow: hidden;
 }
-.detail-head { display: flex; align-items: flex-start; gap: 1rem; min-width: 0; }
+.detail-head { display: flex; align-items: flex-start; gap: .625rem; min-width: 0; padding: 1.125rem 1.375rem .5rem; }
 .detail-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 0; }
-.detail-id-row { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
-.detail-id { margin: 0; color: var(--aw-muted); font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); font-weight: 600; }
-.ai-badge {
-  display: inline-flex; align-items: center; gap: .25rem;
-  padding: .05rem .45rem;
-  border: 1px solid var(--aw-accent-line);
-  border-radius: var(--aw-radius-pill);
-  background: var(--aw-accent-soft);
-  color: var(--aw-accent);
-  font-family: var(--aw-font-sans);
-  font-size: var(--aw-text-2xs); font-weight: 700;
-}
 .detail-head h2 { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; letter-spacing: -0.01em; }
-.objective { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-base); line-height: 1.45; }
-.rcm-chip :deep(.p-button-label), .detail-head :deep(.p-button) { white-space: nowrap; }
-.rcm-chip { border-color: var(--aw-teal-line); color: var(--aw-teal); }
-
-.failed { color: var(--aw-danger); }
-.rate { color: var(--aw-muted); font-weight: 700; }
-.rate[data-heavy='true'] { color: var(--aw-danger); }
-.meta { color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 500; }
-.by-agent { color: var(--aw-accent); }
-
-.footer-row { display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; padding-top: .875rem; border-top: 1px solid var(--aw-border); }
-.finding-note { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
-.finding-chip {
-  display: inline-flex; align-items: center; gap: .35rem;
-  padding: .125rem .5rem;
-  border: 1px solid var(--aw-warn-line); border-radius: var(--aw-radius-control);
-  background: var(--aw-warn-soft); color: var(--aw-warn-ink);
-  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
+.detail-meta { display: flex; align-items: center; gap: .75rem; margin: 0; }
+.detail-id { color: var(--aw-muted); font-family: var(--aw-font-mono); font-size: var(--aw-text-2xs); }
+.quiet-link {
+  display: inline-flex; align-items: center; gap: .25rem;
+  padding: 0; border: 0; background: none; color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-xs); cursor: pointer;
 }
-.finding-chip .finding-id { font-family: var(--aw-font-mono); }
+.quiet-link:hover { color: var(--aw-teal-strong); text-decoration: underline; }
+.quiet-link .aw-icon { font-size: var(--aw-text-2xs); }
+.detail-head :deep(.p-button) { white-space: nowrap; }
+.stale { display: flex; align-items: center; gap: .4rem; margin: 0 1.375rem; padding: .4rem .625rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font-size: var(--aw-text-sm); }
+.detail-body { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem 1.375rem 1.25rem; }
+
+.decision {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .625rem;
+  padding: .75rem 1.375rem; border-top: 1px solid var(--aw-border); background: var(--aw-canvas);
+}
+.decision-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1 1 20rem; min-width: 0; }
+.decision-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-left: auto; }
+.decision-state { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.45; }
+.decision-state .aw-icon { margin-right: .35rem; vertical-align: -.1em; }
+.decision-state b { color: var(--aw-ink-strong); font-weight: 600; }
+.decision-state .aw-icon { font-size: var(--aw-text-sm); }
+.decision-state[data-by='ai'] .aw-icon { color: var(--aw-accent); }
+.decision-state[data-by='you'] .aw-icon { color: var(--aw-ok); }
+.decision-finding { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.decision-hint { color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.finding-flag {
+  display: inline-flex; align-items: center; gap: .3rem;
+  padding: .1rem .5rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel); color: var(--aw-ink);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; text-transform: capitalize; cursor: pointer;
+}
+.finding-flag:hover { border-color: var(--aw-teal); color: var(--aw-teal-strong); }
+.finding-flag .aw-icon { font-size: var(--aw-text-xs); }
+.finding-flag[data-severity='critical'] .aw-icon, .finding-flag[data-severity='high'] .aw-icon { color: var(--aw-danger); }
+.finding-flag[data-severity='medium'] .aw-icon { color: var(--aw-warn); }
 
 .change-form { display: flex; flex-direction: column; gap: .6rem; min-width: 18rem; max-width: 24rem; }
 .needs-reason { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); }

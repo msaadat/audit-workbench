@@ -154,16 +154,15 @@ describe('DataTestsTab header', () => {
 })
 
 describe('DataTestsTab review bar', () => {
-  it('draws at most six chips, none of them empty, one of them pressed', async () => {
+  it('keeps the meters and one chip, the write-ups owed', async () => {
     const wrapper = mountTab()
     await flushPromises()
     const chips = wrapper.findAll('.review-bar .chip')
 
-    expect(chips.length).toBeLessThanOrEqual(6)
-    expect(chips.map(node => node.text())).toEqual([
-      '3All tests', '1Exceptions open', '1Findings to draft', '1Measurement warnings',
-      '1Agent-set, unread', '2No exception',
-    ])
+    // The list groups tests by what they need, so the chips that restated
+    // those groups are gone; the run, concluded and findings meters stay.
+    expect(chips.map(node => node.text())).toEqual(['3All tests', '1Findings to draft'])
+    expect(wrapper.findAll('.review-bar .meter')).toHaveLength(3)
     expect(wrapper.findAll('.review-bar .chip[aria-pressed="true"]').map(node => node.text()))
       .toEqual(['3All tests'])
   })
@@ -179,67 +178,87 @@ describe('DataTestsTab review bar', () => {
   })
 })
 
-describe('DataTestsTab list rows', () => {
-  it('says which table, how much failed, and how much is still open', async () => {
+describe('DataTestsTab list', () => {
+  it('groups the tests by what each needs from a person', async () => {
     const wrapper = mountTab()
     await flushPromises()
 
-    expect(wrapper.findAll('.list .meta').map(node => node.text().replace(/\s+/g, ' '))).toEqual([
-      'invoice_data · 2 failed · 2 open',
-      'invoice_data · not run',
-      'invoice_data · not run · warning',
-    ])
-  })
-
-  it('leads with the outcome where the definition names no table', async () => {
-    // A generated Polars test names its tables inside its step code, so most
-    // of an agent-written programme has no `table_refs` — and "no table" as
-    // the first word of every row is the least useful line the list could
-    // carry.
-    tests[1].table_refs = []
-    const wrapper = mountTab()
-    await flushPromises()
-    tests[1].table_refs = ['invoice_data']
-
-    expect(wrapper.findAll('.list .meta')[1].text().replace(/\s+/g, ' ')).toBe('not run')
+    expect(wrapper.findAll('.list .group-head').map(node => node.text().replace(/\s+/g, ' ')))
+      .toEqual(['Exceptions to rule 1', 'Not run 2'])
+    expect(wrapper.findAll('.list .mark').map(node => node.text())).toEqual(['2', '–', '–'])
+    // The run's own doubt about a test is a mark on its row.
+    expect(wrapper.findAll('.list .row')[2].find('.warn').exists()).toBe(true)
   })
 })
 
-describe('DataTestsTab verdict bar', () => {
-  it('keeps what the run found apart from what is recorded, and says it once', async () => {
+describe('DataTestsTab conclusion', () => {
+  it('says who set the conclusion, once, in the bar under the test', async () => {
     const wrapper = mountTab()
     await flushPromises()
 
-    expect(wrapper.get('.verdict-bar .found').text()).toContain('2 records failed')
-    expect(wrapper.get('.verdict-bar .recorded').text())
-      .toContain('Concluded Ineffective by an unattended run.')
-    expect(wrapper.get('.verdict-bar .by-agent').text()).toBe('No auditor has read it.')
-    // Exactly once: the old detail carried the run's reading in the status
-    // chip, the headline, the rail and the Result block.
-    expect(wrapper.findAll('.detail .found')).toHaveLength(1)
+    expect(wrapper.get('.decision-state').text().replace(/\s+/g, ' '))
+      .toBe('AI suggests Ineffective · not yet concluded by you')
+    expect(wrapper.findAll('.decision-state')).toHaveLength(1)
   })
 
-  it('attaches the stale sentence rather than banner-ing it four ways', async () => {
+  it('states a stale conclusion once, above the test', async () => {
     const wrapper = mountTab()
     await flushPromises()
 
-    expect(wrapper.get('.verdict-bar .stale').text())
-      .toContain('recorded against an earlier run')
+    expect(wrapper.get('.detail .stale').text()).toContain('recorded against an earlier run')
     expect(wrapper.findAll('.detail .stale')).toHaveLength(1)
   })
 
-  it('offers the run’s own reading for acceptance while nobody has taken it', async () => {
+  it('concludes on the run’s reading in one click when nothing is left to rule', async () => {
     const wrapper = mountTab()
     await flushPromises()
 
-    const accept = wrapper.findAll('.verdict-bar button')
-      .find(node => node.text().includes('Accept conclusion'))
+    const conclude = wrapper.findAll('.decision button')
+      .find(node => node.text().includes('Conclude Ineffective'))
+    expect(conclude?.attributes('disabled')).toBeUndefined()
     const patch = vi.spyOn(api, 'patch').mockResolvedValue({})
-    await accept!.trigger('click')
+    await conclude!.trigger('click')
     await flushPromises()
 
     expect(patch.mock.calls[0]?.[0]).toBe('/api/workspaces/WS-1/data-tests/DAT-A')
     expect(patch.mock.calls[0]?.[1]).toMatchObject({ control_conclusion: 'ineffective' })
+  })
+
+  it('waits for a person to rule each exception group, an AI ruling included', async () => {
+    const original = tests[0]
+    tests[0] = {
+      ...failing,
+      evaluation: {
+        ...failing.evaluation,
+        reasons: [{ label: 'Over the limit', rows: 2, records: 2, columns: [] }],
+      },
+      exception_dispositions: [{
+        scope: 'reason', key: 'Over the limit', state: 'exception', note: '', rows: 2, records: 2,
+        actor: 'agent', source: 'agent', at: null, evaluated_input_sha1: 'sha', stale: false,
+      }],
+    }
+    const wrapper = mountTab()
+    await flushPromises()
+    tests[0] = original
+
+    const conclude = wrapper.findAll('.decision button')
+      .find(node => node.text().includes('Conclude Ineffective'))
+    expect(conclude?.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.decision-hint').text()).toBe('Rule the exception group to conclude')
+  })
+
+  it('asks for a reason before concluding on a test the run doubts', async () => {
+    const wrapper = mountTab()
+    await flushPromises()
+    await wrapper.findAll('.list .row').find(node => node.text().includes('Test DAT-C'))!.trigger('click')
+    await flushPromises()
+
+    const buttons = wrapper.findAll('.decision button').map(node => node.text())
+    // No one-click conclusion: the doubt has to be answered in the form.
+    expect(buttons).toContain('Conclude Effective anyway…')
+    expect(buttons).not.toContain('Conclude Effective')
+    expect(wrapper.get('.decision-hint').text()).toBe('The run doubts this test')
+    expect(wrapper.get('.change-form').text()).toContain('The run doubts this test')
   })
 
   it('records the conclusion on the test being edited, not on whatever the filter reselects', async () => {

@@ -136,7 +136,7 @@ describe('DataTestResultPanel', () => {
 })
 
 describe('DataTestResultPanel disclosures', () => {
-  it('folds the machinery into one row of links and opens each in place', async () => {
+  it('lists each check with its own result, and folds only what is left', async () => {
     const wrapper = mountPanel(
       test(),
       result({
@@ -148,16 +148,15 @@ describe('DataTestResultPanel disclosures', () => {
       }),
       { workspaceId: 'WS-1' },
     )
+
+    // Every check is drawn with its result, whether or not anything is opened.
+    expect(wrapper.find('.check-label').text()).toBe('Approval present')
+    expect(wrapper.find('.check-result').text()).toContain('4 rows')
+
     const links = wrapper.findAll('.disclosure-link')
-
     expect(links.map(node => node.text()))
-      .toEqual(['Checks that ran · 1', 'Summary output', 'Where this came from'])
-    expect(wrapper.find('.steps').exists()).toBe(false)
-
-    await links[0].trigger('click')
-    expect(wrapper.find('.steps').text()).toContain('Approval present')
-
-    await links[2].trigger('click')
+      .toEqual(['Summary output', 'What the test was written from'])
+    await links[1].trigger('click')
     // Provenance is a question asked once per engagement, not a permanent rail.
     expect(wrapper.find('.rail').exists()).toBe(true)
   })

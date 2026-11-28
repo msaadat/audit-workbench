@@ -75,23 +75,23 @@ describe('ExceptionExplorer rulings', () => {
     expect(wrapper.findAll('.ruling-line').every(node => node.text().startsWith('Not ruled on'))).toBe(true)
     // Three positions of one control, not three separate offers.
     expect(rulings(wrapper, 0).map(node => node.text()))
-      .toEqual(['Accept', 'Confirm exception', 'Needs review'])
+      .toEqual(['Exception', 'Explained', 'Needs evidence'])
   })
 
   it('confirming an exception needs no reason and emits immediately', async () => {
     const wrapper = mountExplorer()
 
-    await rulings(wrapper, 0)[1].trigger('click')
+    await rulings(wrapper, 0)[0].trigger('click')
 
     expect(wrapper.emitted('rule')?.[0]).toEqual([
       { key: 'amount over 500', state: 'exception', note: '' },
     ])
   })
 
-  it('accepting a group withholds the emit until a reason is written', async () => {
+  it('ruling a group explained withholds the emit until a reason is written', async () => {
     const wrapper = mountExplorer()
 
-    await rulings(wrapper, 0)[0].trigger('click')
+    await rulings(wrapper, 0)[1].trigger('click')
     // The form is open but empty: retiring exceptions is the ruling that moves
     // the control conclusion, so it cannot be a bare click.
     const card = wrapper.findAll('.reason-card')[0]
@@ -110,7 +110,7 @@ describe('ExceptionExplorer rulings', () => {
     const wrapper = mountExplorer([ruling()])
     const pressed = rulings(wrapper, 0).filter(node => node.attributes('aria-pressed') === 'true')
 
-    expect(pressed.map(node => node.text())).toEqual(['Accept'])
+    expect(pressed.map(node => node.text())).toEqual(['Explained'])
     expect(wrapper.findAll('.reason-card')[1].find('.link').exists()).toBe(false)
 
     await wrapper.findAll('.reason-card')[0].find('.link').trigger('click')
@@ -122,7 +122,7 @@ describe('ExceptionExplorer rulings', () => {
   it('counts an accepted group as settled and a stale one as open again', () => {
     const settled = mountExplorer([ruling()])
     expect(settled.find('.tally').text()).toContain('1 row still open')
-    expect(settled.findAll('.ruling-line')[0].text()).toContain('Accepted')
+    expect(settled.findAll('.ruling-line')[0].text()).toContain('Explained')
 
     const stale = mountExplorer([ruling({ stale: true })])
     // A ruling made against evidence that has since moved stands on the record
@@ -135,7 +135,7 @@ describe('ExceptionExplorer rulings', () => {
   it('says when a ruling came from an unattended run rather than a person', () => {
     const wrapper = mountExplorer([ruling({ state: 'exception', source: 'agent', actor: 'agent' })])
 
-    expect(wrapper.find('.by-agent').text()).toContain('unattended run')
+    expect(wrapper.find('.by-agent').text()).toContain('suggested by the AI')
   })
 })
 
@@ -148,7 +148,7 @@ describe('ExceptionExplorer table', () => {
     // back up to the groups to work out which rows one had covered.
     expect(frame.attributes('data-columns')?.split(',').at(-1)).toBe('_ruling')
     expect(JSON.parse(frame.attributes('data-rows') ?? '[]')).toEqual([
-      [1001, 900, 'amount over 500', 'Accepted'],
+      [1001, 900, 'amount over 500', 'Explained'],
       [1002, 12, 'rounding under 1.00', 'Open'],
     ])
   })

@@ -116,16 +116,19 @@ function state(label: string): DataTestDispositionState {
   const value = ruling(label)
   return !value || value.stale ? 'pending' : value.state
 }
+// Named for what the ruling says about the rows. "Accept" read as accepting
+// the run's finding, which is the opposite of what it did: it rules the rows
+// explained, not exceptions. The stored states are unchanged.
 const RULING_LABELS: Record<DataTestDispositionState, string> = {
   pending: 'Open',
-  accepted: 'Accepted',
+  accepted: 'Explained',
   exception: 'Exception',
-  needs_review: 'Needs review',
+  needs_review: 'Needs evidence',
 }
 const RULINGS: Array<{ value: DataTestDispositionState; label: string; tone: string }> = [
-  { value: 'accepted', label: 'Accept', tone: 'ok' },
-  { value: 'exception', label: 'Confirm exception', tone: 'bad' },
-  { value: 'needs_review', label: 'Needs review', tone: 'warn' },
+  { value: 'exception', label: 'Exception', tone: 'bad' },
+  { value: 'accepted', label: 'Explained', tone: 'ok' },
+  { value: 'needs_review', label: 'Needs evidence', tone: 'warn' },
 ]
 const openRows = computed(() => props.profile.reasons
   .filter(reason => state(reason.label) !== 'accepted')
@@ -203,7 +206,7 @@ function clear(label: string) {
             <template v-else>
               <b :data-state="state(reason.label)">{{ RULING_LABELS[state(reason.label)] }}</b>
               <span v-if="ruling(reason.label)?.source === 'agent'" class="by-agent">
-                by an unattended run; no auditor has read it.
+                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /> suggested by the AI; not yet ruled by you.
               </span>
               <span v-else-if="ruling(reason.label)?.note" class="quoted">
                 “{{ ruling(reason.label)?.note }}”
@@ -235,11 +238,11 @@ function clear(label: string) {
              has decided can record it and write the reasoning up afterwards. -->
         <form v-if="noting === reason.label" class="accept" @submit.prevent="commitAccept">
           <label>
-            Why these are not a control failure <span class="optional">(optional)</span>
+            Why these rows are explained, not a control failure <span class="optional">(optional)</span>
             <textarea v-model="note" rows="2" />
           </label>
           <span class="accept-actions">
-            <button type="submit" class="link" :disabled="busy">Accept group</button>
+            <button type="submit" class="link" :disabled="busy">Rule explained</button>
             <button type="button" class="link" @click="noting = null">Cancel</button>
           </span>
         </form>
