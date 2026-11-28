@@ -1418,6 +1418,17 @@ def _process_message(
             _finalize(workspace, chat_id, user["id"], done)
             return outcome
 
+    if (
+        local_handler is None
+        and user["requested_intent"] == "auto"
+        and not commands.is_slash(user["content"])
+    ):
+        phrase_command = commands.match_phrase(user["content"])
+        if phrase_command is not None and phrase_command.local_handler:
+            local_handler = phrase_command.local_handler
+    if local_handler == "run_data_tests":
+        return _process_run_data_tests_message(workspace, chat_id, user, active)
+
     resolved = requested = user["requested_intent"]
     if requested == "auto" and commands.is_slash(user["content"]):
         # An explicit slash command is resolved outright, the same as a caller
@@ -1589,6 +1600,80 @@ def _process_status_message(workspace: Workspace, chat_id: str, user: dict) -> d
         )
         outcome["message_id"] = answer["id"]
         stored.update(state="complete", resolved_intent="ask", outcome=outcome)
+
+    _finalize(workspace, chat_id, user["id"], done)
+    return outcome
+
+
+def _run_data_tests_text(workspace: Workspace, active: dict | None) -> tuple[str, dict]:
+    """Run every Data Test the way the Data Tests page's Run all does.
+
+    Refused while a run is live: the run may be committing to the same tests,
+    and the one-live-run rule exists so a workspace has one writer at a time.
+    """
+
+    from . import data_tests
+
+    if active is not None:
+        return (
+            f"A run is in progress ({_current_activity(active)}), so the data "
+            "tests were not run. Run them again once it finishes.",
+            {"kind": "status", "data_tests": "busy", "run_id": active["id"]},
+        )
+    titles = {str(item["id"]): str(item.get("title") or "") for item in workspace.data_tests}
+    if not titles:
+        return "There are no data tests in this workspace to run.", {
+            "kind": "status", "data_tests": "none",
+        }
+    batch = data_tests.run_all(workspace)
+    completed = batch.get("completed") or []
+    failed = batch.get("failed") or []
+    with_exceptions = [
+        item for item in completed if int(item.get("exception_count") or 0) > 0
+    ]
+    lines = [
+        "## Data tests run",
+        "",
+        f"Ran {batch.get('total', len(titles))} data tests locally: "
+        f"{len(completed)} completed, {len(with_exceptions)} of them with "
+        f"exceptions, and {len(failed)} could not run.",
+    ]
+    if with_exceptions:
+        lines.extend(["", "**Exceptions found**"])
+        lines.extend(
+            f"- {item['data_test_id']} — {titles.get(item['data_test_id']) or 'Untitled'}: "
+            f"{item['exception_count']} exception(s)"
+            for item in with_exceptions
+        )
+    if failed:
+        lines.extend(["", "**Could not run**"])
+        lines.extend(
+            f"- {item['data_test_id']} — {titles.get(item['data_test_id']) or 'Untitled'}: "
+            f"{item.get('error') or 'unknown error'}"
+            for item in failed
+        )
+    return "\n".join(lines), {
+        "kind": "status",
+        "data_tests": "ran",
+        "total": batch.get("total", len(titles)),
+        "completed": len(completed),
+        "with_exceptions": len(with_exceptions),
+        "failed": len(failed),
+    }
+
+
+def _process_run_data_tests_message(
+    workspace: Workspace, chat_id: str, user: dict, active: dict | None,
+) -> dict:
+    content, outcome = _run_data_tests_text(workspace, active)
+
+    def done(rec, stored):
+        answer = _append_assistant(
+            rec, kind="text", content=content, resolved="act",
+            reply_to=stored["id"], outcome=outcome,
+        )
+        outcome["message_id"] = answer["id"]
+        stored.update(state="complete", resolved_intent="act", outcome=outcome)
 
     _finalize(workspace, chat_id, user["id"], done)
     return outcome

@@ -200,7 +200,25 @@ COMMANDS: dict[str, Command] = {
             description="Execute the Document Tests in scope.",
             phrases=(
                 "run the document tests", "run document tests",
-                "execute the document tests",
+                "run all document tests", "run all the document tests",
+                "execute the document tests", "execute all document tests",
+            ),
+        ),
+        # The chat's counterpart of the Data Tests page's Run all button, and
+        # handled the way that button is: every Data Test is executed locally in
+        # Polars through ``data_tests.run_all``. A Data Test is a computation
+        # over rows already on this machine, so a model turn adds nothing to
+        # running one — routed to the steering loop instead, "run all data
+        # tests" spent ten turns to run a guessed subset one action at a time.
+        Command(
+            "run_data_tests", None, "Run data tests",
+            slash=("run data tests",), local_handler="run_data_tests",
+            description="Run every Data Test locally and record its result, without using the model.",
+            phrases=(
+                "run the data tests", "run data tests", "run all data tests",
+                "run all the data tests", "execute the data tests",
+                "execute all data tests", "rerun the data tests",
+                "rerun all data tests",
             ),
         ),
         Command(

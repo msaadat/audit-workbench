@@ -1385,3 +1385,63 @@ def test_history_survives_document_attachment_changes_and_carries_artifact_summa
     )
     assert all(len(item["content"]) <= assistant_chats.SEED_TURN_CHARS for item in seed)
     assert any("High-value rows" in item["content"] for item in seed)
+
+
+@pytest.mark.parametrize("content", ["run all data tests", "Run the data tests.", "/run data tests"])
+def test_running_the_data_tests_is_local_and_starts_no_run(workspace_with_data, monkeypatch, content):
+    from app import data_tests
+
+    ws = workspace_with_data
+    test = data_tests.create(ws, {
+        "title": "Duplicate invoices", "objective": "Find duplicate invoice numbers",
+        "engine": "analytics", "table_refs": ["transactions"],
+        "spec": {"test_id": "duplicates", "params": {"columns": ["invoice_no"]}},
+    })
+    chat = assistant_chats.create_chat(ws)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("running the data tests must not call a model or start a run")
+
+    monkeypatch.setattr(assistant_chats.llm, "chat", fail)
+    monkeypatch.setattr(assistant_chats.assistant, "ask", fail)
+    monkeypatch.setattr(assistant_chats.runner, "start_command_run", fail)
+    result = assistant_chats.send_message(ws, chat["id"], {
+        "content": content, "intent": "auto", "mode": "auto",
+        "request_id": "request-run-data-tests", "source": "composer",
+    })
+
+    assert store.list_runs(ws) == []
+    assert result["outcome"]["data_tests"] == "ran"
+    assert result["outcome"]["completed"] == 1
+    reply = result["chat"]["messages"][-1]
+    assert reply["resolved_intent"] == "act"
+    assert test["id"] in reply["content"]
+    stored = next(item for item in ws.reload().data_tests if item["id"] == test["id"])
+    assert stored["last_run"]["exception_count"] > 0
+
+
+def test_running_the_data_tests_waits_for_a_live_run(workspace_with_data, monkeypatch):
+    from app import data_tests
+
+    ws = workspace_with_data
+    data_tests.create(ws, {
+        "title": "Duplicate invoices", "objective": "Find duplicate invoice numbers",
+        "engine": "analytics", "table_refs": ["transactions"],
+        "spec": {"test_id": "duplicates", "params": {"columns": ["invoice_no"]}},
+    })
+    chat = assistant_chats.create_chat(ws)
+    monkeypatch.setattr(
+        assistant_chats, "_active_run",
+        lambda *args, **kwargs: {"id": "run-live", "status": "running", "actions": [], "plan": {}},
+    )
+    monkeypatch.setattr(
+        data_tests, "run_all",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not run")),
+    )
+    result = assistant_chats.send_message(ws, chat["id"], {
+        "content": "run all data tests", "intent": "auto", "mode": "auto",
+        "request_id": "request-run-data-tests-busy", "source": "composer",
+    })
+
+    assert result["outcome"]["data_tests"] == "busy"
+    assert "not run" in result["chat"]["messages"][-1]["content"]

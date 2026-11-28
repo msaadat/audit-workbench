@@ -66,6 +66,12 @@ def rcm_material_projection(row: dict | None) -> dict | None:
 # re-projected on every read. Hashing it would make reading a test change its
 # own parent hash, and would let recording a disposition abort a run already in
 # flight against the definition it was recorded on.
+#
+# ``redundancy``, ``result_summary`` and ``exception_count`` are written onto
+# the record by reads too — the redundancy scan and the RCM roll-up both run
+# inside readiness, so ``get_audit_progress`` set them on the steering loop's
+# copy, and every ``run_data_test`` the loop then attempted conflicted with
+# the unchanged file on disk.
 _DATATEST_DERIVED_FIELDS = frozenset({
     "status",
     "evaluation",
@@ -76,6 +82,9 @@ _DATATEST_DERIVED_FIELDS = frozenset({
     "control_conclusion_input_sha1",
     "control_conclusion_stale",
     "open_exception_count",
+    "exception_count",
+    "result_summary",
+    "redundancy",
 })
 
 

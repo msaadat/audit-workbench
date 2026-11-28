@@ -391,6 +391,11 @@ def annotate(workspace: Workspace, *, persist: bool = True) -> dict:
     """
     outcome = scan(workspace)
     changed = False
+    if not persist:
+        # Untouched means the records too, not only the files: callers that
+        # only read share this workspace object with writers that hash it.
+        outcome["persisted"] = False
+        return outcome
     for item in workspace.data_tests:
         mark = outcome["marks"].get(str(item["id"]))
         if mark is None:
