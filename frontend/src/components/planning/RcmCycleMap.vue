@@ -5,12 +5,13 @@ import type { CycleShape, RcmRow } from '../../types'
 import { plural } from '../../format'
 
 /**
- * Interactive end-to-end business-cycle risk strip above the RCM matrix.
+ * The cycle, once, as the way through the matrix.
  *
- * Reads the engagement's cycle stages (`planning.cycle.steps` + optional
- * `cross_cutting`) and projects the matrix's risks, severity heat, and Data vs.
- * Document test coverage onto each stage. Clicking any stage narrows the matrix
- * to that step; clicking it again returns to the full lifecycle.
+ * It was a horizontal strip of stage cards above the grid — seven of twelve
+ * visible, the rest behind a sideways scroll — and the grid below grouped by
+ * the same stages again. Now it is a list beside the grid: every stage in cycle
+ * order, each with how its controls concluded, and the engagement's totals on
+ * top. Choosing a stage narrows the matrix to it; "All stages" clears that.
  */
 
 const props = defineProps<{
@@ -20,41 +21,53 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ select: [process: string | null] }>()
 
-interface StageCard {
+type Verdict = 'effective' | 'partial' | 'ineffective' | 'open'
+
+function verdictOf(row: RcmRow): Verdict {
+  const conclusion = String(row.execution_rollup?.control_conclusion ?? '')
+  if (conclusion === 'effective') return 'effective'
+  if (conclusion === 'partially_effective') return 'partial'
+  if (conclusion === 'ineffective') return 'ineffective'
+  return 'open'
+}
+
+interface Tally { effective: number; partial: number; ineffective: number; open: number; total: number }
+
+function tally(rows: RcmRow[]): Tally {
+  const out: Tally = { effective: 0, partial: 0, ineffective: 0, open: 0, total: rows.length }
+  for (const row of rows) out[verdictOf(row)] += 1
+  return out
+}
+
+/** Widths for the stacked bar, worst first so the eye lands on it. */
+function segments(counts: Tally): Array<{ key: Verdict; width: string }> {
+  if (!counts.total) return []
+  return (['ineffective', 'partial', 'effective', 'open'] as const)
+    .filter(key => counts[key] > 0)
+    .map(key => ({ key, width: `${(counts[key] / counts.total) * 100}%` }))
+}
+
+/** What a stage amounts to, worst news first; an all-clear says so in words. */
+function note(counts: Tally): string {
+  if (!counts.total) return 'No risks'
+  if (counts.effective === counts.total) return 'All effective'
+  if (counts.open === counts.total) return 'Not concluded'
+  return [
+    counts.ineffective ? `${counts.ineffective} ineffective` : '',
+    counts.partial ? `${counts.partial} partially` : '',
+    counts.effective ? `${counts.effective} effective` : '',
+    counts.open ? `${counts.open} open` : '',
+  ].filter(Boolean).join(' · ')
+}
+
+interface Stage {
   name: string
   index: number | null
-  crossCutting: boolean
-  risks: number
-  highCount: number
-  ineffectiveCount: number
-  dataTests: number
-  docTests: number
-  exceptions: number
-  reviewedCount: number
-  tone: 'bad' | 'warn' | 'ok' | 'neutral'
+  outside: boolean
+  counts: Tally
 }
 
-function countTestsByKind(rows: RcmRow[]): { dataTests: number; docTests: number } {
-  let dataTests = 0
-  let docTests = 0
-  for (const row of rows) {
-    const rollups = row.execution_rollup?.test_rollups ?? []
-    if (rollups.length) {
-      for (const r of rollups) {
-        if (r.kind === 'datatest') dataTests += 1
-        else if (r.kind === 'doctest') docTests += 1
-      }
-      continue
-    }
-    for (const ref of row.test_refs ?? []) {
-      if (ref.startsWith('datatest:')) dataTests += 1
-      else if (ref.startsWith('doctest:')) docTests += 1
-    }
-  }
-  return { dataTests, docTests }
-}
-
-const stages = computed<StageCard[]>(() => {
+const stages = computed<Stage[]>(() => {
   const byProcess = new Map<string, RcmRow[]>()
   for (const row of props.rows) {
     const key = String(row.process ?? '').trim() || 'Unassigned'
@@ -63,64 +76,37 @@ const stages = computed<StageCard[]>(() => {
     else byProcess.set(key, [row])
   }
 
-  const ordered: Array<{ name: string; index: number | null; crossCutting: boolean }> = []
+  const ordered: Array<{ name: string; index: number | null; outside: boolean }> = []
   const seen = new Set<string>()
-
-  if (props.cycle?.steps?.length) {
-    props.cycle.steps.forEach((step, idx) => {
-      const name = String(step.name ?? '').trim()
-      if (!name || seen.has(name)) return
-      seen.add(name)
-      ordered.push({ name, index: idx + 1, crossCutting: false })
-    })
-  }
+  const hasSteps = Boolean(props.cycle?.steps?.length)
+  props.cycle?.steps?.forEach((step, idx) => {
+    const name = String(step.name ?? '').trim()
+    if (!name || seen.has(name)) return
+    seen.add(name)
+    ordered.push({ name, index: idx + 1, outside: false })
+  })
   const crossName = String(props.cycle?.cross_cutting?.name ?? '').trim()
   if (crossName && !seen.has(crossName) && byProcess.has(crossName)) {
     seen.add(crossName)
-    ordered.push({ name: crossName, index: null, crossCutting: true })
+    ordered.push({ name: crossName, index: null, outside: true })
   }
+  // Rows filed under a process the cycle does not name. Without a cycle
+  // every process is a stage, numbered in the order the matrix stores them.
   for (const key of byProcess.keys()) {
     if (seen.has(key)) continue
     seen.add(key)
-    ordered.push({
-      name: key,
-      index: props.cycle?.steps?.length ? null : ordered.length + 1,
-      crossCutting: Boolean(props.cycle?.steps?.length),
-    })
+    ordered.push({ name: key, index: hasSteps ? null : ordered.length + 1, outside: hasSteps })
   }
-
-  return ordered.map((entry) => {
-    const bucket = byProcess.get(entry.name) ?? []
-    const highCount = bucket.filter(r => r.risk_rating === 'high' || r.risk_rating === 'critical').length
-    const ineffectiveCount = bucket.filter(r => r.execution_rollup?.control_conclusion === 'ineffective').length
-    const exceptions = bucket.reduce((sum, r) => sum + (r.execution_rollup?.exceptions ?? 0), 0)
-    const reviewedCount = bucket.filter(r => r.review_status === 'reviewed').length
-    const { dataTests, docTests } = countTestsByKind(bucket)
-
-    let tone: StageCard['tone'] = 'neutral'
-    if (ineffectiveCount > 0 || exceptions > 0) tone = 'bad'
-    else if (highCount > 0) tone = 'warn'
-    else if (bucket.length > 0) tone = 'ok'
-
-    return {
-      ...entry,
-      risks: bucket.length,
-      highCount,
-      ineffectiveCount,
-      dataTests,
-      docTests,
-      exceptions,
-      reviewedCount,
-      tone,
-    }
-  })
+  return ordered.map(entry => ({ ...entry, counts: tally(byProcess.get(entry.name) ?? []) }))
 })
 
-const cycleTitle = computed(() => {
+const steps = computed(() => stages.value.filter(stage => !stage.outside))
+const outside = computed(() => stages.value.filter(stage => stage.outside))
+const totals = computed(() => tally(props.rows))
+
+const listTitle = computed(() => {
   const name = props.cycle?.name?.trim()
-  const stepCount = stages.value.filter(s => !s.crossCutting).length
-  if (name) return `${name} lifecycle · ${plural(stepCount, 'stage')}`
-  return `Process lifecycle · ${plural(stages.value.length, 'stage')}`
+  return `${name || 'Process'} · ${plural(steps.value.length, 'stage')}`
 })
 
 function toggleStage(name: string) {
@@ -129,250 +115,123 @@ function toggleStage(name: string) {
 </script>
 
 <template>
-  <section v-if="stages.length > 1" class="cycle-map" aria-label="Business cycle risk map">
-    <header class="map-head">
-      <div class="map-title">
-        <i class="aw-icon aw-icon-shield" aria-hidden="true" />
-        <strong>{{ cycleTitle }}</strong>
-        <span class="map-hint">Click a stage to filter the matrix</span>
-      </div>
+  <nav v-if="stages.length" class="cycle-map" aria-label="Cycle stages">
+    <div class="totals">
+      <span class="aw-label">Control conclusions</span>
+      <span class="bar big" role="img" :aria-label="note(totals)">
+        <i v-for="part in segments(totals)" :key="part.key" :data-verdict="part.key" :style="{ width: part.width }" />
+      </span>
+      <span class="legend">
+        <span v-if="totals.effective" data-verdict="effective"><b class="aw-figure">{{ totals.effective }}</b> effective</span>
+        <span v-if="totals.partial" data-verdict="partial"><b class="aw-figure">{{ totals.partial }}</b> partially</span>
+        <span v-if="totals.ineffective" data-verdict="ineffective"><b class="aw-figure">{{ totals.ineffective }}</b> ineffective</span>
+        <span v-if="totals.open" data-verdict="open"><b class="aw-figure">{{ totals.open }}</b> open</span>
+      </span>
+    </div>
+
+    <div class="stages">
       <button
-        v-if="selectedProcess"
         type="button"
-        class="clear-btn"
+        class="stage all clear-btn"
+        :aria-pressed="!selectedProcess"
         @click="emit('select', null)"
       >
-        <i class="aw-icon aw-icon-x" aria-hidden="true" />Show all stages
+        <span />
+        <span class="stage-name">All stages</span>
+        <span class="stage-count aw-figure">{{ rows.length }}</span>
       </button>
-    </header>
 
-    <div class="stage-rail" role="list">
+      <p class="list-head">{{ listTitle }}</p>
       <button
-        v-for="stage in stages"
+        v-for="stage in steps"
         :key="stage.name"
         type="button"
-        role="listitem"
-        class="stage-card"
-        :class="{
-          active: selectedProcess === stage.name,
-          empty: stage.risks === 0,
-          cross: stage.crossCutting,
-        }"
-        :data-tone="stage.tone"
+        class="stage stage-card"
         :aria-pressed="selectedProcess === stage.name"
-        :title="stage.name"
+        :class="{ empty: !stage.counts.total }"
         @click="toggleStage(stage.name)"
       >
-        <div class="stage-top">
-          <span class="stage-num" :class="{ cross: stage.crossCutting }">
-            <template v-if="stage.index !== null">{{ stage.index }}</template>
-            <i v-else class="aw-icon aw-icon-sparkles" aria-hidden="true" />
+        <span class="stage-no aw-figure">{{ stage.index ?? '' }}</span>
+        <span class="stage-copy">
+          <span class="stage-name">{{ stage.name }}</span>
+          <span class="stage-note">{{ note(stage.counts) }}</span>
+        </span>
+        <span class="stage-side">
+          <span class="stage-count aw-figure">{{ stage.counts.total }}</span>
+          <span class="bar" aria-hidden="true">
+            <i v-for="part in segments(stage.counts)" :key="part.key" :data-verdict="part.key" :style="{ width: part.width }" />
           </span>
-          <span class="stage-count aw-figure">
-            {{ plural(stage.risks, 'risk') }}
-          </span>
-          <span
-            v-if="stage.exceptions > 0"
-            class="heat-pill bad aw-figure"
-          >
-            {{ stage.exceptions }} exc
-          </span>
-          <span
-            v-else-if="stage.highCount > 0"
-            class="heat-pill warn aw-figure"
-          >
-            {{ stage.highCount }} high
-          </span>
-        </div>
-
-        <span class="stage-name">{{ stage.name }}</span>
-
-        <div class="stage-foot aw-figure">
-          <span v-if="stage.dataTests > 0" class="kind-chip data">
-            Data {{ stage.dataTests }}
-          </span>
-          <span v-if="stage.docTests > 0" class="kind-chip doc">
-            Doc {{ stage.docTests }}
-          </span>
-          <span v-if="stage.dataTests === 0 && stage.docTests === 0 && stage.risks > 0" class="kind-chip none">
-            No tests
-          </span>
-        </div>
+        </span>
       </button>
+
+      <template v-if="outside.length">
+        <p class="list-head">Outside the cycle steps</p>
+        <button
+          v-for="stage in outside"
+          :key="stage.name"
+          type="button"
+          class="stage stage-card"
+          :aria-pressed="selectedProcess === stage.name"
+          @click="toggleStage(stage.name)"
+        >
+          <span />
+          <span class="stage-copy">
+            <span class="stage-name">{{ stage.name }}</span>
+            <span class="stage-note">{{ note(stage.counts) }}</span>
+          </span>
+          <span class="stage-side">
+            <span class="stage-count aw-figure">{{ stage.counts.total }}</span>
+            <span class="bar" aria-hidden="true">
+              <i v-for="part in segments(stage.counts)" :key="part.key" :data-verdict="part.key" :style="{ width: part.width }" />
+            </span>
+          </span>
+        </button>
+      </template>
     </div>
-  </section>
+  </nav>
 </template>
 
 <style scoped>
 .cycle-map {
-  display: flex;
-  flex-direction: column;
-  gap: .5rem;
-  min-width: 0;
-  padding: .65rem .85rem .75rem;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-surface);
-  background: var(--aw-panel);
+  display: flex; flex-direction: column; min-width: 0;
+  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
+  background: var(--aw-panel); overflow: hidden;
 }
+.totals { display: flex; flex-direction: column; gap: .5rem; padding: .875rem .875rem .75rem; border-bottom: 1px solid var(--aw-border); }
+.legend { display: flex; flex-wrap: wrap; gap: .25rem .75rem; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
+.legend b { font-weight: 600; }
+.legend [data-verdict='effective'] b { color: var(--aw-ok); }
+.legend [data-verdict='partial'] b { color: var(--aw-warn-ink); }
+.legend [data-verdict='ineffective'] b { color: var(--aw-danger); }
 
-.map-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .6rem;
-  flex-wrap: wrap;
-}
-.map-title {
-  display: inline-flex;
-  align-items: center;
-  gap: .4rem;
-  flex-wrap: wrap;
-  color: var(--aw-ink-strong);
-  font-size: var(--aw-text-xs);
-}
-.map-title .aw-icon { color: var(--aw-teal); font-size: var(--aw-text-sm); }
-.map-hint { color: var(--aw-muted); font-weight: 500; }
+.bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--aw-raised); }
+.bar.big { height: 10px; border-radius: 5px; }
+.bar i[data-verdict='effective'] { background: var(--aw-ok); }
+.bar i[data-verdict='partial'] { background: var(--aw-warn); }
+.bar i[data-verdict='ineffective'] { background: var(--aw-danger); }
+.bar i[data-verdict='open'] { background: var(--aw-border-strong); }
 
-.clear-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: .25rem;
-  padding: .15rem .55rem;
-  border: 1px solid var(--aw-teal-line);
-  border-radius: var(--aw-radius-pill);
-  background: var(--aw-teal-soft);
-  color: var(--aw-teal-strong);
-  font: inherit;
-  font-size: var(--aw-text-2xs);
-  font-weight: 600;
-  cursor: pointer;
+.stages { display: flex; flex-direction: column; gap: 1px; padding: .375rem .375rem .625rem; }
+.list-head {
+  margin: .5rem .5rem .125rem; color: var(--aw-muted);
+  font-size: var(--aw-text-2xs); font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
 }
-.clear-btn:hover { border-color: var(--aw-teal); }
-
-.stage-rail {
-  display: flex;
-  gap: .5rem;
-  overflow-x: auto;
-  padding-bottom: .2rem;
-  scrollbar-width: thin;
+.stage {
+  display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 3.5rem; align-items: center; gap: .5rem;
+  width: 100%; padding: .4rem .5rem; border: 0; border-radius: var(--aw-radius-control);
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-
-.stage-card {
-  display: flex;
-  flex-direction: column;
-  gap: .35rem;
-  flex: 0 0 11.75rem;
-  min-width: 0;
-  padding: .55rem .65rem;
-  border: 1px solid var(--aw-border);
-  border-top: 3px solid var(--aw-border-strong);
-  border-radius: var(--aw-radius-control);
-  background: var(--aw-canvas);
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color .12s, background-color .12s, box-shadow .12s;
-}
-.stage-card[data-tone='bad'] { border-top-color: var(--aw-danger); }
-.stage-card[data-tone='warn'] { border-top-color: var(--aw-warn); }
-.stage-card[data-tone='ok'] { border-top-color: var(--aw-ok); }
-.stage-card.cross { border-top-color: var(--aw-accent); }
-.stage-card.empty { opacity: .65; }
-
-.stage-card:hover:not(.active) {
-  border-color: var(--aw-teal-line);
-  background: var(--aw-raised);
-}
-.stage-card.active {
-  border-color: var(--aw-teal);
-  border-top-color: var(--aw-teal);
-  background: var(--aw-teal-soft);
-  box-shadow: 0 0 0 1px var(--aw-teal);
-}
-.stage-card:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
-
-.stage-top {
-  display: flex;
-  align-items: center;
-  gap: .3rem;
-}
-.stage-num {
-  display: grid;
-  place-items: center;
-  min-width: 1.15rem;
-  height: 1.15rem;
-  padding: 0 .2rem;
-  border-radius: 50%;
-  background: var(--aw-raised);
-  color: var(--aw-ink-soft);
-  font-size: var(--aw-text-2xs);
-  font-weight: 700;
-  flex: none;
-}
-.stage-num.cross {
-  background: var(--aw-accent-soft);
-  color: var(--aw-accent);
-}
-.stage-card.active .stage-num {
-  background: var(--aw-teal);
-  color: var(--aw-panel);
-}
-.stage-count {
-  color: var(--aw-ink-strong);
-  font-size: var(--aw-text-2xs);
-  font-weight: 700;
-}
-.heat-pill {
-  margin-left: auto;
-  padding: .03rem .35rem;
-  border-radius: var(--aw-radius-pill);
-  font-size: var(--aw-text-2xs);
-  font-weight: 700;
-  white-space: nowrap;
-}
-.heat-pill.bad { background: var(--aw-danger-soft); color: var(--aw-danger); }
-.heat-pill.warn { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
-
-.stage-name {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  color: var(--aw-ink);
-  font-size: var(--aw-text-xs);
-  font-weight: 600;
-  line-height: 1.3;
-  min-height: 2.6em;
-}
-
-.stage-foot {
-  display: flex;
-  align-items: center;
-  gap: .3rem;
-  flex-wrap: wrap;
-  margin-top: auto;
-}
-.kind-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: .04rem .35rem;
-  border-radius: var(--aw-radius-pill);
-  font-size: var(--aw-text-2xs);
-  font-weight: 600;
-}
-.kind-chip.data {
-  background: var(--aw-teal-soft);
-  color: var(--aw-teal-strong);
-  border: 1px solid var(--aw-teal-line);
-}
-.kind-chip.doc {
-  background: var(--aw-accent-soft);
-  color: var(--aw-accent);
-  border: 1px solid var(--aw-accent-line);
-}
-.kind-chip.none {
-  background: var(--aw-raised);
-  color: var(--aw-muted);
-}
+.stage:hover { background: var(--aw-raised); }
+.stage:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
+.stage[aria-pressed='true'] { background: var(--aw-teal-soft); box-shadow: inset 0 0 0 1px var(--aw-teal-line); }
+.stage.all .stage-name { font-weight: 600; }
+.stage.all[aria-pressed='true'] .stage-name { color: var(--aw-teal-strong); }
+.stage.empty { opacity: .6; }
+.stage-no { color: var(--aw-muted); font-size: var(--aw-text-2xs); text-align: right; }
+.stage-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.stage-name { color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.3; }
+.stage-note { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+.stage-side { display: flex; flex-direction: column; align-items: flex-end; gap: .25rem; }
+.stage-side .bar { width: 3.5rem; }
+.stage-count { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
 </style>

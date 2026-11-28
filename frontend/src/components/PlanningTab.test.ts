@@ -165,9 +165,9 @@ describe('PlanningTab sign-off', () => {
     const wrapper = mountTab([row('R1', 'reviewed'), row('R2', 'draft'), row('R3', 'draft')])
     await flushPromises()
 
-    // The settle action sits beside the chip that counts what it settles.
-    const settle = wrapper.find('.review-bar .settle')
-    expect(settle.text()).toBe('Mark 2 reviewed')
+    // The settle action sits in the matrix's toolbar, beside its filters.
+    const settle = wrapper.find('.rcm-toolbar .settle')
+    expect(settle.text()).toBe('Sign off 2')
     await settle.trigger('click')
     await flushPromises()
 
@@ -191,7 +191,7 @@ describe('PlanningTab sign-off', () => {
     const wrapper = mountTab([row('R2', 'draft'), row('R3', 'draft')])
     await flushPromises()
 
-    await wrapper.find('.review-bar .settle').trigger('click')
+    await wrapper.find('.rcm-toolbar .settle').trigger('click')
     await flushPromises()
 
     expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({
@@ -205,12 +205,19 @@ describe('PlanningTab sign-off', () => {
     const wrapper = mountTab([row('R1', 'reviewed')])
     await flushPromises()
 
-    // Nothing left to sign, so neither the chip nor the button is drawn.
-    expect(wrapper.find('.review-bar .settle').exists()).toBe(false)
-    expect(wrapper.findAll('.review-bar .chip').map(node => node.text()))
-      .toEqual(['1All rows', '1No control'])
+    // Nothing left to sign, so neither the filter nor the button is drawn.
+    expect(wrapper.find('.rcm-toolbar .settle').exists()).toBe(false)
+    expect(wrapper.findAll('.rcm-toolbar .aw-segmented button').map(node => node.text().replace(/\s+/g, ' ')))
+      .toEqual(['All 1', 'No control 1'])
   })
 })
+
+function paperAction(wrapper: ReturnType<typeof mountTab>) {
+  const menu = wrapper.findAllComponents({ name: 'UiOverflowMenu' })
+    .find(node => (node.props('items') as Array<{ label?: string }>).some(item => item.label === 'Generate working papers'))
+  return (menu?.props('items') as Array<{ label?: string; disabled?: boolean; command: () => void }> | undefined)
+    ?.find(item => item.label === 'Generate working papers')
+}
 
 describe('PlanningTab working paper', () => {
   beforeEach(() => {
@@ -224,10 +231,11 @@ describe('PlanningTab working paper', () => {
     const wrapper = mountTab([row('R1', 'draft'), row('R2', 'draft')])
     await flushPromises()
 
-    const button = wrapper.findAll('header.page-head button')
-      .find(node => node.text().includes('Generate working papers'))
-    expect(button?.attributes('disabled')).toBeUndefined()
-    await button!.trigger('click')
+    // An occasional act, so it is in the header's menu rather than beside the
+    // one button that says what is outstanding.
+    const item = paperAction(wrapper)
+    expect(item?.disabled).toBe(false)
+    item!.command()
     await flushPromises()
 
     expect(chatSend).toHaveBeenCalledWith(
@@ -245,9 +253,7 @@ describe('PlanningTab working paper', () => {
     const wrapper = mountTab([])
     await flushPromises()
 
-    const button = wrapper.findAll('header.page-head button')
-      .find(node => node.text().includes('Generate working papers'))
-    expect(button?.attributes('disabled')).toBeDefined()
+    expect(paperAction(wrapper)?.disabled).toBe(true)
   })
 
   it('sends the row drawer to the paper tab of the row it belongs to', async () => {

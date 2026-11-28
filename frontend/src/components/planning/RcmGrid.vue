@@ -1,23 +1,23 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import type { FindingRollups, FindingSummary, RcmRow } from '../../types'
-import { plural } from '../../format'
+import type { FindingRollups, FindingSummary, RcmRow, TestRollup } from '../../types'
+import { plural, sentenceCase } from '../../format'
 
 /**
- * The matrix as a matrix: what each risk is, what covers it, and what was
- * concluded.
+ * The matrix as a matrix: the risk, the control that answers it, the tests run
+ * against it, what they concluded, and whether a finding was written.
  *
- * It used to be twelve columns of inline editors — textareas with resize
- * handles, a rating select, a review select, reorder arrows — inside a
- * horizontally scrolling `DataTable` with two frozen columns. The six that
- * carried the verdicts sat past the right edge at 1440px, so a reader saw risk
- * text and attribute text and none of the conclusions. Reading and editing are
- * different acts: this reads, and the drawer beside it edits.
+ * Risk and control are read at the same weight and in full — a matrix whose
+ * control column was grey and cut at two lines had to be opened row by row to
+ * be read at all. The rating is a dot rather than a word, because it orders the
+ * reader's attention and is not itself the subject. Each test is its own chip
+ * carrying its own result, so fifty-five exceptions read as fifty-two in one
+ * test and three in another. A finding is a flag that goes to the finding, not
+ * an identifier to copy.
  *
- * Rows group by process because that is how an engagement is walked and how a
- * gap reads — "two of the five requisition risks have no control" is a
- * sentence about a stage of the business, not about a matrix.
+ * Reading and editing are different acts: this reads, and the drawer beside it
+ * edits. Rows group by process because that is how an engagement is walked.
  */
 
 const props = defineProps<{
@@ -25,19 +25,23 @@ const props = defineProps<{
   findingRollups?: FindingRollups
   /** The row the drawer beside the grid has open. */
   selectedId?: string | null
-  /** RCM row id → when its working paper was generated; absent rows have none. */
-  papers?: Record<string, string>
   /** Optional business-cycle step sequence; when given, groups follow cycle order. */
   cycleOrder?: string[]
 }>()
-const emit = defineEmits<{ open: [RcmRow]; paper: [RcmRow] }>()
+const emit = defineEmits<{
+  open: [RcmRow]
+  test: [TestRollup]
+  finding: [FindingSummary]
+}>()
 
-const CONCLUSIONS: Record<string, { label: string; tone: string }> = {
-  effective: { label: 'Effective', tone: 'ok' },
-  partially_effective: { label: 'Partially effective', tone: 'warn' },
-  ineffective: { label: 'Ineffective', tone: 'bad' },
-  not_applicable: { label: 'Not applicable', tone: 'neutral' },
+const CONCLUSIONS: Record<string, { label: string; tone: string; icon: string }> = {
+  effective: { label: 'Effective', tone: 'ok', icon: 'aw-icon-circle-check' },
+  partially_effective: { label: 'Partially effective', tone: 'warn', icon: 'aw-icon-contrast' },
+  ineffective: { label: 'Ineffective', tone: 'bad', icon: 'aw-icon-circle-x' },
+  not_applicable: { label: 'Not applicable', tone: 'neutral', icon: 'aw-icon-circle-minus' },
 }
+const ADVERSE = new Set(['ineffective', 'partially_effective'])
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 }
 
 const collapsed = ref<Set<string>>(new Set())
 function toggle(process: string) {
@@ -68,18 +72,22 @@ const groups = computed(() => {
       return ia - ib
     })
   }
-  return entries.map(([process, rows]) => ({
-    process,
-    rows,
-    // The sentence the group header carries: how much, and what is wrong with
-    // it. Clauses that count nothing are dropped rather than printed as zero.
-    summary: [
-      plural(rows.length, 'risk'),
-      countOf(rows, row => conclusion(row) === 'ineffective', 'ineffective'),
-      countOf(rows, row => !controlOf(row), 'without a control'),
-      countOf(rows, row => findingsFor(row).length > 0, 'with a finding'),
-    ].filter(Boolean).join(' · '),
-  }))
+  return entries.map(([process, rows]) => {
+    const tests = rows.reduce((sum, row) => sum + testCount(row), 0)
+    const exceptions = rows.reduce((sum, row) => sum + (row.execution_rollup.exceptions ?? 0), 0)
+    return {
+      process,
+      rows,
+      // How much was tested and what it turned up; clauses that count
+      // nothing are dropped rather than printed as zero.
+      summary: [
+        plural(rows.length, 'risk'),
+        tests ? plural(tests, 'test') : '',
+        exceptions ? plural(exceptions, 'exception') : '',
+        countOf(rows, row => !controlOf(row), 'without a control'),
+      ].filter(Boolean).join(' · '),
+    }
+  })
 })
 
 function countOf(rows: RcmRow[], predicate: (row: RcmRow) => boolean, suffix: string) {
@@ -87,52 +95,98 @@ function countOf(rows: RcmRow[], predicate: (row: RcmRow) => boolean, suffix: st
   return total ? `${total} ${suffix}` : ''
 }
 function controlOf(row: RcmRow) { return String(row.control ?? '').trim() }
+function testCount(row: RcmRow) { return row.execution_rollup.tests ?? row.test_refs.length }
 function conclusion(row: RcmRow) {
   return String(row.execution_rollup.control_conclusion ?? '') || 'no_conclusion'
 }
 function conclusionMeta(row: RcmRow) {
-  return CONCLUSIONS[conclusion(row)] ?? { label: 'No conclusion', tone: 'neutral' }
+  return CONCLUSIONS[conclusion(row)] ?? { label: 'No conclusion', tone: 'neutral', icon: 'aw-icon-circle-dashed' }
 }
-function testCount(row: RcmRow) { return row.execution_rollup.tests ?? row.test_refs.length }
-function exceptions(row: RcmRow) { return row.execution_rollup.exceptions ?? 0 }
 function findingsFor(row: RcmRow): FindingSummary[] {
   return props.findingRollups?.by_rcm[row.id] ?? []
 }
-function hasPaper(row: RcmRow) { return Boolean(props.papers && row.id in props.papers) }
-function paperTitle(row: RcmRow) {
-  const at = props.papers?.[row.id]
-  const when = at ? new Date(at) : null
-  return when && !Number.isNaN(when.getTime())
-    ? `Open the working paper (generated ${when.toLocaleString()})`
-    : 'Open the working paper'
+
+/** Who answers for the control, and what kind it is, as one quiet line. */
+function controlMeta(row: RcmRow): string {
+  return [
+    row.control_owner ? sentenceCase(String(row.control_owner)) : '',
+    row.control_type ? String(row.control_type).toLowerCase() : '',
+  ].filter(Boolean).join(' · ')
 }
-/** The `RCM-` prefix is on every row, so it identifies nothing. */
-function shortId(row: RcmRow) { return row.id.replace(/^RCM-/, '') }
-function firstPolicyPage(row: RcmRow): number | null {
-  const hit = (row.criteria_refs ?? []).find(ref => typeof ref.page === 'number' && ref.page > 0)
-  return hit?.page ?? null
+
+/**
+ * Why a conclusion stopped short, in the words a reader acts on. The roll-up
+ * states it as a sentence naming requirement keys; the row needs its gist.
+ */
+function limitNote(row: RcmRow): string {
+  const ceiling = String(row.execution_rollup.evidence_ceiling ?? '').trim()
+  if (!ceiling) return ''
+  const untested = /subject of (\d+) control requirement/i.exec(ceiling)
+  if (untested) {
+    const count = Number(untested[1])
+    return `${count} ${count === 1 ? 'requirement' : 'requirements'} not tested`
+  }
+  if (/documentation describes/i.test(ceiling)) return 'Design evidence only'
+  return 'Evidence limited'
 }
-function testKinds(row: RcmRow): { data: number; doc: number } {
-  const rollups = row.execution_rollup?.test_rollups ?? []
+
+interface Chip {
+  key: string
+  kind: 'datatest' | 'doctest'
+  tone: 'ok' | 'bad' | 'warn' | 'open'
+  label: string
+  title: string
+  rollup: TestRollup | null
+}
+
+/**
+ * One chip per test: its kind, and its own result. A test the roll-up has not
+ * reached yet is drawn from the row's references, as not run.
+ */
+function chips(row: RcmRow): Chip[] {
+  const rollups = row.execution_rollup.test_rollups ?? []
   if (rollups.length) {
-    return {
-      data: rollups.filter(r => r.kind === 'datatest').length,
-      doc: rollups.filter(r => r.kind === 'doctest').length,
-    }
+    return rollups.map(rollup => {
+      const status = String(rollup.status ?? '')
+      const exceptions = rollup.exception_count ?? 0
+      let tone: Chip['tone'] = 'open'
+      let label = '–'
+      let said = 'not run'
+      if (exceptions > 0) { tone = 'bad'; label = String(exceptions); said = plural(exceptions, 'exception') }
+      else if (status.startsWith('completed')) { tone = 'ok'; label = '✓'; said = 'no exceptions' }
+      else if (status === 'blocked') { tone = 'warn'; label = '!'; said = 'blocked' }
+      else if (status === 'review_required') { tone = 'warn'; label = '?'; said = 'awaiting review' }
+      return {
+        key: rollup.test_id, kind: rollup.kind, tone, label,
+        title: `${rollup.title} — ${said}`, rollup,
+      }
+    })
   }
-  const refs = row.test_refs ?? []
-  return {
-    data: refs.filter(r => r.startsWith('datatest:')).length,
-    doc: refs.filter(r => r.startsWith('doctest:')).length,
-  }
+  return (row.test_refs ?? []).map(ref => ({
+    key: ref,
+    kind: ref.startsWith('doctest:') ? 'doctest' : 'datatest',
+    tone: 'open', label: '–', title: `${ref.replace(/^\w+:/, '')} — not run`, rollup: null,
+  }))
+}
+
+/** The flag carries the most severe finding's colour; the tooltip names them all. */
+function flagSeverity(findings: FindingSummary[]): string {
+  return findings.reduce((worst, item) =>
+    (SEVERITY_RANK[item.severity] ?? 0) > (SEVERITY_RANK[worst] ?? 0) ? item.severity : worst, 'low')
+}
+function flagTitle(findings: FindingSummary[]): string {
+  return findings.map(item => `${sentenceCase(item.severity)}: ${item.title || item.id}`).join('\n')
+}
+function owesFinding(row: RcmRow): boolean {
+  return ADVERSE.has(conclusion(row)) && !findingsFor(row).length
 }
 </script>
 
 <template>
   <div class="rcm-grid">
     <div class="head" role="row">
-      <span>Risk</span><span>Statement</span><span>Control</span><span>Tests</span>
-      <span>Conclusion</span><span>Finding</span><span>Paper</span><span>Review</span><span />
+      <span>Risk</span><span>Control</span><span>Tests</span>
+      <span>Conclusion</span><span>Finding</span><span />
     </div>
 
     <template v-for="group in groups" :key="group.process">
@@ -144,13 +198,13 @@ function testKinds(row: RcmRow): { data: number; doc: number } {
       >
         <i class="aw-icon" :class="collapsed.has(group.process) ? 'aw-icon-chevron-right' : 'aw-icon-chevron-down'" />
         <span class="group-name">{{ group.process }}</span>
-        <span class="group-summary aw-figure">{{ group.summary }}</span>
+        <span class="group-summary">{{ group.summary }}</span>
       </button>
 
       <template v-if="!collapsed.has(group.process)">
-        <!-- A focusable div rather than a button, because the paper column
-             holds a control of its own and a button cannot contain one. Enter
-             and Space open the row exactly as a click does. -->
+        <!-- A focusable div rather than a button, because the test chips and
+             the finding flag are controls of their own and a button cannot
+             contain one. Enter and Space open the row as a click does. -->
         <div
           v-for="row in group.rows"
           :key="row.id"
@@ -158,84 +212,79 @@ function testKinds(row: RcmRow): { data: number; doc: number } {
           tabindex="0"
           class="row"
           :class="{ selected: row.id === selectedId }"
+          :aria-label="`${row.id}: ${row.risk}`"
           @click="emit('open', row)"
           @keydown.enter.self.prevent="emit('open', row)"
           @keydown.space.self.prevent="emit('open', row)"
         >
-          <span class="identity">
-            <span class="id-line">
-              <span class="row-id">{{ shortId(row) }}</span>
-              <i
-                v-if="row.created_by === 'agent' && row.review_status !== 'reviewed'"
-                class="ai-spark aw-icon aw-icon-sparkles"
-                aria-hidden="true"
-                title="AI drafted · awaiting sign-off"
-              />
-            </span>
-            <span class="rating" :data-rating="row.risk_rating">
-              <span class="rating-dot" />{{ row.risk_rating }}
-            </span>
-          </span>
-
-          <span class="statement-cell">
+          <span class="risk-cell">
+            <span
+              class="rating-dot"
+              :data-rating="row.risk_rating"
+              role="img"
+              :aria-label="`${sentenceCase(row.risk_rating)} risk`"
+              :title="`${sentenceCase(row.risk_rating)} risk`"
+            />
             <span class="statement">{{ row.risk }}</span>
-            <span v-if="row.criteria_refs?.length" class="policy-ref">
-              <i class="aw-icon aw-icon-book-open" aria-hidden="true" />
-              Policy cited<template v-if="firstPolicyPage(row)"> · p.{{ firstPolicyPage(row) }}</template>
-            </span>
           </span>
 
-          <span v-if="controlOf(row)" class="control">{{ controlOf(row) }}</span>
-          <span v-else class="no-control">
-            <i class="aw-icon aw-icon-info" />No control identified
-          </span>
-
-          <span class="tests aw-figure">
-            <span class="tests-line">
-              {{ plural(testCount(row), 'test') }} ·
-              <b v-if="exceptions(row)" class="exceptions">{{ exceptions(row) }} exc</b>
-              <template v-else>0 exc</template>
-            </span>
-            <span v-if="testKinds(row).data || testKinds(row).doc" class="test-kinds">
-              <span v-if="testKinds(row).data" class="kind-badge data">Data {{ testKinds(row).data }}</span>
-              <span v-if="testKinds(row).doc" class="kind-badge doc">Doc {{ testKinds(row).doc }}</span>
-            </span>
-          </span>
-
-          <span>
-            <span class="pill" :data-tone="conclusionMeta(row).tone">{{ conclusionMeta(row).label }}</span>
-          </span>
-
-          <span class="findings">
-            <template v-if="findingsFor(row).length">
-              <!-- A span, not a nested button: the row itself is the control,
-                   and the finding opens from the drawer or the row page. -->
-              <span class="finding-chip">
-                <span class="finding-id">{{ findingsFor(row)[0].id }}</span>{{ findingsFor(row)[0].severity }}
-              </span>
-              <span v-if="findingsFor(row).length > 1" class="more">+{{ findingsFor(row).length - 1 }}</span>
+          <span class="control-cell">
+            <template v-if="controlOf(row)">
+              <span class="control">{{ controlOf(row) }}</span>
+              <span v-if="controlMeta(row)" class="control-meta">{{ controlMeta(row) }}</span>
             </template>
-            <span v-else class="none">—</span>
+            <span v-else class="no-control">
+              <i class="aw-icon aw-icon-info" />No control identified
+            </span>
           </span>
 
-          <span class="paper">
+          <span class="tests">
             <button
-              v-if="hasPaper(row)"
+              v-for="chip in chips(row)"
+              :key="chip.key"
               type="button"
-              class="paper-link"
-              :aria-label="`Open the working paper for ${row.id}`"
-              :title="paperTitle(row)"
-              @click.stop="emit('paper', row)"
+              class="test-chip"
+              :data-tone="chip.tone"
+              :title="chip.title"
+              :aria-label="chip.title"
+              :disabled="!chip.rollup"
+              @click.stop="chip.rollup && emit('test', chip.rollup)"
             >
-              <i class="aw-icon aw-icon-file-text" />
+              <i class="aw-icon" :class="chip.kind === 'doctest' ? 'aw-icon-file-text' : 'aw-icon-table-2'" aria-hidden="true" />
+              <span class="aw-figure">{{ chip.label }}</span>
             </button>
-            <span v-else class="none" title="No working paper yet">—</span>
+            <span v-if="!chips(row).length" class="no-tests">No test</span>
           </span>
 
-          <span class="review" :data-reviewed="row.review_status === 'reviewed'">
-            <i v-if="row.review_status === 'reviewed'" class="aw-icon aw-icon-circle-check" />
-            <span v-else class="draft-ring" />
-            {{ row.review_status === 'reviewed' ? 'Reviewed' : 'Draft' }}
+          <span class="conclusion-cell">
+            <span class="verdict" :data-tone="conclusionMeta(row).tone">
+              <i class="aw-icon" :class="conclusionMeta(row).icon" aria-hidden="true" />{{ conclusionMeta(row).label }}
+            </span>
+            <span v-if="limitNote(row)" class="limit" :title="row.execution_rollup.evidence_ceiling ?? ''">{{ limitNote(row) }}</span>
+            <span v-if="row.review_status === 'reviewed'" class="by" data-by="you">
+              <i class="aw-icon aw-icon-check" aria-hidden="true" />Signed off
+            </span>
+            <span v-else-if="row.created_by === 'agent'" class="by" data-by="ai">
+              <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI draft
+            </span>
+          </span>
+
+          <span class="finding-cell">
+            <button
+              v-if="findingsFor(row).length"
+              type="button"
+              class="finding-flag"
+              :data-severity="flagSeverity(findingsFor(row))"
+              :title="flagTitle(findingsFor(row))"
+              :aria-label="`Open ${plural(findingsFor(row).length, 'finding')}`"
+              @click.stop="emit('finding', findingsFor(row)[0])"
+            >
+              <i class="aw-icon aw-icon-flag" aria-hidden="true" />
+              {{ findingsFor(row).length === 1 ? 'Finding' : `${findingsFor(row).length} findings` }}
+            </button>
+            <span v-else-if="owesFinding(row)" class="finding-owed" title="An adverse conclusion with no finding drafted from it">
+              Not drafted
+            </span>
           </span>
 
           <i class="aw-icon aw-icon-chevron-right go" />
@@ -255,12 +304,12 @@ function testKinds(row: RcmRow): { data: number; doc: number } {
 }
 
 /* One template, shared by the header and every row, so the columns line up
-   without a table and without the frozen-column shadows the old grid needed. */
+   without a table. Risk and control share the width equally. */
 .head, .row {
   display: grid;
-  grid-template-columns: 6rem minmax(0, 1.2fr) minmax(0, 1.2fr) 7.5rem 8.125rem 8rem 3rem 5.25rem 1.75rem;
-  gap: 0 .875rem;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 9.5rem 9.5rem 6.5rem 1rem;
+  gap: 0 1rem;
+  align-items: start;
   min-width: 0;
 }
 .head {
@@ -269,22 +318,23 @@ function testKinds(row: RcmRow): { data: number; doc: number } {
   color: var(--aw-muted);
   font-size: var(--aw-text-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
 }
+.head > :first-child { padding-left: 1.125rem; }
 
 .group {
-  display: flex; align-items: center; gap: .625rem;
-  width: 100%; padding: .4375rem 1rem;
+  display: flex; align-items: baseline; gap: .625rem;
+  width: 100%; padding: .5rem 1rem;
   border: 0; border-top: 1px solid var(--aw-border);
   background: var(--aw-canvas); color: inherit; font: inherit;
   text-align: left; cursor: pointer;
 }
 .group:hover { background: var(--aw-raised); }
 .group:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
-.group .aw-icon { flex: none; color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.group .aw-icon { flex: none; align-self: center; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .group-name { color: var(--aw-ink-strong); font-size: var(--aw-text-base); font-weight: 600; }
 .group-summary { color: var(--aw-muted); font-size: var(--aw-text-xs); }
 
 .row {
-  width: 100%; padding: .625rem 1rem;
+  width: 100%; padding: .75rem 1rem;
   border: 0; border-top: 1px solid var(--aw-border);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
@@ -292,106 +342,76 @@ function testKinds(row: RcmRow): { data: number; doc: number } {
 .row:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
 .row.selected { background: var(--aw-teal-soft); }
 
-.identity { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.id-line { display: inline-flex; align-items: center; gap: .3rem; }
-.row-id { color: var(--aw-ink-strong); font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); font-weight: 600; }
-.ai-spark { color: var(--aw-accent); font-size: var(--aw-text-2xs); flex: none; }
-.rating { display: inline-flex; align-items: center; gap: .3125rem; font-size: var(--aw-text-xs); font-weight: 600; text-transform: capitalize; }
-.rating-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--aw-muted); }
-.rating[data-rating='critical'] { color: var(--aw-danger-ink); }
-.rating[data-rating='critical'] .rating-dot { background: var(--aw-danger-ink); }
-.rating[data-rating='high'] { color: var(--aw-danger); }
-.rating[data-rating='high'] .rating-dot { background: var(--aw-danger); }
-.rating[data-rating='medium'] { color: var(--aw-warn-ink); }
-.rating[data-rating='medium'] .rating-dot { background: var(--aw-warn); }
-.rating[data-rating='low'] { color: var(--aw-low-ink); }
-.rating[data-rating='low'] .rating-dot { background: var(--aw-low); }
+/* The rating orders attention, so it is a mark rather than a word. */
+.risk-cell { display: flex; gap: .5rem; min-width: 0; }
+.rating-dot { flex: none; width: 10px; height: 10px; margin-top: .3rem; border-radius: 50%; background: var(--aw-border-strong); }
+.rating-dot[data-rating='critical'] { background: var(--aw-danger-ink); box-shadow: 0 0 0 2px var(--aw-danger-soft); }
+.rating-dot[data-rating='high'] { background: var(--aw-danger); }
+.rating-dot[data-rating='medium'] { background: var(--aw-warn); }
+.rating-dot[data-rating='low'] { background: transparent; border: 1.5px solid var(--aw-muted); box-sizing: border-box; }
 
-/* Two lines, clamped: one row with a six-line risk statement must not set the
-   height of every row in the matrix. The whole text is in the drawer. */
-.statement-cell { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
-.statement, .control {
-  display: -webkit-box; overflow: hidden;
-  font-size: var(--aw-text-base); line-height: 1.4;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-}
-.statement { color: var(--aw-ink); }
-.policy-ref {
-  display: inline-flex; align-items: center; gap: .25rem; align-self: flex-start;
-  padding: .03rem .4rem;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-pill);
-  background: var(--aw-canvas);
-  color: var(--aw-muted);
-  font-size: var(--aw-text-2xs); font-weight: 600;
-}
-.policy-ref .aw-icon { font-size: var(--aw-text-2xs); color: var(--aw-teal); }
-.control { color: var(--aw-ink-soft); }
+.statement, .control { color: var(--aw-ink); font-size: var(--aw-text-base); line-height: 1.45; }
+.control-cell { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
+.control-meta { color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .no-control { display: inline-flex; align-items: center; gap: .375rem; color: var(--aw-warn-ink); font-size: var(--aw-text-base); font-style: italic; }
 .no-control .aw-icon { font-size: var(--aw-text-xs); }
 
-.tests { display: flex; flex-direction: column; gap: .2rem; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); white-space: nowrap; }
-.tests-line { white-space: nowrap; }
-.test-kinds { display: inline-flex; align-items: center; gap: .25rem; flex-wrap: wrap; }
-.kind-badge {
-  display: inline-flex; align-items: center;
-  padding: .02rem .35rem;
-  border-radius: var(--aw-radius-pill);
-  font-size: var(--aw-text-2xs); font-weight: 600;
-}
-.kind-badge.data { background: var(--aw-teal-soft); color: var(--aw-teal-strong); border: 1px solid var(--aw-teal-line); }
-.kind-badge.doc { background: var(--aw-accent-soft); color: var(--aw-accent); border: 1px solid var(--aw-accent-line); }
-.exceptions { color: var(--aw-danger); font-weight: 600; }
-
-.pill {
-  display: inline-flex; padding: .125rem .5625rem;
-  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-pill);
+/* One chip per test: kind and result, and a way to the test. */
+.tests { display: flex; flex-wrap: wrap; gap: .25rem; min-width: 0; }
+.test-chip {
+  display: inline-flex; align-items: center; gap: .25rem;
+  height: 1.375rem; padding: 0 .4rem;
+  border: 1px solid var(--aw-border); border-radius: 6px;
   background: var(--aw-panel); color: var(--aw-ink-soft);
-  font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap;
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
 }
-.pill[data-tone='ok'] { border-color: var(--aw-ok-line); background: var(--aw-ok-soft); color: var(--aw-ok); }
-.pill[data-tone='warn'] { border-color: var(--aw-warn-line); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
-.pill[data-tone='bad'] { border-color: var(--aw-danger-line); background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
+.test-chip .aw-icon { font-size: var(--aw-text-2xs); }
+.test-chip:hover:not(:disabled) { border-color: var(--aw-teal-line); }
+.test-chip:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
+.test-chip:disabled { cursor: default; }
+.test-chip[data-tone='ok'] { color: var(--aw-ok); }
+.test-chip[data-tone='bad'] { border-color: var(--aw-danger-line); background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
+.test-chip[data-tone='warn'] { border-color: var(--aw-warn-line); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
+.test-chip[data-tone='open'] { color: var(--aw-muted); border-style: dashed; }
+.no-tests { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); font-style: italic; }
 
-.findings { display: flex; align-items: center; gap: .375rem; min-width: 0; }
-.finding-chip {
-  display: inline-flex; align-items: center; gap: .3125rem;
-  padding: .125rem .5rem;
-  border: 1px solid var(--aw-warn-line); border-radius: var(--aw-radius-control);
-  background: var(--aw-warn-soft); color: var(--aw-warn-ink);
-  font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap;
+.conclusion-cell { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
+.verdict { display: inline-flex; align-items: center; gap: .375rem; font-size: var(--aw-text-sm); font-weight: 600; color: var(--aw-muted); }
+.verdict[data-tone='ok'] { color: var(--aw-ok); }
+.verdict[data-tone='warn'] { color: var(--aw-warn-ink); }
+.verdict[data-tone='bad'] { color: var(--aw-danger); }
+.limit { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); }
+.by { display: inline-flex; align-items: center; gap: .25rem; font-size: var(--aw-text-2xs); }
+.by[data-by='ai'] { color: var(--aw-accent); }
+.by[data-by='you'] { color: var(--aw-ok); font-weight: 600; }
+.by .aw-icon { font-size: var(--aw-text-2xs); }
+
+/* A finding is a place to go, so it is a flag that goes there. */
+.finding-cell { display: flex; min-width: 0; }
+.finding-flag {
+  display: inline-flex; align-items: center; gap: .3rem;
+  height: 1.5rem; padding: 0 .5rem;
+  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel); color: var(--aw-ink);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap; cursor: pointer;
 }
-.finding-chip .finding-id { font-family: var(--aw-font-mono); }
-.findings .more { color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
-.findings .none { color: var(--aw-border-strong); font-size: var(--aw-text-sm); }
+.finding-flag .aw-icon { font-size: var(--aw-text-xs); }
+.finding-flag:hover { border-color: var(--aw-teal); color: var(--aw-teal-strong); }
+.finding-flag:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
+.finding-flag[data-severity='critical'] .aw-icon, .finding-flag[data-severity='high'] .aw-icon { color: var(--aw-danger); }
+.finding-flag[data-severity='medium'] .aw-icon { color: var(--aw-warn); }
+.finding-flag[data-severity='low'] .aw-icon { color: var(--aw-muted); }
+.finding-owed { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); }
 
-.paper { display: flex; align-items: center; }
-.paper .none { color: var(--aw-border-strong); font-size: var(--aw-text-sm); }
-.paper-link {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 1.75rem; height: 1.75rem; padding: 0;
-  border: 1px solid transparent; border-radius: var(--aw-radius-control);
-  background: none; color: var(--aw-teal); font: inherit; cursor: pointer;
-}
-.paper-link:hover { border-color: var(--aw-border); background: var(--aw-panel); }
-.paper-link:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
-.paper-link .aw-icon { font-size: var(--aw-text-base); }
-
-.review { display: inline-flex; align-items: center; gap: .3125rem; color: var(--aw-muted); font-size: var(--aw-text-xs); }
-.review[data-reviewed='true'] { color: var(--aw-ok); }
-.review .aw-icon { font-size: var(--aw-text-sm); }
-.draft-ring { width: 12px; height: 12px; border: 1.5px dashed var(--aw-border-strong); border-radius: 50%; }
-
-.go { color: var(--aw-border-strong); font-size: var(--aw-text-sm); }
+.go { align-self: center; color: var(--aw-border-strong); font-size: var(--aw-text-sm); }
 .row.selected .go { color: var(--aw-teal); }
 
 .empty { margin: 0; padding: 1.5rem 1rem; color: var(--aw-muted); font-size: var(--aw-text-sm); text-align: center; }
 
-/* Below this the verdict columns are what survive: the two prose columns are
-   the ones a reader can open the row for. */
+/* Narrow: the control moves under the risk, so the verdict columns survive. */
 @container workspace-panel (max-width: 66rem) {
-  .head, .row { grid-template-columns: 6rem minmax(0, 1.4fr) 6.875rem 8.125rem 3rem 5.25rem 1.75rem; }
-  .head > :nth-child(3), .row > :nth-child(3) { display: none; }
-  .head > :nth-child(6), .row > :nth-child(6) { display: none; }
+  .head, .row { grid-template-columns: minmax(0, 1fr) 8.5rem 8.5rem 6rem 1rem; }
+  .head > :nth-child(2) { display: none; }
+  .row .control-cell { grid-column: 1; grid-row: 2; margin: .375rem 0 0 1.125rem; }
 }
 </style>

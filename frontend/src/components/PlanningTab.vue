@@ -5,14 +5,15 @@ import { useToast } from 'primevue/usetoast'
 import { useConfirm } from 'primevue/useconfirm'
 import Button from 'primevue/button'
 import Drawer from 'primevue/drawer'
-import SplitButton from 'primevue/splitbutton'
+import IconField from 'primevue/iconfield'
+import InputIcon from 'primevue/inputicon'
+import InputText from 'primevue/inputtext'
 
 import { api, ApiError } from '../api'
 import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
-import type { CycleVouchMetadata, DocumentSchemaCatalogEntry, PlanningPayload, RcmCompletion, RcmRow, TestRollup, WorkspaceSummary } from '../types'
-import UiReviewBar from './ui/UiReviewBar.vue'
+import type { CycleVouchMetadata, DocumentSchemaCatalogEntry, FindingSummary, PlanningPayload, RcmCompletion, RcmRow, TestRollup, WorkspaceSummary } from '../types'
 import { RCM_CHIPS, filterRows, rcmStatus } from './planning/rcmStatus'
 import type { RcmFilter } from './planning/rcmStatus'
 import RcmCycleMap from './planning/RcmCycleMap.vue'
@@ -70,11 +71,13 @@ const filteredByChips = computed(() => rcmFilter.value.reduce(
   (rows, key) => filterRows(rows, key, data.value?.finding_rollups, completion.value),
   data.value?.rcm ?? [],
 ))
+const search = ref('')
 const visibleRcm = computed(() => {
-  if (!selectedProcess.value) return filteredByChips.value
-  return filteredByChips.value.filter(
-    row => (String(row.process ?? '').trim() || 'Unassigned') === selectedProcess.value,
-  )
+  const term = search.value.trim().toLowerCase()
+  return filteredByChips.value.filter(row => {
+    if (selectedProcess.value && (String(row.process ?? '').trim() || 'Unassigned') !== selectedProcess.value) return false
+    return !term || `${row.id} ${row.risk} ${row.control}`.toLowerCase().includes(term)
+  })
 })
 const cycleOrder = computed(() => {
   const cycle = data.value?.planning?.cycle
@@ -102,11 +105,49 @@ const aiRcmSummary = computed(() => {
       docTests += (row.test_refs ?? []).filter(r => r.startsWith('doctest:')).length
     }
   }
-  return { total: rows.length, aiCount, policyCited, dataTests, docTests, reviewed }
+  let testsRun = 0
+  let adverse = 0
+  let adverseCovered = 0
+  for (const row of rows) {
+    testsRun += row.execution_rollup.completed ?? 0
+    const conclusion = String(row.execution_rollup.control_conclusion ?? '')
+    if (conclusion === 'ineffective' || conclusion === 'partially_effective') {
+      adverse += 1
+      if (data.value?.finding_rollups.by_rcm[row.id]?.length) adverseCovered += 1
+    }
+  }
+  return {
+    total: rows.length, aiCount, policyCited, dataTests, docTests, reviewed,
+    tests: dataTests + docTests, testsRun, adverse, adverseCovered,
+  }
 })
 const rcmStatusModel = computed(() => rcmStatus(
   data.value?.rcm ?? [], data.value?.finding_rollups, completion.value,
 ))
+/**
+ * The matrix's filters, as one segmented choice over the rows. The page used
+ * to carry three progress meters and seven coloured chips above the stage
+ * strip; the meters moved into the header's strip, and only the chips that
+ * match something are drawn.
+ */
+const filterCounts = computed(() => new Map(
+  (rcmStatusModel.value.filters ?? []).flatMap(group => group.options.map(option => [option.key, option.value] as const)),
+))
+const FILTER_SEGMENT_LABELS: Partial<Record<RcmFilter, string>> = {
+  missing_finding: 'Need a finding',
+  evidence_limit: 'Evidence limited',
+  agent_concluded: 'AI-set, unread',
+}
+const filterSegments = computed(() => RCM_CHIPS
+  .filter(chip => (filterCounts.value.get(chip.filter) ?? 0) > 0 || rcmFilter.value.includes(chip.filter as RcmFilter))
+  .map(chip => ({
+    key: chip.filter as RcmFilter,
+    label: FILTER_SEGMENT_LABELS[chip.filter as RcmFilter] ?? chip.label ?? chip.filter,
+    count: filterCounts.value.get(chip.filter) ?? 0,
+  })))
+function setRcmFilter(key: RcmFilter | null) {
+  rcmFilter.value = key ? [key] : []
+}
 const selectedFindings = computed(
   () => data.value?.finding_rollups.by_rcm[selectedRcmId.value ?? ''] ?? [],
 )
@@ -264,12 +305,37 @@ function openRcmRow(tab?: string) {
   if (!selectedRcmId.value) return
   void nav.push('rcm-row', { rcm: selectedRcmId.value, tab })
 }
-/** The matrix's paper column: the row's own page, on its paper tab. */
-function openPaper(row: RcmRow) {
-  void nav.push('rcm-row', { rcm: row.id, tab: 'paper' })
-}
 function openTest(rollup: TestRollup) {
   void nav.push(rollup.kind === 'datatest' ? 'data-tests' : 'doc-tests', { test: rollup.test_id })
+}
+function openFinding(finding: FindingSummary) {
+  void nav.push('findings', { finding: finding.id })
+}
+/**
+ * The rows in the order the grid draws them — grouped by process, groups in
+ * cycle order — so the drawer's previous and next walk the matrix as it is
+ * read rather than as it is stored.
+ */
+const drawnOrder = computed(() => {
+  const groups = new Map<string, RcmRow[]>()
+  for (const row of visibleRcm.value) {
+    const key = String(row.process ?? '').trim() || 'Unassigned'
+    const bucket = groups.get(key)
+    if (bucket) bucket.push(row)
+    else groups.set(key, [row])
+  }
+  const order = new Map(cycleOrder.value.map((name, idx) => [name, idx]))
+  return [...groups]
+    .sort((a, b) => (order.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (order.get(b[0]) ?? Number.MAX_SAFE_INTEGER))
+    .flatMap(([, rows]) => rows)
+})
+const drawnAt = computed(() => drawnOrder.value.findIndex(row => row.id === selectedRcmId.value))
+const drawerPosition = computed(() => (
+  drawnAt.value >= 0 ? { at: drawnAt.value + 1, of: drawnOrder.value.length } : null
+))
+function stepRcm(delta: number) {
+  const target = drawnOrder.value[drawnAt.value + delta]
+  if (target) openRcm(target)
 }
 function addTestTo(kind: 'data' | 'document' | 'link' | 'generate') {
   const id = selectedRcmId.value
@@ -305,9 +371,13 @@ async function approveRcmRow() {
   if (!id) return
   saving.value = true
   try {
+    // Read before the reload: a signed-off row may leave a filtered view, and
+    // the next row is the one after it as the auditor saw the matrix.
+    const next = drawnOrder.value[drawnAt.value + 1] ?? null
     if (!(await updateRcm(id, { review_status: 'reviewed' }))) return
     await reload()
     toast.add({ severity: 'success', summary: 'Row signed off by auditor', life: 2200 })
+    if (next && data.value?.rcm.some(row => row.id === next.id)) openRcm(next)
   } catch (error) {
     fail('Signed off, but could not reload the matrix', error)
   } finally { saving.value = false }
@@ -547,6 +617,16 @@ const runOptions = computed(() => [
 // frequent enough to stand permanently beside the one that says what is
 // outstanding, so they live behind one menu instead of seven controls.
 const rcmActions = computed(() => [
+  { label: 'Add a risk', icon: 'aw-icon aw-icon-plus', command: () => void addRcm() },
+  { separator: true },
+  ...runOptions.value,
+  {
+    label: 'Generate working papers',
+    icon: 'aw-icon aw-icon-file-text',
+    disabled: !data.value?.rcm.length || rcmBusy.value,
+    command: () => void generateWorkingPapers(),
+  },
+  { separator: true },
   {
     label: 'Generate planning drafts',
     icon: 'aw-icon aw-icon-sparkles',
@@ -593,40 +673,51 @@ const rcmActions = computed(() => [
          control matrix` again over the grid. One count sentence, and at most
          one primary — the write-up the file owes, or adding a risk. -->
     <header class="page-head">
-      <div class="head-copy">
-        <h1>Risk and control matrix</h1>
-        <span v-if="aiRcmSummary && aiRcmSummary.aiCount > 0" class="ai-corpus-pill">
+      <h1>Risk and control matrix</h1>
+      <!-- Where the matrix stands: what the AI drafted and ran, then what a
+           person has signed. One strip in place of a five-count pill and three
+           progress meters. -->
+      <ol v-if="aiRcmSummary" class="pipeline" aria-label="Where the matrix stands">
+        <li class="step" data-by="ai">
           <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          {{ aiRcmSummary.aiCount }} AI risks
-          <template v-if="aiRcmSummary.policyCited"> · {{ aiRcmSummary.policyCited }} policy-cited</template>
-          <template v-if="aiRcmSummary.dataTests || aiRcmSummary.docTests">
-            · {{ aiRcmSummary.dataTests }} Data + {{ aiRcmSummary.docTests }} Doc tests
-          </template>
-          · {{ aiRcmSummary.reviewed }}/{{ aiRcmSummary.total }} signed off
-        </span>
-      </div>
+          <span>AI drafted</span>
+          <b class="aw-figure">{{ aiRcmSummary.aiCount }}</b>
+          <span>{{ aiRcmSummary.aiCount === 1 ? 'risk' : 'risks' }}</span>
+          <span v-if="aiRcmSummary.policyCited" class="muted">· {{ aiRcmSummary.policyCited }} cite a policy</span>
+        </li>
+        <li class="step-sep" aria-hidden="true">›</li>
+        <li class="step" data-by="ai">
+          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
+          <span>Tests run</span>
+          <b class="aw-figure">{{ aiRcmSummary.testsRun }}</b>
+          <span class="muted">of {{ aiRcmSummary.tests }}</span>
+        </li>
+        <template v-if="aiRcmSummary.adverse">
+          <li class="step-sep" aria-hidden="true">›</li>
+          <li class="step" data-by="ai">
+            <i class="aw-icon aw-icon-flag" aria-hidden="true" />
+            <span>Findings for</span>
+            <b class="aw-figure">{{ aiRcmSummary.adverseCovered }}</b>
+            <span class="muted">of {{ aiRcmSummary.adverse }} adverse</span>
+          </li>
+        </template>
+        <li class="step-sep" aria-hidden="true">›</li>
+        <li class="step" data-by="you">
+          <i class="aw-icon aw-icon-user-round-check" aria-hidden="true" />
+          <span>You signed off</span>
+          <b class="aw-figure">{{ aiRcmSummary.reviewed }}</b>
+          <span class="muted">of {{ aiRcmSummary.total }}</span>
+        </li>
+      </ol>
       <span class="grow" />
-      <Button label="Add risk" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="addRcm" />
-      <SplitButton
-        label="Run tests"
-        icon="aw-icon aw-icon-play"
-        size="small"
-        outlined
-        severity="secondary"
-        :model="runOptions"
-        :loading="runningAllDataTests || runningAllDocumentTests"
-        :disabled="isActive"
-        @click="runAllDataTests()"
-      />
       <Button
-        label="Generate working papers"
-        icon="aw-icon aw-icon-file-text"
+        v-if="!findingsPending.length"
+        label="Add risk"
+        icon="aw-icon aw-icon-plus"
         size="small"
         outlined
         severity="secondary"
-        :loading="generatingPapers"
-        :disabled="!data.rcm.length || rcmBusy"
-        @click="generateWorkingPapers"
+        @click="addRcm"
       />
       <Button
         v-if="findingsPending.length"
@@ -638,52 +729,73 @@ const rcmActions = computed(() => [
       />
       <UiOverflowMenu :items="rcmActions" tooltip="More RCM actions" />
     </header>
-    <section class="rcm-view">
+    <section class="rcm-view" :class="{ solo: !data.rcm.length }">
       <input ref="rcmImportInput" type="file" accept=".xlsx,.xls,.csv,.tsv" hidden @change="importRcm"/>
-      <UiReviewBar
-        :lanes="rcmStatusModel.lanes"
-        :chips="RCM_CHIPS"
-        :filters="rcmStatusModel.filters"
-        allLabel="All rows"
-        :total="data.rcm.length"
-        :filter="rcmFilter"
-        @filter="rcmFilter = ($event as RcmFilter[])"
-      >
-        <!-- Blanket sign-off writes to the file, so it stays a button beside
-             the chip that counts what it settles rather than becoming one. -->
-        <template v-if="unreviewedRows.length" #settle>
-          <button
-            type="button"
-            class="settle"
-            :disabled="rcmBusy"
-            @click="markRowsReviewed(unreviewedRows)"
-          >
-            Mark {{ unreviewedRows.length }} reviewed
-          </button>
-        </template>
-      </UiReviewBar>
 
+      <!-- The cycle once, beside the matrix, as the way through it. -->
       <RcmCycleMap
         v-if="data.rcm.length"
+        class="rcm-stages"
         :cycle="data.planning.cycle ?? null"
         :rows="filteredByChips"
         :selectedProcess="selectedProcess"
         @select="selectedProcess = $event"
       />
 
-      <RcmGrid
-        :rows="visibleRcm"
-        :findingRollups="data.finding_rollups"
-        :selectedId="detailOpen ? selectedRcmId : null"
-        :papers="data.working_papers"
-        :cycleOrder="cycleOrder"
-        @open="openRcm"
-        @paper="openPaper"
-      />
-      <!-- A filter that hides every row would otherwise read as an empty RCM. -->
-      <p v-if="data.rcm.length && !visibleRcm.length" class="empty">
-        No row matches this filter. It was counted against the whole matrix, which may have moved since.
-      </p>
+      <div class="rcm-main">
+        <div v-if="data.rcm.length" class="rcm-toolbar">
+          <div class="aw-segmented" role="group" aria-label="Show">
+            <button type="button" :class="{ on: !rcmFilter.length }" :aria-pressed="!rcmFilter.length" @click="setRcmFilter(null)">
+              All <span class="aw-figure">{{ data.rcm.length }}</span>
+            </button>
+            <button
+              v-for="segment in filterSegments"
+              :key="segment.key"
+              type="button"
+              :class="{ on: rcmFilter.includes(segment.key) }"
+              :aria-pressed="rcmFilter.includes(segment.key)"
+              @click="setRcmFilter(rcmFilter.includes(segment.key) ? null : segment.key)"
+            >{{ segment.label }} <span class="aw-figure">{{ segment.count }}</span></button>
+          </div>
+          <span class="grow" />
+          <span class="rating-key" aria-label="Risk rating key">
+            <span><i data-rating="high" />High</span>
+            <span><i data-rating="medium" />Medium</span>
+            <span><i data-rating="low" />Low</span>
+          </span>
+          <IconField class="rcm-search">
+            <InputIcon class="aw-icon aw-icon-search" />
+            <InputText v-model="search" size="small" placeholder="Search risks and controls" aria-label="Search risks and controls" />
+          </IconField>
+          <!-- Blanket sign-off writes to the file, so it is a button, not a
+               filter, and it asks before it does anything. -->
+          <Button
+            v-if="unreviewedRows.length"
+            class="settle"
+            :label="`Sign off ${unreviewedRows.length}`"
+            icon="aw-icon aw-icon-check"
+            size="small"
+            outlined
+            severity="secondary"
+            :disabled="rcmBusy"
+            @click="markRowsReviewed(unreviewedRows)"
+          />
+        </div>
+
+        <RcmGrid
+          :rows="visibleRcm"
+          :findingRollups="data.finding_rollups"
+          :selectedId="detailOpen ? selectedRcmId : null"
+          :cycleOrder="cycleOrder"
+          @open="openRcm"
+          @test="openTest"
+          @finding="openFinding"
+        />
+        <!-- A filter that hides every row would otherwise read as an empty RCM. -->
+        <p v-if="data.rcm.length && !visibleRcm.length" class="empty">
+          No row matches this filter. It was counted against the whole matrix, which may have moved since.
+        </p>
+      </div>
     </section>
 
     <!-- Quick edits open beside the matrix rather than over it. What the
@@ -694,7 +806,7 @@ const rcmActions = computed(() => [
       v-model:visible="detailOpen"
       position="right"
       class="aw-drawer--bare"
-      :style="{ width: 'min(27.5rem, 96vw)' }"
+      :style="{ width: 'min(32rem, 96vw)' }"
       @hide="closeRcm"
     >
       <RcmRowDrawer
@@ -703,6 +815,7 @@ const rcmActions = computed(() => [
         :row="selectedRcm"
         :findings="selectedFindings"
         :saving="saving"
+        :position="drawerPosition"
         @save="saveRcmRow"
         @approve="approveRcmRow"
         @close="closeRcm"
@@ -710,7 +823,10 @@ const rcmActions = computed(() => [
         @paper="openRcmRow('paper')"
         @openRow="openRcmRow"
         @openTest="openTest"
+        @openFinding="openFinding"
         @addTest="addTestTo"
+        @previous="stepRcm(-1)"
+        @next="stepRcm(1)"
       />
     </Drawer>
 
@@ -727,27 +843,45 @@ const rcmActions = computed(() => [
 </template>
 
 <style scoped>
-.rcm-view { display:flex; flex-direction:column; gap:.75rem }
+/* The cycle beside the matrix; stacked when there is no room for both. */
+.rcm-view { display:grid; grid-template-columns: 17.5rem minmax(0, 1fr); gap:.75rem; align-items:start }
+.rcm-stages { position:sticky; top:0 }
+.rcm-main { display:flex; flex-direction:column; gap:.625rem; min-width:0; grid-column: 2 }
+.rcm-view.solo { grid-template-columns: minmax(0, 1fr) }
+.rcm-view.solo .rcm-main { grid-column: 1 }
+@container workspace-panel (max-width: 60rem) {
+  .rcm-view { grid-template-columns: minmax(0, 1fr) }
+  .rcm-stages { position:static }
+  .rcm-main { grid-column: 1 }
+}
+.rcm-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem .75rem }
+.rcm-search :deep(.p-inputtext) { width: 15rem }
+.rating-key { display:inline-flex; align-items:center; gap:.625rem; color:var(--aw-muted); font-size:var(--aw-text-xs) }
+.rating-key span { display:inline-flex; align-items:center; gap:.3rem }
+.rating-key i { width:9px; height:9px; border-radius:50%; background:var(--aw-border-strong) }
+.rating-key i[data-rating='high'] { background:var(--aw-danger) }
+.rating-key i[data-rating='medium'] { background:var(--aw-warn) }
+.rating-key i[data-rating='low'] { background:transparent; border:1.5px solid var(--aw-muted); box-sizing:border-box }
 
 .grow { flex:1 }
-.head-copy { display:flex; align-items:center; gap:.625rem; flex-wrap:wrap; min-width:0 }
-.ai-corpus-pill {
+/* --- the header: the AI's steps, then yours ------------------------------ */
+.pipeline {
+  display:flex; align-items:center; flex-wrap:wrap; gap:2px;
+  margin:0 0 0 .5rem; padding:3px; list-style:none;
+  border:1px solid var(--aw-border); border-radius:var(--aw-radius-control);
+  background:var(--aw-panel);
+}
+.step {
   display:inline-flex; align-items:center; gap:.35rem;
-  padding:.15rem .6rem;
-  border:1px solid var(--aw-accent-line);
-  border-radius:var(--aw-radius-pill);
-  background:var(--aw-accent-soft);
-  color:var(--aw-accent);
-  font-size:var(--aw-text-xs); font-weight:600; white-space:nowrap;
+  padding:.25rem .6rem; border-radius:calc(var(--aw-radius-control) - 2px);
+  color:var(--aw-ink-soft); font-size:var(--aw-text-xs); white-space:nowrap;
 }
-.settle {
-  padding:.25rem .625rem; border:1px solid var(--aw-border-strong); border-radius:var(--aw-radius-control);
-  background:var(--aw-panel); color:var(--aw-ink-soft);
-  font:inherit; font-size:var(--aw-text-xs); font-weight:600; white-space:nowrap; cursor:pointer;
-}
-.settle:hover:not(:disabled) { border-color:var(--aw-teal); color:var(--aw-teal) }
-.settle:focus-visible { outline:2px solid var(--aw-teal); outline-offset:1px }
-.settle:disabled { opacity:.5; cursor:not-allowed }
+.step[data-by='ai'] { background:color-mix(in srgb, var(--aw-accent-soft) 70%, transparent) }
+.step[data-by='ai'] > .aw-icon { color:var(--aw-accent) }
+.step[data-by='you'] > .aw-icon { color:var(--aw-teal) }
+.step b { color:var(--aw-ink-strong); font-weight:600 }
+.step .muted { color:var(--aw-muted); font-size:var(--aw-text-xs) }
+.step-sep { color:var(--aw-border-strong); font-size:var(--aw-text-xs) }
 .planning-tab { display:flex; flex-direction:column; gap: var(--aw-section-gap); min-height:100% }
 .muted { color:var(--aw-muted); font-size:var(--aw-text-sm) }
 .section-toolbar { display:flex; align-items:center; gap:.55rem }

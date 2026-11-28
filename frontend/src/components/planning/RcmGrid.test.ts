@@ -21,10 +21,6 @@ function mountGrid(rows: RcmRow[], props: Record<string, unknown> = {}) {
   return mount(RcmGrid, { props: { rows, ...props } })
 }
 
-function cells(wrapper: ReturnType<typeof mountGrid>, index: number) {
-  return wrapper.findAll('.row')[index].element.textContent?.replace(/\s+/g, ' ').trim() ?? ''
-}
-
 describe('RcmGrid', () => {
   it('reads rather than edits: no cell is a form control', () => {
     const wrapper = mountGrid([row()])
@@ -44,29 +40,63 @@ describe('RcmGrid', () => {
     expect(wrapper.emitted('open')?.[0]).toEqual([expect.objectContaining({ id: 'RCM-R1' })])
   })
 
-  it('carries the verdicts that used to sit past the right edge', () => {
-    const wrapper = mountGrid([row({
-      execution_rollup: {
-        tests: 2, completed: 2, exceptions: 3, control_conclusion: 'ineffective', test_rollups: [],
-      },
-      review_status: 'reviewed',
-    })], {
-      findingRollups: {
-        by_rcm: { 'RCM-R1': [{ id: 'F-1', severity: 'critical' }] },
-      } as unknown as FindingRollups,
-    })
+  it('reads risk and control in full, with the rating as a mark', () => {
+    const wrapper = mountGrid([row({ control_owner: 'procurement approver', control_type: 'preventive' })])
 
-    const text = cells(wrapper, 0)
-    // The conclusion, the exception count, the finding and the sign-off all
-    // read without a horizontal scroll.
-    expect(text).toContain('2 tests · 3 exc')
-    expect(text).toContain('Ineffective')
-    expect(text).toContain('F-1critical')
-    expect(text).toContain('Reviewed')
-    // The `RCM-` prefix is on every row, so it identifies nothing.
-    expect(wrapper.find('.row-id').text()).toBe('R1')
+    expect(wrapper.find('.statement').text()).toBe('A risk statement.')
+    expect(wrapper.find('.control').text()).toBe('A control statement.')
+    expect(wrapper.find('.control-meta').text()).toBe('Procurement approver · preventive')
+    // The rating is a dot with a name, not a word in the row.
+    const dot = wrapper.find('.rating-dot')
+    expect(dot.attributes('data-rating')).toBe('high')
+    expect(dot.attributes('aria-label')).toBe('High risk')
+    expect(wrapper.find('.row-id').exists()).toBe(false)
   })
 
+  it('draws each test as a chip carrying its own result, and opens it', async () => {
+    const rollup = (id: string, status: string, exceptions: number, kind = 'datatest') => ({
+      test_id: id, kind, title: `Test ${id}`, status, exception_count: exceptions,
+      open_exception_count: exceptions, executed_count: 1, evidence_count: 0,
+      result_summary: '', conclusion: '', control_conclusion: 'ineffective',
+      scope_limitations: '', finding_refs: [],
+    })
+    const wrapper = mountGrid([row({
+      execution_rollup: {
+        tests: 3, completed: 2, exceptions: 52, control_conclusion: 'ineffective',
+        test_rollups: [
+          rollup('DAT-1', 'completed_with_exception', 52),
+          rollup('DAT-2', 'completed_no_exception', 0),
+          rollup('DOC-1', 'not_started', 0, 'doctest'),
+        ],
+      },
+    } as Partial<RcmRow>)])
+
+    const chips = wrapper.findAll('.test-chip')
+    expect(chips.map(chip => [chip.attributes('data-tone'), chip.text()])).toEqual([
+      ['bad', '52'], ['ok', '✓'], ['open', '–'],
+    ])
+    expect(chips[0].attributes('title')).toBe('Test DAT-1 — 52 exceptions')
+    // No sentence restating the chips underneath them.
+    expect(wrapper.text()).not.toContain('exceptions ·')
+
+    await chips[0].trigger('click')
+    expect(wrapper.emitted('test')?.[0]?.[0]).toMatchObject({ test_id: 'DAT-1' })
+    // The test, not the row's drawer.
+    expect(wrapper.emitted('open')).toBeUndefined()
+  })
+
+  it('says why a conclusion stopped short, and who set it', () => {
+    const wrapper = mountGrid([row({
+      execution_rollup: {
+        tests: 2, completed: 2, exceptions: 0, control_conclusion: 'partially_effective', test_rollups: [],
+        evidence_ceiling: 'No executed test names the subject of 2 control requirements: a, b.',
+      },
+    } as Partial<RcmRow>), row({ id: 'RCM-R2', review_status: 'reviewed' })])
+
+    expect(wrapper.findAll('.verdict')[0].text()).toBe('Partially effective')
+    expect(wrapper.find('.limit').text()).toBe('2 requirements not tested')
+    expect(wrapper.findAll('.by').map(node => node.text())).toEqual(['AI draft', 'Signed off'])
+  })
   it('names a risk with nothing written against it', () => {
     const wrapper = mountGrid([row({ control: '   ' })])
 
@@ -86,47 +116,34 @@ describe('RcmGrid', () => {
     expect(wrapper.emitted('open')).toHaveLength(2)
   })
 
-  it('opens a row\'s working paper from its own column, and only where one exists', async () => {
-    const wrapper = mountGrid([row(), row({ id: 'RCM-R2' })], {
-      papers: { 'RCM-R1': '2026-11-03T08:42:00+00:00' },
-    })
-
-    const columns = wrapper.findAll('.paper')
-    expect(columns[0].find('.paper-link').exists()).toBe(true)
-    expect(columns[0].find('.paper-link').attributes('aria-label'))
-      .toBe('Open the working paper for RCM-R1')
-    // No paper, nothing to open: a dash, as the finding column draws one.
-    expect(columns[1].find('.paper-link').exists()).toBe(false)
-    expect(columns[1].text()).toBe('—')
-
-    await columns[0].find('.paper-link').trigger('click')
-
-    expect(wrapper.emitted('paper')?.[0]).toEqual([expect.objectContaining({ id: 'RCM-R1' })])
-    // The paper, not the row's drawer: the click stops at the icon.
-    expect(wrapper.emitted('open')).toBeUndefined()
-  })
-
-  it('draws the paper column as a dash everywhere before any paper exists', () => {
-    const wrapper = mountGrid([row()])
-
-    expect(wrapper.find('.paper-link').exists()).toBe(false)
-    expect(wrapper.find('.paper').text()).toBe('—')
-  })
-
-  it('says how many findings a row carries without listing them', () => {
-    const wrapper = mountGrid([row()], {
+  it('flags a finding instead of printing its id, and goes to it', async () => {
+    const wrapper = mountGrid([row({
+      execution_rollup: { tests: 1, completed: 1, exceptions: 3, control_conclusion: 'ineffective', test_rollups: [] },
+    }), row({
+      id: 'RCM-R2',
+      execution_rollup: { tests: 1, completed: 1, exceptions: 3, control_conclusion: 'ineffective', test_rollups: [] },
+    })], {
       findingRollups: {
         by_rcm: {
           'RCM-R1': [
-            { id: 'F-1', severity: 'high' },
-            { id: 'F-2', severity: 'medium' },
+            { id: 'F-1', severity: 'medium', title: 'Approvals out of order' },
+            { id: 'F-2', severity: 'high', title: 'Approver lacks the role' },
           ],
         },
       } as unknown as FindingRollups,
     })
 
-    expect(wrapper.find('.finding-chip').text()).toBe('F-1high')
-    expect(wrapper.find('.findings .more').text()).toBe('+1')
+    const flag = wrapper.find('.finding-flag')
+    expect(flag.text()).toBe('2 findings')
+    expect(flag.attributes('data-severity')).toBe('high')
+    expect(flag.attributes('title')).toBe('Medium: Approvals out of order\nHigh: Approver lacks the role')
+    expect(wrapper.text()).not.toContain('F-1')
+    // An adverse row with nothing drafted says so.
+    expect(wrapper.find('.finding-owed').text()).toBe('Not drafted')
+
+    await flag.trigger('click')
+    expect(wrapper.emitted('finding')?.[0]?.[0]).toMatchObject({ id: 'F-1' })
+    expect(wrapper.emitted('open')).toBeUndefined()
   })
 })
 
@@ -144,12 +161,12 @@ describe('RcmGrid groups', () => {
       .toEqual(['Requisition initiation', 'Purchase order'])
   })
 
-  it('says what is wrong with each group, and drops the clauses counting nothing', () => {
+  it('says how much each group tested and found, and drops the clauses counting nothing', () => {
     const wrapper = mountGrid(rows)
     const summaries = wrapper.findAll('.group-summary').map(node => node.text())
 
-    expect(summaries[0]).toBe('2 risks · 1 ineffective · 1 without a control')
-    expect(summaries[1]).toBe('1 risk')
+    expect(summaries[0]).toBe('2 risks · 2 tests · 1 without a control')
+    expect(summaries[1]).toBe('1 risk · 1 test')
   })
 
   it('collapses a group without losing the ones beside it', async () => {
