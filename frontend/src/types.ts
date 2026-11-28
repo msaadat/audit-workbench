@@ -974,6 +974,8 @@ export interface EvidenceRequest {
   reason: string
   next_action?: string
   missing_document_types: string[]
+  /** The fields no record of that type states, when the gap is a field. */
+  missing_fields?: { document_type?: string; fields?: string[] } | null
   status: 'open' | 'received' | 'cancelled'
   auditor_note?: string
   created?: string
@@ -1206,6 +1208,8 @@ export interface DocTest extends TestPlan, TestOutcome {
   rollup?: DocTestRollup
   evidence_requests?: EvidenceRequest[]
   created_by?: 'agent' | 'user' | string | null
+  /** Who set `control_conclusion`: an auditor, or an unattended run. */
+  control_conclusion_source?: 'auditor' | 'agent' | 'none' | string
   created: string
   updated: string
   sha1: string

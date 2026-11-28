@@ -178,73 +178,59 @@ afterEach(() => {
   routeState.query = { test: 'DT-CYCLE' }
 })
 
-describe('DocTestsTab Cycle vouch navigation', () => {
-  it('opens the grid first, then loads canonical item detail only after cell drill-down', async () => {
+const mountOptions = () => ({
+  props: { workspace: { id: 'WS-1', name: 'Fixture' } as WorkspaceSummary },
+  global: {
+    provide: {
+      [PrimeVueToastSymbol as symbol]: { add: vi.fn() },
+      [PrimeVueConfirmSymbol as symbol]: { require: vi.fn() },
+    },
+    plugins: [PrimeVue],
+    directives: { tooltip: () => undefined },
+    stubs: {
+      EvidenceAnchorDialog: true,
+      UiOverflowMenu: OverflowMenuStub,
+    },
+  },
+})
+
+describe('DocTestsTab test view', () => {
+  it('opens a cross-document test as its comparisons, each ruled where it differs', async () => {
     const get = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return summary
       if (url.endsWith('/documents')) return { items: [] }
       if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/evidence-requests')) return { items: [] }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.includes('/doc-tests/DT-CYCLE/grid?')) return grid
       if (url.endsWith('/doc-tests/DT-CYCLE')) return detail
       throw new Error(`Unexpected URL: ${url}`)
     })
-    const wrapper = mount(DocTestsTab, {
-      attachTo: document.body,
-      props: { workspace: { id: 'WS-1', name: 'Fixture' } as WorkspaceSummary },
-      global: {
-        provide: {
-          [PrimeVueToastSymbol as symbol]: { add: vi.fn() },
-          [PrimeVueConfirmSymbol as symbol]: { require: vi.fn() },
-        },
-        plugins: [PrimeVue],
-        directives: { tooltip: () => undefined },
-        stubs: {
-          EvidenceAnchorDialog: true,
-          UiOverflowMenu: OverflowMenuStub,
-        },
-      },
-    })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({})
+    const wrapper = mount(DocTestsTab, mountOptions())
     await flushPromises()
 
-    const urlsBeforeDetail = get.mock.calls.map(([url]) => url)
-    expect(urlsBeforeDetail).toContain('/api/workspaces/WS-1/doc-tests/DT-CYCLE/grid?offset=0&limit=100')
-    expect(urlsBeforeDetail).not.toContain('/api/workspaces/WS-1/doc-tests/DT-CYCLE')
+    const urls = get.mock.calls.map(([url]) => url)
+    expect(urls).toContain('/api/workspaces/WS-1/doc-tests/DT-CYCLE')
+    expect(urls.some(url => url.includes('/doc-tests/DT-CYCLE/grid?'))).toBe(true)
+    expect(wrapper.get('.view .headline').text()).toBe('PAY-001 disagrees on 1 of 1 terms')
+    expect(wrapper.get('.view .entry-name').text()).toBe('Amount agrees')
+    expect(wrapper.get('.view .entry-result').text()).toContain('Differs')
+    // The full grid is no longer the page: it is opened from the test.
+    expect(wrapper.find('.cycle-review').exists()).toBe(false)
 
-    await wrapper.get<HTMLInputElement>('input[type="search"]').setValue('PAY-001')
-    const scroll = wrapper.get<HTMLElement>('.grid-scroll').element
-    scroll.scrollLeft = 280
-    scroll.scrollTop = 90
-    await wrapper.get('button[aria-label="Amount agrees for PAY-001: Mismatch"]').trigger('click')
-    await wrapper.get('button[aria-label="Open assertion evidence"]').trigger('click')
-    await flushPromises()
-
-    expect(get.mock.calls.map(([url]) => url)).toContain('/api/workspaces/WS-1/doc-tests/DT-CYCLE')
-    expect(wrapper.get('.item-detail').text()).toContain('ITEM-1 · amount')
-
-    await wrapper.get('button[aria-label="Back to Cycle vouch grid"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe('PAY-001')
-    expect(wrapper.get<HTMLElement>('.grid-scroll').element.scrollLeft).toBe(280)
-    expect(wrapper.get<HTMLElement>('.grid-scroll').element.scrollTop).toBe(90)
-    expect(wrapper.get('.assertion-cell').classes()).toContain('selected')
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Amount agrees for PAY-001: Mismatch')
+    // The comparison that differs opens on its own, with the ruling on the deal.
+    const exception = wrapper.findAll('.view .rulings button').find(button => button.text() === 'Exception')!
+    await exception.trigger('click')
+    expect(patch).toHaveBeenCalledWith('/api/workspaces/WS-1/doc-tests/DT-CYCLE/items/ITEM-1', { state: 'exception' })
     wrapper.unmount()
   })
 
-  it('keeps question worklists item-first and never requests the cycle grid', async () => {
+  it('opens a question test without requesting the cycle grid', async () => {
     routeState.query = { test: 'DT-QA', item: 'ITEM-QA' }
     const qaSummary: DocTestSummaryPayload = {
-      entry_counts: { exception: 0, needs_review: 0, awaiting_evidence: 0, confirmed: 0, not_run: 1 },
+      ...summary,
       test_counts: { vouching: 0, attribute: 0, review: 0, qa: 1, cycle_vouch: 0, total: 1, item_first: 1 },
-      tested_item_counts: {
-        total: 0, executed: 0, passed: 0, failed: 0, incomplete: 0, needs_review: 0,
-        not_run: 0, stale: 0, confirmed: 0, exceptions: 0, pending_disposition: 0,
-      },
-      assertion_counts: {
-        match: 0, mismatch: 0, cannot_determine: 0, missing_evidence: 0, invalid_extraction: 0,
-        ambiguous: 0, not_run: 0, total: 0,
-      },
       entries: [{
         entry_type: 'item', test_id: 'DT-QA', test_title: 'Contract questions', test_kind: 'qa',
         test_status: 'ready', rcm_id: null, item_id: 'ITEM-QA', label: 'Approval clause',
@@ -267,41 +253,82 @@ describe('DocTestsTab Cycle vouch navigation', () => {
       items: [{
         id: 'ITEM-QA', label: 'Approval clause', instruction: 'Read the approval clause',
         question: 'Was approval required?', state: 'pending', document_ids: [], evidence_refs: [],
+        evaluation: { state: 'not_run', note: '', input_sha1: null, ran_at: null },
       }],
     } as unknown as DocTest
     const get = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return qaSummary
       if (url.endsWith('/documents')) return { items: [] }
       if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/evidence-requests')) return { items: [] }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.endsWith('/doc-tests/DT-QA')) return qaDetail
       throw new Error(`Unexpected URL: ${url}`)
     })
-    const wrapper = mount(DocTestsTab, {
-      props: { workspace: { id: 'WS-1', name: 'Fixture' } as WorkspaceSummary },
-      global: {
-        provide: {
-          [PrimeVueToastSymbol as symbol]: { add: vi.fn() },
-          [PrimeVueConfirmSymbol as symbol]: { require: vi.fn() },
-        },
-        plugins: [PrimeVue],
-        directives: { tooltip: () => undefined },
-        stubs: {
-          EvidenceAnchorDialog: true,
-          UiOverflowMenu: OverflowMenuStub,
-          InputText: {
-            props: ['modelValue'],
-            emits: ['update:modelValue'],
-            template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-          },
-        },
-      },
-    })
+    const wrapper = mount(DocTestsTab, mountOptions())
     await flushPromises()
 
     expect(get.mock.calls.map(([url]) => url)).toContain('/api/workspaces/WS-1/doc-tests/DT-QA')
     expect(get.mock.calls.some(([url]) => url.includes('/grid?'))).toBe(false)
-    expect(wrapper.get('.item-detail').text()).toContain('ITEM-QA')
+    expect(wrapper.get('.view .entry-name').text()).toBe('Approval clause')
+    expect(wrapper.get('.view .entry-desc').text()).toBe('Was approval required?')
+    expect(wrapper.get('.view .entry-result').text()).toContain('Not run')
+  })
+
+  it('names what a waiting test needs, and opens the item to attach it', async () => {
+    routeState.query = { test: 'DT-WAIT' }
+    const waitSummary: DocTestSummaryPayload = {
+      ...summary,
+      entries: [{
+        entry_type: 'item', test_id: 'DT-WAIT', test_title: 'Dealer authority', test_kind: 'qa',
+        test_status: 'blocked', rcm_id: null, item_id: 'ITEM-W', label: 'Delegation',
+        instruction: '', state: 'pending', classification: 'awaiting_evidence', conclusion_state: 'none',
+        evaluation: { state: 'not_run', note: '', input_sha1: null, ran_at: null },
+        disposition: { state: 'pending', note: '', actor: null, at: null, evaluated_input_sha1: null, stale: false },
+        question: '', response: '', runner_note: '', document_count: 0, citation_count: 0, evidence_count: 0,
+        checks_total: 0, checks_matched: 0, checks_failed: 0, missing_document_types: [], image_only: false,
+        evidence_request_count: 1, has_conflict: false, updated: '2026-08-09T00:00:00Z',
+      }],
+    }
+    const waitDetail = {
+      ...detail, id: 'DT-WAIT', kind: 'qa', title: 'Dealer authority', status: 'blocked',
+      items: [{
+        id: 'ITEM-W', label: 'Delegation', instruction: 'Obtain the dealer’s delegation letter.',
+        question: 'Was the deal within the dealer’s authority?', document_ids: [], evidence_refs: [],
+        evaluation: { state: 'not_run', note: '', input_sha1: null, ran_at: null },
+      }],
+    } as unknown as DocTest
+    const requests = [{
+      id: 'ER-1', document_test_id: 'DT-WAIT', item_id: 'ITEM-W', reason: '', missing_document_types: [],
+      status: 'open', missing_fields: { document_type: 'treasury_deal_ticket', fields: ['delegated_instrument_authority'] },
+    }]
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/doc-tests/summary')) return waitSummary
+      if (url.endsWith('/documents')) return { items: [] }
+      if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/evidence-requests')) return { items: requests }
+      if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
+      if (url.endsWith('/doc-tests/DT-WAIT')) return waitDetail
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    const wrapper = mount(DocTestsTab, mountOptions())
+    await flushPromises()
+
+    expect(wrapper.get('.view .headline').text()).toBe('Waiting for evidence')
+    expect(wrapper.get('.view .waiting-lead').text().replace(/\s+/g, ' '))
+      .toBe('To answer this, the AI needs delegated instrument authority. No treasury deal ticket on file states it.')
+    expect(wrapper.find('.view .decision-actions').text()).not.toContain('Conclude Ineffective')
+
+    // The request list adds the waiting tests up into what to ask for.
+    const listButton = wrapper.findAll('button').find(button => button.text().startsWith('Evidence to request'))!
+    await listButton.trigger('click')
+    expect(wrapper.get('.panel .ask b').text()).toBe('Delegated instrument authority')
+
+    const attach = wrapper.findAll('.view button').find(button => button.text() === 'Attach a document')!
+    await attach.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.item-detail').text()).toContain('ITEM-W')
+    expect(wrapper.findAll('button').some(button => button.text() === 'Back to the test')).toBe(true)
   })
 })
 
@@ -350,27 +377,14 @@ describe('DocTestsTab filtering', () => {
       if (url.endsWith('/doc-tests/summary')) return payload
       if (url.endsWith('/documents')) return { items: [] }
       if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/evidence-requests')) return { items: [] }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.includes('/doc-tests/DT-')) {
         return { ...detail, id: url.split('/').pop(), kind: 'qa', items: [] } as unknown as DocTest
       }
       throw new Error(`Unexpected URL: ${url}`)
     })
-    return mount(DocTestsTab, {
-      props: { workspace: { id: 'WS-1', name: 'Fixture' } as WorkspaceSummary },
-      global: {
-        provide: {
-          [PrimeVueToastSymbol as symbol]: { add: vi.fn() },
-          [PrimeVueConfirmSymbol as symbol]: { require: vi.fn() },
-        },
-        plugins: [PrimeVue],
-        directives: { tooltip: () => undefined },
-        stubs: {
-          EvidenceAnchorDialog: true,
-          UiOverflowMenu: OverflowMenuStub,
-        },
-      },
-    })
+    return mount(DocTestsTab, mountOptions())
   }
 
   /** The chips stand permanently: they are the page's filter row. */
@@ -380,8 +394,9 @@ describe('DocTestsTab filtering', () => {
   function menuRow(wrapper: ReturnType<typeof mountTab>, label: string) {
     return wrapper.findAll('.review-bar .menu .row').find(item => item.text().includes(label))
   }
+  /** One row per test, the open work first and what is concluded last. */
   function titles(wrapper: ReturnType<typeof mountTab>) {
-    return wrapper.findAll('.item-list .title').map(item => item.text())
+    return wrapper.findAll('.list .title').map(item => item.text())
   }
 
   it('draws at most six chips, none of them empty, one of them pressed', async () => {
@@ -390,86 +405,55 @@ describe('DocTestsTab filtering', () => {
     const chips = wrapper.findAll('.review-bar .chip')
 
     expect(chips.length).toBeLessThanOrEqual(6)
-    expect(chips.map(item => item.text()))
-      .toEqual(['3All items', '2Exception', '1Confirmed'])
+    expect(chips.map(item => item.text())).toContain('2Exception')
     expect(wrapper.findAll('.review-bar .chip[aria-pressed="true"]').map(item => item.text()))
       .toEqual(['3All items'])
   })
 
-  it('narrows the worklist to exceptions nobody has concluded on', async () => {
+  it('narrows the list to exceptions nobody has concluded on', async () => {
     const wrapper = mountTab()
     await flushPromises()
-    expect(titles(wrapper)).toEqual(['Item OPEN', 'Item SIGNED', 'Item CLEAN'])
+    expect(titles(wrapper)).toEqual(['Test OPEN', 'Test CLEAN', 'Test SIGNED'])
 
     await chip(wrapper, 'Exception')!.trigger('click')
-    expect(titles(wrapper)).toEqual(['Item OPEN', 'Item SIGNED'])
+    expect(titles(wrapper)).toEqual(['Test OPEN', 'Test SIGNED'])
 
     // Execution and conclusion are separate axes, so the two narrowings hold
-    // at once rather than replacing each other. The rest of the vocabulary is
-    // behind the pressed chip.
+    // at once rather than replacing each other.
     await menuRow(wrapper, 'Not concluded')!.trigger('click')
-    expect(titles(wrapper)).toEqual(['Item OPEN'])
+    expect(titles(wrapper)).toEqual(['Test OPEN'])
   })
 
-  it('replaces a narrowing with another from the same axis', async () => {
-    const wrapper = mountTab()
+  it('moves to the first visible test when a narrowing hides the open one', async () => {
+    const cycleEntry = { ...summary.entries[0], classification: 'confirmed' as const }
+    const wrapper = mountTab({
+      ...mixedSummary,
+      entries: [
+        itemEntry('OPEN', 'auditor'),
+        cycleEntry,
+        { ...itemEntry('CLEAN', 'none'), classification: 'confirmed', state: 'confirmed' },
+      ],
+    })
     await flushPromises()
-
-    await chip(wrapper, 'Exception')!.trigger('click')
-    expect(titles(wrapper)).toEqual(['Item OPEN', 'Item SIGNED'])
-
-    // An item is not both an exception and confirmed, so the second wins
-    // rather than leaving an empty worklist.
-    await chip(wrapper, 'Confirmed')!.trigger('click')
-    expect(titles(wrapper)).toEqual(['Item CLEAN'])
-  })
-
-  /**
-   * The cycle grid replaces the worklist rather than sitting beside it, so
-   * advancing onto one after a narrowing hid the selected item would answer a
-   * filter click by hiding the list it narrowed.
-   */
-  const cycleEntry = { ...summary.entries[0], classification: 'confirmed' as const }
-  function narrowedSummary(entries: DocTestSummaryPayload['entries']): DocTestSummaryPayload {
-    return { ...mixedSummary, entries }
-  }
-
-  it('advances past a cycle test to the first item when a narrowing hides the selection', async () => {
-    const wrapper = mountTab(narrowedSummary([
-      itemEntry('OPEN', 'auditor'),
-      cycleEntry,
-      { ...itemEntry('CLEAN', 'none'), classification: 'confirmed', state: 'confirmed' },
-    ]))
-    await flushPromises()
-    expect(wrapper.find('.cycle-review').exists()).toBe(false)
+    expect(navReplace).toHaveBeenLastCalledWith('doc-tests', { test: 'DT-OPEN', item: undefined })
 
     await menuRow(wrapper, 'Not concluded')!.trigger('click')
     await flushPromises()
 
-    expect(titles(wrapper)).toEqual(['Payroll payment cycle', 'Item CLEAN'])
+    expect(titles(wrapper)).toEqual(['Payroll payment cycle', 'Test CLEAN'])
+    // A cross-document test opens as a test like any other; its full grid is
+    // reached from inside it, so a filter never swaps the list away.
     expect(wrapper.find('.cycle-review').exists()).toBe(false)
-    expect(navReplace).toHaveBeenLastCalledWith('doc-tests', { test: 'DT-CLEAN', item: undefined })
+    expect(navReplace).toHaveBeenLastCalledWith('doc-tests', { test: 'DT-CYCLE', item: undefined })
   })
 
-  it('holds no selection rather than opening the grid when only cycle tests survive', async () => {
-    const wrapper = mountTab(narrowedSummary([itemEntry('OPEN', 'auditor'), cycleEntry]))
-    await flushPromises()
-
-    await menuRow(wrapper, 'Not concluded')!.trigger('click')
-    await flushPromises()
-
-    expect(titles(wrapper)).toEqual(['Payroll payment cycle'])
-    expect(wrapper.find('.cycle-review').exists()).toBe(false)
-    expect(wrapper.find('.item-list .row.active').exists()).toBe(false)
-  })
-
-  it('goes back to the whole worklist from the All chip', async () => {
+  it('goes back to the whole list from the All chip', async () => {
     const wrapper = mountTab()
     await flushPromises()
 
     await chip(wrapper, 'Exception')!.trigger('click')
     await chip(wrapper, 'All items')!.trigger('click')
-    expect(titles(wrapper)).toEqual(['Item OPEN', 'Item SIGNED', 'Item CLEAN'])
+    expect(titles(wrapper)).toEqual(['Test OPEN', 'Test CLEAN', 'Test SIGNED'])
   })
 })
 

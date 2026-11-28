@@ -22,13 +22,13 @@ import type {
   DocTestItem,
   DocTestKind,
   DocTestSummaryEntry,
-  DocTestSummaryItem,
   DocTestSummaryCycleTest,
   DocTestSummaryPayload,
   EvidenceRef,
   PlanningPayload,
   WorkspaceSummary,
   CycleRulesetDefinition, CycleVouchMetadata,
+  EvidenceRequest,
 } from '../types'
 import EvidenceAnchorDialog from './EvidenceAnchorDialog.vue'
 import DocTestDefinitionForm from './doc-tests/DocTestDefinitionForm.vue'
@@ -37,7 +37,10 @@ import CycleVouchGrid from './doc-tests/CycleVouchGrid.vue'
 import CycleRulesetReview from './doc-tests/CycleRulesetReview.vue'
 import DocTestItemDetail from './doc-tests/DocTestItemDetail.vue'
 import PopulationGrid from './doc-tests/PopulationGrid.vue'
-import DocTestItemList from './doc-tests/DocTestItemList.vue'
+import DocTestTestList from './doc-tests/DocTestTestList.vue'
+import DocTestView from './doc-tests/DocTestView.vue'
+import EvidenceRequestPanel from './doc-tests/EvidenceRequestPanel.vue'
+import { groupByStage, requestGroups, testRows } from './doc-tests/docTestReading'
 import UiDefinitionDrawer from './ui/UiDefinitionDrawer.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
@@ -98,10 +101,15 @@ const generatingFindings = ref(false)
 const redrafting = ref(false)
 const anchorOpen = ref(false)
 const anchor = ref<EvidenceRef | null>(null)
-// Bulk sign-off. A sampled test is 25 items the runner mostly got right, and
-// opening each one to agree with it is the slowest part of the worklist.
-const selectedIds = ref<string[]>([])
-const bulkBusy = ref(false)
+/**
+ * The page reads one test at a time (`DocTestView`). The item detail, the
+ * record grid and the cycle grid stay one click away for the work they do best
+ * — attaching documents, adding columns, every comparison on every deal — and
+ * `legacy` is whether one of them is open in the test's place.
+ */
+const legacy = ref(false)
+const requests = ref<EvidenceRequest[]>([])
+const requestsOpen = ref(false)
 
 // One coverage view behind every count on this page: the bar, the filters, the
 // drawer's linked findings and the batch button all read it, so none of them
@@ -116,8 +124,6 @@ const status = computed(() => docTestStatus(
 ))
 const statusBusy = computed(() =>
   runningAll.value || runningOutstanding.value || generatingFindings.value)
-/** The list header's `Select` toggle. Checkboxes appear only once asked for. */
-const selecting = ref(false)
 // Folded rather than combined: each narrowing runs the same predicate over
 // what the last one left, so the filters compose without a second code path.
 const statusScope = computed(() => statusFilter.value.reduce(
@@ -136,27 +142,6 @@ const visibleItems = computed(() => {
     return values.some(value => value.toLowerCase().includes(query))
   })
 })
-// Cycle tests are dispositioned in their own grid, so only item rows are
-// selectable here — a mixed selection would need two different mutations. A
-// population item is out for the same reason: its own call is folded from the
-// calls on its records, so bulk-signing the row would be reversed the next
-// time a record was dispositioned.
-const selectableItems = computed<DocTestSummaryItem[]>(() =>
-  visibleItems.value.filter((entry): entry is DocTestSummaryItem =>
-    entry.entry_type === 'item' && !entry.population))
-const selectedItems = computed<DocTestSummaryItem[]>(() =>
-  selectableItems.value.filter(entry => selectedIds.value.includes(entry.item_id)))
-const allSelected = computed(() =>
-  selectableItems.value.length > 0 && selectedItems.value.length === selectableItems.value.length)
-
-function toggleSelected(itemId: string) {
-  selectedIds.value = selectedIds.value.includes(itemId)
-    ? selectedIds.value.filter(value => value !== itemId)
-    : [...selectedIds.value, itemId]
-}
-function toggleSelectAll() {
-  selectedIds.value = allSelected.value ? [] : selectableItems.value.map(entry => entry.item_id)
-}
 const currentItem = computed<DocTestItem | null>(() =>
   currentTest.value?.items.find(item => item.id === selectedItemId.value) ?? null)
 /**
@@ -182,20 +167,29 @@ const linkedFindings = computed<AuditFinding[]>(() => {
 })
 const assistantUnavailable = computed(() => agent.isActive.value || assistantChat.state.busy)
 const hasTests = computed(() => Boolean(summary.value?.test_counts.total))
-const docTestAiSummary = computed(() => {
-  const s = summary.value
-  if (!s?.test_counts.total) return null
-  const cycleCount = s.test_counts.cycle_vouch ?? 0
-  const itemFirstCount = s.test_counts.total - cycleCount
-  const assertionsChecked = (s.assertion_counts.match ?? 0) + (s.assertion_counts.mismatch ?? 0)
-  const parts = [plural(s.test_counts.total, 'test')]
-  const split: string[] = []
-  if (cycleCount) split.push(`${cycleCount} Cycle Vouch`)
-  if (itemFirstCount) split.push(`${itemFirstCount} Document Q&A`)
-  if (split.length) parts.push(split.join(' + '))
-  if (assertionsChecked > 0) parts.push(`${assertionsChecked.toLocaleString()} cross-doc checks`)
-  return parts.join(' · ')
+/** The tests as the list shows them, under the RCM's stages. */
+const rows = computed(() => testRows(visibleItems.value))
+const cycleOrder = computed(() => {
+  const cycle = planning.value?.planning?.cycle
+  if (!cycle?.steps?.length) return []
+  const names = cycle.steps.map(step => String(step.name ?? '').trim()).filter(Boolean)
+  const cross = String(cycle.cross_cutting?.name ?? '').trim()
+  if (cross && !names.includes(cross)) names.push(cross)
+  return names
 })
+const stageGroups = computed(() => groupByStage(rows.value, planning.value?.rcm ?? [], cycleOrder.value))
+const allRows = computed(() => testRows(summary.value?.entries ?? []))
+const headCount = computed(() => {
+  const total = allRows.value.length
+  const concluded = allRows.value.filter(row => row.need === 'done').length
+  return total ? `${plural(total, 'test')} · you have concluded ${concluded}` : ''
+})
+const selectedTestId = computed(() => currentTest.value?.id ?? selectedCycleTestId.value)
+const titles = computed(() => new Map(allRows.value.map(row => [row.id, row.title])))
+const waitingIds = computed(() => new Set(allRows.value.filter(row => row.need === 'waiting').map(row => row.id)))
+const requestList = computed(() => requestGroups(requests.value, waitingIds.value))
+const testRequests = computed(() => requests.value.filter(request =>
+  request.status === 'open' && request.document_test_id === currentTest.value?.id))
 const allTestIds = computed(() => {
   const ids = new Set<string>()
   for (const entry of summary.value?.entries ?? []) ids.add(entry.test_id)
@@ -252,7 +246,8 @@ async function loadSummary() {
     ?? (previousEntryId ? items.find(item => entryId(item) === previousEntryId) : undefined)
     ?? items[0]
   requestedTestId.value = null
-  if (target) await select(target, preserveCycleDetail)
+  if (legacy.value && target) await select(target, preserveCycleDetail)
+  else if (target) await openTest(target.test_id)
   else {
     selectedItemId.value = null
     selectedCycleTestId.value = null
@@ -271,6 +266,47 @@ async function loadMeta() {
   )
   documentTypes.value = meta.document_types
   cycleMetadata.value = meta.cycle_vouch
+}
+async function loadRequests() {
+  const payload = await api.get<{ items?: EvidenceRequest[] } | EvidenceRequest[]>(
+    `/api/workspaces/${props.workspace.id}/evidence-requests`,
+  )
+  requests.value = Array.isArray(payload) ? payload : payload.items ?? []
+}
+/** Open a test in the test view, closing any grid or item detail. */
+async function openTest(testId: string) {
+  legacy.value = false
+  focusedAssertionKey.value = null
+  const entry = summary.value?.entries.find(item => item.test_id === testId)
+  selectedCycleTestId.value = entry?.entry_type === 'cycle_test' ? testId : null
+  if (currentTest.value?.id !== testId) {
+    try {
+      await loadTest(testId)
+    } catch (error) {
+      fail('Could not open the test', error)
+      return
+    }
+  }
+  await syncUrl()
+}
+/** The test's item detail, for attaching documents and managing its requests. */
+function openItem(itemId: string) {
+  selectedItemId.value = itemId
+  legacy.value = true
+  void syncUrl()
+}
+/** The full cycle grid, for every comparison on every deal. */
+function openFullCycleGrid() {
+  selectedItemId.value = null
+  legacy.value = true
+}
+async function backToTest() {
+  const testId = currentTest.value?.id ?? selectedCycleTestId.value
+  legacy.value = false
+  if (testId) {
+    await loadTest(testId)
+    await syncUrl()
+  }
 }
 async function loadTest(testId: string, itemId?: string | null) {
   currentTest.value = await api.get<DocTest>(`/api/workspaces/${props.workspace.id}/doc-tests/${testId}`)
@@ -317,7 +353,7 @@ async function syncUrl() {
 async function refresh() {
   const testId = currentTest.value?.id
   const itemId = selectedItemId.value
-  await loadSummary()
+  await Promise.all([loadSummary(), loadRequests().catch(() => undefined)])
   if (testId && currentTest.value?.id === testId) await loadTest(testId, itemId)
   if (selectedCycleTestId.value) await cycleGrid.value?.loadGrid()
   emit('changed')
@@ -352,8 +388,7 @@ function clearSelection() {
 }
 
 async function closeCycleGrid() {
-  clearSelection()
-  await syncUrl()
+  await backToTest()
 }
 
 /**
@@ -369,10 +404,6 @@ async function closeCycleGrid() {
 function pickStatusFilter(value: DocTestFilter[]) {
   statusFilter.value = value
   if (value.length && selectedCycleTestId.value) clearSelection()
-}
-function toggleSelecting() {
-  selecting.value = !selecting.value
-  if (!selecting.value) selectedIds.value = []
 }
 function emptyDocDraft(): DocTestDraft {
   return {
@@ -543,27 +574,6 @@ async function setItemState(state: DocTestDispositionState, note?: string) {
   } catch (error) { fail('Could not record your call', error) }
 }
 
-async function setSelectedStates(state: DocTestDispositionState) {
-  const dispositions = selectedItems.value.map(entry => ({
-    test_id: entry.test_id, item_id: entry.item_id, state,
-  }))
-  if (!dispositions.length) return
-  bulkBusy.value = true
-  try {
-    await api.post(
-      `/api/workspaces/${props.workspace.id}/doc-tests/dispositions`,
-      { dispositions },
-    )
-    selectedIds.value = []
-    await refresh()
-    toast.add({
-      severity: 'success',
-      summary: `Recorded on ${dispositions.length} item${dispositions.length > 1 ? 's' : ''}`,
-      life: 1800,
-    })
-  } catch (error) { fail('Could not record your call on the selected items', error) }
-  finally { bulkBusy.value = false }
-}
 /** The conclusion and the scope limitation, saved together in one PATCH.
  *  They were two handlers, and the one that saved the scope limitation
  *  reloaded the test over a conclusion the auditor had chosen but not saved.
@@ -843,29 +853,22 @@ const menuItems = computed(() => [
   },
 ])
 
-// A filter change can hide the selected item; move to the first visible one.
-// The cycle grid replaces the worklist rather than sitting beside it, so
-// auto-advancing onto a cycle test would answer a narrowing gesture by hiding
-// the list it narrowed. Advance to the first item entry instead, and hold no
-// selection when only cycle tests survive: that grid is entered by clicking
-// its row, never by filtering past everything else.
-watch(visibleItems, items => {
-  if (!items.length || items.some(item => entryId(item) === selectedEntryId.value)) return
-  const next = items.find(item => item.entry_type !== 'cycle_test')
-  if (next) void select(next)
-  else if (selectedEntryId.value) {
-    clearSelection()
-    void syncUrl()
-  }
+// A filter change can hide the selected test; move to the first visible one.
+// Only once a test is open: the first load chooses its own test (a deep link,
+// else the first in the list), and acting before it lands raced that choice.
+watch(rows, list => {
+  if (!currentTest.value || legacy.value) return
+  if (!list.length || list.some(row => row.id === selectedTestId.value)) return
+  void openTest(stageGroups.value[0]?.rows[0]?.id ?? list[0].id)
 })
 
 onMounted(() => {
   if (createRequested) openCreate()
-  void Promise.all([loadSummary(), loadDocuments(), loadPlanning(), loadMeta()])
+  void Promise.all([loadSummary(), loadDocuments(), loadPlanning(), loadMeta(), loadRequests()])
     .catch(error => fail('Could not load document tests', error))
 })
 const unsubscribe = agent.onWorkspaceInvalidated(() => {
-  void Promise.all([loadSummary(), loadDocuments(), loadPlanning()])
+  void Promise.all([loadSummary(), loadDocuments(), loadPlanning(), loadRequests()])
     .catch(error => fail('Could not refresh document tests', error))
 })
 onUnmounted(unsubscribe)
@@ -897,10 +900,7 @@ function onRulesetApproved(): void {
     <header class="page-head">
       <div class="head-copy">
         <h1>Document tests</h1>
-        <span v-if="docTestAiSummary" class="ai-corpus-pill">
-          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          {{ docTestAiSummary }}
-        </span>
+        <span v-if="headCount" class="head-count">{{ headCount }}</span>
       </div>
       <span class="grow" />
       <Button label="New test" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openCreate" />
@@ -922,10 +922,22 @@ function onRulesetApproved(): void {
            doing". What it actually requests is generation for the rows that
            still lack a test. -->
       <Button
+        v-if="requestList.length"
+        :label="`Evidence to request · ${waitingIds.size}`"
+        icon="aw-icon aw-icon-hourglass"
+        size="small"
+        outlined
+        severity="secondary"
+        :aria-pressed="requestsOpen"
+        @click="requestsOpen = !requestsOpen"
+      />
+      <Button
         v-if="hasTests"
         label="Draft missing tests"
         icon="aw-icon aw-icon-sparkles"
         size="small"
+        outlined
+        severity="secondary"
         :disabled="assistantUnavailable"
         @click="prepareTests"
       />
@@ -944,7 +956,10 @@ function onRulesetApproved(): void {
     />
 
     <template v-if="hasTests">
-      <div v-if="selectedCycleTestId" class="cycle-review">
+      <div v-if="legacy && selectedCycleTestId" class="cycle-review">
+        <div v-show="!currentItem" class="detail-return">
+          <Button label="Back to the test" icon="aw-icon aw-icon-arrow-left" text @click="backToTest" />
+        </div>
         <CycleVouchGrid
           v-show="!currentItem"
           :key="selectedCycleTestId"
@@ -995,131 +1010,103 @@ function onRulesetApproved(): void {
         </template>
       </div>
 
-      <div v-else class="layout">
+      <div v-else class="layout" :data-requests="requestsOpen && requestList.length > 0">
         <section class="list-panel">
           <div class="list-head">
             <IconField>
               <InputIcon class="aw-icon aw-icon-search" />
-              <InputText v-model="search" size="small" placeholder="Search items and answers" />
+              <InputText v-model="search" size="small" placeholder="Search tests and answers" />
             </IconField>
-            <button type="button" class="select-toggle" :aria-pressed="selecting" @click="toggleSelecting">
-              {{ selecting ? 'Done' : 'Select' }}
-            </button>
           </div>
           <div class="list-body">
-            <DocTestItemList
-              :items="visibleItems"
-              :selectedId="selectedEntryId"
-              :checkedIds="selectedIds"
-              :selecting="selecting"
-              @select="select"
-              @toggle="toggleSelected"
-            />
+            <DocTestTestList :groups="stageGroups" :selectedId="selectedTestId" @select="openTest" />
           </div>
-          <button
-            v-if="selecting && selectableItems.length"
-            type="button"
-            class="select-all"
-            @click="toggleSelectAll"
-          >
-            {{ allSelected ? 'Clear selection' : `Select all ${selectableItems.length}` }}
-          </button>
         </section>
 
-        <PopulationGrid
-          v-if="currentTest && currentItem && currentPopulation"
-          :key="`population:${currentItem.id}`"
-          :workspaceId="workspace.id"
-          :testId="currentTest.id"
-          :itemId="currentItem.id"
+        <!-- The item detail and the record grid, opened from the test for the
+             work they do best, with the way back above them. -->
+        <div v-if="legacy && currentTest && currentItem" class="legacy">
+          <div class="detail-return">
+            <Button label="Back to the test" icon="aw-icon aw-icon-arrow-left" text @click="backToTest" />
+          </div>
+          <PopulationGrid
+            v-if="currentPopulation"
+            :key="`population:${currentItem.id}`"
+            :workspaceId="workspace.id"
+            :testId="currentTest.id"
+            :itemId="currentItem.id"
+            :test="currentTest"
+            :findings="linkedFindings"
+            :running="running"
+            :busy="agent.isActive.value"
+            @error="fail"
+            @changed="refresh"
+            @run="runTest"
+            @openDocument="openDocument"
+            @saveConclusion="saveConclusion"
+            @generateFinding="generateFinding"
+            @openFinding="openFinding"
+            @openRcm="openRcm"
+          />
+          <DocTestItemDetail
+            v-else
+            :key="currentItem.id"
+            :test="currentTest"
+            :workspaceId="workspace.id"
+            :item="currentItem"
+            :documents="documents"
+            :findings="linkedFindings"
+            :running="running"
+            :busy="agent.isActive.value"
+            @anchor="showAnchor"
+            @attach="attachDocument"
+            @saveChecks="saveChecks"
+            @saveAttributes="saveAttributes"
+            @setState="setItemState"
+            @saveConclusion="saveConclusion"
+            @generateFinding="generateFinding"
+            @openFinding="openFinding"
+            @updateEvidenceRequest="updateEvidenceRequest"
+            @run="runTest"
+            @openRcm="openRcm"
+          />
+        </div>
+        <DocTestView
+          v-else-if="currentTest"
+          :key="currentTest.id"
           :test="currentTest"
+          :workspaceId="workspace.id"
           :findings="linkedFindings"
+          :requests="testRequests"
           :running="running"
           :busy="agent.isActive.value"
-          @error="fail"
+          @run="runTest"
           @changed="refresh"
-          @run="runTest"
+          @error="fail"
+          @saveConclusion="saveConclusion($event, currentTest.id)"
+          @generateFinding="generateFinding"
+          @openFinding="openFinding"
+          @openRcm="openRcm"
           @openDocument="openDocument"
-          @saveConclusion="saveConclusion"
-          @generateFinding="generateFinding"
-          @openFinding="openFinding"
-          @openRcm="openRcm"
+          @openItem="openItem"
+          @openCycleGrid="openFullCycleGrid"
+          @redraft="redraftTest"
         />
-        <DocTestItemDetail
-          v-else-if="currentTest && currentItem"
-          :key="currentItem.id"
-          :test="currentTest"
-          :workspaceId="workspace.id"
-          :item="currentItem"
-          :documents="documents"
-          :findings="linkedFindings"
-          :running="running"
-          :busy="agent.isActive.value"
-          @anchor="showAnchor"
-          @attach="attachDocument"
-          @saveChecks="saveChecks"
-          @saveAttributes="saveAttributes"
-          @setState="setItemState"
-          @saveConclusion="saveConclusion"
-          @generateFinding="generateFinding"
-          @openFinding="openFinding"
-          @updateEvidenceRequest="updateEvidenceRequest"
-          @run="runTest"
-          @openRcm="openRcm"
-        >
-          <!-- One call across a selection is the same decision as one call on
-               one item, so it stands where that decision is made rather than
-               as a second bar above the list. -->
-          <template v-if="selectedItems.length" #verdict>
-            <div class="bulk-bar" role="group" aria-label="Bulk sign-off">
-              <span class="bulk-count">
-                {{ selectedItems.length }} item{{ selectedItems.length > 1 ? 's' : '' }} selected
-              </span>
-              <Button
-                label="Confirm"
-                icon="aw-icon aw-icon-check"
-                size="small"
-                severity="secondary"
-                outlined
-                :disabled="bulkBusy || agent.isActive.value"
-                @click="setSelectedStates('confirmed')"
-              />
-              <Button
-                label="Exception"
-                icon="aw-icon aw-icon-triangle-alert"
-                size="small"
-                severity="danger"
-                outlined
-                :disabled="bulkBusy || agent.isActive.value"
-                @click="setSelectedStates('exception')"
-              />
-              <Button
-                label="Needs review"
-                icon="aw-icon aw-icon-eye"
-                size="small"
-                severity="secondary"
-                outlined
-                :disabled="bulkBusy || agent.isActive.value"
-                @click="setSelectedStates('needs_review')"
-              />
-              <Button
-                label="Clear calls"
-                icon="aw-icon aw-icon-refresh-cw"
-                size="small"
-                text
-                :disabled="bulkBusy || agent.isActive.value"
-                @click="setSelectedStates('pending')"
-              />
-            </div>
-          </template>
-        </DocTestItemDetail>
         <UiEmptyState
-          v-else-if="!visibleItems.length"
+          v-else-if="!rows.length"
           icon="aw-icon aw-icon-circle-check"
           title="Nothing in this view"
           description="Pick All items above to review every worklist item."
         />
-        <UiEmptyState v-else icon="aw-icon aw-icon-badge-check" title="Loading item" description="Opening the selected worklist item." />
+        <UiEmptyState v-else icon="aw-icon aw-icon-badge-check" title="Loading the test" description="Opening the selected document test." />
+        <EvidenceRequestPanel
+          v-if="requestsOpen && requestList.length"
+          :groups="requestList"
+          :titles="titles"
+          :waitingTests="waitingIds.size"
+          @close="requestsOpen = false"
+          @select="openTest"
+        />
       </div>
     </template>
 
@@ -1174,52 +1161,28 @@ function onRulesetApproved(): void {
 
 .grow { flex: 1; }
 .head-copy { display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; min-width: 0; }
-.ai-corpus-pill {
-  display: inline-flex; align-items: center; gap: .35rem;
-  padding: .15rem .6rem;
-  border: 1px solid var(--aw-accent-line);
-  border-radius: var(--aw-radius-pill);
-  background: var(--aw-accent-soft);
-  color: var(--aw-accent);
-  font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap;
-}
+.head-count { color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
 
 .layout { display: grid; grid-template-columns: 18.75rem minmax(0, 1fr); gap: .875rem; flex: 1; min-height: 12rem; }
+.layout[data-requests='true'] { grid-template-columns: 17rem minmax(0, 1fr) 21rem; }
+.legacy { min-width: 0; overflow-y: auto; }
 
 .list-panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
 .list-head { display: flex; align-items: center; gap: .5rem; padding: .625rem .75rem; border-bottom: 1px solid var(--aw-border); }
 .list-head :deep(.p-iconfield) { flex: 1; min-width: 0; }
 .list-head :deep(.p-inputtext) { width: 100%; }
-.select-toggle, .select-all {
-  flex: none; padding: .25rem .4rem; border: 0; border-radius: var(--aw-radius-control);
-  background: none; color: var(--aw-ink-soft);
-  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
-}
-.select-toggle:hover, .select-all:hover { color: var(--aw-teal); background: var(--aw-teal-soft); }
-.select-toggle[aria-pressed='true'] { color: var(--aw-teal); }
-.select-all { padding: .5rem .75rem; border-top: 1px solid var(--aw-border); border-radius: 0; text-align: left; }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 /* The detail column is its own container so the panels inside it size against
    the space they have, not against the window. */
 .layout > :deep(.detail) { container: master-detail-content / inline-size; overflow-y: auto; }
 
-/* Where the verdict bar would be, in the same box, so a bulk selection reads
-   as the same decision at a different scope. */
-.bulk-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
-  min-width: 0; padding: .625rem .875rem;
-  border: 1px solid var(--aw-teal); border-radius: var(--aw-radius-surface);
-  background: var(--aw-teal-soft);
-}
-.bulk-count { margin-right: auto; font-size: var(--aw-text-sm); font-weight: 600; }
-
 .cycle-review { min-width: 0; }
 .detail-return { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .55rem; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .detail-return code { font-family: var(--aw-font-mono); }
 
 @container workspace-panel (max-width: 60rem) {
-  .layout { grid-template-columns: minmax(0, 1fr); }
+  .layout, .layout[data-requests='true'] { grid-template-columns: minmax(0, 1fr); }
   .list-body { max-height: 18rem; }
 }
 </style>

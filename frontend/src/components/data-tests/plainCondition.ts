@@ -10,7 +10,7 @@
  * those shapes returns null and the caller says so rather than guessing.
  */
 
-const ACRONYMS = new Set(['id', 'po', 'grn', 'pr', 'gl', 'vat', 'gst', 'ntn', 'iban', 'fx', 'kyc', 'sla'])
+const ACRONYMS = new Set(['id', 'po', 'grn', 'pr', 'gl', 'vat', 'gst', 'ntn', 'iban', 'fx', 'kyc', 'sla', 'sop', 'alco', 'swift', 'rcm', 'pkr', 'usd'])
 
 /** `MAX_APPROVAL_AMOUNT` → `max approval amount`; `PO_NUMBER` → `PO number`. */
 export function humanizeColumn(name: string): string {
