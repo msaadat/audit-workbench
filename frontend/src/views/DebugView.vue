@@ -30,8 +30,16 @@ const calls = ref<AnyRecord[]>([]); const selectedCall = ref<AnyRecord | null>(n
 const events = ref<AnyRecord[]>([]); const selectedTransition = ref<AnyRecord | null>(null)
 const steps = ref<AnyRecord | null>(null); const rollingBack = ref('')
 const beforeSnapshot = ref<AnyRecord | null>(null); const afterSnapshot = ref<AnyRecord | null>(null)
-const jsonSearch = ref(''); const artifactFilter = ref(''); const loading = ref(true); const live = ref(false)
-let source: EventSource | null = null; let refreshTimer: number | undefined
+const jsonSearch = ref(''); const debouncedJsonSearch = ref(''); const artifactFilter = ref(''); const loading = ref(true); const live = ref(false)
+let source: EventSource | null = null; let refreshTimer: number | undefined; let searchTimer: number | undefined
+let loadAllSeq = 0; let loadRunSeq = 0; let inspectCallSeq = 0; let inspectTransitionSeq = 0
+let disposed = false
+
+watch(jsonSearch, value => {
+  window.clearTimeout(searchTimer)
+  if (!value.trim()) { debouncedJsonSearch.value = ''; return }
+  searchTimer = window.setTimeout(() => { debouncedJsonSearch.value = value }, 150)
+})
 
 function runLabel(item: AnyRecord) {
   const match = String(item.id || '').match(/^\d{8}-(\d{2})(\d{2})(\d{2})-([a-z0-9]+)$/i)
@@ -55,10 +63,16 @@ const telemetryStartedAt = computed(() => events.value[0]?.at || null)
 const graphActions = computed(() => (run.value?.actions || []).slice(0, 60))
 const selectedAction = computed(() => graphActions.value.find((item: AnyRecord) => item.id === route.query.action) || null)
 const transitions = computed(() => detail.value?.state_transitions || overview.value?.recent_transitions || [])
-const filteredChanges = computed(() => (selectedTransition.value?.changes || []).filter((item: AnyRecord) => {
-  const text = `${item.path} ${JSON.stringify(item)}`.toLowerCase()
-  return (!jsonSearch.value || text.includes(jsonSearch.value.toLowerCase())) && (!artifactFilter.value || text.includes(artifactFilter.value.toLowerCase()))
-}))
+const filteredChanges = computed(() => {
+  const searchTerm = debouncedJsonSearch.value.trim().toLowerCase()
+  const artifactTerm = artifactFilter.value.trim().toLowerCase()
+  const changes = selectedTransition.value?.changes || []
+  if (!searchTerm && !artifactTerm) return changes
+  return changes.filter((item: AnyRecord) => {
+    const text = `${item.path ?? ''} ${JSON.stringify(item) ?? ''}`.toLowerCase()
+    return (!searchTerm || text.includes(searchTerm)) && (!artifactTerm || text.includes(artifactTerm))
+  })
+})
 
 function formatMs(value: unknown) {
   const ms = Number(value || 0); if (ms < 1000) return `${Math.round(ms)} ms`
@@ -71,30 +85,53 @@ function severity(status: string) {
   if (['running', 'executing'].includes(status)) return 'info'
   return 'secondary'
 }
-async function loadAll() {
-  loading.value = true
+async function loadAll(options: { quiet?: boolean } = {}) {
+  const quiet = Boolean(options.quiet)
+  const seq = ++loadAllSeq
+  const workspaceId = props.id
+  if (!quiet) loading.value = true
   try {
     const [summary, runPage, callPage, eventPage, stepPage] = await Promise.all([
-      api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/overview`),
-      api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/runs?limit=250`),
-      api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/calls?limit=250`),
-      api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/events?limit=250`),
-      api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/steps`),
+      api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/overview`),
+      api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/runs?limit=250`),
+      api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/calls?limit=250`),
+      api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/events?limit=250`),
+      api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/steps`),
     ])
+    if (disposed || seq !== loadAllSeq || workspaceId !== props.id) return
     overview.value = summary; runs.value = runPage.items; calls.value = callPage.items; events.value = eventPage.items
     steps.value = stepPage
     if (!selectedRunId.value && runs.value.length) selectedRunId.value = runs.value[0].id
-    await loadRun()
-    const callId = String(route.query.call || '')
-    if (callId) await inspectCall(callId)
-    const transitionId = String(route.query.transition || '')
-    if (transitionId) await inspectTransition(transitionId)
-  } catch (error) { toast.add({ severity: 'error', summary: 'Debug console', detail: String(error), life: 6000 }) }
-  finally { loading.value = false }
+    await loadRun({ quiet })
+    if (!quiet) {
+      if (disposed || seq !== loadAllSeq || workspaceId !== props.id) return
+      const callId = String(route.query.call || '')
+      if (callId) await inspectCall(callId)
+      const transitionId = String(route.query.transition || '')
+      if (transitionId) await inspectTransition(transitionId)
+    }
+  } catch (error) {
+    if (!quiet && !disposed && seq === loadAllSeq) {
+      toast.add({ severity: 'error', summary: 'Debug console', detail: String(error), life: 6000 })
+    }
+  } finally {
+    if (!quiet && seq === loadAllSeq) loading.value = false
+  }
 }
-async function loadRun() {
-  if (!selectedRunId.value) { detail.value = null; return }
-  detail.value = await api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/runs/${selectedRunId.value}`)
+async function loadRun(options: { quiet?: boolean } = {}) {
+  const seq = ++loadRunSeq
+  const workspaceId = props.id
+  const runId = selectedRunId.value
+  if (!runId) { detail.value = null; return }
+  try {
+    const result = await api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/runs/${runId}`)
+    if (disposed || seq !== loadRunSeq || workspaceId !== props.id || runId !== selectedRunId.value) return
+    detail.value = result
+  } catch (error) {
+    if (!options.quiet && !disposed && seq === loadRunSeq) {
+      toast.add({ severity: 'error', summary: 'Run telemetry unavailable', detail: String(error), life: 6000 })
+    }
+  }
 }
 
 function formatBytes(value: unknown) {
@@ -123,9 +160,25 @@ function stepRunLabel(step: AnyRecord) {
   const match = String(step.run_id || '').match(/^\d{8}-(\d{2})(\d{2})(\d{2})-/)
   return match ? `${match[1]}:${match[2]}:${match[3]}` : String(step.run_id || '').slice(0, 12)
 }
+async function selectRun(nextRunId: string) {
+  if (selectedRunId.value === nextRunId) return
+  selectedRunId.value = nextRunId
+  selectedCall.value = null
+  await loadRun()
+  await syncQuery()
+}
 async function openRun(step: AnyRecord) {
   if (!step.run_id) return
-  selectedRunId.value = String(step.run_id); view.value = 'timeline'; await syncQuery()
+  const nextRunId = String(step.run_id)
+  view.value = 'timeline'
+  if (selectedRunId.value === nextRunId) {
+    await syncQuery()
+    return
+  }
+  selectedCall.value = null
+  selectedRunId.value = nextRunId
+  await loadRun()
+  await syncQuery()
 }
 
 /**
@@ -188,17 +241,42 @@ async function rollBack(step: AnyRecord) {
   })
 }
 async function inspectCall(id: string) {
-  selectedCall.value = await api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/calls/${id}`)
-  view.value = 'calls'; await syncQuery({ call: id })
+  const seq = ++inspectCallSeq
+  const workspaceId = props.id
+  try {
+    const call = await api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/calls/${id}`)
+    if (disposed || seq !== inspectCallSeq || workspaceId !== props.id) return
+    selectedCall.value = call
+    view.value = 'calls'
+    await syncQuery({ call: id })
+  } catch (error) {
+    if (!disposed && seq === inspectCallSeq) {
+      toast.add({ severity: 'error', summary: 'Call record unavailable', detail: String(error), life: 6000 })
+    }
+  }
 }
 async function inspectTransition(id: string) {
-  selectedTransition.value = await api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/transitions/${id}`)
-  const before = selectedTransition.value?.before_ref?.sha1; const after = selectedTransition.value?.after_ref?.sha1
-  ;[beforeSnapshot.value, afterSnapshot.value] = await Promise.all([
-    before ? api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/snapshots/${before}`) : Promise.resolve(null),
-    after ? api.get<AnyRecord>(`/api/workspaces/${props.id}/debug/snapshots/${after}`) : Promise.resolve(null),
-  ])
-  view.value = 'state'; await syncQuery({ transition: id })
+  const seq = ++inspectTransitionSeq
+  const workspaceId = props.id
+  try {
+    const transition = await api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/transitions/${id}`)
+    if (disposed || seq !== inspectTransitionSeq || workspaceId !== props.id) return
+    const before = transition?.before_ref?.sha1; const after = transition?.after_ref?.sha1
+    const [beforeSnap, afterSnap] = await Promise.all([
+      before ? api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/snapshots/${before}`) : Promise.resolve(null),
+      after ? api.get<AnyRecord>(`/api/workspaces/${workspaceId}/debug/snapshots/${after}`) : Promise.resolve(null),
+    ])
+    if (disposed || seq !== inspectTransitionSeq || workspaceId !== props.id) return
+    selectedTransition.value = transition
+    beforeSnapshot.value = beforeSnap
+    afterSnapshot.value = afterSnap
+    view.value = 'state'
+    await syncQuery({ transition: id })
+  } catch (error) {
+    if (!disposed && seq === inspectTransitionSeq) {
+      toast.add({ severity: 'error', summary: 'State transition unavailable', detail: String(error), life: 6000 })
+    }
+  }
 }
 async function syncQuery(extra: AnyRecord = {}) {
   await nextTick()
@@ -208,8 +286,16 @@ async function syncQuery(extra: AnyRecord = {}) {
 }
 async function chooseView(value: string) { view.value = value; await syncQuery() }
 async function chooseAction(id: string) { await router.replace({ query: { view: 'graph', run: selectedRunId.value, action: id } }) }
-function scheduleRefresh() { window.clearTimeout(refreshTimer); refreshTimer = window.setTimeout(() => void loadAll(), 250) }
+function scheduleRefresh() { window.clearTimeout(refreshTimer); refreshTimer = window.setTimeout(() => void loadAll({ quiet: true }), 250) }
+function disconnect() {
+  source?.close()
+  source = null
+  live.value = false
+  window.clearTimeout(refreshTimer)
+  refreshTimer = undefined
+}
 function connect() {
+  disconnect()
   source = new EventSource(`/api/workspaces/${props.id}/debug/events/stream`)
   source.onopen = () => { live.value = true }
   source.onerror = () => { live.value = false }
@@ -220,7 +306,22 @@ function clearTelemetry() {
     header: 'Clear debug telemetry?', icon: 'aw-icon aw-icon-triangle-alert',
     message: 'This permanently removes all local debug calls, events, snapshots, and transitions for this workspace.',
     acceptLabel: 'Clear telemetry', rejectLabel: 'Keep telemetry',
-    accept: async () => { await api.del(`/api/workspaces/${props.id}/debug?confirm=${encodeURIComponent(props.id)}`); selectedRunId.value = ''; detail.value = null; selectedCall.value = null; await loadAll() },
+    accept: async () => {
+      try {
+        await api.del(`/api/workspaces/${props.id}/debug?confirm=${encodeURIComponent(props.id)}`)
+        ++loadRunSeq; ++inspectCallSeq; ++inspectTransitionSeq
+        selectedRunId.value = ''
+        detail.value = null
+        selectedCall.value = null
+        selectedTransition.value = null
+        beforeSnapshot.value = null
+        afterSnapshot.value = null
+        await syncQuery()
+        await loadAll()
+      } catch (error) {
+        toast.add({ severity: 'error', summary: 'Could not clear telemetry', detail: String(error), life: 6000 })
+      }
+    },
   })
 }
 
@@ -244,8 +345,21 @@ const graphLayout = computed(() => {
   return { nodes, edges, width: Math.max(900, 300 + Math.max(0, ...nodes.map((item: AnyRecord) => item.x))), height: Math.max(360, 130 + Math.max(0, ...nodes.map((item: AnyRecord) => item.y))) }
 })
 
-watch(selectedRunId, async () => { selectedCall.value = null; await loadRun(); await syncQuery() })
 watch(() => route.query.view, value => { if (value) view.value = String(value) })
+watch(() => props.id, async () => {
+  disconnect()
+  window.clearTimeout(searchTimer)
+  ++loadAllSeq; ++loadRunSeq; ++inspectCallSeq; ++inspectTransitionSeq
+  selectedRunId.value = String(route.query.run || '')
+  overview.value = null; runs.value = []; detail.value = null
+  calls.value = []; selectedCall.value = null
+  events.value = []; selectedTransition.value = null
+  steps.value = null; beforeSnapshot.value = null; afterSnapshot.value = null
+  jsonSearch.value = ''; debouncedJsonSearch.value = ''; artifactFilter.value = ''
+  view.value = String(route.query.view || 'overview')
+  await loadAll()
+  connect()
+})
 
 /**
  * This view sits beside the workspace shell rather than inside it, so it names
@@ -257,7 +371,7 @@ useEngagementCrumb(() => ({ id: props.id, name: overview.value?.workspace?.name 
 useTrail(() => [{ label: 'Diagnostics' }])
 
 onMounted(async () => { await loadAll(); connect() })
-onUnmounted(() => { source?.close(); window.clearTimeout(refreshTimer) })
+onUnmounted(() => { disposed = true; disconnect(); window.clearTimeout(searchTimer) })
 </script>
 
 <template>
@@ -275,7 +389,7 @@ onUnmounted(() => { source?.close(); window.clearTimeout(refreshTimer) })
     <div class="debug-shell">
       <aside>
         <nav><button v-for="item in views" :key="item.id" :class="{ active: view === item.id }" @click="chooseView(item.id)"><i :class="item.icon"/><span>{{ item.label }}</span></button></nav>
-        <label>Run<Select v-model="selectedRunId" :options="runOptions" optionLabel="label" optionValue="value" class="run-select" :title="selectedRunTitle" fluid /></label>
+        <label>Run<Select :modelValue="selectedRunId" @update:modelValue="selectRun" :options="runOptions" optionLabel="label" optionValue="value" class="run-select" :title="selectedRunTitle" fluid /></label>
         <div class="retention"><i class="aw-icon aw-icon-lock"/><span>Stored only in this workspace until you clear it.</span></div>
       </aside>
       <main v-if="!loading">
@@ -346,7 +460,7 @@ onUnmounted(() => { source?.close(); window.clearTimeout(refreshTimer) })
 
         <section v-else-if="view === 'timeline'" class="stack"><div class="section-head"><div><h2>Execution timeline</h2><p>Calls share one wall-clock scale, so overlap and sequential gaps are visible.</p></div><Tag :value="`${metrics.parallelism_factor || 0}× parallelism`" severity="info"/></div><div class="timeline panel"><div v-for="item in timeline.items" :key="item.id" class="timeline-row"><button class="timeline-label" @click="item.kind === 'call' ? inspectCall(item.id) : chooseAction(item.id)"><i :class="item.kind === 'call' ? 'aw-icon aw-icon-messages-square' : 'aw-icon aw-icon-zap'"/><span>{{ item.label }}</span></button><div class="track"><button class="bar" :class="[item.kind, item.status]" :style="{ left: `${item.left}%`, width: `${item.width}%` }" :title="`${item.label} · ${item.status}`" @click="item.kind === 'call' ? inspectCall(item.id) : chooseAction(item.id)"/></div></div><p v-if="!timeline.items.length" class="empty">This run has no timestamped actions or calls. Historical telemetry is never fabricated.</p></div></section>
 
-        <section v-else-if="view === 'graph'" class="stack"><div class="section-head"><div><h2>Plan graph</h2><p>Immutable revisions are used when available; the console caps rendering at 60 actions.</p></div><Tag :value="detail?.graph_telemetry?.available ? `${detail.graph_snapshots.length} revisions` : 'Historical gap'" :severity="detail?.graph_telemetry?.available ? 'success' : 'warn'"/></div><p v-if="detail?.graph_telemetry?.legacy_notice" class="notice"><i class="aw-icon aw-icon-info"/>{{ detail.graph_telemetry.legacy_notice }}</p><div class="graph panel"><svg :viewBox="`0 0 ${graphLayout.width} ${graphLayout.height}`" :style="{ minWidth: `${graphLayout.width}px`, height: `${graphLayout.height}px` }"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs><line v-for="(edge,index) in graphLayout.edges" :key="index" :x1="edge.from.x + 170" :y1="edge.from.y + 25" :x2="edge.to.x" :y2="edge.to.y + 25" marker-end="url(#arrow)"/><g v-for="node in graphLayout.nodes" :key="node.id" :transform="`translate(${node.x} ${node.y})`" role="button" tabindex="0" @click="chooseAction(node.id)"><rect width="170" height="52" rx="8" :class="[node.status, { selected: route.query.action === node.id }]"/><text x="10" y="20">{{ (node.type || node.id).slice(0,22) }}</text><text x="10" y="39" class="status-text">{{ node.status }} · {{ node.id.slice(-8) }}</text></g></svg><p v-if="!graphLayout.nodes.length" class="empty">Schema-v1 history is represented by its stage/task tree in the raw run record.</p></div><article v-if="selectedAction" class="panel"><div class="section-head"><h3>{{ selectedAction.id }}</h3><Tag :value="selectedAction.status" :severity="severity(selectedAction.status)"/></div><JsonTree :value="selectedAction" path="$" :search="jsonSearch"/><InputText v-model="jsonSearch" placeholder="Search action JSON or correlations" class="json-search"/></article></section>
+        <section v-else-if="view === 'graph'" class="stack"><div class="section-head"><div><h2>Plan graph</h2><p>Immutable revisions are used when available; the console caps rendering at 60 actions.</p></div><Tag :value="detail?.graph_telemetry?.available ? `${detail.graph_snapshots.length} revisions` : 'Historical gap'" :severity="detail?.graph_telemetry?.available ? 'success' : 'warn'"/></div><p v-if="detail?.graph_telemetry?.legacy_notice" class="notice"><i class="aw-icon aw-icon-info"/>{{ detail.graph_telemetry.legacy_notice }}</p><div class="graph panel"><svg :viewBox="`0 0 ${graphLayout.width} ${graphLayout.height}`" :style="{ minWidth: `${graphLayout.width}px`, height: `${graphLayout.height}px` }"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs><line v-for="(edge,index) in graphLayout.edges" :key="index" :x1="edge.from.x + 170" :y1="edge.from.y + 25" :x2="edge.to.x" :y2="edge.to.y + 25" marker-end="url(#arrow)"/><g v-for="node in graphLayout.nodes" :key="node.id" :transform="`translate(${node.x} ${node.y})`" role="button" tabindex="0" @click="chooseAction(node.id)"><rect width="170" height="52" rx="8" :class="[node.status, { selected: route.query.action === node.id }]"/><text x="10" y="20">{{ (node.type || node.id).slice(0,22) }}</text><text x="10" y="39" class="status-text">{{ node.status }} · {{ node.id.slice(-8) }}</text></g></svg><p v-if="!graphLayout.nodes.length" class="empty">Schema-v1 history is represented by its stage/task tree in the raw run record.</p></div><article v-if="selectedAction" class="panel"><div class="section-head"><h3>{{ selectedAction.id }}</h3><Tag :value="selectedAction.status" :severity="severity(selectedAction.status)"/></div><JsonTree :value="selectedAction" path="$" :search="debouncedJsonSearch"/><InputText v-model="jsonSearch" placeholder="Search action JSON or correlations" class="json-search"/></article></section>
 
         <section v-else-if="view === 'calls'" class="inspector-layout">
           <div class="list-pane">
@@ -354,12 +468,12 @@ onUnmounted(() => { source?.close(); window.clearTimeout(refreshTimer) })
             <button v-for="call in visibleCalls" :key="call.id" class="call-card" :class="{ selected: selectedCall?.id === call.id }" @click="inspectCall(call.id)"><span><Tag :value="call.status" :severity="severity(call.status)"/><small>{{ call.attempt_count }} attempt{{ call.attempt_count === 1 ? '' : 's' }}</small></span><strong>{{ call.correlation?.stage || call.correlation?.purpose || call.id }}</strong><small>{{ call.provider }} / {{ call.model }} · {{ formatMs(call.duration_ms) }}</small></button>
             <div v-if="!visibleCalls.length" class="call-gap"><i class="aw-icon aw-icon-history"/><strong>No captured call records</strong><p v-if="historicalTurnCount">The durable run ledger reports {{ historicalTurnCount }} model turn{{ historicalTurnCount === 1 ? '' : 's' }}, but this work predates full Debug tracing. Raw prompts and responses cannot be reconstructed.</p><p v-else>No model call has been made in this {{ selectedRunId ? 'run' : 'workspace' }} since full Debug tracing was enabled.</p><small v-if="telemetryStartedAt">Workspace Debug telemetry begins at {{ telemetryStartedAt }}.</small></div>
           </div>
-          <article class="json-inspector panel"><div class="section-head"><h3>{{ selectedCall?.id || (visibleCalls.length ? 'Select a call' : 'Historical telemetry gap') }}</h3><Tag v-if="selectedCall" :value="selectedCall.status" :severity="severity(selectedCall.status)"/></div><JsonTree v-if="selectedCall" :value="selectedCall" path="$" :search="jsonSearch"/><InputText v-if="selectedCall" v-model="jsonSearch" placeholder="Search JSON paths or values" class="json-search"/><div v-else-if="!visibleCalls.length" class="gap-detail"><i class="aw-icon aw-icon-info"/><h3>Nothing is hidden by a filter</h3><p>Complete request and response records only exist for calls made after the Debug store was installed. The console labels this gap rather than fabricating historical data.</p><p>Start a new model-backed assistant question or audit action; its call will appear here live.</p></div></article>
+          <article class="json-inspector panel"><div class="section-head"><h3>{{ selectedCall?.id || (visibleCalls.length ? 'Select a call' : 'Historical telemetry gap') }}</h3><Tag v-if="selectedCall" :value="selectedCall.status" :severity="severity(selectedCall.status)"/></div><JsonTree v-if="selectedCall" :value="selectedCall" path="$" :search="debouncedJsonSearch"/><InputText v-if="selectedCall" v-model="jsonSearch" placeholder="Search JSON paths or values" class="json-search"/><div v-else-if="!visibleCalls.length" class="gap-detail"><i class="aw-icon aw-icon-info"/><h3>Nothing is hidden by a filter</h3><p>Complete request and response records only exist for calls made after the Debug store was installed. The console labels this gap rather than fabricating historical data.</p><p>Start a new model-backed assistant question or audit action; its call will appear here live.</p></div></article>
         </section>
 
         <section v-else-if="view === 'events'" class="stack"><div class="section-head"><div><h2>Raw events</h2><p>Append-only workspace debug feed. Agent-run events remain included in run detail.</p></div></div><article class="panel event-list"><div v-for="event in events" :key="event.id" class="event"><time>#{{ event.seq }} · {{ event.at }}</time><Tag :value="event.type" severity="secondary"/><pre>{{ JSON.stringify(event.data, null, 2) }}</pre></div><p v-if="!events.length" class="empty">No debug events recorded.</p></article></section>
 
-        <section v-else-if="view === 'state'" class="state-layout"><div class="list-pane"><div class="section-head"><div><h2>State transitions</h2><p>Click a change to answer “why did this change?”</p></div></div><button v-for="item in transitions" :key="item.id" class="transition-card" :class="{ selected: selectedTransition?.id === item.id }" @click="inspectTransition(item.id)"><strong>{{ item.trigger }}</strong><small>{{ item.at }}</small><span>{{ item.changed_paths?.length || 0 }} paths · {{ item.correlation?.action_id || item.correlation?.run_id || 'workspace' }}</span></button></div><div class="state-detail"><div class="state-tools"><InputText v-model="jsonSearch" placeholder="JSON-path search"/><InputText v-model="artifactFilter" placeholder="Artifact/provenance filter"/></div><article v-if="selectedTransition" class="panel"><div class="section-head"><div><h3>{{ selectedTransition.trigger }}</h3><p>{{ selectedTransition.correlation?.run_id }} {{ selectedTransition.correlation?.action_id }}</p></div><Tag :value="selectedTransition.kind" severity="info"/></div><div class="change-list"><details v-for="change in filteredChanges" :key="change.path"><summary><Tag :value="change.change" :severity="change.change === 'removed' ? 'danger' : change.change === 'added' ? 'success' : 'secondary'"/><code>{{ change.path }}</code></summary><pre>{{ JSON.stringify(change, null, 2) }}</pre></details></div><div class="snapshot-compare"><div><h4>Before snapshot</h4><JsonTree :value="beforeSnapshot?.payload ?? null" path="$" :search="jsonSearch"/></div><div><h4>After snapshot</h4><JsonTree :value="afterSnapshot?.payload ?? null" path="$" :search="jsonSearch"/></div></div></article><p v-else class="empty panel">Select a transition to inspect its provenance, path-level diff, and before/after snapshot trees.</p></div></section>
+        <section v-else-if="view === 'state'" class="state-layout"><div class="list-pane"><div class="section-head"><div><h2>State transitions</h2><p>Click a change to answer “why did this change?”</p></div></div><button v-for="item in transitions" :key="item.id" class="transition-card" :class="{ selected: selectedTransition?.id === item.id }" @click="inspectTransition(item.id)"><strong>{{ item.trigger }}</strong><small>{{ item.at }}</small><span>{{ item.changed_paths?.length || 0 }} paths · {{ item.correlation?.action_id || item.correlation?.run_id || 'workspace' }}</span></button></div><div class="state-detail"><div class="state-tools"><InputText v-model="jsonSearch" placeholder="JSON-path search"/><InputText v-model="artifactFilter" placeholder="Artifact/provenance filter"/></div><article v-if="selectedTransition" class="panel"><div class="section-head"><div><h3>{{ selectedTransition.trigger }}</h3><p>{{ selectedTransition.correlation?.run_id }} {{ selectedTransition.correlation?.action_id }}</p></div><Tag :value="selectedTransition.kind" severity="info"/></div><div class="change-list"><details v-for="change in filteredChanges" :key="change.path"><summary><Tag :value="change.change" :severity="change.change === 'removed' ? 'danger' : change.change === 'added' ? 'success' : 'secondary'"/><code>{{ change.path }}</code></summary><pre>{{ JSON.stringify(change, null, 2) }}</pre></details></div><div class="snapshot-compare"><div><h4>Before snapshot</h4><JsonTree :value="beforeSnapshot?.payload ?? null" path="$" :search="debouncedJsonSearch"/></div><div><h4>After snapshot</h4><JsonTree :value="afterSnapshot?.payload ?? null" path="$" :search="debouncedJsonSearch"/></div></div></article><p v-else class="empty panel">Select a transition to inspect its provenance, path-level diff, and before/after snapshot trees.</p></div></section>
       </main>
       <main v-else class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle"/> Loading local telemetry…</main>
     </div>
