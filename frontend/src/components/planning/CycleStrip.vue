@@ -19,13 +19,48 @@ import { FIELDS_TOP, METRICS, layoutCycle, type LaidOutField, type LaidOutNode }
  */
 
 const props = withDefaults(
-  defineProps<{ graph: CycleGraph; showAllFields?: boolean }>(),
-  { showAllFields: false },
+  defineProps<{
+    graph: CycleGraph
+    showAllFields?: boolean
+    /** When provided, only assertions in this set are drawn on the strip. */
+    visibleAssertions?: ReadonlySet<string> | null
+    /** Currently focused document node id, if any. */
+    selectedNode?: string | null
+    /** Currently focused step name, if any. */
+    selectedStep?: string | null
+    /** Specific rule_id highlighted on the strip, if any. */
+    highlightedRuleId?: string | null
+  }>(),
+  {
+    showAllFields: false,
+    visibleAssertions: undefined,
+    selectedNode: null,
+    selectedStep: null,
+    highlightedRuleId: null,
+  },
 )
 
+const emit = defineEmits<{
+  selectNode: [nodeId: string | null]
+  selectStep: [stepName: string | null]
+  selectEdge: [ruleId: string]
+}>()
+
 const layout = computed(() =>
-  layoutCycle(props.graph, { showAllFields: props.showAllFields }),
+  layoutCycle(props.graph, {
+    showAllFields: props.showAllFields,
+    visibleAssertions: props.visibleAssertions,
+  }),
 )
+
+function onStepClick(stepName: string) {
+  emit('selectStep', props.selectedStep === stepName ? null : stepName)
+}
+
+function onNodeClick(node: LaidOutNode) {
+  if (node.kind !== 'document') return
+  emit('selectNode', props.selectedNode === node.id ? null : node.id)
+}
 
 const KINDS: CycleEdgeKind[] = ['join', 'assert', 'anchor', 'table_join']
 
@@ -94,20 +129,35 @@ function edgeTitle(edge: { kind: CycleEdgeKind; label: string }): string {
           v-for="(edge, index) in layout.edges"
           :key="`${edge.ruleId}-${index}`"
           :d="path(edge.points)"
-          :class="['cycle-edge', `cycle-edge--${edge.kind}`]"
+          :class="[
+            'cycle-edge',
+            `cycle-edge--${edge.kind}`,
+            {
+              'cycle-edge--highlighted': highlightedRuleId === edge.ruleId,
+              'cycle-edge--dimmed': Boolean(highlightedRuleId && edge.kind === 'assert' && highlightedRuleId !== edge.ruleId),
+            },
+          ]"
           :marker-end="`url(#cycle-arrow-${edge.kind})`"
           fill="none"
           stroke-linejoin="round"
+          @click="edge.kind === 'assert' ? emit('selectEdge', edge.ruleId) : undefined"
         >
           <title>{{ edgeTitle(edge) }}</title>
         </path>
       </svg>
 
       <template v-for="column in layout.columns" :key="column.step">
-        <div class="cycle-step" :style="{ left: `${column.x}px`, width: `${column.width}px` }">
+        <button
+          type="button"
+          :class="['cycle-step', { 'cycle-step--selected': selectedStep === column.step }]"
+          :style="{ left: `${column.x}px`, width: `${column.width}px` }"
+          :aria-pressed="selectedStep === column.step"
+          :title="`${column.step} — click to focus assertions for this step`"
+          @click="onStepClick(column.step)"
+        >
           <span class="cycle-step__number">{{ column.index + 1 }}</span>
-          <span class="cycle-step__name" :title="column.step">{{ column.step }}</span>
-        </div>
+          <span class="cycle-step__name">{{ column.step }}</span>
+        </button>
       </template>
       <span
         v-for="(mark, index) in layout.flowMarks"
@@ -138,10 +188,20 @@ function edgeTitle(edge: { kind: CycleEdgeKind; label: string }): string {
             :class="[
               'cycle-node',
               `cycle-node--${node.kind}`,
-              { 'cycle-node--unbound': node.bound === false },
+              {
+                'cycle-node--unbound': node.bound === false,
+                'cycle-node--interactive': node.kind === 'document',
+                'cycle-node--selected': node.kind === 'document' && selectedNode === node.id,
+              },
             ]"
             :style="box(node)"
             :data-testid="`cycle-node-${node.id}`"
+            :role="node.kind === 'document' ? 'button' : undefined"
+            :tabindex="node.kind === 'document' ? 0 : undefined"
+            :aria-pressed="node.kind === 'document' ? selectedNode === node.id : undefined"
+            @click="onNodeClick(node)"
+            @keydown.enter.prevent="onNodeClick(node)"
+            @keydown.space.prevent="onNodeClick(node)"
           >
             <header class="cycle-node__head" :title="node.subtitle">
               <svg v-if="node.kind === 'document'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -233,7 +293,9 @@ function edgeTitle(edge: { kind: CycleEdgeKind; label: string }): string {
 .cycle-strip__edges { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .cycle-edge { pointer-events: stroke; }
 .cycle-edge--join { stroke: var(--cycle-join); stroke-width: 2; }
-.cycle-edge--assert { stroke: var(--cycle-assert); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.cycle-edge--assert { stroke: var(--cycle-assert); stroke-width: 1.75; stroke-dasharray: 5 4; cursor: pointer; }
+.cycle-edge--highlighted { stroke-width: 3; stroke-dasharray: none; }
+.cycle-edge--dimmed { opacity: 0.25; }
 .cycle-edge--anchor { stroke: var(--cycle-anchor); stroke-width: 2.5; }
 .cycle-edge--table_join { stroke: var(--cycle-table-join); stroke-width: 1.75; }
 .cycle-edge__head--join { fill: var(--cycle-join); }
@@ -265,9 +327,19 @@ function edgeTitle(edge: { kind: CycleEdgeKind; label: string }): string {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-bottom: 8px;
+  padding: 0 0 8px;
+  border: 0;
   border-bottom: 2px solid var(--cycle-band);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
+.cycle-step:hover { border-bottom-color: var(--aw-teal); }
+.cycle-step--selected { border-bottom-color: var(--aw-accent); }
+.cycle-step--selected .cycle-step__number { background: var(--aw-accent); }
+.cycle-step--selected .cycle-step__name { color: var(--aw-accent); }
+.cycle-step:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 2px; border-radius: 2px; }
 .cycle-step__number {
   flex: none;
   display: inline-grid;
@@ -303,6 +375,13 @@ function edgeTitle(edge: { kind: CycleEdgeKind; label: string }): string {
   overflow: hidden;
 }
 .cycle-node--unbound { border-style: dashed; }
+.cycle-node--interactive { cursor: pointer; transition: border-color 120ms ease, box-shadow 120ms ease; }
+.cycle-node--interactive:hover { border-color: var(--aw-teal); }
+.cycle-node--interactive:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 2px; }
+.cycle-node--selected {
+  border-color: var(--aw-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--aw-accent) 28%, transparent);
+}
 .cycle-node__head {
   display: flex;
   align-items: center;

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import type { CycleGraph } from '../../types'
-import { METRICS, layoutCycle, placementKey, relationshipFields } from './cycleLayout'
+import {
+  METRICS,
+  filterCycleGraph,
+  layoutCycle,
+  placementKey,
+  relationshipFields,
+} from './cycleLayout'
 
 /**
  * The procurement strip, as the backend projects it: four steps, five roles,
@@ -380,5 +386,75 @@ describe('node height', () => {
     bare.steps[0].documents[0].fields = []
     const none = layoutCycle(bare).columns[0].nodes.find(node => node.id === 'requisition')!
     expect(none.hasSchema).toBe(false)
+  })
+})
+
+describe('visibleAssertions and crossing time budget', () => {
+  it('draws only skeleton edges when visibleAssertions is empty and keeps scoped assertions when named', () => {
+    const base = graph()
+    const skeleton = layoutCycle(base, { visibleAssertions: new Set() })
+
+    expect(skeleton.edges.map(edge => edge.kind)).not.toContain('assert')
+    expect(skeleton.edges.map(edge => edge.kind)).toEqual(
+      expect.arrayContaining(['anchor', 'join', 'table_join']),
+    )
+    expect(skeleton.crossings).toBe(0)
+    // In skeleton mode, fields only referenced by hidden assertions are folded away.
+    const order = skeleton.columns[1].nodes.find(node => node.id === 'order')!
+    expect(order.fields.map(field => field.name)).toEqual(['order_reference'])
+
+    const scoped = layoutCycle(base, { visibleAssertions: new Set(['as_total']) })
+    expect(scoped.edges.filter(edge => edge.kind === 'assert').map(edge => edge.ruleId)).toEqual([
+      'as_total',
+    ])
+    expect(filterCycleGraph(base, null)).toBe(base)
+  })
+
+  it('bounds crossing reduction by wall-clock time on dense graphs', () => {
+    // 7 steps, 10 fields per document, 50 cross-column assertions (similar to ProcurementSol).
+    const steps = Array.from({ length: 7 }, (_, idx) => ({
+      name: `Step ${idx + 1}`,
+      documents: [{
+        node: `role_${idx}`,
+        document_type: `type_${idx}`,
+        label: `Doc ${idx + 1}`,
+        count: 2,
+        fields: Array.from({ length: 10 }, (_, f) => ({ name: `f_${f}`, role: 'attribute' })),
+        bound: true,
+      }],
+      populations: [],
+      themes: [],
+      stated: [],
+    }))
+    const edges = []
+    let id = 0
+    for (let i = 0; i < steps.length; i += 1) {
+      for (let j = i + 1; j < steps.length; j += 1) {
+        for (let f = 0; f < 3 && edges.length < 50; f += 1) {
+          edges.push({
+            kind: 'assert' as const,
+            rule_id: `as_${id++}`,
+            label: `Rule ${id}`,
+            from: { step: steps[i].name, node: `role_${i}`, field: `f_${f}` },
+            to: { step: steps[j].name, node: `role_${j}`, field: `f_${(f + j) % 10}` },
+          })
+        }
+      }
+    }
+    const dense: CycleGraph = {
+      name: 'Dense',
+      steps,
+      edges,
+      cross_cutting: null,
+      ruleset: { ruleset_id: 'lnk-dense', status: 'approved', cycle_label: 'Dense' },
+    }
+
+    const start = performance.now()
+    const laidOut = layoutCycle(dense, { maxCrossingTimeMs: 40 })
+    const elapsed = performance.now() - start
+
+    expect(laidOut.edges).toHaveLength(50)
+    // Must stay bounded well below a multi-second main-thread stall.
+    expect(elapsed).toBeLessThan(300)
   })
 })

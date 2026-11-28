@@ -6,9 +6,10 @@ import { useToast } from 'primevue/usetoast'
 import { api, ApiError } from '../../api'
 import { useSession } from '../../composables/useSession'
 import type {
-  CycleGraph, CycleShape, PlanningPayload, WorkspaceSummary,
+  CycleEdge, CycleGraph, CycleShape, PlanningPayload, WorkspaceSummary,
 } from '../../types'
 import CycleRulesetReview from '../doc-tests/CycleRulesetReview.vue'
+import CycleRulesPanel from './CycleRulesPanel.vue'
 import CycleStrip from './CycleStrip.vue'
 import CycleStepsEditor from './CycleStepsEditor.vue'
 import UiEmptyState from '../ui/UiEmptyState.vue'
@@ -25,9 +26,28 @@ import { plural } from '../../format'
  * authored after the schemas by the cycle-rules stage, and fill in on the same
  * strip when they exist.
  *
- * A reading surface with two actions. Editing the shape is the step list;
- * editing a rule stays where rules are reviewed and approved.
+ * Skeleton-first drawing: by default the strip draws only the structural flow
+ * (join keys, anchor, table joins) so dense rulesets stay readable and render
+ * immediately. Assertions are listed beside the strip grouped by role pair and
+ * drawn on the strip when the auditor focuses a node, step, role pair, rule,
+ * or cycle vouch test's `assertion_scope`.
  */
+
+type AssertionFocus =
+  | { kind: 'skeleton' }
+  | { kind: 'all' }
+  | { kind: 'node'; node: string }
+  | { kind: 'step'; step: string }
+  | { kind: 'pair'; pairKey: string; label: string }
+  | { kind: 'rule'; ruleId: string; label: string }
+  | { kind: 'test'; testId: string; title: string; scope: string[] }
+
+interface ScopedCycleTest {
+  id: string
+  title: string
+  rcm_id: string | null
+  assertion_scope: string[]
+}
 
 const props = defineProps<{ workspace: WorkspaceSummary }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -36,15 +56,27 @@ const session = useSession()
 
 const graph = ref<CycleGraph | null>(null)
 const shape = ref<CycleShape | null>(null)
+const cycleTests = ref<ScopedCycleTest[]>([])
 const loading = ref(true)
 const editing = ref(false)
 const reviewOpen = ref(false)
 const showAllFields = ref(false)
+const focus = ref<AssertionFocus>({ kind: 'skeleton' })
 
 const base = computed(() => `/api/workspaces/${props.workspace.id}`)
 const approverId = computed(() => session.user.value?.email ?? '')
 
 const hasCycle = computed(() => (graph.value?.steps.length ?? 0) > 0)
+
+const allAssertions = computed(() =>
+  (graph.value?.edges ?? []).filter(edge => edge.kind === 'assert'),
+)
+
+const hasRules = computed(() => {
+  const g = graph.value
+  if (!g) return false
+  return g.edges.length > 0 || g.steps.some(step => step.stated.length > 0)
+})
 
 const title = computed(() => {
   const name = graph.value?.name?.trim()
@@ -68,13 +100,6 @@ const counts = computed(() => {
   ].join(' · ')
 })
 
-/**
- * Whether the field half of the cycle exists yet, said plainly.
- *
- * The two layers arrive at different times and the page is readable between
- * them, so it has to say which state it is in rather than leave a reader
- * wondering why no arrows are drawn.
- */
 const rulesStatus = computed(() => {
   const ruleset = graph.value?.ruleset
   if (!ruleset) return 'no cycle rules yet'
@@ -83,12 +108,169 @@ const rulesStatus = computed(() => {
   return `rules ${ruleset.status}`
 })
 
+/** Canonical order of roles in the cycle so role-pair keys match CycleRulesPanel. */
+const roleOrder = computed(() => {
+  const order = new Map<string, number>()
+  let idx = 0
+  for (const step of graph.value?.steps ?? []) {
+    for (const doc of step.documents) {
+      if (!order.has(doc.node)) order.set(doc.node, idx++)
+    }
+  }
+  return order
+})
+
+function canonicalPairKey(edge: CycleEdge): string {
+  const a = edge.from.node
+  const b = edge.to.node
+  if (a === b) return `${a}::${a}`
+  const ai = roleOrder.value.get(a) ?? Number.MAX_SAFE_INTEGER
+  const bi = roleOrder.value.get(b) ?? Number.MAX_SAFE_INTEGER
+  return ai <= bi ? `${a}::${b}` : `${b}::${a}`
+}
+
+/**
+ * Assertions currently drawn on the strip.
+ *
+ * Empty set in skeleton mode (joins, anchor and table joins only), `null` when
+ * showing every assertion, or the scoped subset for the active selection.
+ */
+const visibleAssertions = computed<ReadonlySet<string> | null>(() => {
+  const current = focus.value
+  if (current.kind === 'all') return null
+  if (current.kind === 'skeleton') return new Set()
+  if (current.kind === 'rule') return new Set([current.ruleId])
+  if (current.kind === 'test') return new Set(current.scope)
+  if (current.kind === 'node') {
+    return new Set(
+      allAssertions.value
+        .filter(edge => edge.from.node === current.node || edge.to.node === current.node)
+        .map(edge => edge.rule_id),
+    )
+  }
+  if (current.kind === 'step') {
+    return new Set(
+      allAssertions.value
+        .filter(edge => edge.from.step === current.step || edge.to.step === current.step)
+        .map(edge => edge.rule_id),
+    )
+  }
+  return new Set(
+    allAssertions.value
+      .filter(edge => canonicalPairKey(edge) === current.pairKey)
+      .map(edge => edge.rule_id),
+  )
+})
+
+const drawnAssertionCount = computed(() => {
+  const visible = visibleAssertions.value
+  if (visible === null) return allAssertions.value.length
+  return allAssertions.value.filter(edge => visible.has(edge.rule_id)).length
+})
+
+const selectedNode = computed(() =>
+  focus.value.kind === 'node' ? focus.value.node : null,
+)
+const selectedStep = computed(() =>
+  focus.value.kind === 'step' ? focus.value.step : null,
+)
+const activePairKey = computed(() =>
+  focus.value.kind === 'pair' ? focus.value.pairKey : null,
+)
+const selectedRuleId = computed(() =>
+  focus.value.kind === 'rule' ? focus.value.ruleId : null,
+)
+const selectedTestId = computed(() =>
+  focus.value.kind === 'test' ? focus.value.testId : '',
+)
+const testScopeSet = computed<ReadonlySet<string> | null>(() =>
+  focus.value.kind === 'test' ? new Set(focus.value.scope) : null,
+)
+
+const focusSummary = computed(() => {
+  const current = focus.value
+  const total = allAssertions.value.length
+  if (!total) return 'Skeleton view'
+  if (current.kind === 'skeleton') {
+    return `Skeleton view · ${plural(total, 'assertion')} hidden (click a node, step, or rule)`
+  }
+  if (current.kind === 'all') {
+    return `All ${plural(total, 'assertion')} drawn`
+  }
+  if (current.kind === 'node') {
+    return `Document ${current.node} · ${plural(drawnAssertionCount.value, 'assertion')}`
+  }
+  if (current.kind === 'step') {
+    return `Step ${current.step} · ${plural(drawnAssertionCount.value, 'assertion')}`
+  }
+  if (current.kind === 'pair') {
+    return `${current.label} · ${plural(drawnAssertionCount.value, 'assertion')}`
+  }
+  if (current.kind === 'rule') {
+    return `Rule ${current.label}`
+  }
+  return `Test ${current.title} · ${plural(drawnAssertionCount.value, 'assertion')} in scope`
+})
+
 const LEGEND = [
   { kind: 'join', label: 'links, identifier = identifier' },
   { kind: 'assert', label: 'must agree' },
   { kind: 'anchor', label: 'population row to its document' },
   { kind: 'table_join', label: 'table join' },
 ] as const
+
+function onSelectNode(nodeId: string | null) {
+  focus.value = nodeId ? { kind: 'node', node: nodeId } : { kind: 'skeleton' }
+}
+
+function onSelectStep(stepName: string | null) {
+  focus.value = stepName ? { kind: 'step', step: stepName } : { kind: 'skeleton' }
+}
+
+function onSelectPair(pairKey: string | null, label: string) {
+  focus.value = pairKey ? { kind: 'pair', pairKey, label } : { kind: 'skeleton' }
+}
+
+function onSelectRule(ruleId: string | null, label: string) {
+  focus.value = ruleId ? { kind: 'rule', ruleId, label } : { kind: 'skeleton' }
+}
+
+function onSelectEdge(ruleId: string) {
+  const edge = allAssertions.value.find(item => item.rule_id === ruleId)
+  if (!edge) return
+  if (focus.value.kind === 'rule' && focus.value.ruleId === ruleId) {
+    focus.value = { kind: 'skeleton' }
+    return
+  }
+  focus.value = {
+    kind: 'rule',
+    ruleId,
+    label: `${edge.from.node}.${edge.from.field} ↔ ${edge.to.node}.${edge.to.field}`,
+  }
+}
+
+function onSelectTest(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (!value) {
+    focus.value = { kind: 'skeleton' }
+    return
+  }
+  const found = cycleTests.value.find(item => item.id === value)
+  if (!found) {
+    focus.value = { kind: 'skeleton' }
+    return
+  }
+  focus.value = {
+    kind: 'test',
+    testId: found.id,
+    title: found.title,
+    scope: found.assertion_scope,
+  }
+}
+
+function toggleAllAssertions() {
+  focus.value = focus.value.kind === 'all' ? { kind: 'skeleton' } : { kind: 'all' }
+}
 
 function fail(summary: string, error: unknown) {
   toast.add({
@@ -100,12 +282,28 @@ function fail(summary: string, error: unknown) {
 async function load() {
   loading.value = true
   try {
-    const [drawn, planning] = await Promise.all([
+    const [drawn, planning, testsPayload] = await Promise.all([
       api.get<CycleGraph>(`${base.value}/planning/cycle/graph`),
       api.get<PlanningPayload>(`${base.value}/planning`),
+      api.get<{ items?: Array<Record<string, unknown>> }>(`${base.value}/doc-tests`).catch(() => ({ items: [] })),
     ])
     graph.value = drawn
     shape.value = planning.planning.cycle
+    const rawTests = Array.isArray(testsPayload?.items) ? testsPayload.items : []
+    cycleTests.value = rawTests
+      .filter(
+        item =>
+          item.kind === 'cycle_vouch' &&
+          Array.isArray(item.assertion_scope) &&
+          item.assertion_scope.length > 0,
+      )
+      .map(item => ({
+        id: String(item.id ?? ''),
+        title: String(item.title ?? item.id ?? ''),
+        rcm_id: item.rcm_id ? String(item.rcm_id) : null,
+        assertion_scope: (item.assertion_scope as unknown[]).map(String),
+      }))
+      .filter(item => item.id !== '')
   } catch (error) {
     fail('Could not load the cycle', error)
   } finally {
@@ -135,9 +333,6 @@ onMounted(load)
 
 <template>
   <section class="cycle-tab">
-    <!-- The last page on the old `UiPageHeader`: an `h2` where every other
-         work product carries an `h1`, and a component that now has no other
-         caller. Same row, same shape, one system. -->
     <header class="page-head">
       <div class="cycle-tab__copy">
         <h1>{{ title }}</h1>
@@ -175,24 +370,86 @@ onMounted(load)
       <Button label="Add the steps" size="small" @click="editing = true" />
     </UiEmptyState>
 
-    <div v-else-if="hasCycle" class="cycle-tab__card">
-      <div class="cycle-tab__scroller">
-        <CycleStrip :graph="graph!" :show-all-fields="showAllFields" />
-      </div>
-      <footer class="cycle-tab__legend">
-        <span
-          v-for="entry in LEGEND"
-          :key="entry.kind"
-          :class="['cycle-legend', `cycle-legend--${entry.kind}`]"
-        >{{ entry.label }}</span>
-        <span class="cycle-tab__note">
-          <template v-if="showAllFields">Every induced field is shown.</template>
-          <template v-else>Only fields that take part in a relationship are shown.</template>
-          <button type="button" class="cycle-tab__toggle" @click="showAllFields = !showAllFields">
-            {{ showAllFields ? 'Show rule fields only' : 'Show all fields' }}
+    <div v-else-if="hasCycle" class="cycle-tab__body">
+      <div class="cycle-tab__card">
+        <div v-if="allAssertions.length || cycleTests.length" class="cycle-tab__bar">
+          <span class="cycle-tab__focus" data-testid="cycle-focus-summary">
+            {{ focusSummary }}
+          </span>
+          <span class="grow" />
+          <label v-if="cycleTests.length" class="cycle-tab__test-picker">
+            <span>Test scope</span>
+            <select
+              :value="selectedTestId"
+              data-testid="cycle-test-scope"
+              aria-label="Focus cycle vouch test assertion scope"
+              @change="onSelectTest"
+            >
+              <option value="">None (skeleton)</option>
+              <option v-for="test in cycleTests" :key="test.id" :value="test.id">
+                {{ test.id }} — {{ test.title }} ({{ test.assertion_scope.length }})
+              </option>
+            </select>
+          </label>
+          <button
+            v-if="focus.kind !== 'skeleton'"
+            type="button"
+            class="cycle-tab__toggle"
+            data-testid="cycle-clear-focus"
+            @click="focus = { kind: 'skeleton' }"
+          >
+            Skeleton only
           </button>
-        </span>
-      </footer>
+          <button
+            v-if="allAssertions.length"
+            type="button"
+            class="cycle-tab__toggle"
+            data-testid="cycle-toggle-all-assertions"
+            @click="toggleAllAssertions"
+          >
+            {{ focus.kind === 'all' ? 'Hide assertions' : `Show all ${allAssertions.length}` }}
+          </button>
+        </div>
+
+        <div class="cycle-tab__scroller">
+          <CycleStrip
+            :graph="graph!"
+            :show-all-fields="showAllFields"
+            :visible-assertions="visibleAssertions"
+            :selected-node="selectedNode"
+            :selected-step="selectedStep"
+            :highlighted-rule-id="selectedRuleId"
+            @select-node="onSelectNode"
+            @select-step="onSelectStep"
+            @select-edge="onSelectEdge"
+          />
+        </div>
+
+        <footer class="cycle-tab__legend">
+          <span
+            v-for="entry in LEGEND"
+            :key="entry.kind"
+            :class="['cycle-legend', `cycle-legend--${entry.kind}`]"
+          >{{ entry.label }}</span>
+          <span class="cycle-tab__note">
+            <template v-if="showAllFields">Every induced field is shown.</template>
+            <template v-else>Only fields in visible relationships are shown.</template>
+            <button type="button" class="cycle-tab__toggle" @click="showAllFields = !showAllFields">
+              {{ showAllFields ? 'Show rule fields only' : 'Show all fields' }}
+            </button>
+          </span>
+        </footer>
+      </div>
+
+      <CycleRulesPanel
+        v-if="hasRules"
+        :graph="graph!"
+        :active-pair-key="activePairKey"
+        :selected-rule-id="selectedRuleId"
+        :scoped-assertion-ids="testScopeSet"
+        @select-pair="onSelectPair"
+        @select-rule="onSelectRule"
+      />
     </div>
 
     <CycleStepsEditor
@@ -224,7 +481,16 @@ onMounted(load)
   font-variant-numeric: tabular-nums;
 }
 
+.cycle-tab__body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--aw-space-3);
+  min-width: 0;
+}
+
 .cycle-tab__card {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--aw-border);
@@ -232,6 +498,41 @@ onMounted(load)
   background: var(--aw-panel);
   overflow: hidden;
 }
+
+.cycle-tab__bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--aw-border);
+  background: var(--aw-canvas);
+  font-size: var(--aw-text-xs);
+}
+
+.cycle-tab__focus {
+  color: var(--aw-ink-soft);
+  font-weight: 500;
+}
+
+.cycle-tab__test-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--aw-muted);
+}
+
+.cycle-tab__test-picker select {
+  max-width: 18rem;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--aw-border-strong);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-panel);
+  color: var(--aw-ink);
+  font: inherit;
+  font-size: var(--aw-text-xs);
+}
+
 .cycle-tab__scroller {
   overflow-x: auto;
   overflow-y: hidden;
@@ -239,6 +540,7 @@ onMounted(load)
 .cycle-tab__legend {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 1rem;
   padding: 0.5rem 1.25rem;
   border-top: 1px solid var(--aw-border);
@@ -279,4 +581,10 @@ onMounted(load)
   cursor: pointer;
 }
 .cycle-tab__toggle:hover { text-decoration: underline; }
+
+@media (max-width: 1100px) {
+  .cycle-tab__body {
+    flex-direction: column;
+  }
+}
 </style>
