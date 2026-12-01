@@ -96,8 +96,6 @@ The workbench is optimized for a locally hosted model:
 - The optional M6 stage covers a read-only traceability matrix, explainable
   risk/coverage heatmap, duplicate control/finding suggestions, reusable local
   procedure templates, and configured editorial/translation actions.
-- Portable-zip distribution with embedded Python remains a separate packaging
-  priority for locked-down corporate machines.
 
 ## Configuration
 

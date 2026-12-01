@@ -1,8 +1,7 @@
 """LLM transport for the natural-language assistant.
 
 Talks to OpenAI-compatible chat/completions endpoints over the standard library
-only (``urllib``), so there is no extra runtime dependency to bundle into the
-portable-zip distribution.
+only (``urllib``), with no extra HTTP client dependency.
 
 Only API keys live in environment variables or a local ``.env`` file. The
 provider and model are normal application settings saved through the UI:

@@ -1,8 +1,7 @@
 """Application configuration helpers.
 
-Loads simple dotenv files with the standard library so the portable build does
-not need an extra dependency. Existing process environment variables win over
-values in files.
+Loads simple dotenv files with the standard library with no extra dependency.
+Existing process environment variables win over values in files.
 """
 
 from __future__ import annotations

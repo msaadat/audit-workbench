@@ -1,6 +1,6 @@
 """Local sentence embeddings with a dependency-free lexical fallback.
 
-Portable builds may bundle an ONNX backend and install it with
+Deployments may bundle an ONNX backend and install it with
 ``set_backend``.  The built-in hashing backend deliberately performs no
 network access and keeps search available when the optional runtime/model is
 missing.
@@ -78,7 +78,7 @@ class HashingEmbeddingBackend:
 class OnnxSentenceEmbeddingBackend:
     """CPU-only bundled ONNX sentence encoder; never downloads model files.
 
-    Portable packaging can place ``model.onnx`` and ``tokenizer.json`` in the
+    Deployments can place ``model.onnx`` and ``tokenizer.json`` in the
     configured directory. Optional runtime imports stay isolated here so a
     missing/corrupt bundle degrades cleanly.
     """
