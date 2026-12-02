@@ -231,6 +231,7 @@ def test_partial_goal_prunes_current_prerequisites():
         "documents.text_ready",
         "documents.categorized",
         "documents.analysis_chunks_ready",
+        "documents.analysis_groups_merged",
         "documents.analysis_generated",
         "planning.context_ready",
         "planning.apm_ready",

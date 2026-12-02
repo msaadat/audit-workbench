@@ -2406,6 +2406,36 @@ PRESETS.register(
 
 PRESETS.register(
     ContextPreset(
+        preset_id="documents.analysis_group_merge",
+        spec=ContextSpec(
+            sources=(
+                ContextSource(
+                    id="document_metadata",
+                    source_type="documents",
+                    required=True,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    representations=(ContextRepresentation("current_artifact"),),
+                    budget=ContextBudget(max_items=1, max_characters=2_000),
+                ),
+                ContextSource(
+                    id="chunk_analyses",
+                    source_type="artifacts",
+                    required=True,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("summary"),),
+                    budget=ContextBudget(max_items=200, max_characters=60_000),
+                    contiguous=True,
+                ),
+            ),
+            budget=ContextBudget(max_items=201, max_characters=62_000),
+            privacy=ContextPrivacy(allow_document_text=True),
+        ),
+    )
+)
+
+
+PRESETS.register(
+    ContextPreset(
         preset_id="documents.analysis_reduction",
         spec=ContextSpec(
             sources=(
@@ -2428,6 +2458,7 @@ PRESETS.register(
                     # enforces rather than a prompt instruction.
                     representations=(ContextRepresentation("summary"),),
                     budget=ContextBudget(max_items=200, max_characters=60_000),
+                    contiguous=True,
                 ),
             ),
             budget=ContextBudget(max_items=201, max_characters=62_000),

@@ -521,3 +521,82 @@ def test_an_instruction_needs_its_own_permission_like_every_representation():
         SELECTORS.validate_spec(spec)
 
     SELECTORS.validate_spec(_instruction_spec())
+
+
+def test_contiguous_ordered_source_stops_at_first_overflow():
+    from app import workspaces
+
+    ws = workspaces.create_workspace("Contiguous source")
+    candidates = (
+        ContextCandidate(
+            source_ref="document:d1:chunk:AC-0001",
+            source={"id": "AC-0001"},
+            representations={"summary": {"id": "AC-0001", "body": "a" * 10}},
+        ),
+        ContextCandidate(
+            source_ref="document:d1:chunk:AC-0002",
+            source={"id": "AC-0002"},
+            representations={"summary": {"id": "AC-0002", "body": "b" * 60}},
+        ),
+        ContextCandidate(
+            source_ref="document:d1:chunk:AC-0003",
+            source={"id": "AC-0003"},
+            representations={"summary": {"id": "AC-0003", "body": "c" * 5}},
+        ),
+    )
+    scope = ContextScope(candidates={"chunk_analyses": candidates})
+
+    def _spec(*, contiguous: bool) -> ContextSpec:
+        return ContextSpec(
+            sources=(
+                ContextSource(
+                    id="chunk_analyses",
+                    source_type="artifacts",
+                    required=True,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("summary"),),
+                    budget=ContextBudget(max_items=10, max_characters=75),
+                    contiguous=contiguous,
+                ),
+            ),
+            budget=ContextBudget(max_items=10, max_characters=75),
+            privacy=ContextPrivacy(allow_document_text=True),
+        )
+
+    contiguous_manifest, contiguous_bundle = ContextResolver().resolve(
+        ws,
+        {"id": "documents.analysis_generated", "context": _spec(contiguous=True)},
+        {"id": "doc:d1"},
+        scope,
+    )
+    assert [item.source_ref for item in contiguous_bundle.items] == [
+        "document:d1:chunk:AC-0001"
+    ]
+    assert [
+        (omission.source_ref, omission.reason)
+        for omission in contiguous_manifest.omissions
+    ] == [
+        ("document:d1:chunk:AC-0002", "Ordered source budget reached."),
+        ("document:d1:chunk:AC-0003", "Ordered source budget reached."),
+    ]
+
+    # Non-contiguous sources preserve skip-and-continue behaviour.
+    skip_manifest, skip_bundle = ContextResolver().resolve(
+        ws,
+        {"id": "documents.analysis_generated", "context": _spec(contiguous=False)},
+        {"id": "doc:d1"},
+        scope,
+    )
+    assert [item.source_ref for item in skip_bundle.items] == [
+        "document:d1:chunk:AC-0001",
+        "document:d1:chunk:AC-0003",
+    ]
+    assert [omission.source_ref for omission in skip_manifest.omissions] == [
+        "document:d1:chunk:AC-0002"
+    ]
+    from app.agent.context import ContextPreset
+
+    assert (
+        ContextPreset("test.contiguous", _spec(contiguous=True)).definition_hash
+        != ContextPreset("test.contiguous", _spec(contiguous=False)).definition_hash
+    )

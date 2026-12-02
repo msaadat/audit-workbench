@@ -54,6 +54,7 @@ from conftest import FakeAgentLLM, wait_run
 
 
 MAP_TAG = "agent:document_analysis_map"
+GROUP_MERGE_TAG = "agent:document_analysis_group_merge"
 REDUCE_TAG = "agent:document_analysis_reduce"
 VOUCHER_TAG = "agent:document_analysis_voucher"
 CLASSIFY_TAG = "agent:document_classification"
@@ -107,16 +108,37 @@ def _chunk_response(user: str) -> dict:
     }
 
 
-def _reduce_response(_user: str) -> dict:
+def _first_supplied_citation_id(user: str) -> str:
+    if "GENERATED CHUNK ANALYSES:\n" in user:
+        raw = user.split("GENERATED CHUNK ANALYSES:\n", 1)[1].split("\n\nYour previous", 1)[0]
+        try:
+            items = json.loads(raw)
+        except json.JSONDecodeError:
+            items = []
+        for item in items:
+            for citation in item.get("citations") or []:
+                cid = str(citation.get("id") or "")
+                if cid:
+                    return cid
+    return "ac01-c1"
+
+
+def _reduce_response(user: str) -> dict:
+    cid = _first_supplied_citation_id(user)
     return {
-        "summary_markdown": "## Consolidated summary\n\nApproval is required. [C1]",
-        "audit_notes_markdown": "## Consolidated notes\n\nObtain evidence. [C1]",
+        "summary_markdown": f"## Consolidated summary\n\nApproval is required. [{cid}]",
+        "audit_notes_markdown": f"## Consolidated notes\n\nObtain evidence. [{cid}]",
     }
 
 
 def _fake_model(monkeypatch, overrides: dict | None = None) -> FakeAgentLLM:
     fake = FakeAgentLLM(
-        {MAP_TAG: _chunk_response, REDUCE_TAG: _reduce_response, **(overrides or {})}
+        {
+            MAP_TAG: _chunk_response,
+            GROUP_MERGE_TAG: _reduce_response,
+            REDUCE_TAG: _reduce_response,
+            **(overrides or {}),
+        }
     )
     monkeypatch.setattr(llm, "chat", fake)
     monkeypatch.setattr(
@@ -189,7 +211,8 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
             "documents.text_ready",
             "documents.categorized",
         ),
-        "documents.analysis_generated": ("documents.analysis_chunks_ready",),
+        "documents.analysis_groups_merged": ("documents.analysis_chunks_ready",),
+        "documents.analysis_generated": ("documents.analysis_groups_merged",),
         "documents.analysis_reviewed": ("documents.analysis_generated",),
     }
     assert documents_workflow.FULL_DOCUMENT_OUTCOMES == [
@@ -216,6 +239,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
         "documents.text_ready",
         "documents.categorized",
         "documents.analysis_chunks_ready",
+        "documents.analysis_groups_merged",
         "documents.analysis_generated",
     ]
     assert registry.closure(["documents.schemas_stamped"]) == [
@@ -662,9 +686,10 @@ def test_a_marker_whose_excerpt_did_not_survive_never_reaches_the_analysis(
     generated = document_analysis.load_analysis(
         workspaces.load_workspace(ws.id), document["id"]
     )["generated"]
-    assert _narrative_markers(generated) == _citation_ids(generated) == {"C1"}
+    assert _narrative_markers(generated) == _citation_ids(generated) == {"ac01-c1"}
     # The statement survives; only the anchor it could not honour is gone.
     assert "[C2]" not in generated["summary_markdown"]
+    assert "[ac01-c2]" not in generated["summary_markdown"]
     assert "before a commitment is made." in generated["summary_markdown"]
 
 
@@ -709,8 +734,8 @@ def test_a_repaired_excerpt_keeps_its_citation_instead_of_losing_the_marker(
     generated = document_analysis.load_analysis(
         workspaces.load_workspace(ws.id), document["id"]
     )["generated"]
-    assert _narrative_markers(generated) == _citation_ids(generated) == {"C1", "C2"}
-    assert "[C2]" in generated["summary_markdown"]
+    assert _narrative_markers(generated) == _citation_ids(generated) == {"ac01-c1", "ac01-c2"}
+    assert "[ac01-c2]" in generated["summary_markdown"]
 
 
 def test_one_failed_chunk_keeps_its_siblings_proposals(monkeypatch):
@@ -825,10 +850,10 @@ def test_the_reduction_cannot_cite_an_id_its_chunk_analyses_never_bound(
     def inventive(_user: str) -> dict:
         return {
             "summary_markdown": (
-                "## Consolidated summary\n\nApproval is required [C1] for "
+                "## Consolidated summary\n\nApproval is required [ac01-c1] for "
                 "every purchase [C9]."
             ),
-            "audit_notes_markdown": "## Consolidated notes\n\nObtain evidence [C1].",
+            "audit_notes_markdown": "## Consolidated notes\n\nObtain evidence [ac01-c1].",
         }
 
     fake = _fake_model(monkeypatch, {REDUCE_TAG: inventive})
@@ -842,7 +867,8 @@ def test_the_reduction_cannot_cite_an_id_its_chunk_analyses_never_bound(
     generated = document_analysis.load_analysis(
         workspaces.load_workspace(ws.id), document["id"]
     )["generated"]
-    assert _narrative_markers(generated) == _citation_ids(generated) == {"C1"}
+    assert _narrative_markers(generated) == {"ac01-c1"}
+    assert _narrative_markers(generated) <= _citation_ids(generated)
     assert "[C9]" not in generated["summary_markdown"]
     assert "for every purchase." in generated["summary_markdown"]
 
@@ -1024,6 +1050,7 @@ def test_reuse_does_not_assess_currency(monkeypatch):
         "documents.evidence_read",
         "documents.schemas_stamped",
         "documents.analysis_chunks_ready",
+        "documents.analysis_groups_merged",
         "documents.analysis_generated",
     ]
     assert all(
@@ -1131,13 +1158,14 @@ def test_standalone_and_planning_use_the_same_workers_and_executor():
     assert {
         "documents.analysis_chunk",
         "documents.analysis_visual_page",
+        "documents.analysis_group_merge",
         "documents.analysis_reduction",
         "documents.category",
         "documents.classification",
         "documents.evidence_read",
         "documents.analysis_structured",
     } <= workers
-    assert len({name for name in workers if name.startswith("documents.")}) == 7
+    assert len({name for name in workers if name.startswith("documents.")}) == 8
     assert {name for name in executors if name.startswith("documents.")} == {
         "documents.analysis",
         "documents.category",
@@ -1922,3 +1950,418 @@ def test_document_analysis_narrative_language_validation():
         document_analysis.validate_analysis_text(
             {"summary_markdown": "", "audit_notes_markdown": chinese_notes}
         )
+
+
+# ----------------------------------------------------------- Phase 1 fixes
+def test_category_task_completes_and_stage_titles_are_human_readable(monkeypatch):
+    ws = workspaces.create_workspace("Category task completion")
+    document = documents.add_document(
+        ws,
+        "Governance Policy.txt",
+        b"All capital commitments above USD 50,000 require board approval.",
+    )
+    CATEGORY_TAG = "agent:document_category"
+    _fake_model(
+        monkeypatch,
+        {
+            CATEGORY_TAG: lambda _user: {
+                "category": "policy",
+                "confidence": "high",
+                "rationale": "Governance policy document.",
+            }
+        },
+    )
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze 1 selected document(s).",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{document['id']}"],
+            },
+            context={"document_ids": [document["id"]], "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed"
+    plan_stages = finished.get("plan", {}).get("stages") or []
+    category_stage = next(
+        (s for s in plan_stages if s.get("id") == "document_categories"),
+        None,
+    )
+    assert category_stage is not None
+    assert category_stage["title"] == "Document classification"
+    category_tasks = category_stage.get("tasks") or []
+    assert category_tasks
+    assert all(t.get("status") == "completed" for t in category_tasks)
+
+
+def test_reduction_prompt_strips_excerpts_and_reattaches_unique_citations(monkeypatch):
+    ws, document = _policy_workspace("Compact reduction", text=LONG_PAGE)
+    documents.extract_document(ws, document["id"])
+    fake = _fake_model(monkeypatch)
+    run = _document_run(ws, [document["id"]])
+
+    _drive(ws, run, "documents.analysis_chunks_ready")
+    _drive(ws, run, "documents.analysis_generated")
+
+    reduce_calls = [call for call in fake.calls if call["tag"] == REDUCE_TAG]
+    assert len(reduce_calls) == 1
+    supplied_json = reduce_calls[0]["messages"][-1]["content"].split(
+        "GENERATED CHUNK ANALYSES:\n", 1
+    )[1]
+    supplied = json.loads(supplied_json)
+    assert len(supplied) > 1
+    # Compact merge input omits verbatim excerpt text and hashes.
+    for item in supplied:
+        for citation in item.get("citations") or []:
+            assert "excerpt" not in citation
+            assert "excerpt_hash" not in citation
+            assert "source_sha1" not in citation
+            assert citation["id"].startswith("ac")
+
+    generated = document_analysis.load_analysis(
+        workspaces.load_workspace(ws.id), document["id"]
+    )["generated"]
+    citation_ids = [item["id"] for item in generated["citations"]]
+    # Every chunk's citations remain globally unique and re-attached with full excerpts.
+    assert len(citation_ids) == len(set(citation_ids)) == len(supplied)
+    assert all(
+        item.get("excerpt") and item.get("excerpt_hash") and item.get("source_sha1")
+        for item in generated["citations"]
+    )
+
+
+def test_truncated_reduction_reports_lineage_partial_coverage_with_merge_budget(
+    monkeypatch,
+):
+    from app.agent.context import ContextBudget, ContextPreset, ContextPrivacy, ContextRepresentation, ContextSelector, ContextSource, ContextSpec, PRESETS
+
+    ws = workspaces.create_workspace("Lineage partial coverage")
+    document = documents.add_document(
+        ws,
+        "Large Policy.txt",
+        b"placeholder",
+        category="policy",
+    )
+    pages = [
+        {"page": idx, "text": f"Page {idx}: " + ("Approval rule text. " * 800)}
+        for idx in range(1, 5)
+    ]
+    extracted = {
+        "document_id": document["id"],
+        "source_sha1": document["sha1"],
+        "source_suffix": ".txt",
+        "state": "extracted",
+        "pages": pages,
+    }
+    monkeypatch.setattr(documents, "extract_document", lambda _ws, _id: extracted)
+    monkeypatch.setattr(documents, "cached_extraction", lambda _ws, _id: extracted)
+
+    def verbose_chunk(user: str) -> dict:
+        source = _source_of(user)
+        page = int(user.split("\nPAGE: ", 1)[1].splitlines()[0])
+        return {
+            "summary_markdown": f"## Page {page}\n\n" + ("Detailed summary. " * 100) + "[C1]",
+            "audit_notes_markdown": f"## Notes {page}\n\nObtain evidence [C1].",
+            "citations": [{"id": "C1", "page": page, "excerpt": source[:80].strip()}],
+        }
+
+    # Narrow the reduction budget so only the first two chunks fit contiguously.
+    original_preset = PRESETS.get("documents.analysis_reduction")
+    narrow_spec = ContextSpec(
+        sources=(
+            original_preset.spec.sources[0],
+            ContextSource(
+                id="chunk_analyses",
+                source_type="artifacts",
+                required=True,
+                selector=ContextSelector(selector_id="artifacts.current"),
+                representations=(ContextRepresentation("summary"),),
+                budget=ContextBudget(max_items=200, max_characters=4_500),
+                contiguous=True,
+            ),
+        ),
+        budget=ContextBudget(max_items=201, max_characters=6_500),
+        privacy=ContextPrivacy(allow_document_text=True),
+    )
+    original_compile = PRESETS.compile
+    monkeypatch.setattr(
+        PRESETS,
+        "compile",
+        lambda preset_id: (
+            narrow_spec
+            if preset_id == "documents.analysis_reduction"
+            else original_compile(preset_id)
+        ),
+    )
+
+    _fake_model(monkeypatch, {MAP_TAG: verbose_chunk})
+    run = _document_run(ws, [document["id"]])
+
+    _drive(ws, run, "documents.analysis_chunks_ready")
+    _drive(ws, run, "documents.analysis_generated")
+
+    generated = document_analysis.load_analysis(
+        workspaces.load_workspace(ws.id), document["id"]
+    )["generated"]
+    coverage = generated["coverage"]
+    assert coverage["state"] == "partial"
+    assert coverage["analyzed_pages"] == [1, 2]
+    assert coverage["omitted_pages"] == [3, 4]
+    assert {item["reason"] for item in coverage["omissions"]} == {"merge_budget"}
+    assert any("merge budget" in w for w in run.get("warnings") or [])
+
+
+def test_large_document_triggers_first_level_group_merge_with_two_level_lineage(
+    monkeypatch,
+):
+    ws = workspaces.create_workspace("Two-level group merge")
+    document = documents.add_document(
+        ws,
+        "Board Pack.txt",
+        b"placeholder",
+        category="policy",
+    )
+    pages = [
+        {"page": idx, "text": f"Page {idx}: " + ("Board resolution detail. " * 650)}
+        for idx in range(1, 5)
+    ]
+    extracted = {
+        "document_id": document["id"],
+        "source_sha1": document["sha1"],
+        "source_suffix": ".txt",
+        "state": "extracted",
+        "pages": pages,
+    }
+    monkeypatch.setattr(documents, "extract_document", lambda _ws, _id: extracted)
+    monkeypatch.setattr(documents, "cached_extraction", lambda _ws, _id: extracted)
+
+    def verbose_chunk(user: str) -> dict:
+        source = _source_of(user)
+        page = int(user.split("\nPAGE: ", 1)[1].splitlines()[0])
+        return {
+            "summary_markdown": f"## Page {page}\n\n" + ("Board detail. " * 80) + "[C1]",
+            "audit_notes_markdown": f"## Notes {page}\n\nObtain minutes [C1].",
+            "citations": [{"id": "C1", "page": page, "excerpt": source[:80].strip()}],
+        }
+
+    fake = _fake_model(monkeypatch, {MAP_TAG: verbose_chunk})
+    run = _document_run(ws, [document["id"]])
+    # Use a small threshold so 4 chunks partition into 2 contiguous groups.
+    run["workflow"]["scope"]["reduction_budget_characters"] = 3_500
+    store.save_run(ws, run)
+
+    scheduler = build_documents_workflow_runner(
+        ws, run, runner.RunHandle(ws.id, run["id"])
+    )
+    scheduler.execute()
+
+    group_calls = [call for call in fake.calls if call["tag"] == GROUP_MERGE_TAG]
+    reduce_calls = [call for call in fake.calls if call["tag"] == REDUCE_TAG]
+    assert len(group_calls) == 2
+    assert len(reduce_calls) == 1
+
+    # Root reduction consumed group digests, not leaf chunks directly.
+    root_supplied = json.loads(
+        reduce_calls[0]["messages"][-1]["content"].split(
+            "GENERATED CHUNK ANALYSES:\n", 1
+        )[1]
+    )
+    assert [item["chunk_id"] for item in root_supplied] == ["G-0001", "G-0002"]
+
+    generated = document_analysis.load_analysis(
+        workspaces.load_workspace(ws.id), document["id"]
+    )["generated"]
+    # Two-level lineage covers all 4 pages, and leaf excerpts were re-attached.
+    assert generated["coverage"]["state"] == "complete"
+    assert generated["coverage"]["analyzed_pages"] == [1, 2, 3, 4]
+    assert generated["coverage"]["omitted_pages"] == []
+    assert len(generated["citations"]) == 4
+    assert all(
+        item.get("excerpt") and item.get("excerpt_hash")
+        for item in generated["citations"]
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes: failed group merges, page order, the opening chunk, budgets
+# --------------------------------------------------------------------------- #
+def _four_page_board_pack(ws, monkeypatch, *, first_page_scanned: bool = False):
+    document = documents.add_document(
+        ws, "Board Pack.txt", b"placeholder", category="policy"
+    )
+    pages = [
+        {"page": idx, "text": f"Page {idx}: " + ("Board resolution detail. " * 650)}
+        for idx in range(1, 5)
+    ]
+    if first_page_scanned:
+        pages[0] = {
+            "page": 1,
+            "text": "",
+            "characters": 0,
+            "embedded_images": 1,
+            "image_only": True,
+        }
+    extracted = {
+        "document_id": document["id"],
+        "source_sha1": document["sha1"],
+        "source_suffix": ".txt",
+        "state": "extracted",
+        "pages": pages,
+    }
+    monkeypatch.setattr(documents, "extract_document", lambda _ws, _id: extracted)
+    monkeypatch.setattr(documents, "cached_extraction", lambda _ws, _id: extracted)
+    return document
+
+
+def _verbose_chunk(user: str) -> dict:
+    source = _source_of(user)
+    page = int(user.split("\nPAGE: ", 1)[1].splitlines()[0])
+    return {
+        "summary_markdown": f"## Page {page}\n\n" + ("Board detail. " * 80) + "[C1]",
+        "audit_notes_markdown": f"## Notes {page}\n\nObtain minutes [C1].",
+        "citations": [{"id": "C1", "page": page, "excerpt": source[:80].strip()}],
+    }
+
+
+def test_failed_group_merge_is_reported_as_its_own_coverage_reason(monkeypatch):
+    """A group whose merge failed is not a group the merge budget left out."""
+
+    ws = workspaces.create_workspace("Failed group merge")
+    document = _four_page_board_pack(ws, monkeypatch)
+
+    def group_merge(user: str) -> dict:
+        if "GROUP ID: G-0002" in user:
+            raise llm.LLMError("the provider dropped this group")
+        return _reduce_response(user)
+
+    _fake_model(monkeypatch, {MAP_TAG: _verbose_chunk, GROUP_MERGE_TAG: group_merge})
+    run = _document_run(ws, [document["id"]])
+    run["workflow"]["scope"]["reduction_budget_characters"] = 3_500
+    store.save_run(ws, run)
+    build_documents_workflow_runner(
+        ws, run, runner.RunHandle(ws.id, run["id"])
+    ).execute()
+
+    generated = document_analysis.load_analysis(
+        workspaces.load_workspace(ws.id), document["id"]
+    )["generated"]
+    coverage = generated["coverage"]
+    assert coverage["state"] == "partial"
+    assert coverage["analyzed_pages"] == [1, 2]
+    assert coverage["omitted_pages"] == [3, 4]
+    assert {item["reason"] for item in coverage["omissions"]} == {
+        document_executors.GROUP_MERGE_FAILED
+    }
+    saved = store.load_run(ws, run["id"])
+    assert any("group consolidation failed" in warning for warning in saved["warnings"])
+    assert not any("merge budget" in warning for warning in saved["warnings"])
+
+
+def test_merge_inputs_follow_page_order_through_the_resolver():
+    """A visual page sits between the text pages around it, not after them all."""
+
+    from app.agent.context import ContextResolver, document_reduction_scope
+
+    ws = workspaces.create_workspace("Merge input order")
+    document = documents.add_document(
+        ws, "Policy.txt", b"Page text for ordering.", category="policy"
+    )
+
+    def analysis(chunk_id: str, pages: list[int], modality: str = "text") -> dict:
+        return {
+            "chunk_id": chunk_id,
+            "pages": pages,
+            "modality": modality,
+            "summary_markdown": f"## {chunk_id}\n\nDetail. [{chunk_id.lower()}-c1]",
+            "audit_notes_markdown": "Obtain evidence.",
+            "citations": [{"id": f"{chunk_id.lower()}-c1", "page": pages[0]}],
+        }
+
+    analyses = [
+        analysis("AC-0002", [3, 4]),
+        analysis("VISUAL-0002-abcdef123456", [2], "image"),
+        analysis("AC-0001", [1]),
+    ]
+    scope = document_reduction_scope(ws, document["id"], analyses)
+    _manifest, bundle = ContextResolver().resolve(
+        ws,
+        {
+            "id": "documents.analysis_generated",
+            "context": PRESETS.get("documents.analysis_reduction").spec,
+        },
+        {"id": f"document_analysis:{document['id']}"},
+        scope,
+    )
+    supplied = [
+        item.source_ref.rsplit(":", 1)[-1]
+        for item in bundle.items
+        if item.source_id == "chunk_analyses"
+    ]
+    assert supplied == ["AC-0001", "VISUAL-0002-abcdef123456", "AC-0002"]
+    # The worker re-sorts what it is handed; it must keep the same order.
+    assert [
+        item["chunk_id"]
+        for item in sorted(analyses, key=document_analysis.analysis_order_key)
+    ] == supplied
+
+
+def test_first_text_chunk_is_the_opening_chunk_when_page_one_is_a_scan(monkeypatch):
+    ws = workspaces.create_workspace("Scanned cover")
+    document = _four_page_board_pack(ws, monkeypatch, first_page_scanned=True)
+    chunks = document_capabilities.chunk_specs(
+        workspaces.load_workspace(ws.id), document["id"], {}
+    )
+    assert [chunk["pages"] for chunk in chunks] == [[2], [3], [4]]
+    assert [chunk["opening"] for chunk in chunks] == [True, False, False]
+
+    fake = _fake_model(monkeypatch, {MAP_TAG: _verbose_chunk})
+    run = _document_run(ws, [document["id"]])
+    _drive(ws, run, "documents.analysis_chunks_ready")
+    openings = {
+        int(call["messages"][-1]["content"].split("\nPAGE: ", 1)[1].splitlines()[0]):
+        "DOCUMENT OPENING CHUNK: yes" in call["messages"][-1]["content"]
+        for call in fake.calls
+        if call["tag"] == MAP_TAG
+    }
+    assert openings == {2: True, 3: False, 4: False}
+
+
+def test_full_audit_budget_counts_planned_group_merges():
+    from app.agent import audit_execution
+
+    ws = workspaces.create_workspace("Audit group budget")
+    run = store.new_command_run(
+        ws,
+        "auto",
+        {
+            "source": "follow_up",
+            "text": "Analyse the documents",
+            "requested_outcomes": ["documents.analysis_generated"],
+        },
+    )
+    assert resolve_route(ws, run) == "workflow"
+    run = store.load_run(ws, run["id"])
+    adapter = audit_execution.AuditWorkflowExecution(
+        ws, run, runner.RunHandle(ws.id, run["id"])
+    )
+    sized: list[dict] = []
+    adapter.update_limits = lambda payload, **_kwargs: sized.append(dict(payload))
+
+    adapter._refresh_dynamic_limits()
+    adapter.run["workflow"]["scope"]["document_analysis_groups"] = {
+        "doc-a": [{"group_id": "G-0001"}, {"group_id": "G-0002"}],
+        "doc-b": [{"group_id": "G-0001"}],
+    }
+    adapter._refresh_dynamic_limits()
+
+    before, after = sized
+    assert after["max_model_turns"] - before["max_model_turns"] == 3
+    assert (
+        after["max_estimated_prompt_tokens"] - before["max_estimated_prompt_tokens"]
+        == 3 * 15_000
+    )

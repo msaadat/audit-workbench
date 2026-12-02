@@ -61,7 +61,8 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
         "documents.text_ready",
         "documents.categorized",
     ),
-    "documents.analysis_generated": ("documents.analysis_chunks_ready",),
+    "documents.analysis_groups_merged": ("documents.analysis_chunks_ready",),
+    "documents.analysis_generated": ("documents.analysis_groups_merged",),
     "documents.analysis_reviewed": ("documents.analysis_generated",),
 }
 
@@ -75,6 +76,7 @@ AUDIT_CAPABILITY_IDS: tuple[str, ...] = (
     "documents.evidence_read",
     "documents.schemas_stamped",
     "documents.analysis_chunks_ready",
+    "documents.analysis_groups_merged",
     "documents.analysis_generated",
 )
 

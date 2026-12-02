@@ -279,6 +279,18 @@ def analysis_content_sha1(payload: dict) -> str:
     ).hexdigest()
 
 
+def derived_text_index_sha(analysis: Mapping[str, object] | None) -> str:
+    """Hash of the text an analysis contributes to local search, if any.
+
+    A narrative summary or audit note is not indexed as search text; only a
+    vision transcript (``derived_text_markdown``) adds searchable text. Keying
+    the search identity to this value keeps an ordinary text analysis from
+    marking every already-built search index stale.
+    """
+    derived = str((analysis or {}).get("derived_text_markdown") or "").strip()
+    return hashlib.sha1(derived.encode("utf-8")).hexdigest() if derived else ""
+
+
 def generated_record(workspace: Workspace, document_id: str) -> dict | None:
     """The newest durable generated analysis for a document, if one exists.
 
@@ -450,7 +462,7 @@ def _authoritative_status(workspace: Workspace, document: dict) -> dict:
         )
         analysis_mismatch = search_manifest.get(
             "analysis_content_sha1", ""
-        ) != str((active or {}).get("content_sha1") or "")
+        ) != derived_text_index_sha(active)
         if (
             search_manifest.get("source_sha1") != document.get("sha1")
             or runtime_mismatch
@@ -530,38 +542,178 @@ def repair_status(workspace: Workspace, document_id: str) -> dict:
     return update_status(workspace, document_id, **_authoritative_status(workspace, document))
 
 
+def analysis_order_key(item: Mapping[str, object]) -> tuple[int, int, str]:
+    """Source order for chunk analyses and group digests: first page, then kind.
+
+    Chunk ids are not a source order across kinds. Text chunks are ``AC-0001``
+    and visual pages ``VISUAL-0045-…``, so a string sort puts every visual page
+    after every text chunk. Merge inputs are cut contiguously by budget, which
+    made visual pages the first thing dropped and placed them out of page order
+    inside a group. Ordering by first page keeps the document's own sequence;
+    on a page carrying both, the text chunk comes first, and the id breaks any
+    remaining tie deterministically.
+    """
+    pages = [
+        int(page)
+        for page in (item.get("pages") or [item.get("page")] or [])
+        if page is not None and str(page).strip() != ""
+    ]
+    first_page = min(pages) if pages else 2**31 - 1
+    kind = 1 if str(item.get("modality") or "") == "image" else 0
+    return (first_page, kind, str(item.get("chunk_id") or ""))
+
+
+def _pack_page_segments(pack: list[tuple[int, str]]) -> tuple[str, list[dict]]:
+    """Format one packed page group and its per-page offset segments."""
+    if len(pack) == 1:
+        page_no, page_text = pack[0]
+        return (
+            page_text,
+            [
+                {
+                    "page": page_no,
+                    "start_character": 0,
+                    "end_character": len(page_text),
+                    "chunk_offset": 0,
+                    "length": len(page_text),
+                }
+            ],
+        )
+    parts: list[str] = []
+    segments: list[dict] = []
+    offset = 0
+    for index, (page_no, page_text) in enumerate(pack):
+        prefix = f"[[page {page_no}]]\n" if index == 0 else f"\n\n[[page {page_no}]]\n"
+        parts.append(prefix)
+        offset += len(prefix)
+        segments.append(
+            {
+                "page": page_no,
+                "start_character": 0,
+                "end_character": len(page_text),
+                "chunk_offset": offset,
+                "length": len(page_text),
+            }
+        )
+        parts.append(page_text)
+        offset += len(page_text)
+    return "".join(parts), segments
+
+
+def _packed_length(pack: list[tuple[int, str]]) -> int:
+    if len(pack) == 1:
+        return len(pack[0][1])
+    total = 0
+    for index, (page_no, page_text) in enumerate(pack):
+        prefix_len = len(f"[[page {page_no}]]\n") + (0 if index == 0 else 2)
+        total += prefix_len + len(page_text)
+    return total
+
+
 def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARACTERS) -> list[dict]:
-    """Build complete, non-overlapping model chunks with exact page offsets."""
+    """Build complete, non-overlapping model chunks packing consecutive pages up to max_characters."""
+    limit = max(1, int(max_characters))
     chunks: list[dict] = []
+    pack: list[tuple[int, str]] = []
+
+    def _flush_pack() -> None:
+        nonlocal pack
+        if not pack:
+            return
+        chunk_text, segments = _pack_page_segments(pack)
+        pages = [page_no for page_no, _ in pack]
+        chunks.append(
+            {
+                "id": f"AC-{len(chunks) + 1:04d}",
+                "pages": pages,
+                "page": pages[0],
+                "start_character": 0,
+                "end_character": len(chunk_text),
+                "text": chunk_text,
+                "segments": segments,
+            }
+        )
+        pack = []
+
     for page in extracted.get("pages") or []:
         text = str(page.get("text") or "")
         if not text:
             continue
         page_no = int(page["page"])
-        start = 0
-        while start < len(text):
-            hard_end = min(len(text), start + max(1, int(max_characters)))
-            end = hard_end
-            if hard_end < len(text):
-                boundary = max(text.rfind("\n\n", start, hard_end), text.rfind("\n", start, hard_end))
-                if boundary > start + max_characters // 2:
-                    end = boundary + (2 if text[boundary:boundary + 2] == "\n\n" else 1)
-            chunks.append({"id": f"AC-{len(chunks)+1:04d}", "pages": [page_no],
-                           "page": page_no, "start_character": start,
-                           "end_character": end, "text": text[start:end]})
-            start = end
+        if len(text) > limit:
+            _flush_pack()
+            start = 0
+            while start < len(text):
+                hard_end = min(len(text), start + limit)
+                end = hard_end
+                if hard_end < len(text):
+                    boundary = max(
+                        text.rfind("\n\n", start, hard_end),
+                        text.rfind("\n", start, hard_end),
+                    )
+                    if boundary > start + limit // 2:
+                        end = boundary + (2 if text[boundary : boundary + 2] == "\n\n" else 1)
+                slice_text = text[start:end]
+                chunks.append(
+                    {
+                        "id": f"AC-{len(chunks) + 1:04d}",
+                        "pages": [page_no],
+                        "page": page_no,
+                        "start_character": start,
+                        "end_character": end,
+                        "text": slice_text,
+                        "segments": [
+                            {
+                                "page": page_no,
+                                "start_character": start,
+                                "end_character": end,
+                                "chunk_offset": 0,
+                                "length": len(slice_text),
+                            }
+                        ],
+                    }
+                )
+                start = end
+            continue
+        if pack and (
+            page_no != pack[-1][0] + 1
+            or _packed_length([*pack, (page_no, text)]) > limit
+        ):
+            _flush_pack()
+        pack.append((page_no, text))
+
+    _flush_pack()
     return chunks
 
 
 def validate_citations(citations: list[dict], chunks: list[dict], source_sha1: str) -> list[dict]:
     allowed: dict[int, list[str]] = {}
     for chunk in chunks:
-        for page in chunk.get("pages") or []:
-            allowed.setdefault(int(page), []).append(str(chunk.get("text") or ""))
+        chunk_text = str(chunk.get("text") or "")
+        segments = chunk.get("segments") or []
+        if segments:
+            for segment in segments:
+                seg_page = int(segment["page"])
+                if "text" in segment:
+                    seg_text = str(segment.get("text") or "")
+                else:
+                    offset = int(segment.get("chunk_offset") or 0)
+                    length = int(
+                        segment.get("length")
+                        if segment.get("length") is not None
+                        else int(segment.get("end_character") or 0)
+                        - int(segment.get("start_character") or 0)
+                    )
+                    seg_text = chunk_text[offset : offset + max(0, length)]
+                allowed.setdefault(seg_page, []).append(seg_text)
+        else:
+            for page in chunk.get("pages") or []:
+                allowed.setdefault(int(page), []).append(chunk_text)
+    sorted_pages = sorted(allowed)
     output, seen = [], set()
     for value in citations or []:
         try:
-            page = int(value.get("page"))
+            reported_page = int(value.get("page"))
         except (TypeError, ValueError):
             continue
         # Older saved responses and some OpenAI-compatible providers use the
@@ -572,13 +724,25 @@ def validate_citations(citations: list[dict], chunks: list[dict], source_sha1: s
         excerpt = str(
             value.get("excerpt") or value.get("exact_excerpt") or ""
         ).strip()
-        if not excerpt or not any(excerpt in text for text in allowed.get(page, [])):
+        if not excerpt:
             continue
-        key = (page, excerpt)
+        resolved_page: int | None = None
+        if any(excerpt in text for text in allowed.get(reported_page, ())):
+            resolved_page = reported_page
+        else:
+            for candidate_page in sorted_pages:
+                if candidate_page == reported_page:
+                    continue
+                if any(excerpt in text for text in allowed.get(candidate_page, ())):
+                    resolved_page = candidate_page
+                    break
+        if resolved_page is None:
+            continue
+        key = (resolved_page, excerpt)
         if key in seen:
             continue
         seen.add(key)
-        output.append({"id": str(value.get("id") or len(output) + 1), "page": page,
+        output.append({"id": str(value.get("id") or len(output) + 1), "page": resolved_page,
                        "excerpt": excerpt, "excerpt_hash": hashlib.sha1(excerpt.encode()).hexdigest(),
                        "source_sha1": source_sha1})
     return output

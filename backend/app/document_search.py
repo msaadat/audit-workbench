@@ -247,9 +247,7 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
         if extracted.get("state") == "failed":
             raise WorkspaceError(extracted.get("error") or "Document extraction failed.")
         text_sha = document_analysis.extracted_text_sha(extracted)
-        analysis_content_sha1 = str(
-            (analysis or {}).get("content_sha1") or ""
-        )
+        analysis_content_sha1 = document_analysis.derived_text_index_sha(analysis)
         indexed_payload = _index_payload(extracted, analysis)
         chunks = search_chunks(indexed_payload)
         if not chunks:
@@ -316,7 +314,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
     analysis = _current_analysis(workspace, document)
     expected = index_identity(
         document_analysis.extracted_text_sha(extracted),
-        str((analysis or {}).get("content_sha1") or ""),
+        document_analysis.derived_text_index_sha(analysis),
     )
     state = manifest.get("state") or "pending"
     if manifest.get("identity") != expected or manifest.get("source_sha1") != document.get("sha1"):
@@ -350,11 +348,13 @@ def _bm25(query_terms: list[str], term_frequencies: dict[str, int], length: int,
 
 
 def search(workspace: Workspace, query: str, *, document_ids: list[str] | None = None,
+           pages: list[int] | None = None,
            top_k: int = 6, max_characters: int = 8_000, build_missing: bool = True) -> dict:
     recover_indexing(workspace)
     started = time.monotonic(); query = str(query or "").strip()
     if not query:
         raise WorkspaceError("Enter document text to search for.")
+    allowed_pages = {int(page) for page in pages} if pages is not None else None
     scope = list(dict.fromkeys(str(value) for value in (document_ids or [doc["id"] for doc in workspace.documents])))
     known = {doc["id"]: doc for doc in workspace.documents}
     missing = [value for value in scope if value not in known]
@@ -388,6 +388,8 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
         dimension = int(manifest.get("embedding_dimension") or 0)
         vectors = _load_vectors(_vectors_path(workspace, document_id), int(manifest.get("vector_count") or 0), dimension)
         for index, chunk in enumerate(chunks):
+            if allowed_pages is not None and int(chunk["page"]) not in allowed_pages:
+                continue
             excerpt = _resolve(indexed_payload, chunk)
             if excerpt is None:
                 continue

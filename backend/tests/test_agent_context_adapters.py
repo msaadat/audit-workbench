@@ -1545,3 +1545,90 @@ def test_the_stages_that_decide_and_report_what_is_tested_read_the_instruction(p
 
     assert context_adapters.INSTRUCTION_SOURCE_ID in [source.id for source in spec.sources]
     assert spec.privacy.allow_auditor_instruction
+
+
+def test_partial_analysis_appends_uncovered_page_excerpts_to_planning_summary(
+    monkeypatch,
+):
+    from app import document_search
+
+    workspace = workspaces.create_workspace("Partial planning excerpts")
+    doc = documents.add_document(
+        workspace,
+        "delegation-policy.txt",
+        b"Page 1 overview of purchasing controls.",
+        category="policy",
+    )
+    extracted = {
+        "document_id": doc["id"],
+        "source_sha1": doc["sha1"],
+        "source_suffix": ".txt",
+        "state": "extracted",
+        "pages": [
+            {"page": 1, "text": "Page 1 overview of purchasing controls."},
+            {
+                "page": 2,
+                "text": "Page 2 escalation limit: payments above USD 250,000 need board sign-off.",
+            },
+        ],
+    }
+    monkeypatch.setattr(documents, "extract_document", lambda _ws, _id: extracted)
+    monkeypatch.setattr(documents, "cached_extraction", lambda _ws, _id: extracted)
+    document_search.build_index(workspace, doc["id"])
+
+    # Partial coverage with page 2 omitted: planning gets summary + uncovered excerpts.
+    document_analysis.persist_analysis(
+        workspace,
+        doc,
+        extracted,
+        {
+            "summary_markdown": "Page 1 covers general purchasing controls.",
+            "audit_notes_markdown": "Operating effectiveness not assessed.",
+            "citations": [],
+        },
+        provider="local",
+        model="test",
+        coverage={
+            "state": "partial",
+            "analyzed_pages": [1],
+            "omitted_pages": [2],
+            "omissions": [{"page": 2, "reason": "merge_budget"}],
+        },
+    )
+    partial_candidates = context_adapters.apm_document_candidates(
+        workspace,
+        document_ids=[doc["id"]],
+        excerpt_query="escalation limit board sign-off",
+    )
+    partial_summary = str(partial_candidates[0].representations["summary"])
+    assert "Pages not covered by the analysis" in partial_summary
+    assert "USD 250,000" in partial_summary
+    assert "[Page 2]" in partial_summary
+    assert "[Page 1]" not in partial_summary
+
+    # Complete coverage: no uncovered-pages excerpt section is appended.
+    document_analysis.persist_analysis(
+        workspace,
+        doc,
+        extracted,
+        {
+            "summary_markdown": "Pages 1 and 2 are fully summarized.",
+            "audit_notes_markdown": "Operating effectiveness not assessed.",
+            "citations": [],
+        },
+        provider="local",
+        model="test",
+        coverage={
+            "state": "complete",
+            "analyzed_pages": [1, 2],
+            "omitted_pages": [],
+            "omissions": [],
+        },
+    )
+    complete_candidates = context_adapters.apm_document_candidates(
+        workspace,
+        document_ids=[doc["id"]],
+        excerpt_query="escalation limit board sign-off",
+    )
+    complete_summary = str(complete_candidates[0].representations["summary"])
+    assert "Pages not covered by the analysis" not in complete_summary

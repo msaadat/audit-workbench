@@ -50,6 +50,7 @@ from .model import (
 
 CHUNK_WORKER_ID = "documents.analysis_chunk"
 VISUAL_WORKER_ID = "documents.analysis_visual_page"
+GROUP_MERGE_WORKER_ID = "documents.analysis_group_merge"
 REDUCTION_WORKER_ID = "documents.analysis_reduction"
 
 
@@ -146,13 +147,31 @@ Every substantive point must use citation markers. A marker is a citation's own
 `id` in square brackets, written exactly as you declared it in citations: the
 citation with id `c1` is cited as [c1], never [C1] or [1]. Citations is
 an array of objects with id, page, and an ``excerpt`` copied verbatim from this
-chunk. Metadata and generated orientation are context only and cannot support
+chunk. When a chunk spans multiple pages, each page starts with a `[[page N]]`
+marker line; set each citation's `page` to the page where the excerpt appears
+and never include a `[[page N]]` marker in an excerpt. Metadata and generated
+orientation are context only and cannot support
 citations. Distinguish documented requirements from evidence that a control
 operated, and omit unsupported claims. Keep each excerpt focused on the source
 text that supports the point: at most {CITATION_EXCERPT_CHARACTERS} characters
 and {CITATION_EXCERPT_LINES} lines. Never join separate source lines with spaces.
 An excerpt that is not character-for-character from this chunk is dropped, and
 every marker naming it is removed with it: copy the source rather than retype it.
+{JSON_RULES} {LANGUAGE_RULES}"""
+
+
+GROUP_MERGE_SYSTEM = f"""[agent:document_analysis_group_merge]
+Consolidate one contiguous range of generated chunk analyses into a concise
+section digest for downstream document consolidation. You receive no raw source.
+Preserve citation markers, document governance details, process order,
+responsibilities, approvals, thresholds, key requirements, and explicit
+`not stated` qualifications. Remove repetition within this range and do not
+introduce new document facts. Retain concrete audit observations, why they
+matter, and follow-up evidence in audit_notes_markdown; it cannot be blank.
+Every marker you keep must be an id one of the supplied chunk analyses declares:
+never renumber a marker or write a new one, and drop the marker rather than cite
+an id no chunk carries. Return exactly derived_text_markdown, summary_markdown,
+and audit_notes_markdown.
 {JSON_RULES} {LANGUAGE_RULES}"""
 
 
@@ -845,6 +864,82 @@ def _supplied_chunk(request: WorkerRequest) -> Mapping[str, Any]:
     return chunk
 
 
+def _chunk_citation_prefix(chunk_id: str, *, visual: bool = False, page: int = 0) -> str:
+    """Return a short, deterministic, globally unique citation prefix for one unit."""
+    if visual:
+        return f"v{max(0, int(page)):03d}"
+    match = re.match(r"^AC-0*(\d+)$", str(chunk_id or "").strip(), re.IGNORECASE)
+    if match:
+        return f"ac{int(match.group(1)):02d}"
+    slug = re.sub(r"[^a-z0-9]+", "", str(chunk_id or "").lower())
+    if not slug:
+        return "ac00"
+    if not slug[0].isalpha():
+        return f"c{slug}"
+    return slug
+
+
+def _prefix_chunk_citations(result: Mapping[str, Any], prefix: str) -> dict[str, Any]:
+    """Prefix citation ids and rewrite matching narrative markers deterministically."""
+    aliases: dict[str, str] = {}
+    rewritten: list[dict[str, Any]] = []
+    used: set[str] = set()
+    prefix_token = f"{prefix}-"
+    for index, raw in enumerate(result.get("citations") or [], start=1):
+        if not isinstance(raw, Mapping):
+            continue
+        item = dict(raw)
+        old_id = str(item.get("id") or f"c{index}")
+        if old_id.lower().startswith(prefix_token.lower()):
+            new_id = old_id
+        else:
+            local = re.sub(r"[^a-z0-9_]+", "", old_id.lower())
+            if not local or not local[0].isalpha():
+                local = f"c{local or index}"
+            new_id = f"{prefix_token}{local}"
+        if new_id in used:
+            suffix = index
+            candidate = f"{prefix_token}c{suffix}"
+            while candidate in used:
+                suffix += 1
+                candidate = f"{prefix_token}c{suffix}"
+            new_id = candidate
+        used.add(new_id)
+        aliases[old_id] = new_id
+        item["id"] = new_id
+        rewritten.append(item)
+    summary = _replace_citation_markers(
+        str(result.get("summary_markdown") or ""), aliases
+    )
+    audit_notes = _replace_citation_markers(
+        str(result.get("audit_notes_markdown") or ""), aliases
+    )
+    return {
+        **result,
+        "summary_markdown": summary,
+        "audit_notes_markdown": audit_notes,
+        "citations": rewritten,
+    }
+
+
+def _bind_and_prefix_citations(
+    result: Mapping[str, Any],
+    prefix: str,
+    *,
+    declared_ids: Sequence[str] = (),
+) -> Mapping[str, Any]:
+    try:
+        bound = _narrative_bound_to_citations(result, declared_ids=declared_ids)
+    except WorkerResponseValidationError as error:
+        if error.partial is not None:
+            raise WorkerResponseValidationError(
+                error.errors,
+                partial=_prefix_chunk_citations(error.partial, prefix),
+            ) from error
+        raise
+    return _prefix_chunk_citations(bound, prefix)
+
+
 def validate_chunk_proposal(
     proposal: Mapping[str, Any],
     request: WorkerRequest,
@@ -868,9 +963,10 @@ def validate_chunk_proposal(
         )
     except ValueError as error:
         raise WorkerResponseValidationError(str(error)) from error
-    return _narrative_bound_to_citations(
+    chunk_id = str(chunk.get("id") or "")
+    return _bind_and_prefix_citations(
         {
-            "chunk_id": str(chunk.get("id") or ""),
+            "chunk_id": chunk_id,
             "document_id": str(document.get("document_id") or ""),
             "pages": [int(page) for page in chunk.get("pages") or []],
             "modality": "text",
@@ -880,6 +976,7 @@ def validate_chunk_proposal(
             "audit_notes_markdown": validated["audit_notes_markdown"],
             "citations": validated["citations"],
         },
+        _chunk_citation_prefix(chunk_id),
         # What the response declared, so a marker naming a citation the exact
         # check dropped is repaired as the bad excerpt it is, rather than as an
         # id invented out of nothing.
@@ -896,6 +993,20 @@ def run_chunk_worker(
 
     chunk = _supplied_chunk(request)
     document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
+    pages = [int(page) for page in (chunk.get("pages") or [chunk["page"]])]
+    page_line = (
+        f"PAGES: {pages[0]}-{pages[-1]} ({', '.join(str(p) for p in pages)})"
+        if len(pages) > 1
+        else f"PAGE: {pages[0]}"
+    )
+    # The capability marks the document's first text chunk; that is page 1 only
+    # when page 1 carries text. Chunks built before the flag existed fall back
+    # to the page test.
+    opening = (
+        bool(chunk["opening"])
+        if "opening" in chunk
+        else int(pages[0]) == 1 and int(chunk["start_character"]) == 0
+    )
     # No running orientation from earlier chunks. Chunk units are independent
     # semantic units that the scheduler may run concurrently and resume in any
     # order, and a proposal is reusable only when its exact context identity
@@ -905,10 +1016,10 @@ def run_chunk_worker(
     user = (
         "DOCUMENT METADATA (context only; not citation evidence):\n"
         f"{json.dumps(document_metadata(document), separators=(",", ":"), default=str)}\n"
-        f"SOURCE SHA: {document.get('source_sha1')}\nPAGE: {chunk['page']}\n"
+        f"SOURCE SHA: {document.get('source_sha1')}\n{page_line}\n"
         f"CHARACTER RANGE: {chunk['start_character']}..{chunk['end_character']}\n"
         "DOCUMENT OPENING CHUNK: "
-        f"{'yes' if int(chunk['start_character']) == 0 else 'no'}\n\n"
+        f"{'yes' if opening else 'no'}\n\n"
         f"RAW SOURCE CHUNK:\n{chunk['text']}"
     )
     if attempt.is_repair:
@@ -1069,7 +1180,7 @@ def validate_visual_proposal(
     # nothing is declared here: every id the narrative may name is in the list
     # this proposal carries. The transcription is deliberately not bound — it
     # reproduces the page, and a form's `[Signature]` box is not a marker.
-    return _narrative_bound_to_citations(
+    return _bind_and_prefix_citations(
         {
             "chunk_id": str(
                 request.unit_input.get("chunk_id") or f"VISUAL-{page:04d}"
@@ -1085,7 +1196,8 @@ def validate_visual_proposal(
             "prepared_media_set_hash": str(
                 handles[0].get("prepared_set_hash") or ""
             ),
-        }
+        },
+        _chunk_citation_prefix("", visual=True, page=page),
     )
 
 
@@ -1163,7 +1275,11 @@ def _reduction_response_schema(response: str) -> Mapping[str, Any]:
 
 
 def _supplied_chunk_analyses(request: WorkerRequest) -> list[dict[str, Any]]:
-    """The chunk proposals supplied to this reduction, in stable chunk order."""
+    """The chunk proposals supplied to this reduction, in source page order.
+
+    Page order, not chunk-id order: a string sort of ids puts every visual
+    page after every text chunk (see ``document_analysis.analysis_order_key``).
+    """
 
     analyses: list[dict[str, Any]] = []
     for raw in _source_items(request, CHUNK_ANALYSES_SOURCE_ID):
@@ -1175,7 +1291,7 @@ def _supplied_chunk_analyses(request: WorkerRequest) -> list[dict[str, Any]]:
         raise WorkerContractError(
             "The document reduction worker requires at least one chunk analysis."
         )
-    return sorted(analyses, key=lambda item: str(item.get("chunk_id") or ""))
+    return sorted(analyses, key=document_analysis.analysis_order_key)
 
 
 def validate_reduction_proposal(
@@ -1195,11 +1311,19 @@ def validate_reduction_proposal(
         validated = document_analysis.validate_analysis_text(dict(proposal))
     except ValueError as error:
         raise WorkerResponseValidationError(str(error)) from error
-    citations = [
-        dict(citation)
-        for analysis in analyses
-        for citation in analysis.get("citations") or []
-    ]
+    citations: list[dict[str, Any]] = []
+    seen_citation_ids: set[str] = set()
+    for analysis in analyses:
+        for citation in analysis.get("citations") or []:
+            if not isinstance(citation, Mapping):
+                continue
+            item = dict(citation)
+            cid = str(item.get("id") or "")
+            if cid and cid in seen_citation_ids:
+                continue
+            if cid:
+                seen_citation_ids.add(cid)
+            citations.append(item)
     derived = str(proposal.get("derived_text_markdown") or "").strip()
     if not derived:
         derived = "\n\n".join(
@@ -1221,6 +1345,83 @@ def validate_reduction_proposal(
                 str(analysis.get("chunk_id") or "") for analysis in analyses
             ],
         }
+    )
+
+
+def validate_group_merge_proposal(
+    proposal: Mapping[str, Any],
+    request: WorkerRequest,
+) -> Mapping[str, Any]:
+    """Validate one intermediate group digest against its supplied chunk analyses."""
+
+    validated = validate_reduction_proposal(proposal, request)
+    analyses = _supplied_chunk_analyses(request)
+    group_id = str(request.unit_input.get("group_id") or "G-0001")
+    pages = sorted(
+        {
+            int(page)
+            for analysis in analyses
+            for page in analysis.get("pages") or []
+        }
+    )
+    modality = (
+        "image"
+        if analyses and all(analysis.get("modality") == "image" for analysis in analyses)
+        else "text"
+    )
+    return {
+        **dict(validated),
+        "chunk_id": group_id,
+        "group_id": group_id,
+        "pages": pages,
+        "modality": modality,
+    }
+
+
+def run_group_merge_worker(
+    request: WorkerRequest,
+    gateway: ModelGateway,
+    attempt: WorkerAttempt,
+) -> str:
+    """Transform one contiguous range of chunk analyses into a group-merge request."""
+
+    document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
+    analyses = _supplied_chunk_analyses(request)
+    pages = sorted(
+        {
+            int(page)
+            for analysis in analyses
+            for page in analysis.get("pages") or []
+        }
+    )
+    page_span = (
+        f"{pages[0]}-{pages[-1]}" if len(pages) > 1 else (str(pages[0]) if pages else "")
+    )
+    user = (
+        "DOCUMENT METADATA (context only; not citation evidence):\n"
+        f"{json.dumps(document_metadata(document), separators=(',', ':'), default=str)}\n"
+        f"GROUP ID: {request.unit_input.get('group_id') or 'G-0001'}\n"
+        f"PAGES COVERED: {page_span}\n"
+        f"GENERATED CHUNK ANALYSES:\n{json.dumps(analyses, default=str)}"
+    )
+    if attempt.is_repair:
+        user += (
+            "\n\nYour previous response could not be used: "
+            + "; ".join(attempt.validation_errors)
+            + ". Return a complete corrected JSON object."
+        )
+    activity = dict(request.activity)
+    activity.setdefault(
+        "context_metrics",
+        {
+            "worker_kind": "document_analysis_group_merge",
+            "total_characters": request.context.supplied_size.characters,
+            "estimated_tokens": request.context.supplied_size.estimated_tokens,
+            "selected_items": request.context.supplied_size.items,
+        },
+    )
+    return gateway.complete(
+        GROUP_MERGE_SYSTEM, user, activity, attempt=attempt.number
     )
 
 
@@ -1302,6 +1503,28 @@ VISUAL_WORKER = WorkerDefinition(
 )
 
 
+GROUP_MERGE_RESPONSE_SCHEMA = WorkerResponseSchema(
+    schema_id="documents.analysis_group_merge.response",
+    schema_hash=_sha256_text(
+        "document-group-merge-response:json-object-with-summary-notes"
+    ),
+    validator=_reduction_response_schema,
+)
+GROUP_MERGE_WORKER = WorkerDefinition(
+    worker_id=GROUP_MERGE_WORKER_ID,
+    prompt_hash=_sha256_text(GROUP_MERGE_SYSTEM),
+    response_schema=GROUP_MERGE_RESPONSE_SCHEMA,
+    repair_policy=WorkerRepairPolicy(
+        max_repair_attempts=1,
+        guidance_hash=_sha256_text(
+            "Repair the document group digest against the supplied chunk analyses."
+        ),
+    ),
+    implementation=run_group_merge_worker,
+    semantic_validator=validate_group_merge_proposal,
+)
+
+
 REDUCTION_RESPONSE_SCHEMA = WorkerResponseSchema(
     schema_id="documents.analysis_reduction.response",
     schema_hash=_sha256_text("document-reduction-response:json-object-with-summary-notes"),
@@ -1323,6 +1546,7 @@ REDUCTION_WORKER = WorkerDefinition(
 
 WORKERS.register(CHUNK_WORKER)
 WORKERS.register(VISUAL_WORKER)
+WORKERS.register(GROUP_MERGE_WORKER)
 WORKERS.register(REDUCTION_WORKER)
 
 
@@ -3081,6 +3305,10 @@ __all__ = [
     "DOCUMENT_READ_IMAGE_SOURCE_ID",
     "DOCUMENT_READ_TEXT_SOURCE_ID",
     "DOCUMENT_VISUAL_SOURCE_ID",
+    "GROUP_MERGE_RESPONSE_SCHEMA",
+    "GROUP_MERGE_SYSTEM",
+    "GROUP_MERGE_WORKER",
+    "GROUP_MERGE_WORKER_ID",
     "READ_RESPONSE_SCHEMA",
     "READ_SUBMISSION_TOOL",
     "READ_WORKER",

@@ -157,6 +157,7 @@ UNNARRATED_CAPABILITIES = frozenset({
     "sources.imported",
     "documents.text_ready",
     "documents.analysis_chunks_ready",
+    "documents.analysis_groups_merged",
     "documents.analysis_generated",
     "data.relationships_inferred",
     "data.joins_ready",
@@ -524,14 +525,29 @@ class AuditWorkflowExecution(ActionExecution):
             and not spec.get("unsupported_reason")
             for spec in document_specs
         )
-        document_turns = len(document_specs) + max(
-            1, len(resolved_documents.document_ids)
+        # Group merges are planned only once the chunk maps have settled
+        # (``DocumentWorkflowExecution._prepare_group_merge_plan`` writes the
+        # plan into this run's scope at the start of that stage), so they are
+        # counted here on the refresh that follows, as the standalone
+        # documents runner already does. Each is one turn over a full
+        # merge-sized prompt.
+        planned_groups = sum(
+            len(groups)
+            for groups in (
+                document_scope.get("document_analysis_groups") or {}
+            ).values()
+        )
+        document_turns = (
+            len(document_specs)
+            + planned_groups
+            + max(1, len(resolved_documents.document_ids))
         )
         calculated += document_turns
         prompt_allowance = (
             calculated * 10_000
             + text_units * 2_000
             + visual_units * 10_480
+            + planned_groups * 5_000
         )
         self.update_limits(
             {
@@ -3289,7 +3305,8 @@ _PARTIAL_DEPENDENCIES = {
     # partial for the same reason — one unanalyzable document does not withhold
     # the analyses of the others.
     "documents.analysis_chunks_ready": {"documents.text_ready"},
-    "documents.analysis_generated": {"documents.analysis_chunks_ready"},
+    "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},
+    "documents.analysis_generated": {"documents.analysis_groups_merged"},
     # Sources are partial for a related but distinct reason. An auditor can
     # create an engagement, record a brief, and ask for a planning memorandum
     # before importing anything — `test_planning_run_without_tables_and_user_safe_rerun`
@@ -3707,6 +3724,8 @@ def build_audit_workflow_runner(
         checkpoint = stage_checkpoints.get(capability.id)
         if checkpoint is not None and run.get("mode") == "permission":
             checkpoint_handlers[checkpoint]()
+        if capability.id == "documents.analysis_groups_merged":
+            document_adapter._prepare_group_merge_plan()
         stage_review(adapter, capability, stage)
 
     scheduler = WorkflowRunner(

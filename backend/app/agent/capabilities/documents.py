@@ -52,6 +52,7 @@ CAPABILITY_IDS: tuple[str, ...] = (
     "documents.evidence_read",
     "documents.schemas_stamped",
     "documents.analysis_chunks_ready",
+    "documents.analysis_groups_merged",
     "documents.analysis_generated",
     "documents.analysis_reviewed",
 )
@@ -328,29 +329,30 @@ def analyzable(workspace: Workspace, document_id: str) -> dict | None:
 def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dict]:
     """The bounded source chunks one document contributes, in page order.
 
-    The chunking is the existing ``document_analysis.analysis_chunks`` split, so
-    chunk identity, page attribution, and character ranges are unchanged from the
-    former runner. ``DOCUMENT_ANALYSIS_PAGE_LIMIT`` still bounds how many pages a
-    single analysis covers; the omitted pages become the artifact's partial
-    coverage rather than silently disappearing.
+    Visual-only and unusable pages are excluded *before* packing so a scanned
+    page never splits or pollutes a packed text chunk, and ``page_limit`` stays
+    page-based over eligible text pages.
     """
     extracted = analyzable(workspace, document_id)
     if extracted is None:
         return []
-    chunks = [
-        chunk
-        for chunk in document_analysis.analysis_chunks(extracted)
-        if not any(
-            bool(page.get("image_only"))
-            or bool(page.get("no_usable_text_no_image"))
-            for page in extracted.get("pages") or []
-            if int(page.get("page") or 0) == int(chunk.get("page") or 0)
-        )
+    eligible_pages = [
+        page
+        for page in extracted.get("pages") or []
+        if not bool(page.get("image_only"))
+        and not bool(page.get("no_usable_text_no_image"))
+        and bool(str(page.get("text") or ""))
     ]
     limit = page_limit(scope)
     if limit:
-        allowed = set(sorted({chunk["page"] for chunk in chunks})[:limit])
-        chunks = [chunk for chunk in chunks if chunk["page"] in allowed]
+        eligible_pages = eligible_pages[:limit]
+    chunks = document_analysis.analysis_chunks({"pages": eligible_pages})
+    # The opening chunk is the first one carrying text, which is not page 1
+    # when the cover is a scan. Only that chunk is asked for front-matter
+    # governance metadata, so it is marked here rather than inferred from its
+    # page number.
+    for index, chunk in enumerate(chunks):
+        chunk["opening"] = index == 0
     return chunks
 
 
@@ -1465,6 +1467,12 @@ def _chunk_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
         title = known[document_id].get("title") or document_id
         for chunk in analysis_unit_specs(workspace, document_id, scope):
             visual = chunk["kind"] == "document_visual_page_analysis"
+            pages = [int(p) for p in (chunk.get("pages") or [chunk["page"]])]
+            page_label = (
+                f"pages {pages[0]}–{pages[-1]}"
+                if len(pages) > 1
+                else f"page {pages[0]}"
+            )
             units.append(
                 UnitSpec(
                     (
@@ -1479,7 +1487,7 @@ def _chunk_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
                     ),
                     chunk["kind"],
                     (
-                        f"Analyze {title} — page {chunk['page']}"
+                        f"Analyze {title} — {page_label}"
                         if not visual
                         else f"Analyze visual page — {title}, page {chunk['page']}"
                     ),
@@ -1490,6 +1498,7 @@ def _chunk_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
                         "page": chunk["page"],
                         **(
                             {
+                                "pages": pages,
                                 "start_character": chunk["start_character"],
                                 "end_character": chunk["end_character"],
                             }
@@ -1529,6 +1538,98 @@ def _documents_analysis_chunks_ready() -> Capability:
         barrier="all_settled_parallel",
         invalidate_on=("documents",),
     
+        produces=("document",),
+        accepts_refs=("document",),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# documents.analysis_groups_merged
+# --------------------------------------------------------------------------- #
+def _groups_ready(workspace: Workspace, scope: dict) -> Readiness:
+    """Intermediate group digests are run-local and needed only when chunks overflow one merge."""
+    document_scope = resolve_document_scope(workspace, scope)
+    blocked = _unknown_documents(document_scope)
+    if blocked is not None:
+        return blocked
+    planned = scope.get("document_analysis_groups") or {}
+    forced = _forced(scope)
+    prose = _prose_documents(workspace, scope)
+    pending = [
+        group
+        for document_id in prose
+        if forced or not has_usable_analysis(workspace, document_id)
+        for group in (planned.get(document_id) or [])
+    ]
+    details = {
+        "documents": len(prose),
+        "groups": len(pending),
+    }
+    if not pending:
+        return Readiness("satisfied", details=details)
+    return Readiness(
+        "missing",
+        (f"{counted(len(pending), 'document group')} awaiting consolidation",),
+        details=details,
+    )
+
+
+def _group_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    """One parallel unit per planned contiguous chunk group; empty when chunks fit one merge."""
+    planned = scope.get("document_analysis_groups") or {}
+    if not planned:
+        return []
+    known = {str(item.get("id")): item for item in workspace.documents}
+    forced = _forced(scope)
+    units: list[UnitSpec] = []
+    for document_id in _prose_documents(workspace, scope):
+        if not forced and has_usable_analysis(workspace, document_id):
+            continue
+        title = known[document_id].get("title") or document_id
+        for group in planned.get(document_id) or []:
+            group_id = str(group.get("group_id") or "")
+            pages = [int(p) for p in group.get("pages") or []]
+            page_label = (
+                f"pages {pages[0]}–{pages[-1]}"
+                if len(pages) > 1
+                else (f"page {pages[0]}" if pages else group_id)
+            )
+            units.append(
+                UnitSpec(
+                    semantic_unit_id("document_group", document_id, group_id),
+                    "document_analysis_group_merge",
+                    f"Consolidate group — {title} ({page_label})",
+                    (f"document:{document_id}",),
+                    {
+                        "document_id": document_id,
+                        "group_id": group_id,
+                        "chunk_ids": [str(cid) for cid in group.get("chunk_ids") or []],
+                        "pages": pages,
+                    },
+                )
+            )
+    return units
+
+
+def _documents_analysis_groups_merged() -> Capability:
+    return Capability(
+        "documents.analysis_groups_merged",
+        "document_groups",
+        "Document group consolidation",
+        "document_analysis_group_merge",
+        documents_workflow.dependencies("documents.analysis_groups_merged"),
+        _groups_ready,
+        _group_units,
+        context="documents.analysis_group_merge",
+        barrier="all_settled_parallel",
+        # Load-bearing, not boilerplate. The group plan only exists once the
+        # chunk maps have settled, so at routing time ``_groups_ready`` sees no
+        # plan and reports satisfied, and ``workflow.materialize`` would reuse
+        # (drop) this stage under ``reuse_existing``. It is scheduled because
+        # ``documents.analysis_chunks_ready`` produces the ``documents`` basis
+        # key and is scheduled first, which invalidates this capability. Narrow
+        # this key and large documents silently lose their first merge level.
+        invalidate_on=("documents",),
         produces=("document",),
         accepts_refs=("document",),
     )
@@ -1706,6 +1807,7 @@ _BUILDERS = {
     "documents.evidence_read": _documents_evidence_read,
     "documents.schemas_stamped": _documents_schemas_stamped,
     "documents.analysis_chunks_ready": _documents_analysis_chunks_ready,
+    "documents.analysis_groups_merged": _documents_analysis_groups_merged,
     "documents.analysis_generated": _documents_analysis_generated,
     "documents.analysis_reviewed": _documents_analysis_reviewed,
 }

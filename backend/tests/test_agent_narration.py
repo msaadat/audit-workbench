@@ -1671,3 +1671,43 @@ def test_an_instruction_no_running_step_takes_names_the_steps_that_ran():
 
 def test_a_run_without_an_instruction_says_nothing_about_one():
     assert narration.instruction_account(_instructed(instruction="")) == ""
+
+
+def test_chunk_omissions_report_sections_of_document_not_omitted_document():
+    from types import SimpleNamespace
+
+    ws = SimpleNamespace(
+        documents=[
+            {
+                "id": "doc_1",
+                "source": "C6-Annex-II.txt",
+                "title": "c6_annex_ii",
+                "category": "policy",
+            }
+        ]
+    )
+    omissions = [
+        SimpleNamespace(
+            source_id="chunk_analyses",
+            source_ref=f"document:doc_1:chunk:AC-{idx:04d}",
+            reason="Ordered source budget reached.",
+        )
+        for idx in range(11, 25)
+    ]
+    clauses = narration._omission_clauses(omissions, ws)
+    assert clauses == [
+        "Leaving out 14 sections of C6-Annex-II.txt — past the size limit."
+    ]
+
+    blocker = narration._blocker(
+        {"id": "document_analysis", "title": "Document analysis"},
+        {
+            "id": "document_analysis:doc_1",
+            "kind": "document_analysis_reduction",
+            "title": "Consolidate analysis — C6-Annex-II.txt",
+            "status": "awaiting_confirmation",
+            "error": "analysis_coverage_is_partial",
+        },
+    )
+    assert "page limit" not in blocker["message"].casefold()
+    assert "left out" in blocker["message"].casefold()

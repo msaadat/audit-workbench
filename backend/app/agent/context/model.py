@@ -509,6 +509,7 @@ class ContextSource(_JSONModel):
     selector: Selector
     representations: tuple[ContextRepresentation, ...]
     budget: ContextBudget
+    contiguous: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _normalized_text(self.id, "source.id"))
@@ -529,6 +530,8 @@ class ContextSource(_JSONModel):
         object.__setattr__(self, "representations", representations)
         if not isinstance(self.budget, ContextBudget):
             raise ValueError("source.budget must be a ContextBudget.")
+        if not isinstance(self.contiguous, bool):
+            raise ValueError("source.contiguous must be a boolean.")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -538,6 +541,7 @@ class ContextSource(_JSONModel):
             "selector": self.selector.to_dict(),
             "representations": [item.to_dict() for item in self.representations],
             "budget": self.budget.to_dict(),
+            "contiguous": self.contiguous,
         }
 
     @classmethod
@@ -552,6 +556,7 @@ class ContextSource(_JSONModel):
                 "selector",
                 "representations",
                 "budget",
+                "contiguous",
             },
         )
         representations = payload.get("representations")
@@ -566,6 +571,7 @@ class ContextSource(_JSONModel):
                 ContextRepresentation.from_dict(item) for item in representations
             ),
             budget=ContextBudget.from_dict(payload.get("budget")),
+            contiguous=payload.get("contiguous", False),
         )
 
 

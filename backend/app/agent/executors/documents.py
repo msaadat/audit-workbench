@@ -53,6 +53,9 @@ DOCUMENT_TYPE_PRESERVED = "auditor_owned_document_type_preserved"
 DOCUMENT_REQUIRES_VISION = "document_requires_vision"
 DOCUMENT_VISUAL_SOURCE_UNSUPPORTED = "document_visual_source_unsupported"
 VISUAL_PREPARATION_FAILED = "visual_preparation_failed"
+# Coverage reason for pages whose chunks were analysed but whose consolidation
+# group produced no digest, as distinct from pages a merge budget left out.
+GROUP_MERGE_FAILED = "group_merge_failed"
 DOCUMENT_REVIEW_REQUIRED = "generated_analysis_awaits_auditor_review"
 PARTIAL_COVERAGE = "analysis_coverage_is_partial"
 
@@ -1338,6 +1341,7 @@ __all__ = [
     "DOCUMENT_TEXT_UNAVAILABLE",
     "DOCUMENT_TYPE_PRESERVED",
     "DOCUMENT_VISUAL_SOURCE_UNSUPPORTED",
+    "GROUP_MERGE_FAILED",
     "PARTIAL_COVERAGE",
     "VISUAL_PREPARATION_FAILED",
     "DocumentAnalysisExecutorTarget",

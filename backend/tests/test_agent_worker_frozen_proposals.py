@@ -646,6 +646,36 @@ def _chunk(getfixture):
     return _text_proposal(), request
 
 
+@builds("documents.analysis_group_merge")
+def _group_merge(getfixture):
+    from app.agent.workers.documents import CHUNK_ANALYSES_SOURCE_ID
+
+    analysis = {
+        "chunk_id": "AC-0001",
+        "pages": [1, 2],
+        "modality": "text",
+        "derived_text_markdown": "",
+        "summary_markdown": "The order was approved [ac01-c1].",
+        "audit_notes_markdown": "Approval precedes payment [ac01-c1].",
+        "citations": [{"id": "ac01-c1", "page": 1}],
+    }
+    request = _documents_request(
+        "documents.analysis_group_merge",
+        "documents.analysis_groups_merged",
+        (
+            CHUNK_ANALYSES_SOURCE_ID,
+            "document:d1:chunk:AC-0001",
+            "document_chunk",
+            analysis,
+        ),
+    )
+    proposal = {
+        "summary_markdown": "Orders require approval [ac01-c1].",
+        "audit_notes_markdown": "Verify approval evidence [ac01-c1].",
+    }
+    return proposal, request
+
+
 @builds("documents.analysis_reduction")
 def _reduction(getfixture):
     from app.agent.workers.documents import CHUNK_ANALYSES_SOURCE_ID

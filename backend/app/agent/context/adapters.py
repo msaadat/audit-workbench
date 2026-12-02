@@ -18,6 +18,7 @@ from ... import (
     cycle_linking,
     cycle_vouching,
     doc_tests,
+    document_analysis,
     document_classification,
     document_context,
     document_population,
@@ -92,19 +93,26 @@ def _planning_relevant(document: Mapping[str, object], curated: bool) -> bool:
     )
 
 
+PARTIAL_ANALYSIS_EXCERPT_CHARACTERS = 4_000
+
+
 def _document_excerpts(
     workspace: Workspace,
     document_id: str,
     query: str,
     *,
     purpose: str,
+    pages: list[int] | None = None,
+    max_characters: int | None = None,
 ) -> str:
-    """Locally retrieved passages for a document with no current analysis."""
+    """Locally retrieved passages for a document (or its uncovered pages)."""
     excerpts = document_context.get_document_context(
         workspace,
         document_id,
         "search_excerpts",
         query=query,
+        pages=pages,
+        max_characters=max_characters,
         purpose=purpose,
         stage=purpose,
         record_activity=False,
@@ -148,7 +156,27 @@ def apm_document_candidates(
         )
         representations: dict[str, object] = {}
         if context.get("outcome") == "supplied" and context.get("content"):
-            representations = {"summary": context["content"]}
+            summary_text = str(context["content"])
+            omitted_pages = [int(p) for p in context.get("omitted_pages") or []]
+            if (
+                context.get("coverage_state") == "partial"
+                and excerpt_query
+                and omitted_pages
+            ):
+                uncovered = _document_excerpts(
+                    workspace,
+                    document_id,
+                    excerpt_query,
+                    purpose="apm_context",
+                    pages=omitted_pages,
+                    max_characters=PARTIAL_ANALYSIS_EXCERPT_CHARACTERS,
+                )
+                if uncovered:
+                    summary_text = (
+                        f"{summary_text}\n\n"
+                        f"Pages not covered by the analysis\n{uncovered}"
+                    )
+            representations = {"summary": summary_text}
         elif excerpt_query:
             excerpt = _document_excerpts(
                 workspace, document_id, excerpt_query, purpose="apm_context"
@@ -4241,6 +4269,28 @@ def document_chunk_scope(
         "start_character": int(chunk.get("start_character") or 0),
         "end_character": int(chunk.get("end_character") or 0),
         "text": str(chunk.get("text") or ""),
+        **({"opening": bool(chunk["opening"])} if "opening" in chunk else {}),
+        **(
+            {
+                "segments": [
+                    {
+                        "page": int(seg["page"]),
+                        "start_character": int(seg.get("start_character") or 0),
+                        "end_character": int(seg.get("end_character") or 0),
+                        "chunk_offset": int(seg.get("chunk_offset") or 0),
+                        "length": int(
+                            seg.get("length")
+                            if seg.get("length") is not None
+                            else int(seg.get("end_character") or 0)
+                            - int(seg.get("start_character") or 0)
+                        ),
+                    }
+                    for seg in chunk.get("segments") or []
+                ]
+            }
+            if chunk.get("segments")
+            else {}
+        ),
     }
     return ContextScope(
         candidates={
@@ -4465,17 +4515,114 @@ def document_visual_page_scope(
     )
 
 
+def compact_chunk_analysis(item: Mapping[str, object]) -> dict[str, object]:
+    """Return a merge-ready chunk analysis without verbatim citation excerpts."""
+    compact_citations: list[dict[str, object]] = []
+    for raw in item.get("citations") or []:
+        if not isinstance(raw, Mapping):
+            continue
+        entry: dict[str, object] = {
+            "id": str(raw.get("id") or ""),
+            "page": int(raw.get("page") or 0),
+        }
+        if str(raw.get("evidence_kind") or "") == "visual":
+            entry["evidence_kind"] = "visual"
+        compact_citations.append(entry)
+    compact: dict[str, object] = {
+        "chunk_id": str(item.get("chunk_id") or ""),
+        "pages": [int(page) for page in item.get("pages") or []],
+        "modality": str(item.get("modality") or "text"),
+        "summary_markdown": str(item.get("summary_markdown") or ""),
+        "audit_notes_markdown": str(item.get("audit_notes_markdown") or ""),
+        "citations": compact_citations,
+    }
+    derived = str(item.get("derived_text_markdown") or "").strip()
+    if derived:
+        compact["derived_text_markdown"] = derived
+    if item.get("chunk_ids"):
+        compact["chunk_ids"] = [str(cid) for cid in item.get("chunk_ids") or []]
+    return compact
+
+
+GROUP_MERGE_BUDGET_CHARACTERS = 60_000
+
+
+def plan_document_groups(
+    chunk_analyses: Iterable[Mapping[str, object]],
+    *,
+    max_characters: int = GROUP_MERGE_BUDGET_CHARACTERS,
+) -> list[dict[str, object]]:
+    """Partition compact chunk analyses into contiguous merge groups when needed.
+
+    Returns an empty list when all analyses fit inside a single reduction call.
+    Otherwise packs consecutive analyses in stable chunk order so each group
+    fits within ``max_characters`` using the resolver's exact ``supplied_size``
+    measurement.
+    """
+    from .manifest import supplied_size
+
+    ordered = sorted(
+        (dict(item) for item in chunk_analyses),
+        key=document_analysis.analysis_order_key,
+    )
+    if len(ordered) < 2:
+        return []
+    limit = max(1, int(max_characters))
+    sizes = [
+        supplied_size(compact_chunk_analysis(item)).characters for item in ordered
+    ]
+    if sum(sizes) <= limit:
+        return []
+    groups: list[dict[str, object]] = []
+    current: list[dict[str, object]] = []
+    current_chars = 0
+    for item, item_chars in zip(ordered, sizes):
+        if current and current_chars + item_chars > limit:
+            groups.append(
+                {
+                    "group_id": f"G-{len(groups) + 1:04d}",
+                    "chunk_ids": [str(entry.get("chunk_id") or "") for entry in current],
+                    "pages": sorted(
+                        {
+                            int(page)
+                            for entry in current
+                            for page in entry.get("pages") or []
+                        }
+                    ),
+                }
+            )
+            current = []
+            current_chars = 0
+        current.append(item)
+        current_chars += item_chars
+    if current:
+        groups.append(
+            {
+                "group_id": f"G-{len(groups) + 1:04d}",
+                "chunk_ids": [str(entry.get("chunk_id") or "") for entry in current],
+                "pages": sorted(
+                    {
+                        int(page)
+                        for entry in current
+                        for page in entry.get("pages") or []
+                    }
+                ),
+            }
+        )
+    return groups if len(groups) >= 2 else []
+
+
 def document_reduction_scope(
     workspace: Workspace,
     document_id: str,
     chunk_analyses: Iterable[Mapping[str, object]],
 ) -> ContextScope:
-    """Build the local candidate scope for one document reduction unit.
+    """Build the local candidate scope for one document reduction or group-merge unit.
 
-    The reduction sees no raw source at all — only the validated chunk proposals
-    the map worker already bound to supplied text. Chunk references are the
-    stable chunk identifiers, so the deterministic ascending tie-break is chunk
-    order, which is also the order a budget truncation should keep.
+    The merge sees no raw source and no verbatim citation excerpts — only the
+    validated chunk/group narratives and `{id, page}` citation catalogs. The
+    binding re-attaches full excerpts and hashes by citation id at commit time,
+    so the resolver's budget measures only what the model actually reads.
     """
     analyses = [dict(item) for item in chunk_analyses]
     if not analyses:
@@ -4489,22 +4636,35 @@ def document_reduction_scope(
             ),
             DOCUMENT_ANALYSIS_CHUNKS_SOURCE_ID: tuple(
                 ContextCandidate(
-                    source_ref=(
-                        f"document:{document_id}:chunk:{item.get('chunk_id') or ''}"
-                    ),
+                    source_ref=_merge_input_ref(document_id, item),
                     source=item,
-                    representations={"summary": item},
+                    representations={"summary": compact_chunk_analysis(item)},
                     metadata={
                         "document_id": str(document_id),
                         "chunk_id": str(item.get("chunk_id") or ""),
                     },
                 )
-                for item in sorted(
-                    analyses, key=lambda value: str(value.get("chunk_id") or "")
-                )
+                for item in sorted(analyses, key=document_analysis.analysis_order_key)
             ),
         },
     )
+
+
+def _merge_input_ref(document_id: str, item: Mapping[str, object]) -> str:
+    """A merge input's reference, built so that sorting it is page order.
+
+    The metadata selector orders candidates by ``source_ref``, and that order
+    is what a contiguous budget cuts from the end of. A bare chunk id sorts
+    every ``VISUAL-…`` page after every ``AC-…`` chunk, so the order key (first
+    page, zero-padded, then text before image) sits ahead of the id. The id
+    stays the last segment, and the second and third segments stay the
+    document id and ``chunk``/``group`` that narration reads.
+    """
+    first_page, kind, _ = document_analysis.analysis_order_key(item)
+    order = f"p{first_page:010d}{'v' if kind else 't'}"
+    if item.get("group_id"):
+        return f"document:{document_id}:group:{order}:{item.get('group_id')}"
+    return f"document:{document_id}:chunk:{order}:{item.get('chunk_id') or ''}"
 
 
 INTAKE_STAGED_FILE_SOURCE_ID = "staged_files"

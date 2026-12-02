@@ -4,7 +4,7 @@ What each stage of an audit run actually does: what it waits for, what it is
 shown, what it asks a model, what it writes back, and what it costs.
 
 This is a reference for the **executable** audit lifecycle as the code declares
-it today — `audit_workflow_v3`, 33 capabilities. It is derived from
+it today — `audit_workflow_v3`, 35 capabilities. It is derived from
 `backend/app/agent/workflows/audit.py`, the grouped capability declarations
 under `backend/app/agent/capabilities/`, the context presets in
 `backend/app/agent/context/presets.py`, and the execution bindings in
@@ -70,6 +70,8 @@ Capability modules attach behaviour to these IDs; they never restate an edge.
         │            │                  documents.schemas_stamped ──┐
         │            │                                              │
         └──► documents.analysis_chunks_ready                        │
+                     │                                              │
+             documents.analysis_groups_merged                       │
                      │                                              │
              documents.analysis_generated ───┐                      │
                                              │                      │
@@ -552,6 +554,7 @@ it: `llm.chat` retries transport and rate-limit errors up to
 | `documents.analysis_chunk` | `{summary_markdown, audit_notes_markdown, citations[]}` | yes | 1 | — | yes |
 | `documents.analysis_structured` | structured chunk analysis | yes | 1 | — | yes |
 | `documents.analysis_visual_page` | page analysis | yes | 1 | **vision** | yes |
+| `documents.analysis_group_merge` | `{derived_text_markdown, summary_markdown, audit_notes_markdown}` | yes | 1 | — | yes |
 | `documents.analysis_reduction` | `{derived_text_markdown, summary_markdown, audit_notes_markdown}` | yes | 1 | — | yes |
 | `analysis.join_utility` | join utility verdicts | yes | 1 | — | yes |
 | `analysis.reading` | assertion register decisions | yes | 1 | — | yes |
@@ -738,7 +741,8 @@ Budgets below are `items / characters`.
 | `documents.analysis_chunk` | 2 / 34k | document_text | `document_metadata` (req), `document_chunk` (req, 32k) |
 | `documents.analysis_structured` | 1 / 32k | document_text | `document_structured_chunk` (req) |
 | `documents.analysis_visual_page` | 5 / 2k | document_text, **document_images** | `document_metadata`, `document_page_images` (req, 4 images) |
-| `documents.analysis_reduction` | 201 / 62k | document_text | `document_metadata`, `chunk_analyses` (req, 200/60k) |
+| `documents.analysis_group_merge` | 201 / 62k | document_text | `document_metadata`, `chunk_analyses` (req, 200/60k, contiguous) |
+| `documents.analysis_reduction` | 201 / 62k | document_text | `document_metadata`, `chunk_analyses` (req, 200/60k, contiguous) |
 | `analysis.join_utility` | 13 / 44k | document_text, table_metadata, table_aggregates | `join_candidates` (req), `join_tables` |
 | `analysis.reading` | 577 / 180k | table_metadata, table_profiles, table_aggregates, value_domains | `frame_map` (req, 224/60k), `nominations`, `relationship_map`, `join_hypotheses`, `value_domains`, `analytics_registry` (req) |
 | `analysis.definitions` | 96 / 88k | table_metadata, table_profiles, table_aggregates, value_domains, auditor_instruction | `target_schema` (req), `target_profile`, `target_aggregates`, `related_frames`, `join_hypotheses`, `relationship_evidence`, `analytics_registry` (req), `lookup_candidates`, `probe_findings`, `value_domains`, `current_analyses`, `instruction` |
@@ -857,10 +861,10 @@ rebuilds it.
 | | |
 | --- | --- |
 | Depends on | `documents.text_ready`, `documents.categorized` |
-| Units | one per bounded source chunk (`document_chunk:<doc>:<chunk>`), in three kinds: `document_chunk_analysis`, `document_visual_page_analysis`, `document_structured_analysis` |
+| Units | one per bounded source chunk (`document_chunk:<doc>:<chunk>`), packing consecutive eligible text pages up to `ANALYSIS_CHUNK_CHARACTERS` (24k) with `[[page N]]` markers, plus per-page visual units when routed (`document_visual_page_analysis`) |
 | Binding | pipeline, **proposal-only** (`executor_id=None`) — a chunk analysis is run-local; its durable home is the unit's proposal sidecar, not a workspace collection |
 | Context | one preset per unit kind: `documents.analysis_chunk` / `documents.analysis_visual_page` / `documents.analysis_structured` |
-| Output | `{summary_markdown, audit_notes_markdown, citations[]}` |
+| Output | `{summary_markdown, audit_notes_markdown, citations[]}` with globally unique chunk/page-prefixed citation IDs (`ac03-c1`, `v045-c1`) |
 | Barrier | **parallel** — independent, and they commit nothing |
 
 The category edge is not optional here. This pass excludes transaction
@@ -868,15 +872,26 @@ evidence *by category*, so a document whose category has not been read yet
 would be chunked as prose and then read again as evidence — one document
 analysed twice under two vocabularies.
 
-### `documents.analysis_generated` — Document analysis
+### `documents.analysis_groups_merged` — Document group consolidation
 
 | | |
 | --- | --- |
 | Depends on | `documents.analysis_chunks_ready` |
+| Units | one per planned contiguous chunk group (`document_group:<doc>:<group>`), expanded only when a document's compact chunk analyses exceed the 60k reduction budget; expands **zero** units when all chunks fit a single reduction call |
+| Binding | pipeline, **proposal-only** (`executor_id=None`) — worker `documents.analysis_group_merge`; intermediate group digests persist in run-local proposal sidecars |
+| Context | `documents.analysis_group_merge` — compact chunk narratives and `{id, page}` citation catalogs without verbatim excerpts (contiguous, 60k) plus document metadata |
+| Output | `{chunk_id, group_id, chunk_ids, pages, derived_text_markdown, summary_markdown, audit_notes_markdown, citations[]}` |
+| Barrier | **parallel** — groups are disjoint contiguous spans and commit nothing |
+
+### `documents.analysis_generated` — Document analysis
+
+| | |
+| --- | --- |
+| Depends on | `documents.analysis_groups_merged` |
 | Units | one per document (`document_analysis:<doc>`) |
 | Binding | pipeline — worker `documents.analysis_reduction`, executor `documents.analysis` |
-| Context | `documents.analysis_reduction` — up to 200 chunk proposals (60k) plus document metadata |
-| Output | `{derived_text_markdown, summary_markdown, audit_notes_markdown}` |
+| Context | `documents.analysis_reduction` — up to 200 compact chunk analyses or group digests (contiguous, 60k, no verbatim excerpts) plus document metadata |
+| Output | `{derived_text_markdown, summary_markdown, audit_notes_markdown}` with full citation excerpts/hashes re-attached by citation ID from leaf chunks at commit, and lineage-derived `coverage` recording any omitted pages (`merge_budget`, `page_limit`, `map_unit_failed`, `document_requires_vision`, `visual_page_limit_reached`) |
 | Commit | `Documents/.analysis` sidecars under the document's material parent hash, stamped with run/unit/content provenance so an interrupted commit is reconciled rather than repeated |
 
 Only the *reduced* analysis is an engagement artifact.

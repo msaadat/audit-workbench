@@ -100,6 +100,12 @@ def apm_document_context(
             summary.get("analysis_validity_state")
             or audit_notes.get("analysis_validity_state")
         ),
+        "coverage_state": (
+            summary.get("coverage_state") or audit_notes.get("coverage_state")
+        ),
+        "omitted_pages": list(
+            summary.get("omitted_pages") or audit_notes.get("omitted_pages") or []
+        ),
         "content": content,
         "characters": len(content),
         "citations": citations,
@@ -133,15 +139,26 @@ def get_document_context(workspace: Workspace, document_id: str, mode: str, *,
                 else "derived_text_markdown"
             )
             content = str(analysis["effective"].get(key) or "")
+            coverage = analysis["effective"].get("coverage") or {}
+            coverage_state = str(coverage.get("state") or "") or None
+            omitted_pages = [int(p) for p in coverage.get("omitted_pages") or []]
             result.update(content=content[:max_chars], characters=min(len(content), max_chars),
                           outcome="trimmed" if len(content) > max_chars else "supplied",
                           trimmed=len(content) > max_chars, analysis_id=analysis["effective"]["id"],
                           analysis_validity_state=analysis["status"]["analysis_validity_state"],
+                          coverage_state=coverage_state,
+                          omitted_pages=omitted_pages,
                           citations=analysis["effective"].get("citations") or [])
     elif mode == "search_excerpts":
         if not str(query or "").strip():
             raise WorkspaceError("A concrete query is required to search document excerpts.")
-        found = document_search.search(workspace, str(query), document_ids=[document_id], max_characters=min(max_chars, MAX_EXCERPT_CHARACTERS))
+        found = document_search.search(
+            workspace,
+            str(query),
+            document_ids=[document_id],
+            pages=pages,
+            max_characters=min(max_chars, MAX_EXCERPT_CHARACTERS),
+        )
         content = "\n\n".join(f"[Page {item['page']}]\n{item['excerpt']}" for item in found["results"])
         result.update(content=content, characters=len(content), outcome="trimmed" if found["trimmed"] else ("supplied" if content else "unavailable"),
                       trimmed=found["trimmed"], pages=sorted({item["page"] for item in found["results"]}),

@@ -72,6 +72,9 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "documents.analysis_chunks_ready": documents_workflow.dependencies(
         "documents.analysis_chunks_ready"
     ),
+    "documents.analysis_groups_merged": documents_workflow.dependencies(
+        "documents.analysis_groups_merged"
+    ),
     "documents.analysis_generated": documents_workflow.dependencies(
         "documents.analysis_generated"
     ),

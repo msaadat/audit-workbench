@@ -857,7 +857,7 @@ class ContextResolver:
                 omissions.append(omission_record(source_id=source.id, reason=reason))
                 continue
 
-            for match in candidates:
+            for match_index, match in enumerate(candidates):
                 candidate = candidates_by_ref[match.source_ref]
                 if selected_for_source >= selector_limit:
                     omissions.append(
@@ -893,6 +893,18 @@ class ContextResolver:
                     global_used=global_used,
                 )
                 if content is None:
+                    if source.contiguous:
+                        for remaining in candidates[match_index:]:
+                            remaining_candidate = candidates_by_ref[remaining.source_ref]
+                            omissions.append(
+                                omission_record(
+                                    source_id=source.id,
+                                    source_ref=remaining_candidate.source_ref,
+                                    source=remaining_candidate.source,
+                                    reason="Ordered source budget reached.",
+                                )
+                            )
+                        break
                     omissions.append(
                         omission_record(
                             source_id=source.id,

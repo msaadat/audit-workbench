@@ -18,6 +18,7 @@ proposals its siblings already paid for.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import uuid
 
 from .. import (
@@ -50,12 +51,14 @@ from .capabilities.documents import (
     evidence_read_pages,
     evidence_read_text,
     has_generated_analysis,
+    page_limit,
     preparation_model_turns,
     read_over_window,
     resolve_document_scope,
     visual_page_limit,
 )
 from .context import (
+    GROUP_MERGE_BUDGET_CHARACTERS,
     ContextResolver,
     document_category_scope,
     document_chunk_scope,
@@ -64,6 +67,7 @@ from .context import (
     document_structured_chunk_scope,
     document_reduction_scope,
     document_visual_page_scope,
+    plan_document_groups,
 )
 from .executors import EXECUTORS
 from .executors.documents import (
@@ -76,6 +80,7 @@ from .executors.documents import (
     DOCUMENT_TEXT_UNAVAILABLE,
     DOCUMENT_TYPE_PRESERVED,
     DOCUMENT_VISUAL_SOURCE_UNSUPPORTED,
+    GROUP_MERGE_FAILED,
     PARTIAL_COVERAGE,
     VISUAL_PREPARATION_FAILED,
     DocumentAnalysisExecutorTarget,
@@ -113,6 +118,7 @@ from .workers.documents import (
     STRUCTURED_WORKER_ID,
     schema_descriptor,
     CHUNK_WORKER_ID,
+    GROUP_MERGE_WORKER_ID,
     REDUCTION_WORKER_ID,
     VISUAL_WORKER_ID,
 )
@@ -131,7 +137,12 @@ class DocumentWorkflowExecution(BaseRunner):
 
     stage_titles = {
         "document_text": "Document text",
+        "document_categories": "Document classification",
+        "document_types": "Document types",
+        "document_masters": "Evidence readings",
+        "document_schemas": "Document schemas",
         "document_chunks": "Document chunk analysis",
+        "document_groups": "Document group consolidation",
         "document_analysis": "Document analysis",
         "document_review": "Document analysis review",
     }
@@ -176,13 +187,18 @@ class DocumentWorkflowExecution(BaseRunner):
             for item in specs
         )
         preparation = preparation_model_turns(self.ws, scope)
-        calculated = 4 + len(specs) + 2 * max(
+        planned_groups = sum(
+            len(groups)
+            for groups in (scope.get("document_analysis_groups") or {}).values()
+        )
+        calculated = 4 + len(specs) + planned_groups + 2 * max(
             1, len(document_scope.document_ids)
         ) + preparation
         prompt_allowance = (
             4 * 12_000
             + text_units * 12_000
             + visual_units * 20_480
+            + planned_groups * 15_000
             + max(1, len(document_scope.document_ids)) * 12_000
             + preparation * 12_000
         )
@@ -573,10 +589,17 @@ class DocumentWorkflowExecution(BaseRunner):
                 ),
             )
 
+        chunk_pages = [int(p) for p in (chunk.get("pages") or [chunk["page"]])]
+        page_label = (
+            f"pages {chunk_pages[0]}–{chunk_pages[-1]}"
+            if len(chunk_pages) > 1
+            else f"page {chunk_pages[0]}"
+        )
+
         def on_committed(_stage, _unit, _outcome) -> DeterministicUnitResult:
             self.task_detail(
                 task,
-                f"{self._title(document_id)}: analyzed page {chunk['page']}.",
+                f"{self._title(document_id)}: analyzed {page_label}.",
             )
             self.task_status(task, "completed")
             return DeterministicUnitResult(
@@ -606,6 +629,7 @@ class DocumentWorkflowExecution(BaseRunner):
                     "parent_refs": list(unit.get("parent_refs") or []),
                     "chunk_id": chunk_id,
                     "page": int(chunk["page"]),
+                    "pages": chunk_pages,
                     "modality": "image" if visual else "text",
                     "document_id": document_id,
                     **structured_input,
@@ -614,7 +638,7 @@ class DocumentWorkflowExecution(BaseRunner):
                     "artifact_refs": list(unit.get("parent_refs") or []),
                     "document_ids": [document_id],
                     "task_id": task["id"],
-                    "page_ranges": [int(chunk["page"])],
+                    "page_ranges": chunk_pages,
                 },
                 expected_revision=self.ws.revision,
                 expected_parents={},
@@ -763,6 +787,17 @@ class DocumentWorkflowExecution(BaseRunner):
                 document_category_scope(self.ws, document_id, text),
             )
 
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            self.ws = target.workspace
+            refs = (
+                tuple(outcome.receipt.artifact_refs)
+                if outcome.receipt
+                else (document_ref(document_id),)
+            )
+            self.task_detail(task, f"{self._title(document_id)}: classified.")
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", refs)
+
         return BoundUnitPipeline(
             request=request,
             target=target,
@@ -770,6 +805,7 @@ class DocumentWorkflowExecution(BaseRunner):
             context_identity_provider=lambda manifest: self.context_resolver.execution_identity(
                 capability, manifest
             ),
+            on_committed=on_committed,
         )
 
     def _bind_classification(
@@ -883,6 +919,17 @@ class DocumentWorkflowExecution(BaseRunner):
             self._preserved_document_type(document_id)
             return ("skipped", DOCUMENT_TYPE_PRESERVED)
 
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            self.ws = target.workspace
+            refs = (
+                tuple(outcome.receipt.artifact_refs)
+                if outcome.receipt
+                else (document_ref(document_id),)
+            )
+            self.task_detail(task, f"{self._title(document_id)}: typed.")
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", refs)
+
         return BoundUnitPipeline(
             request=request,
             target=target,
@@ -891,6 +938,7 @@ class DocumentWorkflowExecution(BaseRunner):
                 capability, manifest
             ),
             conflict_handler=conflict_handler,
+            on_committed=on_committed,
         )
 
     def _bind_evidence_read(
@@ -1219,6 +1267,188 @@ class DocumentWorkflowExecution(BaseRunner):
         )
 
 
+    # ------------------------------- documents.analysis_groups_merged
+    def _prepare_group_merge_plan(self) -> None:
+        """Partition settled chunk proposals into merge groups when they exceed one reduction."""
+        scope = workflow_scope(self.run)
+        forced = str(scope.get("generation_mode") or "") == "force_regenerate"
+        try:
+            budget = max(
+                1,
+                int(
+                    scope.get("reduction_budget_characters")
+                    or GROUP_MERGE_BUDGET_CHARACTERS
+                ),
+            )
+        except (TypeError, ValueError):
+            budget = GROUP_MERGE_BUDGET_CHARACTERS
+        planned: dict[str, list[dict]] = {}
+        for document_id in document_capabilities._prose_documents(self.ws, scope):
+            if not forced and document_capabilities.has_usable_analysis(
+                self.ws, document_id
+            ):
+                continue
+            chunks = analysis_unit_specs(self.ws, document_id, scope)
+            analyses, _ = self._chunk_analyses(document_id, chunks)
+            if not analyses or all(
+                item.get("analysis_profile") == "structured" for item in analyses
+            ):
+                continue
+            groups = plan_document_groups(analyses, max_characters=budget)
+            if groups:
+                planned[document_id] = groups
+        workflow_state = self.run.setdefault("workflow", {})
+        current_scope = dict(workflow_state.get("scope") or {})
+        if current_scope.get("document_analysis_groups") != planned:
+            current_scope["document_analysis_groups"] = planned
+            workflow_state["scope"] = current_scope
+            self.save()
+
+    def _group_digests(
+        self, document_id: str, planned_groups: list[dict]
+    ) -> list[dict]:
+        """Read settled group-merge proposals for one document in stable group order."""
+        digests: list[dict] = []
+        for group in planned_groups:
+            group_id = str(group.get("group_id") or "")
+            if not group_id:
+                continue
+            unit_id = semantic_unit_id("document_group", document_id, group_id)
+            try:
+                payload = self.sidecars.load_proposal(unit_id)
+            except WorkspaceError:
+                payload = None
+            proposal = (payload or {}).get("proposal")
+            if isinstance(proposal, dict) and proposal.get("summary_markdown"):
+                digests.append(dict(proposal))
+        return digests
+
+    def _bind_group(
+        self,
+        subject: Workspace,
+        run: dict,
+        capability: workflow.Capability,
+        stage: dict,
+        unit: dict,
+    ) -> BoundUnitPipeline | DeterministicUnitResult:
+        """Bind one intermediate group-consolidation unit as proposal-only."""
+        self.ws = subject
+        document_id = self._parent(unit, "document")
+        scope = workflow_scope(self.run)
+        planned_groups = list(
+            (scope.get("document_analysis_groups") or {}).get(document_id) or []
+        )
+        group = next(
+            (
+                item
+                for item in planned_groups
+                if semantic_unit_id(
+                    "document_group", document_id, str(item.get("group_id") or "")
+                )
+                == str(unit["id"])
+            ),
+            None,
+        )
+        if group is None:
+            return DeterministicUnitResult(
+                "skipped",
+                (),
+                "This document consolidation group is no longer planned.",
+            )
+        group_id = str(group["group_id"])
+        chunks = analysis_unit_specs(self.ws, document_id, scope)
+        analyses, _ = self._chunk_analyses(document_id, chunks)
+        wanted = {str(cid) for cid in group.get("chunk_ids") or []}
+        group_analyses = [
+            item for item in analyses if str(item.get("chunk_id") or "") in wanted
+        ]
+        if not group_analyses:
+            return DeterministicUnitResult(
+                "skipped",
+                (),
+                "No analyzed chunks were available for this consolidation group.",
+            )
+        pages = sorted(
+            {
+                int(page)
+                for item in group_analyses
+                for page in item.get("pages") or []
+            }
+        )
+        page_label = (
+            f"pages {pages[0]}–{pages[-1]}"
+            if len(pages) > 1
+            else (f"page {pages[0]}" if pages else group_id)
+        )
+        task = self.add_task(
+            "document_groups",
+            "workflow:document_groups",
+            "Document group consolidation",
+        )
+
+        def context_provider():
+            return resolve_context(
+                self,
+                self.context_resolver,
+                capability,
+                unit,
+                document_reduction_scope(self.ws, document_id, group_analyses),
+            )
+
+        def on_committed(_stage, _unit, _outcome) -> DeterministicUnitResult:
+            self.task_detail(
+                task,
+                f"{self._title(document_id)}: consolidated {page_label} "
+                f"({len(group_analyses)} sections).",
+            )
+            self.task_status(task, "completed")
+            return DeterministicUnitResult(
+                "succeeded",
+                (f"document_group:{document_id}:{group_id}",),
+            )
+
+        return BoundUnitPipeline(
+            request=UnitPipelineRequest(
+                capability_id=capability.id,
+                unit_id=unit["id"],
+                worker_id=GROUP_MERGE_WORKER_ID,
+                executor_id=None,
+                unit_input={
+                    "kind": unit.get("kind"),
+                    "input_sha1": unit.get("input_sha1"),
+                    "parent_refs": list(unit.get("parent_refs") or []),
+                    "document_id": document_id,
+                    "group_id": group_id,
+                    "chunk_ids": [
+                        str(item.get("chunk_id") or "") for item in group_analyses
+                    ],
+                    "pages": pages,
+                },
+                activity={
+                    "artifact_refs": list(unit.get("parent_refs") or []),
+                    "document_ids": [document_id],
+                    "task_id": task["id"],
+                    "page_ranges": pages,
+                },
+                expected_revision=self.ws.revision,
+                expected_parents={},
+                capability_definition_hash=workflow.capability_definition_hash(
+                    capability
+                ),
+                approval_kind=None,
+                proposal_reference=unit.get("proposal_sidecar"),
+                receipt_reference=None,
+            ),
+            context_provider=context_provider,
+            context_identity_provider=lambda manifest: self.context_resolver.execution_identity(
+                capability, manifest
+            ),
+            target=None,
+            approval_provider=None,
+            readiness_provider=None,
+            on_committed=on_committed,
+        )
+
     def _bind_reduction(
         self,
         subject: Workspace,
@@ -1248,8 +1478,34 @@ class DocumentWorkflowExecution(BaseRunner):
                 (),
                 "No source chunk of this document was analyzed successfully.",
             )
-        coverage = self._coverage(
-            document_id, extracted, chunks, analyses, missing
+        planned_groups = list(
+            (scope.get("document_analysis_groups") or {}).get(document_id) or []
+        )
+        group_digests = (
+            self._group_digests(document_id, planned_groups) if planned_groups else []
+        )
+        reduction_inputs = group_digests if group_digests else analyses
+        group_to_leaf_ids = {
+            str(digest.get("group_id") or digest.get("chunk_id") or ""): [
+                str(cid) for cid in digest.get("chunk_ids") or [] if str(cid)
+            ]
+            for digest in group_digests
+        }
+        # A planned group with no digest is a group whose merge failed (or was
+        # skipped). Its chunks were analysed but never consolidated, which is a
+        # different fact from running out of merge budget, and coverage must
+        # say which one happened. When no digest survived at all the reduction
+        # falls back to the leaf analyses, so nothing is attributed to a group.
+        failed_group_chunk_ids: set[str] = (
+            {
+                str(cid)
+                for group in planned_groups
+                if str(group.get("group_id") or "") not in group_to_leaf_ids
+                for cid in group.get("chunk_ids") or []
+                if str(cid)
+            }
+            if group_digests
+            else set()
         )
         task = self.add_task(
             "document_analysis", "workflow:document_analysis", "Document analysis"
@@ -1275,7 +1531,9 @@ class DocumentWorkflowExecution(BaseRunner):
                 "kind": unit.get("kind"),
                 "input_sha1": unit.get("input_sha1"),
                 "parent_refs": list(unit.get("parent_refs") or []),
-                "chunk_ids": [str(item.get("chunk_id") or "") for item in analyses],
+                "chunk_ids": [
+                    str(item.get("chunk_id") or "") for item in reduction_inputs
+                ],
                 "generation_profiles": self._generation_profiles(analyses),
                 "prepared_media_set_hashes": sorted(
                     {
@@ -1307,28 +1565,90 @@ class DocumentWorkflowExecution(BaseRunner):
                 self.context_resolver,
                 capability,
                 unit,
-                document_reduction_scope(self.ws, document_id, analyses),
+                document_reduction_scope(self.ws, document_id, reduction_inputs),
             )
+
+        full_citations_by_id: dict[str, dict] = {}
+        for item in analyses:
+            for raw_citation in item.get("citations") or []:
+                if not isinstance(raw_citation, dict):
+                    continue
+                cid = str(raw_citation.get("id") or "")
+                if cid and cid not in full_citations_by_id:
+                    full_citations_by_id[cid] = dict(raw_citation)
+
+        accepted_state: dict[str, object] = {}
 
         def accept(proposal):
             """Complete the proposal before it becomes the accepted commit input.
 
-            Coverage is a local fact about which of this document's chunks
-            actually settled — not something the worker can know from the
-            analyses it was handed — so the binding supplies it here, at the same
-            boundary an auditor edit would be applied. The completed proposal is
-            re-persisted before the executor sees it, so a resume commits exactly
-            what was accepted.
+            Coverage is computed from the lineage of chunks that actually
+            reached this reduction (``proposal['chunk_ids']``, expanded through
+            any intermediate group digests), not merely every chunk mapped
+            upstream, so any chunk omitted by merge budget is reported honestly
+            as ``merge_budget`` rather than claimed covered. Full citation
+            excerpts and hashes are re-attached by id here after compact
+            reduction. The completed proposal is re-persisted before the
+            executor sees it, so a resume commits exactly what was accepted.
             """
+            raw_included = proposal.get("chunk_ids")
+            if raw_included:
+                included_chunk_ids: set[str] = set()
+                for raw_cid in raw_included:
+                    cid = str(raw_cid or "")
+                    if not cid:
+                        continue
+                    if cid in group_to_leaf_ids:
+                        included_chunk_ids.update(group_to_leaf_ids[cid])
+                    else:
+                        included_chunk_ids.add(cid)
+            elif proposal.get("chunk_id"):
+                cid = str(proposal.get("chunk_id"))
+                included_chunk_ids = set(group_to_leaf_ids.get(cid) or [cid])
+            else:
+                included_chunk_ids = {
+                    str(item.get("chunk_id") or "")
+                    for item in analyses
+                    if str(item.get("chunk_id") or "")
+                }
+            coverage = self._coverage(
+                document_id,
+                extracted,
+                chunks,
+                analyses,
+                missing,
+                included_chunk_ids=included_chunk_ids,
+                failed_group_chunk_ids=failed_group_chunk_ids,
+            )
+            accepted_state["coverage"] = coverage
+            accepted_state["supplied_count"] = len(included_chunk_ids)
+            reattached_citations: list[dict] = []
+            for raw_citation in proposal.get("citations") or []:
+                if not isinstance(raw_citation, Mapping):
+                    continue
+                cid = str(raw_citation.get("id") or "")
+                full = full_citations_by_id.get(cid)
+                if full is None:
+                    raise WorkspaceError(
+                        f"Validated reduction citation '{cid}' could not be resolved "
+                        "against analyzed chunks."
+                    )
+                reattached_citations.append(dict(full))
+            included_analyses = [
+                item
+                for item in analyses
+                if str(item.get("chunk_id") or "") in included_chunk_ids
+            ] or analyses
             completed = {
                 **dict(proposal),
+                "citations": reattached_citations,
                 "coverage": coverage,
-                "generation_profiles": self._generation_profiles(analyses),
+                "generation_profiles": self._generation_profiles(included_analyses),
                 "prepared_media_set_hash": self._prepared_media_set_hash(
-                    analyses
+                    included_analyses
                 ),
                 "vision_used": any(
-                    item.get("modality") == "image" for item in analyses
+                    item.get("modality") == "image" for item in included_analyses
                 ),
             }
             if str(proposal.get("analysis_profile") or "") == "structured":
@@ -1340,7 +1660,7 @@ class DocumentWorkflowExecution(BaseRunner):
                     ),
                     summary_origin="structured_evidence",
                     audit_notes_markdown=document_analysis.render_structured_audit_notes(
-                        analyses
+                        included_analyses
                     ),
                 )
             return completed
@@ -1360,20 +1680,36 @@ class DocumentWorkflowExecution(BaseRunner):
                 "created",
                 task,
             )
-            if coverage["state"] != "complete":
-                self.warn(
-                    f"'{self._title(document_id)}' was analyzed to its configured page "
-                    f"limit: {counted(len(coverage['analyzed_pages']), 'page')} analysed, "
-                    f"{len(coverage['omitted_pages'])} omitted."
+            coverage = accepted_state.get("coverage")
+            if not isinstance(coverage, dict):
+                saved = document_analysis.active_analysis(self.ws, document_id) or {}
+                coverage = saved.get("coverage") or self._coverage(
+                    document_id, extracted, chunks, analyses, missing
                 )
+            if coverage.get("state") != "complete":
+                omitted_count = len(coverage.get("omitted_pages") or [])
+                total_pages = len(coverage.get("analyzed_pages") or []) + omitted_count
+                reasons = self._coverage_reason_summary(coverage.get("omissions") or [])
+                reason_suffix = f" ({reasons})" if reasons else ""
+                message = (
+                    f"'{self._title(document_id)}': {omitted_count} of {total_pages} "
+                    f"pages left out of the summary{reason_suffix}."
+                )
+                self.warn(message)
+                self.task_detail(task, message)
                 self.task_status(task, "completed")
                 return DeterministicUnitResult(
                     "awaiting_confirmation", refs, PARTIAL_COVERAGE
                 )
+            supplied_count = int(
+                accepted_state.get("supplied_count")
+                or len(coverage.get("included_chunk_ids") or [])
+                or len(analyses)
+            )
             self.task_detail(
                 task,
-                f"{self._title(document_id)}: consolidated {len(analyses)} analyzed "
-                f"section{'s' if len(analyses) != 1 else ''}.",
+                f"{self._title(document_id)}: consolidated {supplied_count} analyzed "
+                f"section{'s' if supplied_count != 1 else ''}.",
             )
             self.task_status(task, "completed")
             return DeterministicUnitResult("succeeded", refs)
@@ -1433,14 +1769,15 @@ class DocumentWorkflowExecution(BaseRunner):
                 origin="structured_reduction",
             )
 
-        if len(analyses) == 1:
-            # Consolidating one chunk analysis into a document analysis is the
-            # identity, so spending a provider turn on it would buy nothing. The
-            # commit still goes through the same executor with the same
-            # proposal-before-mutation, reconciliation, and receipt guarantees,
-            # and folds through the same post-commit callback.
+        if len(reduction_inputs) == 1:
+            # Consolidating one chunk analysis (or one surviving group digest)
+            # into a document analysis is the identity, so spending a provider
+            # turn on it would buy nothing. The commit still goes through the
+            # same executor with the same proposal-before-mutation,
+            # reconciliation, and receipt guarantees, and folds through the same
+            # post-commit callback.
             return self._commit_reduction(
-                unit, request, target, accept(analyses[0]), on_committed
+                unit, request, target, accept(reduction_inputs[0]), on_committed
             )
 
         return BoundUnitPipeline(
@@ -1563,6 +1900,27 @@ class DocumentWorkflowExecution(BaseRunner):
             return ""
         return values[0] if len(values) == 1 else workflow.canonical_sha256(values)
 
+    @staticmethod
+    def _coverage_reason_summary(omissions: list[dict]) -> str:
+        labels_by_reason = {
+            "merge_budget": "merge budget",
+            GROUP_MERGE_FAILED: "group consolidation failed",
+            "page_limit": "configured page limit",
+            "visual_page_limit_reached": "visual page limit",
+            DOCUMENT_REQUIRES_VISION: "vision model required",
+            DOCUMENT_VISUAL_SOURCE_UNSUPPORTED: "unsupported visual source",
+            VISUAL_PREPARATION_FAILED: "visual preparation failed",
+            "vision_request_rejected": "vision request rejected",
+            "map_unit_failed": "chunk analysis failed",
+        }
+        seen: list[str] = []
+        for item in omissions:
+            code = str(item.get("reason") or "")
+            label = labels_by_reason.get(code, code.replace("_", " "))
+            if label and label not in seen:
+                seen.append(label)
+        return ", ".join(seen)
+
     def _coverage(
         self,
         document_id: str,
@@ -1570,11 +1928,26 @@ class DocumentWorkflowExecution(BaseRunner):
         chunks: list[dict],
         analyses: list[dict],
         missing: list[dict],
+        *,
+        included_chunk_ids: set[str] | None = None,
+        failed_group_chunk_ids: set[str] | None = None,
     ) -> dict:
+        included_analyses = [
+            item
+            for item in analyses
+            if included_chunk_ids is None
+            or str(item.get("chunk_id") or "") in included_chunk_ids
+        ]
+        omitted_by_merge = [
+            item
+            for item in analyses
+            if included_chunk_ids is not None
+            and str(item.get("chunk_id") or "") not in included_chunk_ids
+        ]
         text_analyzed_pages = sorted(
             {
                 int(page)
-                for item in analyses
+                for item in included_analyses
                 if item.get("modality") != "image"
                 for page in item.get("pages") or []
             }
@@ -1582,15 +1955,37 @@ class DocumentWorkflowExecution(BaseRunner):
         vision_analyzed_pages = sorted(
             {
                 int(page)
-                for item in analyses
+                for item in included_analyses
                 if item.get("modality") == "image"
                 for page in item.get("pages") or []
             }
         )
         analyzed_pages = sorted(
-            {int(page) for item in analyses for page in item.get("pages") or []}
+            {int(page) for item in included_analyses for page in item.get("pages") or []}
         )
+        analyzed_set = set(analyzed_pages)
         omissions: list[dict] = []
+        seen_omissions: set[tuple[int, str]] = set()
+
+        def _record_omission(page_no: int, reason: str) -> None:
+            if page_no in analyzed_set:
+                return
+            key = (page_no, reason)
+            if key in seen_omissions:
+                return
+            seen_omissions.add(key)
+            omissions.append({"page": page_no, "reason": reason})
+
+        failed_groups = failed_group_chunk_ids or set()
+        for item in omitted_by_merge:
+            reason = (
+                GROUP_MERGE_FAILED
+                if str(item.get("chunk_id") or "") in failed_groups
+                else "merge_budget"
+            )
+            for page in item.get("pages") or []:
+                _record_omission(int(page), reason)
+
         vision_profile = dict(
             (self.run.get("model_profiles") or {}).get("vision") or {}
         )
@@ -1614,10 +2009,22 @@ class DocumentWorkflowExecution(BaseRunner):
                 if str(unit_error).startswith("vision_request_rejected")
                 else "map_unit_failed"
             )
-            omissions.append(
-                {"page": int(chunk["page"]), "reason": reason}
-            )
+            for page in chunk.get("pages") or [chunk["page"]]:
+                _record_omission(int(page), reason)
+
         scope = workflow_scope(self.run)
+        limit = page_limit(scope)
+        if limit:
+            eligible_text_pages = [
+                int(page.get("page") or 0)
+                for page in extracted.get("pages") or []
+                if not bool(page.get("image_only"))
+                and not bool(page.get("no_usable_text_no_image"))
+                and bool(str(page.get("text") or ""))
+            ]
+            for page_no in eligible_text_pages[limit:]:
+                _record_omission(page_no, "page_limit")
+
         suffix = str(extracted.get("source_suffix") or "")
         visual_candidates = [
             int(page.get("page") or 0)
@@ -1641,11 +2048,9 @@ class DocumentWorkflowExecution(BaseRunner):
             ]
         visual_limit = visual_page_limit(scope)
         for page in visual_candidates[visual_limit:]:
-            omissions.append(
-                {"page": page, "reason": "visual_page_limit_reached"}
-            )
+            _record_omission(page, "visual_page_limit_reached")
         omitted_pages = sorted(
-            {item["page"] for item in omissions} - set(analyzed_pages)
+            {item["page"] for item in omissions} - analyzed_set
         )
         return {
             "state": "partial" if omitted_pages else "complete",
@@ -1654,6 +2059,11 @@ class DocumentWorkflowExecution(BaseRunner):
             "vision_analyzed_pages": vision_analyzed_pages,
             "omitted_pages": omitted_pages,
             "omissions": omissions,
+            "included_chunk_ids": sorted(
+                str(item.get("chunk_id") or "")
+                for item in included_analyses
+                if str(item.get("chunk_id") or "")
+            ),
             "reason": "partial_coverage" if omitted_pages else None,
         }
 
@@ -1875,7 +2285,8 @@ _PARTIAL_DEPENDENCIES = {
         "documents.text_ready",
         "documents.categorized",
     },
-    "documents.analysis_generated": {"documents.analysis_chunks_ready"},
+    "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},
+    "documents.analysis_generated": {"documents.analysis_groups_merged"},
     "documents.analysis_reviewed": {"documents.analysis_generated"},
 }
 
@@ -1905,6 +2316,10 @@ _PIPELINE_BINDERS = {
             },
             "executor": None,
         },
+    ),
+    "documents.analysis_groups_merged": (
+        "_bind_group",
+        {"worker": GROUP_MERGE_WORKER_ID, "executor": None},
     ),
     "documents.analysis_generated": (
         "_bind_reduction",
@@ -1999,6 +2414,8 @@ def build_documents_workflow_runner(
         checkpoint = STAGE_CHECKPOINTS.get(capability.id)
         if checkpoint is not None:
             checkpoint_handlers[checkpoint]()
+        if capability.id == "documents.analysis_groups_merged":
+            adapter._prepare_group_merge_plan()
 
     def dependency_policy(
         capability_id: str,

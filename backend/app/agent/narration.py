@@ -369,6 +369,7 @@ _OMISSION_KINDS: tuple[tuple[str, str], ...] = (
     ("did not match", "scope"),
     ("selector item limit", "scope"),
     ("limit", "capacity"),
+    ("budget", "capacity"),
     # First among the "unavailable" reasons, and reported by nothing. A source
     # a preset declares optional is absent on almost every run — no auditor
     # instruction was given, no earlier draft exists — and "your instruction
@@ -492,6 +493,33 @@ def _document_labels(records: list[dict], count: int, *, named: bool) -> list[st
     return [_joined(labels, "and")]
 
 
+def _is_document_slice_ref(source_ref: str | None) -> bool:
+    parts = str(source_ref or "").split(":")
+    return len(parts) >= 4 and parts[0] == "document" and parts[2] in {"chunk", "group"}
+
+
+def _slice_labels(items: list, workspace: object) -> list[str]:
+    counts: dict[str, int] = {}
+    records_by_id: dict[str, dict | None] = {}
+    order: list[str] = []
+    for item in items:
+        ref = str(getattr(item, "source_ref", "") or "")
+        parts = ref.split(":")
+        doc_id = parts[1] if len(parts) >= 2 else ""
+        counts[doc_id] = counts.get(doc_id, 0) + 1
+        if doc_id not in order:
+            order.append(doc_id)
+            records_by_id[doc_id] = _document_record(ref, workspace)
+    labels: list[str] = []
+    for doc_id in order:
+        total = counts[doc_id]
+        record = records_by_id.get(doc_id)
+        name = _document_name(record) if record else doc_id
+        slice_text = _count(total, "section")
+        labels.append(f"{slice_text} of {name}" if name else slice_text)
+    return [_joined(labels, "and")] if labels else []
+
+
 def _grouped_source_labels(
     items: list, workspace: object, *, name_documents: bool = True
 ) -> list[str]:
@@ -505,6 +533,8 @@ def _grouped_source_labels(
     A group is treated as documents when its refs say so, not when its source
     id happens to be "documents" — the same presets also declare document
     sources under ids like ``planning_documents`` and ``policy_documents``.
+    In-document chunk/group refs (``document:<id>:chunk:*``) are reported as
+    sections of that document rather than as separate omitted documents.
     """
     groups: dict[str, list] = {}
     order: list[str] = []
@@ -516,6 +546,11 @@ def _grouped_source_labels(
     labels: list[str] = []
     for source_id in order:
         group = groups[source_id]
+        if group and all(
+            _is_document_slice_ref(getattr(item, "source_ref", None)) for item in group
+        ):
+            labels.extend(_slice_labels(group, workspace))
+            continue
         records = _resolve_documents(group, workspace)
         if records:
             labels.extend(
@@ -810,7 +845,7 @@ _BLOCKERS: dict[str, dict] = {
         "suggestions": [("Continue anyway", "Continue with the generated analysis as it stands.")],
     },
     "analysis_coverage_is_partial": {
-        "message": "I could only analyse part of {subject} within the configured page limit.",
+        "message": "Only part of {subject} reached the summary — some pages were left out.",
         "fallback_subject": "the document",
         "severity": "review",
         "suggestions": [("Continue anyway", "Continue with the partial analysis.")],

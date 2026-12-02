@@ -398,3 +398,104 @@ def test_document_inventory_and_search_api():
     assert result["results"][0]["page"] == 1
     assert client.get(f"{base}/documents/search-status").json()["documents"][0]["state"] == "ready"
     assert client.get(f"{base}/documents/{document['id']}/analysis").json()["effective"] is None
+
+
+def test_narrative_analysis_does_not_mark_search_index_stale():
+    ws = workspaces.create_workspace("Search staleness")
+    doc = documents.add_document(
+        ws,
+        "policy.txt",
+        b"Clause AP-88 requires controller sign-off before release.",
+        category="policy",
+    )
+    extracted = documents.extract_document(ws, doc["id"])
+    document_search.build_index(ws, doc["id"])
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+
+    # A text-only narrative analysis adds no derived text, so the search index
+    # stays ready rather than flipping stale.
+    document_analysis.persist_analysis(
+        ws,
+        doc,
+        extracted,
+        {
+            "derived_text_markdown": "",
+            "summary_markdown": "Controller sign-off is required.",
+            "audit_notes_markdown": "Operating effectiveness not assessed.",
+            "citations": [],
+        },
+        provider="local",
+        model="test",
+    )
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+    status = document_analysis.load_analysis(ws, doc["id"])["status"]
+    assert status["search_index_state"] == "ready"
+
+    # Adding vision-derived text changes the searchable corpus, so the index
+    # must become stale until rebuilt.
+    document_analysis.persist_analysis(
+        ws,
+        doc,
+        extracted,
+        {
+            "derived_text_markdown": "Transcribed stamp: APPROVED BY CFO.",
+            "summary_markdown": "Controller sign-off is required.",
+            "audit_notes_markdown": "Operating effectiveness not assessed.",
+            "citations": [],
+        },
+        provider="local",
+        model="test",
+    )
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "stale"
+
+
+def test_analysis_chunks_pack_pages_and_validate_citations_per_segment():
+    extracted = {
+        "pages": [
+            {"page": 1, "text": "Shared header\nPage one rule alpha."},
+            {"page": 2, "text": "Shared header\nPage two rule beta."},
+            {"page": 3, "text": "Page three rule gamma."},
+        ]
+    }
+    chunks = document_analysis.analysis_chunks(extracted, max_characters=160)
+    assert len(chunks) == 1
+    assert chunks[0]["pages"] == [1, 2, 3]
+    assert "[[page 1]]\n" in chunks[0]["text"]
+    assert "[[page 2]]\n" in chunks[0]["text"]
+    assert "[[page 3]]\n" in chunks[0]["text"]
+    assert [seg["page"] for seg in chunks[0]["segments"]] == [1, 2, 3]
+
+    # Repeated phrase keeps the model-reported page when present there; wrong
+    # page falls back to the segment that owns the excerpt; cross-boundary
+    # excerpts spanning a page marker are dropped.
+    validated = document_analysis.validate_citations(
+        [
+            {"id": "c1", "page": 2, "excerpt": "Shared header"},
+            {"id": "c2", "page": 1, "excerpt": "Page three rule gamma."},
+            {
+                "id": "c3",
+                "page": 1,
+                "excerpt": "Page one rule alpha.\n\n[[page 2]]\nShared header",
+            },
+        ],
+        chunks,
+        "sha-test",
+    )
+    assert [(item["id"], item["page"], item["excerpt"]) for item in validated] == [
+        ("c1", 2, "Shared header"),
+        ("c2", 3, "Page three rule gamma."),
+    ]
+
+    # Boundary split: pages that exceed max_characters together break cleanly at
+    # page boundaries, and an oversize single page still splits.
+    split_chunks = document_analysis.analysis_chunks(
+        {
+            "pages": [
+                {"page": 1, "text": "A" * 40},
+                {"page": 2, "text": "B" * 40},
+                {"page": 3, "text": ("C" * 30 + "\n\n") * 3},
+            ]
+        },
+        max_characters=60,
+    )
+    assert [chunk["pages"] for chunk in split_chunks] == [[1], [2], [3], [3], [3]]
