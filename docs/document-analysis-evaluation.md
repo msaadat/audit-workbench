@@ -544,8 +544,20 @@ with no model turn.
 The step-by-step plan for each phase — code locations, tests, acceptance
 checks and effort — is in
 [document-analysis-implementation-plan.md](document-analysis-implementation-plan.md).
+That plan also sets the build order: small stages, starting with the scanned
+documents (2.4, 2.5) and taking the shortest path to the mapping in phase 5.
 
-1. **Correctness.** Small changes to today's design.
+**Status (2 December 2026):**
+- **Phase 1 is done**, committed in `3ded4fb`, and passed its live acceptance
+  run on the Test workspace. Every text page now reaches the final analysis,
+  coverage is derived from lineage, citation IDs are unique, and the search
+  index stays `ready`. The run used 19 model calls instead of 124, and 106k
+  prompt tokens instead of 222k.
+- **The vision model is configured** (part of 2.6), so image-only pages are now
+  read.
+- **Phases 2–5 are planned**, in the staged order of the plan.
+
+1. **Correctness — done.** Small changes to today's design.
    - Global citation IDs, renumbering existing chunk citations deterministically
      before reduction.
    - Lineage-based coverage, plus accurate warnings, narration and task detail.

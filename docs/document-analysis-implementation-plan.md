@@ -23,21 +23,64 @@ means. Section references like "eval §2.3" point into the evaluation.
 **Effort** is in developer-days for one person familiar with the codebase. The
 figures are rough.
 
-| Phase | What it delivers | Effort | Depends on |
-|---|---|---|---|
-| 0 | A report that measures a run the same way every time | 0.5 | – |
-| 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | 0 |
-| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | 1 |
-| 3 | Outline, durable section notes, two-level merge by section | 10–12 | 2 |
-| 4 | Retrieval over sections and notes | 4–5 | 3 |
-| 5 | Regulation → policy → procedure mapping | 6–8 | 3, 4 |
+## Status (2 December 2026)
 
-Phases 1 and 2 are independently shippable. Phase 3 replaces parts of phase 1
-(page packing becomes section packing) but keeps its invariants.
+**Phases 0 and 1 are done**, committed in `3ded4fb`, and passed their live
+acceptance run on the Test workspace (run `20261202-091049-1a7b7f`; results
+under "Phase 1 acceptance"). The rest of the plan is built in the small stages
+below, one at a time, each shippable on its own and each with its own "done
+when".
+
+| Phase | What it delivers | Effort | Status |
+|---|---|---|---|
+| 0 | A report that measures a run the same way every time | 0.5 | **Done** |
+| 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
+| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | 2.6 partly done (vision configured); rest planned |
+| 3 | Outline, durable section notes, two-level merge by section | 10–12 | Planned |
+| 4 | Retrieval over sections and notes | 4–5 | Planned |
+| 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
+
+## Build order
+
+Phase numbers say *what* a step is; this table says *when* it is built. The
+order puts the scanned-document gap first, because it is the one remaining
+completeness gap (a scan over 20 pages is partly omitted, and a scan's text is
+not searchable by page), then takes the shortest path to phase 5's mapping.
+Steps that phase 5 does not need, layout routing (2.3) and the embedding
+decision (4.4), come after it.
+
+| Stage | Steps | Effort | Needs | Delivers |
+|---|---|---|---|---|
+| A1 | 2.5 | 0.5 | – | No hard 20-page vision cap; a sized, reported budget |
+| A2 | 2.4, rest of 2.6 | 3 | A1 | Scans transcribed at intake, per page, searchable before analysis; vision settable in the settings screen |
+| B | 2.1 (with DOCX) | 2 | – | Page Markdown, layout regions and headings stored beside today's text, no hash change |
+| C | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
+| D | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
+| E | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
+| F | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 reads |
+| G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
+| H | 4.1–4.3 | 3 | F | Search over sections and section notes, with rank fusion |
+| I | 5 | 6–8 | F, H | Regulation → policy → procedure mapping |
+| J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
+| K | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
+
+Two steps may move earlier if a measurement calls for it:
+
+- **3.5, the planning abstract.** Pull it forward, ahead of stage C, if a
+  planning run's context manifest shows the now-complete summaries being
+  truncated. `planning.context` allows 40k characters across up to eight
+  documents, and the Policy summary alone is now 15k.
+- **2.3, layout routing.** Pull it forward if a flowchart's decision logic is
+  needed before phase 5. The phase 1 run showed the model already recovers the
+  text in the boxes (44 citations on SOP pp. 43–50); what it misses is the
+  arrows and branches.
+
+Phase 3 replaces parts of phase 1 (page packing becomes section packing) but
+keeps its invariants.
 
 ---
 
-## Phase 0. A measurement harness (0.5 day)
+## Phase 0. A measurement harness (0.5 day) — done
 
 Every later "Done when" is a number. Compute them the same way each time.
 
@@ -66,15 +109,41 @@ run directory and checks the counts.
 §2: 124 calls; 10, 10 and 11 chunks reaching the reducer; and 17, 21 and 16
 distinct IDs across 104, 99 and 113 citations.
 
+**Result.** Met. Run it with
+`python backend/scripts/document_analysis_report.py <workspace> --run <run_id>`;
+it reproduces every figure above on the evaluated run.
+
 ---
 
-## Phase 1. Make today's design correct (7–9 days)
+## Phase 1. Make today's design correct (7–9 days) — done
 
 Goal: with the current page-chunk → reduce design, every text page reaches the
 final analysis, or is reported as omitted with its true reason. Steps are in
 build order; 1.1 and 1.2 are trivial and independent.
 
-### 1.1 Search index identity stops depending on the analysis (0.5 day)
+**As built.** Every step below was implemented as written, with these
+differences, which later steps should follow:
+
+- **Omission reasons keep the existing codes**: `document_requires_vision`,
+  `map_unit_failed` and `visual_page_limit_reached`, beside the new
+  `merge_budget`, `page_limit` and `group_merge_failed`. The last was added in
+  review: a group whose merge failed is reported as such, not as running out
+  of budget. The table in 1.7 lists them.
+- **Citation IDs** are `ac03-c1` for text chunks and `v045-c1` for visual
+  pages (from the chunk number and the page number).
+- **Merge inputs are ordered by page**, through
+  `document_analysis.analysis_order_key` and a page-ordered `source_ref`. The
+  metadata selector sorts candidates by reference, and plain chunk IDs had put
+  every visual page after every text chunk.
+- **The opening chunk** is the first chunk with text, marked by `chunk_specs`.
+  It is page 1's chunk only when page 1 has text.
+- **The full audit budgets its group merges** as well as the standalone
+  document runner.
+- **Stage titles** were added for all document stages, and the type
+  classification task now completes too.
+- **The audit graph** is 35 capabilities.
+
+### 1.1 Search index identity stops depending on the analysis (0.5 day) — done
 **Change.** The search index is marked stale only when the text it indexes
 changes. An analysis counts towards that identity only through the text it
 adds, a vision transcript, never through its own content hash.
@@ -93,7 +162,7 @@ text leaves the index `ready`; one with derived text marks it `stale`.
 **Done when.** After re-running analysis in the Test workspace, `.status.json`
 shows `search_index_state: ready` for all three documents.
 
-### 1.2 Category task status and stage title (0.5 day)
+### 1.2 Category task status and stage title (0.5 day) — done
 **Change.** The `document_categories` plan task reaches `completed`, and its
 stage reads "Document classification".
 
@@ -109,7 +178,7 @@ stage reads "Document classification".
 
 **Done when.** The Test workspace run's plan shows no `queued` task.
 
-### 1.3 Globally unique citation IDs (1 day)
+### 1.3 Globally unique citation IDs (1 day) — done
 **Change.** Each map proposal's citation IDs are rewritten by code to
 `<chunk>-c<n>` (for example `ac03-c2`), and every `[cN]` marker in its summary
 and audit notes is rewritten to match. Visual pages use `v045-c1`. The
@@ -135,7 +204,7 @@ Saved analyses are left as they are; only new runs get global IDs.
 **Done when.** The Phase 0 report shows distinct = total citation IDs for every
 document.
 
-### 1.4 Pack pages into analysis chunks (1.5 days)
+### 1.4 Pack pages into analysis chunks (1.5 days) — done
 **Change.** `analysis_chunks` packs consecutive pages into one chunk up to
 `ANALYSIS_CHUNK_CHARACTERS` (24,000). It breaks only at page boundaries, and
 splits a single page larger than the limit at paragraph breaks, as today. Each
@@ -181,7 +250,7 @@ proposals from older runs are not reused. That is intended.
 **Done when.** On the Test workspace, the 118 map calls fall to about 10–15 for
 the three documents, and every citation page is correct (Phase 0 report).
 
-### 1.5 Compact merge input: excerpts out of the reduction prompt (1 day)
+### 1.5 Compact merge input: excerpts out of the reduction prompt (1 day) — done
 **Change.** The reduction receives each chunk analysis without its verbatim
 excerpts: `{chunk_id, pages, summary_markdown, audit_notes_markdown,
 citations: [{id, page}]}`. Excerpts are half of every analysis today (median
@@ -209,7 +278,7 @@ excerpts by citation ID from the full analyses the binding already holds.
 **Done when.** Reduction prompt size per document falls by about half against
 the same chunk set.
 
-### 1.6 Contiguous ordered sources in the resolver (1 day)
+### 1.6 Contiguous ordered sources in the resolver (1 day) — done
 **Change.** A context source can be declared `contiguous`. On such a source, the
 first candidate that does not fit ends selection, and every later candidate is
 omitted with the reason "Ordered source budget reached." There is no more
@@ -232,18 +301,19 @@ behaviour.
 **Done when.** No context manifest for a reduction shows a gap: selected chunk
 IDs are always a prefix of the candidates.
 
-### 1.7 Lineage coverage and honest reporting (1.5 days)
+### 1.7 Lineage coverage and honest reporting (1.5 days) — done
 **Change.** Coverage is computed from what reached the final analysis: the
 `chunk_ids` the reduction was given (`validate_reduction_proposal` already
 returns them), or, once 1.9 exists, the union of the group digests' chunk IDs.
 Every text page not reached is listed with a reason:
 
-| Reason | Meaning |
+| Reason (code as built) | Meaning |
 |---|---|
-| `requires_vision` | image-only page, no vision model |
-| `map_failed` | the page's map unit failed |
+| `document_requires_vision` | image-only page, no vision model |
+| `map_unit_failed` | the page's map unit failed |
 | `merge_budget` | ordered-source omission from 1.6 |
-| `visual_page_limit` | over the visual page cap |
+| `group_merge_failed` | the page's chunk was analysed, but its group's merge (1.9) produced no digest |
+| `visual_page_limit_reached` | over the visual page cap |
 | `page_limit` | over the configured page limit |
 
 A partial analysis is still committed (refusing would lose the work), with
@@ -273,7 +343,7 @@ budget without 1.4 and 1.5, the report names 14, 40 and 33 pages as
 `merge_budget`. With 1.4 and 1.5, coverage is `complete` for C6-Annex-II and
 `partial` only for SOP p51 and Policy p45 (`requires_vision`).
 
-### 1.8 Planning gets the uncovered pages too (1 day)
+### 1.8 Planning gets the uncovered pages too (1 day) — done
 **Change.** When a document's analysis is `partial`, planning receives its
 summary **plus** search excerpts drawn only from the uncovered pages, bounded at
 about 4k characters. Today it is either/or (eval §2.6).
@@ -293,7 +363,7 @@ summary with an excerpts section; a complete one does not.
 **Done when.** On a deliberately partial analysis, the APM context manifest
 shows excerpts from the omitted pages.
 
-### 1.9 First-level merge for documents too large for one call (2 days)
+### 1.9 First-level merge for documents too large for one call (2 days) — done
 **Change.** A new capability, `documents.analysis_groups_merged`, sits between
 the chunk maps and the final reduction. After the chunks settle, it groups
 consecutive compact chunk analyses (1.5) into groups that fit the reduction
@@ -350,6 +420,38 @@ Re-run "Analyse the documents." on the Test workspace:
   summary of proposed changes", and cites the Board minutes on p13.
 - **Search:** state is `ready` after the analysis.
 
+**Result (2 December 2026): passed.** Run `20261202-091049-1a7b7f`, a refresh
+of all three documents with the committed code, measured by the phase 0
+report:
+
+| Measure | Evaluated run | Acceptance run |
+|---|---|---|
+| Model calls | 124 (3 categorisations, 118 maps, 3 reductions) | 19 (14 maps, 2 vision pages, 3 reductions; categories were reused) |
+| Prompt / completion tokens | 222k / 177k | 106k / 62k |
+| Wall time | 864 s | 527 s |
+| Chunks reaching the reduction | 10/24, 10/50, 11/44 | 3/3, 6/6, 7/7 |
+| Coverage | claimed complete with 14 pages missing; 2 partial | complete for all three, by lineage |
+| Citation IDs, distinct / total | 17/104, 21/99, 16/113 | 102/102, 185/185, 198/198 |
+| Search index | `stale` | `ready` |
+
+- **Content:** the Policy summary describes the change comparison, the
+  approval material, the policy sections, the annexures and the sign-off page.
+  It records Board approval on 19 July 2023, citing the minutes on p13 and the
+  sign-off sheet on p45.
+- **Output length (the risk in 1.4):** the largest packed-chunk response was
+  4,723 completion tokens against a configured limit of 128,000, with no
+  retries or repairs.
+- **Differences from the expected figures:**
+  - A vision model was configured by then (2.6), so SOP p51 and Policy p45
+    were read rather than omitted as `document_requires_vision`.
+  - No group merge ran: all three documents fit one reduction call. The group
+    path is covered by tests (`test_workflow_documents.py`), not by this run.
+  - The refreshed analyses arrived as candidates beside the old ones, as a
+    refresh always does, and were then accepted.
+- **Observation for review:** complete summaries are denser than the old
+  first-ten-pages ones. C6-Annex-II's went from 9.8k to 2.2k characters (plus
+  4.7k of audit notes), and the SOP's from 9.6k to 4.0k.
+
 ---
 
 ## Phase 2. Extraction that keeps structure; the model as the only OCR (8–10 days)
@@ -358,7 +460,7 @@ Design: eval §5.1, §7.5–§7.7. PyMuPDF4LLM for PDFs (AGPL, accepted for inte
 use), MarkItDown for DOCX, no local OCR, and the configured model for textless
 and visual pages.
 
-### 2.1 An extractor interface beside today's extraction (2 days)
+### 2.1 An extractor interface beside today's extraction (2 days) — stage B
 **Change.** Each extracted page keeps today's plain `text` and gains:
 - `markdown` (headings, lists, tables);
 - `regions` (`[{class, bbox, area_share}]` from the layout model);
@@ -392,7 +494,7 @@ upgrade writes the new fields without touching `text` or its sha.
 **Done when.** The Test workspace's three extractions upgrade in place with
 unchanged shas, and their headings match eval §7.5.
 
-### 2.2 The model reads Markdown; citations resolve against stored Markdown (2 days)
+### 2.2 The model reads Markdown; citations resolve against stored Markdown (2 days) — stage C
 **Change.** Map units are given page `markdown` instead of plain text, with
 `page-header` and `page-footer` regions removed before storage so the model
 reads a stored canonical `markdown` layer. Because `pypdf`'s raw `text` has
@@ -424,7 +526,7 @@ cleanly to its stored span; an excerpt not in the page is still dropped.
 **Done when.** On the Test workspace (including Policy pp. 2–11 and SOP p. 50),
 citation survival (citations kept ÷ declared) is no lower than with plain text.
 
-### 2.3 Route pages to the model by text layer and layout (1 day)
+### 2.3 Route pages to the model by text layer and layout (1 day) — stage J
 **Change.** A page goes to the model when either of these holds:
 - **textless:** fewer than `MIN_TEXT_CHARACTERS` (40) characters in `text`;
 - **visual:** `picture_share` ≥ `DOCUMENT_VISUAL_PICTURE_SHARE` (default
@@ -452,11 +554,14 @@ vision, and nothing else—unless `pymupdf-layout` classifies SOP p50 (the
 0.25 (verify p50's box class and Markdown table output; if p50 extracts cleanly
 as a Markdown table, 9 pages go to vision rather than 10).
 
-### 2.4 Transcription at intake, stored per page (2.5 days)
+### 2.4 Transcription at intake, stored per page (2.5 days) — stage A2
 **Change.** A new capability, `documents.pages_transcribed`, runs after
 `documents.text_ready` and **before** `documents.categorized`, because
 categorisation reads the first page and a scanned document has none. It has
-one unit per routed page. Standalone image files (`IMAGE_SUFFIXES`) and
+one unit per routed page. Built in stage A2, before layout routing exists, it
+routes **textless pages only** (fewer than `MIN_TEXT_CHARACTERS` in `text`,
+checked by our code); stage J (2.3) later adds visual pages to the same
+capability without changing it. Standalone image files (`IMAGE_SUFFIXES`) and
 documents already categorized as `evidence` are excluded so scanned
 transaction vouchers stay on `documents.evidence_read`'s direct vision path
 instead of paying a duplicate transcription turn or losing visual cues (stamps,
@@ -504,7 +609,7 @@ Downstream:
 before categorisation, and searching an approver's name finds Policy p45,
 flagged as model-generated.
 
-### 2.5 Replace the 20-page vision cap with a sized budget (0.5 day)
+### 2.5 Replace the 20-page vision cap with a sized budget (0.5 day) — stage A1
 **Change.** `document_media.MAX_VISUAL_PAGES = 20` stops being a hard ceiling.
 The number of transcription units is sized by
 `_refresh_dynamic_limits` (model turns and image parts) like other units, under
@@ -518,7 +623,7 @@ and `app/agent/documents_execution.py` (`_refresh_dynamic_limits`).
 **Tests.** A 30-page scanned fixture expands 30 units. With a cap of 10, it
 expands 10 and records 20 omissions.
 
-### 2.6 Configure the model as vision-capable (0.5 day)
+### 2.6 Configure the model as vision-capable (0.5 day) — partly done; rest in stage A2
 **Change.** Document the three settings (`AGENT_VISION_PROVIDER`,
 `AGENT_VISION_MODEL`, `AGENT_VISION_CAPABILITIES=vision`) in `.env.example` and
 the README, and expose them in the settings screen through the existing
@@ -530,6 +635,14 @@ caller omits it.
 
 **Done when.** The run record's `model_profiles.vision` shows `configured: true`
 and `capabilities: ["vision"]`, with no `unavailability_reason`.
+
+**Status: partly done.**
+- **Configured:** the three settings are set in this deployment's `.env`, and
+  the phase 1 acceptance run met this step's "done when".
+- **Documented:** they were already in `.env.example` and the README.
+- **Temperature verified:** `llm.configured_temperature()` sends none unless
+  one is set in settings, and the gateway holds no sampling policy.
+- **Remaining, in stage A2:** exposing the profile in the settings screen.
 
 ### Phase 2 acceptance
 - **Extraction:** the three Test PDFs extract at under 1 s per page locally.
@@ -546,7 +659,7 @@ and `capabilities: ["vision"]`, with no `unavailability_reason`.
 
 Design: eval §5.2–§5.7, §5.10.
 
-### 3.1 `documents.outline_ready` (2 days)
+### 3.1 `documents.outline_ready` (2 days) — stage D
 **Change.** A deterministic capability, with no model call. It builds
 `Documents/.outline/<id>.json` from the page headings (2.1):
 - `headings`: `[{text, level, page, text_offset}]`;
@@ -578,7 +691,7 @@ outline_ready`.
 - the three Test PDFs' outlines against their contents pages (70/70, eval
   §7.5).
 
-### 3.2 Section units replace page packing (1.5 days)
+### 3.2 Section units replace page packing (1.5 days) — stage E
 **Change.** Analysis units are built from outline sections: consecutive
 sections are packed into units of about 6–8k tokens. A unit never splits a
 section unless the section alone is over the limit, in which case it splits at
@@ -593,7 +706,7 @@ extracted)`; `chunk_specs` reads the outline.
 **Tests.** Section packing, oversize sections, and stable keys when a heading
 detection change shifts no text.
 
-### 3.3 `documents.sections_noted`: durable, typed notes (3 days)
+### 3.3 `documents.sections_noted`: durable, typed notes (3 days) — stage F
 **Change.** The map step writes one note per unit to
 `Documents/.analysis/<id>/sections/<unit_text_sha>.json`, keyed by unit text
 hash, worker and prompt hash, and model-profile hash. A note holds:
@@ -618,7 +731,7 @@ text changed.
 **Tests.** Note round-trip; reuse with no call on an unchanged re-run; a changed
 unit re-maps only itself; replacing a document drops its notes.
 
-### 3.4 Two fixed merge levels by section (2 days)
+### 3.4 Two fixed merge levels by section (2 days) — stage G
 **Change.** 1.9's grouping is upgraded from chunk order to outline parent,
 keeping the same stable capability ID (`documents.analysis_groups_merged`) so
 persisted runs, workflow hashes, and graph docs do not churn. Level 1 merges
@@ -633,7 +746,7 @@ key to outline parent; merge presets gain an `outline` source.
 
 **Tests.** Grouping by parent; the outline is present in every merge request.
 
-### 3.5 Outputs for planning (1.5 days)
+### 3.5 Outputs for planning (1.5 days) — stage G (may move earlier)
 **Change.** The final analysis also produces a **short abstract** of about 2k
 characters. In phase 3, only `planning.context` switches to the abstract so
 multiple documents fit its 40k budget without cutting off detail in
@@ -664,18 +777,18 @@ full summaries until phase 4.2.
 
 Design: eval §5.8, §7.4.
 
-### 4.1 Search chunks from the outline (1 day)
+### 4.1 Search chunks from the outline (1 day) — stage H
 Chunks follow section boundaries, and the heading path is prepended to the text
 used for matching only. The stored excerpt and offsets are unchanged.
 `document_search.search_chunks` takes the outline.
 
-### 4.2 Index section notes (1.5 days)
+### 4.2 Index section notes (1.5 days) — stage H
 Each requirement and note in a section note is indexed as a second layer
 (`origin: section_note`). A hit resolves to the source span of the citation it
 carries, so a reworded question ("checks before hiring a cloud vendor") can land
 on SOP 4.7.1 through its note.
 
-### 4.3 Reciprocal rank fusion (0.5 day)
+### 4.3 Reciprocal rank fusion (0.5 day) — stage H
 `document_search.search` replaces `lexical + 0.75 × vector + boosts` with
 reciprocal rank fusion of the keyword ranking and the vector ranking over the
 same chunk set. Today's additive score makes the vector term negligible
@@ -684,7 +797,7 @@ spike discrepancy (where `"due diligence of cloud service provider"` ranked 1
 in both lists yet fell to 5 under rank fusion) with a unit test asserting that
 a chunk ranked #1 in both rankings stays #1 after fusion.
 
-### 4.4 Decide on an embedding model, with data (1–2 days)
+### 4.4 Decide on an embedding model, with data (1–2 days) — stage K
 Build a query set of 50 or more questions over the unseen corpus, half of them
 reworded, with target pages. Measure:
 - today's search;
@@ -703,7 +816,7 @@ their heading path.
 
 ---
 
-## Phase 5. Regulation → policy → procedure mapping (6–8 days)
+## Phase 5. Regulation → policy → procedure mapping (6–8 days) — stage I
 
 **Change.** A requested capability, off every template:
 `documents.requirements_mapped`. For a regulator document (category
