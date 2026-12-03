@@ -215,6 +215,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
         "documents.analysis_chunks_ready": (
             "documents.text_ready",
             "documents.pages_transcribed",
+            "documents.outline_ready",
             "documents.categorized",
         ),
         "documents.analysis_groups_merged": ("documents.analysis_chunks_ready",),
@@ -247,6 +248,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
     assert registry.closure(["documents.analysis_generated"]) == [
         "documents.text_ready",
         "documents.pages_transcribed",
+        "documents.outline_ready",
         "documents.categorized",
         "documents.analysis_chunks_ready",
         "documents.analysis_groups_merged",
@@ -594,10 +596,19 @@ def test_multi_chunk_fan_out_is_bounded_and_stably_ordered(monkeypatch):
     assert len(stage["units"]) > 1
     assert all(unit["status"] == "succeeded" for unit in stage["units"])
     # Concurrency is bounded by the run's declared model concurrency, and the
-    # durable unit order is semantic-unit order regardless of completion timing.
-    assert [unit["id"] for unit in stage["units"]] == sorted(
-        unit["id"] for unit in stage["units"]
-    )
+    # durable unit order stays in deterministic document source order regardless
+    # of parallel completion timing.
+    expected_ids = [
+        workflow.semantic_unit_id(
+            "document_chunk", document["id"], spec["unit_key"]
+        )
+        for spec in document_capabilities.chunk_specs(
+            workspaces.load_workspace(ws.id),
+            document["id"],
+            {"document_ids": [document["id"]]},
+        )
+    ]
+    assert [unit["id"] for unit in stage["units"]] == expected_ids
     assert len([call for call in fake.calls if call["tag"] == MAP_TAG]) == len(
         stage["units"]
     )
@@ -3289,4 +3300,68 @@ def test_workflow_feeds_structured_markdown_and_persists_markdown_citations(
     assert "raw_start_character" not in table_cit
     assert prose_cit["raw_start_character"] == 0
     assert raw_text[prose_cit["raw_start_character"] : prose_cit["raw_end_character"]] == prose_cit["excerpt"]
+
+
+def test_workflow_section_units_pass_heading_path_and_stable_unit_keys(monkeypatch):
+    """Stage E (3.2): outline_ready feeds section-packed units with heading_path into chunk worker."""
+    ws = workspaces.create_workspace("Section units workflow")
+    doc_bytes = (
+        b"# Outsourcing Policy\n\n"
+        b"## 1. Governance\n\n"
+        b"The Board of Directors approves the outsourcing policy annually.\n\n"
+        b"## 2. Monitoring\n\n"
+        b"Risk management monitors critical service providers every quarter.\n"
+    )
+    document = documents.add_document(ws, "policy.md", doc_bytes, category="policy")
+
+    seen_prompts: list[str] = []
+
+    def _map_response(user: str) -> dict:
+        seen_prompts.append(user)
+        return {
+            "summary_markdown": "## Summary\n\nAnnual board approval and quarterly monitoring apply. [C1]",
+            "audit_notes_markdown": "## Notes\n\nVerify board approval minutes. [C1]",
+            "citations": [
+                {
+                    "id": "C1",
+                    "page": 1,
+                    "excerpt": "The Board of Directors approves the outsourcing policy annually.",
+                }
+            ],
+        }
+
+    _fake_model(monkeypatch, {MAP_TAG: _map_response})
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze policy with section units",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{document['id']}"],
+            },
+            context={"document_ids": [document["id"]], "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed"
+    assert seen_prompts and "SECTION PATH: Outsourcing Policy" in seen_prompts[0]
+
+    loaded = workspaces.load_workspace(ws.id)
+    specs = document_capabilities.chunk_specs(loaded, document["id"], {"document_ids": [document["id"]]})
+    assert len(specs) == 1
+    assert specs[0]["unit_text_sha"]
+    assert specs[0]["unit_key"] == specs[0]["unit_text_sha"][:12]
+    assert specs[0]["heading_path"] == ["Outsourcing Policy"]
+
+    # Unit ID in the chunk stage uses the content-addressed unit_key.
+    chunk_stage = next(
+        stage
+        for stage in finished["workflow"]["stages"]
+        if stage["capability"] == "documents.analysis_chunks_ready"
+    )
+    assert specs[0]["unit_key"] in chunk_stage["units"][0]["id"]
+
 

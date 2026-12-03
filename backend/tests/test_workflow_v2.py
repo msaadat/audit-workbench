@@ -230,6 +230,7 @@ def test_partial_goal_prunes_current_prerequisites():
         # satisfied and reused without expanding a single unit.
         "documents.text_ready",
         "documents.pages_transcribed",
+        "documents.outline_ready",
         "documents.categorized",
         "documents.analysis_chunks_ready",
         "documents.analysis_groups_merged",

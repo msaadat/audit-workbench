@@ -8,6 +8,7 @@ import re
 import threading
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import embedding
@@ -637,6 +638,22 @@ def _page_chunk_source(page: Mapping[str, object]) -> tuple[str, str]:
     return str(page.get("text") or ""), explicit_origin or "extracted_text"
 
 
+def _unit_text_sha(text: str) -> str:
+    return hashlib.sha1(str(text or "").encode("utf-8")).hexdigest()
+
+
+def _attach_unit_keys(units: list[dict]) -> list[dict]:
+    """Stamp content-addressed ``unit_text_sha`` and unique ``unit_key`` onto each unit."""
+    seen: dict[str, int] = {}
+    for unit in units:
+        sha = _unit_text_sha(str(unit.get("text") or ""))
+        occ = seen.get(sha, 0)
+        seen[sha] = occ + 1
+        unit["unit_text_sha"] = sha
+        unit["unit_key"] = sha[:12] if occ == 0 else f"{sha[:12]}-{occ}"
+    return units
+
+
 def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARACTERS) -> list[dict]:
     """Build complete, non-overlapping model chunks packing consecutive pages up to max_characters."""
     limit = max(1, int(max_characters))
@@ -658,6 +675,9 @@ def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARAC
                 "end_character": len(chunk_text),
                 "text": chunk_text,
                 "segments": segments,
+                "heading_path": [],
+                "section_ids": [],
+                "section_titles": [],
             }
         )
         pack = []
@@ -699,6 +719,9 @@ def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARAC
                         "end_character": end,
                         "text": slice_text,
                         "segments": [segment],
+                        "heading_path": [],
+                        "section_ids": [],
+                        "section_titles": [],
                     }
                 )
                 start = end
@@ -711,7 +734,406 @@ def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARAC
         pack.append((page_no, text, origin))
 
     _flush_pack()
-    return chunks
+    return _attach_unit_keys(chunks)
+
+
+# (page_no, start_character, end_character, slice_text, origin)
+_PageSpan = tuple[int, int, int, str, str]
+
+
+@dataclass
+class _SectionNode:
+    section_id: str
+    title: str
+    level: int
+    heading_path: list[str]
+    own_spans: list[_PageSpan]
+    children: list[_SectionNode] = field(default_factory=list)
+
+    def all_spans(self) -> list[_PageSpan]:
+        out = list(self.own_spans)
+        for child in self.children:
+            out.extend(child.all_spans())
+        return out
+
+    def all_sections(self) -> list[_SectionNode]:
+        out = [self]
+        for child in self.children:
+            out.extend(child.all_sections())
+        return out
+
+
+@dataclass
+class _AtomicBlock:
+    spans: list[_PageSpan]
+    sections: list[_SectionNode]
+
+
+def _coalesce_spans(spans: list[_PageSpan]) -> list[_PageSpan]:
+    """Merge adjacent contiguous spans on the same page with the same origin.
+
+    Coalescing keeps one ``[[page N]]`` segment per page inside a packed unit
+    and ensures that an internal heading heuristic change that does not move a
+    unit's outer boundaries leaves its text — and therefore its
+    ``unit_text_sha`` cache key — byte-identical.
+    """
+    merged: list[_PageSpan] = []
+    for span in spans:
+        if not span[3]:
+            continue
+        if merged:
+            p_page, p_start, p_end, p_text, p_origin = merged[-1]
+            c_page, c_start, c_end, c_text, c_origin = span
+            if p_page == c_page and p_origin == c_origin and p_end == c_start:
+                merged[-1] = (p_page, p_start, c_end, p_text + c_text, p_origin)
+                continue
+        merged.append(span)
+    return merged
+
+
+def _pack_spans(spans: list[_PageSpan]) -> tuple[str, list[dict]]:
+    """Format coalesced page spans into chunk text plus exact per-page segments."""
+    merged = _coalesce_spans(spans)
+    if not merged:
+        return "", []
+    if len(merged) == 1:
+        page_no, start_char, end_char, text, origin = merged[0]
+        segment: dict[str, object] = {
+            "page": page_no,
+            "start_character": start_char,
+            "end_character": end_char,
+            "chunk_offset": 0,
+            "length": len(text),
+        }
+        if origin != "extracted_text":
+            segment["origin"] = origin
+        return text, [segment]
+
+    parts: list[str] = []
+    segments: list[dict] = []
+    offset = 0
+    for index, (page_no, start_char, end_char, text, origin) in enumerate(merged):
+        prefix = f"[[page {page_no}]]\n" if index == 0 else f"\n\n[[page {page_no}]]\n"
+        parts.append(prefix)
+        offset += len(prefix)
+        segment = {
+            "page": page_no,
+            "start_character": start_char,
+            "end_character": end_char,
+            "chunk_offset": offset,
+            "length": len(text),
+        }
+        if origin != "extracted_text":
+            segment["origin"] = origin
+        segments.append(segment)
+        parts.append(text)
+        offset += len(text)
+    return "".join(parts), segments
+
+
+def _packed_spans_length(spans: list[_PageSpan]) -> int:
+    merged = _coalesce_spans(spans)
+    if not merged:
+        return 0
+    if len(merged) == 1:
+        return len(merged[0][3])
+    total = 0
+    for index, (page_no, _start, _end, text, _origin) in enumerate(merged):
+        prefix_len = len(f"[[page {page_no}]]\n") + (0 if index == 0 else 2)
+        total += prefix_len + len(text)
+    return total
+
+
+def _split_spans_at_paragraphs(
+    spans: list[_PageSpan],
+    sections: list[_SectionNode],
+    limit: int,
+) -> list[_AtomicBlock]:
+    """Split an oversize leaf section at page, paragraph (``\\n\\n``), then line boundaries."""
+    merged = _coalesce_spans(spans)
+    blocks: list[_AtomicBlock] = []
+    cur: list[_PageSpan] = []
+
+    def _flush_cur() -> None:
+        nonlocal cur
+        if cur and "".join(item[3] for item in cur).strip():
+            blocks.append(_AtomicBlock(list(cur), list(sections)))
+        cur = []
+
+    for span in merged:
+        if _packed_spans_length([*cur, span]) <= limit:
+            cur.append(span)
+            continue
+        if cur and _packed_spans_length([span]) <= limit:
+            _flush_cur()
+            cur.append(span)
+            continue
+        _flush_cur()
+        page_no, start_char, _end_char, text, origin = span
+        pos = 0
+        while pos < len(text):
+            hard_end = min(len(text), pos + limit)
+            end = hard_end
+            if hard_end < len(text):
+                para = text.rfind("\n\n", pos, hard_end)
+                line = text.rfind("\n", pos, hard_end)
+                if para > pos + limit // 3:
+                    end = para + 2
+                elif line > pos + limit // 2:
+                    end = line + 1
+            piece = text[pos:end]
+            if piece:
+                part_span: _PageSpan = (
+                    page_no,
+                    start_char + pos,
+                    start_char + end,
+                    piece,
+                    origin,
+                )
+                if end < len(text):
+                    if piece.strip():
+                        blocks.append(_AtomicBlock([part_span], list(sections)))
+                else:
+                    cur = [part_span]
+            pos = end
+
+    _flush_cur()
+    return blocks
+
+
+def _expand_section_node(node: _SectionNode, limit: int) -> list[_AtomicBlock]:
+    """Keep a section whole whenever it fits ``limit``; otherwise split at sub-headings, then paragraphs."""
+    spans = node.all_spans()
+    if not spans or not "".join(item[3] for item in spans).strip():
+        return []
+    if _packed_spans_length(spans) <= limit:
+        return [_AtomicBlock(spans, node.all_sections())]
+
+    if node.children:
+        blocks: list[_AtomicBlock] = []
+        if node.own_spans and "".join(item[3] for item in node.own_spans).strip():
+            if _packed_spans_length(node.own_spans) <= limit:
+                blocks.append(_AtomicBlock(list(node.own_spans), [node]))
+            else:
+                blocks.extend(
+                    _split_spans_at_paragraphs(node.own_spans, [node], limit)
+                )
+        for child in node.children:
+            blocks.extend(_expand_section_node(child, limit))
+        return blocks
+
+    return _split_spans_at_paragraphs(spans, [node], limit)
+
+
+def _common_heading_path(sections: list[_SectionNode]) -> list[str]:
+    """The heading path every section in a unit shares, which may be empty.
+
+    A unit packing ``1. Overview`` and ``2. Scope`` has no common path, and
+    naming the first one would tell the model half its text sits under a
+    heading it does not; ``section_titles`` says which sections it holds.
+    """
+    paths = [sec.heading_path for sec in sections if sec.heading_path]
+    if not paths:
+        return []
+    if len(paths) == 1:
+        return list(paths[0])
+    prefix: list[str] = []
+    for parts in zip(*paths):
+        if len(set(parts)) == 1:
+            prefix.append(parts[0])
+        else:
+            break
+    return prefix
+
+
+def analysis_units(
+    outline: Mapping[str, object] | None,
+    extracted: Mapping[str, object],
+    max_characters: int = ANALYSIS_CHUNK_CHARACTERS,
+) -> list[dict]:
+    """Pack consecutive outline sections into bounded analysis units with stable content keys.
+
+    A unit never splits a section unless that section alone exceeds
+    ``max_characters``, in which case it splits first at child sub-headings and
+    then at paragraph boundaries. Each unit carries its ``heading_path``, exact
+    per-page ``segments``, and content-addressed ``unit_text_sha`` / ``unit_key``
+    so an outline heuristic change that does not shift a unit's text leaves its
+    cache key unchanged. Falls back to page packing when ``outline`` is absent
+    or carries no sections.
+    """
+    limit = max(1, int(max_characters))
+    page_map: dict[int, tuple[str, str]] = {}
+    for page in extracted.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        text, origin = _page_chunk_source(page)
+        if not text:
+            continue
+        page_no = int(page.get("page") or 0)
+        if page_no >= 1:
+            page_map[page_no] = (text, origin)
+    if not page_map:
+        return []
+
+    raw_sections = (
+        list(outline.get("sections") or [])
+        if isinstance(outline, Mapping)
+        else []
+    )
+    if not raw_sections:
+        return analysis_chunks(dict(extracted), max_characters=limit)
+
+    covered_pages: set[int] = set()
+    roots: list[_SectionNode] = []
+    stack: list[_SectionNode] = []
+
+    for index, raw_sec in enumerate(raw_sections, start=1):
+        if not isinstance(raw_sec, Mapping):
+            continue
+        start_page = int(raw_sec.get("start_page") or 0)
+        end_page = int(raw_sec.get("end_page") or start_page)
+        if start_page < 1 or end_page < start_page:
+            continue
+        start_off = raw_sec.get("start_offset")
+        end_off = raw_sec.get("end_offset")
+        spans: list[_PageSpan] = []
+        for pno in range(start_page, end_page + 1):
+            if pno not in page_map:
+                continue
+            page_text, origin = page_map[pno]
+            lo = (
+                max(0, min(len(page_text), int(start_off)))
+                if pno == start_page and start_off is not None
+                else 0
+            )
+            hi = (
+                max(lo, min(len(page_text), int(end_off)))
+                if pno == end_page and end_off is not None
+                else len(page_text)
+            )
+            slice_text = page_text[lo:hi]
+            if slice_text:
+                spans.append((pno, lo, hi, slice_text, origin))
+                covered_pages.add(pno)
+
+        level = int(raw_sec.get("level") or 0)
+        title = str(raw_sec.get("title") or "").strip()
+        heading_path = [
+            str(part).strip()
+            for part in raw_sec.get("heading_path") or ([title] if title else [])
+            if str(part).strip()
+        ]
+        node = _SectionNode(
+            section_id=str(raw_sec.get("id") or f"S-{index:04d}"),
+            title=title,
+            level=level,
+            heading_path=heading_path,
+            own_spans=spans,
+        )
+        if raw_sec.get("front_matter") or level <= 0:
+            stack.clear()
+            roots.append(node)
+        else:
+            while stack and stack[-1].level >= level:
+                stack.pop()
+            if stack:
+                stack[-1].children.append(node)
+            else:
+                roots.append(node)
+            stack.append(node)
+
+    # Guarantee zero silent page loss if an eligible page lies outside all
+    # outline sections, placed where the page falls rather than after every
+    # section: the first unit is the one asked for front-matter metadata, and
+    # the reduction reads units in source order.
+    def _first_page(node: _SectionNode) -> int:
+        pages = [span[0] for span in node.all_spans()]
+        return min(pages) if pages else 0
+
+    for pno in sorted(page_map):
+        if pno in covered_pages:
+            continue
+        page_text, origin = page_map[pno]
+        title = f"Page {pno}"
+        uncovered = _SectionNode(
+            section_id=f"S-UNCOVERED-{pno:04d}",
+            title=title,
+            level=1,
+            heading_path=[title],
+            own_spans=[(pno, 0, len(page_text), page_text, origin)],
+        )
+        position = next(
+            (
+                index
+                for index, root in enumerate(roots)
+                if _first_page(root) > pno
+            ),
+            len(roots),
+        )
+        roots.insert(position, uncovered)
+
+    blocks: list[_AtomicBlock] = []
+    for root in roots:
+        blocks.extend(_expand_section_node(root, limit))
+
+    if not blocks:
+        return analysis_chunks(dict(extracted), max_characters=limit)
+
+    units: list[dict] = []
+    pack_spans: list[_PageSpan] = []
+    pack_sections: list[_SectionNode] = []
+
+    def _flush() -> None:
+        nonlocal pack_spans, pack_sections
+        if not pack_spans:
+            return
+        chunk_text, segments = _pack_spans(pack_spans)
+        if not chunk_text.strip():
+            pack_spans = []
+            pack_sections = []
+            return
+        pages = list(dict.fromkeys(int(seg["page"]) for seg in segments))
+        dedup_sections: list[_SectionNode] = []
+        seen_ids: set[str] = set()
+        for sec in pack_sections:
+            if sec.section_id not in seen_ids:
+                seen_ids.add(sec.section_id)
+                dedup_sections.append(sec)
+        start_char = (
+            int(segments[0]["start_character"]) if len(segments) == 1 else 0
+        )
+        end_char = (
+            int(segments[0]["end_character"])
+            if len(segments) == 1
+            else len(chunk_text)
+        )
+        units.append(
+            {
+                "id": f"AC-{len(units) + 1:04d}",
+                "pages": pages,
+                "page": pages[0],
+                "start_character": start_char,
+                "end_character": end_char,
+                "text": chunk_text,
+                "segments": segments,
+                "heading_path": _common_heading_path(dedup_sections),
+                "section_ids": [sec.section_id for sec in dedup_sections],
+                "section_titles": [
+                    sec.title for sec in dedup_sections if sec.title
+                ],
+            }
+        )
+        pack_spans = []
+        pack_sections = []
+
+    for block in blocks:
+        if pack_spans and _packed_spans_length([*pack_spans, *block.spans]) > limit:
+            _flush()
+        pack_spans.extend(block.spans)
+        pack_sections.extend(block.sections)
+
+    _flush()
+    return _attach_unit_keys(units)
 
 
 _MD_TABLE_SEP_ROW_RE = re.compile(

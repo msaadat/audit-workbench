@@ -686,7 +686,8 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   one line: `sources.imported` heads the graph and the agent can never perform
   it; the document branch (`text_ready` → `pages_transcribed` → `outline_ready`
   and `pages_transcribed` → `categorized` → `types_classified` → `evidence_read`
-  → `schemas_stamped`, plus `text_ready`+`pages_transcribed`+`categorized` →
+  → `schemas_stamped`, plus
+  `text_ready`+`pages_transcribed`+`outline_ready`+`categorized` →
   `analysis_chunks_ready` → `analysis_groups_merged` → `analysis_generated`) and
   the exploratory-analysis branch both run ahead of planning; planning is
   `context_ready` → `apm_ready` → `cycle_ready` (which also waits for

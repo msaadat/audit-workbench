@@ -64,13 +64,13 @@ Capability modules attach behaviour to these IDs; they never restate an edge.
                               │                        │
   documents.text_ready        │                        │
         ├──► documents.pages_transcribed               │
-        │        ├──► documents.outline_ready          │
+        │        ├──► documents.outline_ready ───┐     │
         │        ├──► documents.categorized ──► documents.types_classified
-        │        │            │                          │      │
-        │        │            │                  documents.evidence_read
-        │        │            │                          │
-        │        │            │                  documents.schemas_stamped ──┐
-        │        │            │                                              │
+        │        │            │                  │       │      │
+        │        │            │                  │ documents.evidence_read
+        │        │            │                  │       │
+        │        │            │                  │ documents.schemas_stamped ──┐
+        │        │            │                  ▼                           │
         └────────┴───► documents.analysis_chunks_ready                       │
                               │                                              │
                       documents.analysis_groups_merged                       │
@@ -364,7 +364,7 @@ the dependent can still do.*
 | `documents.pages_transcribed` | `documents.text_ready` | One unextractable document must not withhold transcribing the others. |
 | `documents.outline_ready` | `documents.text_ready`, `documents.pages_transcribed` | One unextractable or untranscribed document must not block outlining the others. |
 | `documents.categorized` | `documents.pages_transcribed` | One untranscribed page or unconfigured vision profile must not block categorizing text documents. |
-| `documents.analysis_chunks_ready` | `documents.text_ready`, `documents.pages_transcribed`, `documents.categorized` | One unextractable, untranscribed, or uncategorized document must not withhold the others. |
+| `documents.analysis_chunks_ready` | `documents.text_ready`, `documents.pages_transcribed`, `documents.outline_ready`, `documents.categorized` | One unextractable, untranscribed, unoutlined, or uncategorized document must not withhold the others. |
 | `documents.analysis_groups_merged` | `documents.analysis_chunks_ready` | Partial chunks still consolidate for the documents that succeeded. |
 | `documents.analysis_generated` | `documents.analysis_groups_merged` | One unanalyzable document must not withhold the others. |
 | `data.join_utility_ready` | `data.relationships_inferred` | Diagnosis is local and per pair. |
@@ -908,8 +908,8 @@ rebuilds it.
 
 | | |
 | --- | --- |
-| Depends on | `documents.text_ready`, `documents.pages_transcribed`, `documents.categorized` |
-| Units | one per bounded source chunk (`document_chunk:<doc>:<chunk>`), packing consecutive eligible pages (preferring stored canonical `markdown` with `origin="structured_markdown"`, falling back to raw `text` or `model_transcript`) up to `ANALYSIS_CHUNK_CHARACTERS` (24k) with `[[page N]]` markers, plus per-page visual units when routed (`document_visual_page_analysis`) |
+| Depends on | `documents.text_ready`, `documents.pages_transcribed`, `documents.outline_ready`, `documents.categorized` |
+| Units | one per bounded section-packed unit (`document_chunk:<doc>:<unit_key>`), built via `document_analysis.analysis_units(outline, extracted)` packing consecutive outline sections (preferring stored canonical `markdown` with `origin="structured_markdown"`, falling back to raw `text` or `model_transcript`) up to `ANALYSIS_CHUNK_CHARACTERS` (24k) without splitting sections unless a single section exceeds the limit (splitting at sub-headings, then paragraphs); keyed by content hash `unit_text_sha`, carrying `heading_path` and per-page `segments`, plus per-page visual units when routed (`document_visual_page_analysis`) |
 | Binding | pipeline, **proposal-only** (`executor_id=None`) — a chunk analysis is run-local; its durable home is the unit's proposal sidecar, not a workspace collection |
 | Context | one preset per unit kind: `documents.analysis_chunk` / `documents.analysis_visual_page` / `documents.analysis_structured` |
 | Output | `{summary_markdown, audit_notes_markdown, citations[]}` with globally unique chunk/page-prefixed citation IDs (`ac03-c1`, `v045-c1`); citations resolve against the stored `markdown` span (with `origin="structured_markdown"`, exact offsets/hash, and unambiguous raw `text` back-mapping attached at reduction commit) |

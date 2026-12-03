@@ -972,7 +972,9 @@ class DocumentWorkflowExecution(BaseRunner):
 
     def _map_unit_id(self, document_id: str, spec: dict) -> str:
         if spec["kind"] in _TEXT_MAP_WORKERS:
-            return self._chunk_unit_id(document_id, str(spec["id"]))
+            return self._chunk_unit_id(
+                document_id, str(spec.get("unit_key") or spec["id"])
+            )
         return semantic_unit_id(
             "document_visual_page",
             document_id,
@@ -2594,6 +2596,7 @@ _PARTIAL_DEPENDENCIES = {
     "documents.analysis_chunks_ready": {
         "documents.text_ready",
         "documents.pages_transcribed",
+        "documents.outline_ready",
         "documents.categorized",
     },
     "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},

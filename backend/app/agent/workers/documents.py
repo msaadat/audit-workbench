@@ -982,9 +982,17 @@ def validate_chunk_proposal(
     except ValueError as error:
         raise WorkerResponseValidationError(str(error)) from error
     chunk_id = str(chunk.get("id") or "")
+    heading_path = [str(part) for part in chunk.get("heading_path") or [] if str(part)]
+    section_ids = [str(sid) for sid in chunk.get("section_ids") or [] if str(sid)]
+    section_titles = [str(t) for t in chunk.get("section_titles") or [] if str(t)]
+    unit_text_sha = str(chunk.get("unit_text_sha") or "")
     return _bind_and_prefix_citations(
         {
             "chunk_id": chunk_id,
+            **({"unit_text_sha": unit_text_sha} if unit_text_sha else {}),
+            **({"heading_path": heading_path} if heading_path else {}),
+            **({"section_ids": section_ids} if section_ids else {}),
+            **({"section_titles": section_titles} if section_titles else {}),
             "document_id": str(document.get("document_id") or ""),
             "pages": [int(page) for page in chunk.get("pages") or []],
             "modality": "text",
@@ -1017,6 +1025,24 @@ def run_chunk_worker(
         if len(pages) > 1
         else f"PAGE: {pages[0]}"
     )
+    heading_path = [str(part) for part in chunk.get("heading_path") or [] if str(part)]
+    section_titles = [str(t) for t in chunk.get("section_titles") or [] if str(t)]
+    section_line = (
+        f"SECTION PATH: {' > '.join(heading_path)}\n"
+        if heading_path
+        else ""
+    )
+    # A unit that packs several sibling sections has no single path; naming
+    # them keeps the model from reading the whole unit as its first section.
+    if len(section_titles) > 1:
+        shown = section_titles[:12]
+        more = len(section_titles) - len(shown)
+        section_line += (
+            "SECTIONS IN THIS UNIT: "
+            + "; ".join(shown)
+            + (f"; and {more} more" if more else "")
+            + "\n"
+        )
     # The capability marks the document's first text chunk; that is page 1 only
     # when page 1 carries text. Chunks built before the flag existed fall back
     # to the page test.
@@ -1035,6 +1061,7 @@ def run_chunk_worker(
         "DOCUMENT METADATA (context only; not citation evidence):\n"
         f"{json.dumps(document_metadata(document), separators=(",", ":"), default=str)}\n"
         f"SOURCE SHA: {document.get('source_sha1')}\n{page_line}\n"
+        f"{section_line}"
         f"CHARACTER RANGE: {chunk['start_character']}..{chunk['end_character']}\n"
         "DOCUMENT OPENING CHUNK: "
         f"{'yes' if opening else 'no'}\n\n"

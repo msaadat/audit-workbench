@@ -437,16 +437,21 @@ def transcribable_pages(
 
 
 def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dict]:
-    """The bounded source chunks one document contributes, in page order.
+    """The bounded section-packed source units one document contributes, in source order.
 
     Visual-only and unusable pages without a stored transcript are excluded
     *before* packing so an untranscribed scan never pollutes a packed text
-    chunk. Structured pages prefer their stored canonical ``markdown`` layer
+    unit. Structured pages prefer their stored canonical ``markdown`` layer
     (``origin='structured_markdown'``) so tables and de-headered prose reach
     the model intact; legacy or plain extractions fall back to raw ``text``
     (``origin='extracted_text'``). Pages carrying a persisted intake transcript
     enter the text stream with ``origin='model_transcript'`` so they are
     analysed and cited without a second vision call.
+
+    Reads the persisted deterministic outline when current, or computes the
+    same pure outline in memory when called read-only before ``outline_ready``,
+    so consecutive outline sections pack up to ``ANALYSIS_CHUNK_CHARACTERS``
+    without splitting sections unless a single section exceeds the limit.
     """
     extracted = analyzable(workspace, document_id)
     if extracted is None:
@@ -483,9 +488,14 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
     limit = page_limit(scope)
     if limit:
         eligible_pages = eligible_pages[:limit]
-    chunks = document_analysis.analysis_chunks({"pages": eligible_pages})
-    # The opening chunk is the first one carrying text, which is not page 1
-    # when the cover is an untranscribed scan. Only that chunk is asked for
+    outline = (
+        document_outline.load_outline(workspace, document_id)
+        if document_outline.is_current(workspace, document_id, extracted)
+        else document_outline.build_outline(extracted, document_id=document_id)
+    )
+    chunks = document_analysis.analysis_units(outline, {"pages": eligible_pages})
+    # The opening unit is the first one carrying text, which is not page 1
+    # when the cover is an untranscribed scan. Only that unit is asked for
     # front-matter governance metadata, so it is marked here rather than
     # inferred from its page number.
     for index, chunk in enumerate(chunks):
@@ -1866,7 +1876,11 @@ def _chunk_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
             units.append(
                 UnitSpec(
                     (
-                        semantic_unit_id("document_chunk", document_id, chunk["id"])
+                        semantic_unit_id(
+                            "document_chunk",
+                            document_id,
+                            chunk.get("unit_key") or chunk["id"],
+                        )
                         if not visual
                         else semantic_unit_id(
                             "document_visual_page",
@@ -1884,16 +1898,17 @@ def _chunk_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
                     (f"document:{document_id}",),
                     {
                         "document_id": document_id,
-                        "chunk_id": chunk["id"],
                         "page": chunk["page"],
                         **(
                             {
+                                "unit_text_sha": chunk.get("unit_text_sha") or "",
                                 "pages": pages,
                                 "start_character": chunk["start_character"],
                                 "end_character": chunk["end_character"],
                             }
                             if not visual
                             else {
+                                "chunk_id": chunk["id"],
                                 "frame": chunk["frame"],
                                 "prepared_set_identity": chunk[
                                     "prepared_set_identity"

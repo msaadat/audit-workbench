@@ -3331,6 +3331,7 @@ _PARTIAL_DEPENDENCIES = {
     "documents.analysis_chunks_ready": {
         "documents.text_ready",
         "documents.pages_transcribed",
+        "documents.outline_ready",
         "documents.categorized",
     },
     "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},

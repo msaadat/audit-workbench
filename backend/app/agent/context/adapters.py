@@ -4264,12 +4264,49 @@ def document_chunk_scope(
     """
     payload = {
         "id": str(chunk.get("id") or ""),
+        **(
+            {"unit_key": str(chunk["unit_key"])}
+            if chunk.get("unit_key")
+            else {}
+        ),
+        **(
+            {"unit_text_sha": str(chunk["unit_text_sha"])}
+            if chunk.get("unit_text_sha")
+            else {}
+        ),
         "page": int(chunk.get("page") or 0),
         "pages": [int(page) for page in chunk.get("pages") or []],
         "start_character": int(chunk.get("start_character") or 0),
         "end_character": int(chunk.get("end_character") or 0),
         "text": str(chunk.get("text") or ""),
         **({"opening": bool(chunk["opening"])} if "opening" in chunk else {}),
+        **(
+            {
+                "heading_path": [
+                    str(part) for part in chunk.get("heading_path") or [] if str(part)
+                ]
+            }
+            if chunk.get("heading_path")
+            else {}
+        ),
+        **(
+            {
+                "section_ids": [
+                    str(sid) for sid in chunk.get("section_ids") or [] if str(sid)
+                ]
+            }
+            if chunk.get("section_ids")
+            else {}
+        ),
+        **(
+            {
+                "section_titles": [
+                    str(t) for t in chunk.get("section_titles") or [] if str(t)
+                ]
+            }
+            if chunk.get("section_titles")
+            else {}
+        ),
         **(
             {
                 "segments": [

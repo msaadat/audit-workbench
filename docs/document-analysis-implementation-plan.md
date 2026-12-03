@@ -33,8 +33,8 @@ field by field. The same test found three gaps on the evidence path that predate
 phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
-**Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2)
-and D (3.1) are done** and passed acceptance:
+**Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
+D (3.1) and E (3.2) are done** and passed acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -47,6 +47,9 @@ and D (3.1) are done** and passed acceptance:
   fabricated excerpts are still dropped.
 - **Stage D (3.1)** built outlines for all three Test PDFs with no model call,
   matching 70/70 contents-page headings (eval §7.5).
+- **Stage E (3.2)** packs whole outline sections into analysis units of at most
+  24k characters on the Test workspace, splitting oversize sections at
+  sub-headings, with no page dropped.
 
 The rest of the plan is built in the small stages below, one at a time, each
 shippable on its own and each with its own "done when".
@@ -56,7 +59,7 @@ shippable on its own and each with its own "done when".
 | 0 | A report that measures a run the same way every time | 0.5 | **Done** |
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
-| 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1 done (stage D)**; 3.2–3.5 planned (E, F, G) |
+| 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2 done (stages D, E)**; 3.3–3.5 planned (F, G) |
 | 4 | Retrieval over sections and notes | 4–5 | Planned |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
@@ -85,7 +88,7 @@ decision (4.4), come after it.
 | **B (Done)** | 2.1 (with DOCX) | 2 | – | Page Markdown, layout regions and headings stored beside today's text, no hash change |
 | **C (Done)** | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
 | **D (Done)** | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
-| E | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
+| **E (Done)** | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
 | F | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 reads |
 | G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
 | H | 4.1–4.3 | 3 | F | Search over sections and section notes, with rank fusion |
@@ -1033,7 +1036,7 @@ outline_ready`.
     `embedded_documents=[1–11 SUMMARY OF CHANGES, 12–45 Policy for Outsourcing
     Arrangements]`, `bookmark_agreement=2/4 (0.5)`, `36/36` TOC recall
 
-### 3.2 Section units replace page packing (1.5 days) — stage E
+### 3.2 Section units replace page packing (1.5 days) — stage E — **Done**
 **Change.** Analysis units are built from outline sections: consecutive
 sections are packed into units of about 6–8k tokens. A unit never splits a
 section unless the section alone is over the limit, in which case it splits at
@@ -1047,6 +1050,31 @@ extracted)`; `chunk_specs` reads the outline.
 
 **Tests.** Section packing, oversize sections, and stable keys when a heading
 detection change shifts no text.
+
+**Status: done.**
+- **Implementation:** added `analysis_units(outline, extracted, max_characters=ANALYSIS_CHUNK_CHARACTERS)`
+  in `app/document_analysis.py` (retaining `analysis_chunks` as fallback),
+  building a level-based section tree from `outline["sections"]`, keeping every
+  fitting section whole, splitting oversize parent sections at child
+  sub-headings first and oversize leaf sections at paragraphs (`\n\n`, then
+  `\n`), coalescing contiguous same-page spans into single segments, and stamping
+  `unit_text_sha` (SHA-1 of unit text), `unit_key`, `heading_path`,
+  `section_ids`, and `section_titles`. `heading_path` is the path every
+  section in the unit shares, so a unit packing sibling sections (`1.` and
+  `2.`) reports none rather than the first one's; the map prompt then names the
+  packed sections on a `SECTIONS IN THIS UNIT:` line. A page outside every
+  outline section is placed in page order, not after the last section. Wired `documents.outline_ready →
+  documents.analysis_chunks_ready` across `workflows/documents.py`,
+  `documents_execution.py`, and `audit_execution.py`; `chunk_specs` reads the
+  current outline (or computes it read-only in memory); `_chunk_units` and
+  `_map_unit_id` key chunk units by content-addressed `unit_key`;
+  `document_chunk_scope` and `run_chunk_worker` supply `SECTION PATH:` and
+  propagate `unit_text_sha` / `heading_path` onto chunk proposals.
+- **Verification:** on `Test` workspace (`c6_annex_ii` 24/24 pages → 3 section
+  units `23.6k / 23.7k / 0.9k`; `outsourcing_arrangements_sop` 51/51 pages → 5
+  section units `18.4k–22.7k`, splitting oversize `4. PROCEDURES` cleanly at
+  sub-headings `4.1–4.4`, `4.5–4.7`, `4.8+`), every unit stays `<= 24k` chars
+  with byte-identical segment slices and zero dropped pages.
 
 ### 3.3 `documents.sections_noted`: durable, typed notes (3 days) — stage F
 **Change.** The map step writes one note per unit to

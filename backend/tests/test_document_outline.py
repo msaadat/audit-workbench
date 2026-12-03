@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app import document_outline, documents, llm, workspaces
+from app import document_analysis, document_outline, documents, llm, workspaces
 from app.agent import runner
 from app.agent.capabilities import documents as document_capabilities
 from conftest import wait_run
@@ -373,3 +373,181 @@ def test_test_workspace_three_pdfs_match_contents_pages_70_of_70():
 
     assert total_toc == 70
     assert total_hits == 70
+
+
+def test_analysis_units_pack_sections_without_splitting_whole_sections():
+    """Stage E (3.2): consecutive sections pack up to limit; a fitting section stays whole."""
+    p1 = (
+        "## 1. Objective\n\n"
+        + ("Objective prose line. " * 4)
+        + "\n\n## 2. Scope\n\n"
+        + ("Scope prose line. " * 4)
+        + "\n\n## 3. Roles\n\n"
+        + ("Roles prose line. " * 6)
+    )
+    extracted = {"source_sha1": "s", "extracted_text_sha1": "t", "layout_version": 2, "pages": [{"page": 1, "text": p1, "markdown": p1}]}
+    outline = document_outline.build_outline(extracted, document_id="doc-pack")
+    # Limit fits sections 1+2 together (~220 chars) and section 3 alone (~140 chars),
+    # but NOT 1+2+3 (~360 chars). Section 3 must stay whole in unit 2.
+    units = document_analysis.analysis_units(outline, extracted, max_characters=260)
+    assert len(units) == 2
+    assert units[0]["section_titles"] == ["1. Objective", "2. Scope"]
+    assert units[1]["section_titles"] == ["3. Roles"]
+    assert units[1]["heading_path"] == ["3. Roles"]
+    # Contiguous sections 1 and 2 on page 1 coalesce into ONE segment with no duplicate page marker.
+    assert len(units[0]["segments"]) == 1
+    assert "[[page 1]]" not in units[0]["text"]
+    assert units[0]["text"] + units[1]["text"] == p1
+
+    # Citations in unit 2 resolve to exact mid-page character offsets on page 1.
+    validated = document_analysis.validate_citations(
+        [{"id": "c1", "page": 1, "excerpt": "Roles prose line."}],
+        [units[1]],
+        "sha-sec",
+    )
+    assert len(validated) == 1
+    assert p1[validated[0]["start_character"] : validated[0]["end_character"]] == "Roles prose line."
+    assert validated[0]["start_character"] == p1.index("Roles prose line.")
+
+
+def test_analysis_units_split_oversize_section_at_subheadings_then_paragraphs():
+    """Stage E (3.2): oversize parent splits at sub-headings; oversize leaf splits at paragraphs."""
+    p1 = (
+        "## 4. Procedures\n\n"
+        "Introductory procedure overview.\n\n"
+        "### 4.1 New Arrangements\n\n"
+        + ("Approval check alpha. " * 5)
+        + "\n\n### 4.2 Insourcing\n\n"
+        + ("Insourcing review beta. " * 5)
+    )
+    p2 = (
+        "## 5. Long Leaf Appendix\n\n"
+        + ("Paragraph one content for appendix testing. " * 4)
+        + "\n\n"
+        + ("Paragraph two content for appendix testing. " * 4)
+        + "\n\n"
+        + ("Paragraph three content for appendix testing. " * 4)
+    )
+    extracted = {
+        "source_sha1": "s",
+        "extracted_text_sha1": "t",
+        "layout_version": 2,
+        "pages": [
+            {"page": 1, "text": p1, "markdown": p1},
+            {"page": 2, "text": p2, "markdown": p2},
+        ],
+    }
+    outline = document_outline.build_outline(extracted, document_id="doc-oversize")
+    # Section 4 (~320 chars) exceeds limit=220 -> splits at sub-heading 4.2 (4 + 4.1 in unit 1, 4.2 in unit 2).
+    # Section 5 (~550 chars, leaf) exceeds limit=220 -> splits cleanly at \n\n paragraphs.
+    units = document_analysis.analysis_units(outline, extracted, max_characters=220)
+    assert all(len(u["text"]) <= 220 for u in units)
+    # First unit holds 4 + 4.1; second unit holds 4.2 intact (heading_path preserved!).
+    assert "### 4.1 New Arrangements" in units[0]["text"]
+    assert "### 4.2 Insourcing" not in units[0]["text"]
+    assert "### 4.2 Insourcing" in units[1]["text"]
+    assert units[1]["heading_path"] == ["4. Procedures", "4.2 Insourcing"]
+    # Leaf section 5 splits cleanly across remaining units without dropping text.
+    sec5_units = [u for u in units if 2 in u["pages"]]
+    assert len(sec5_units) >= 3
+    assert all(u["heading_path"] == ["5. Long Leaf Appendix"] for u in sec5_units)
+    assert "".join(u["text"] for u in sec5_units) == p2
+
+
+def test_analysis_units_keys_stay_stable_when_outline_heuristics_shift_no_text():
+    """Stage E (3.2): unit_text_sha and unit_key depend only on text, not outline quirks or ordinals."""
+    p1 = (
+        "## 1. Governance\n\n"
+        "Board approves policy annually.\n\n"
+        "**1.1 Sub-clause**\n\n"
+        "Committee reviews exceptions quarterly."
+    )
+    p2 = (
+        "## 2. Monitoring\n\n"
+        "Ongoing monitoring occurs monthly with documented KPIs."
+    )
+    extracted = {
+        "source_sha1": "s",
+        "extracted_text_sha1": "t",
+        "layout_version": 2,
+        "pages": [
+            {"page": 1, "text": p1, "markdown": p1},
+            {"page": 2, "text": p2, "markdown": p2},
+        ],
+    }
+    outline_a = document_outline.build_outline(extracted, document_id="doc-stable")
+    units_a = document_analysis.analysis_units(outline_a, extracted, max_characters=140)
+    assert len(units_a) == 2
+
+    # Case 1: drop the internal 1.1 sub-heading from outline_a without moving unit 1's outer boundary.
+    outline_b = {
+        **outline_a,
+        "sections": [
+            {
+                "id": "S-0001",
+                "title": "1. Governance",
+                "level": 2,
+                "heading_path": ["1. Governance"],
+                "start_page": 1,
+                "end_page": 1,
+                "start_offset": 0,
+                "end_offset": len(p1),
+            },
+            outline_a["sections"][-1],
+        ],
+    }
+    units_b = document_analysis.analysis_units(outline_b, extracted, max_characters=140)
+    assert len(units_b) == 2
+    assert units_b[0]["text"] == units_a[0]["text"]
+    assert units_b[0]["unit_text_sha"] == units_a[0]["unit_text_sha"]
+    assert units_b[0]["unit_key"] == units_a[0]["unit_key"]
+    assert units_b[1]["unit_text_sha"] == units_a[1]["unit_text_sha"]
+    assert units_b[1]["unit_key"] == units_a[1]["unit_key"]
+
+    # Case 2: force section 1 to split into two units (shifting section 2's ordinal AC-0002 -> AC-0003).
+    # Section 2's text did not change, so its unit_text_sha and unit_key stay identical!
+    units_c = document_analysis.analysis_units(outline_a, extracted, max_characters=90)
+    assert len(units_c) == 3
+    assert units_c[-1]["id"] == "AC-0003"
+    assert units_c[-1]["unit_text_sha"] == units_a[-1]["unit_text_sha"]
+    assert units_c[-1]["unit_key"] == units_a[-1]["unit_key"]
+
+
+
+def test_analysis_units_name_no_single_path_for_sibling_sections():
+    """A unit packing sibling sections has no shared heading path to report."""
+    p1 = (
+        "## 1. Objective\n\n"
+        + ("Objective prose line. " * 4)
+        + "\n\n## 2. Scope\n\n"
+        + ("Scope prose line. " * 4)
+    )
+    extracted = {"source_sha1": "s", "extracted_text_sha1": "t", "layout_version": 2, "pages": [{"page": 1, "text": p1, "markdown": p1}]}
+    outline = document_outline.build_outline(extracted, document_id="doc-siblings")
+    units = document_analysis.analysis_units(outline, extracted, max_characters=4000)
+    assert len(units) == 1
+    assert units[0]["section_titles"] == ["1. Objective", "2. Scope"]
+    # Not ["1. Objective"]: half the unit sits under "2. Scope".
+    assert units[0]["heading_path"] == []
+
+
+def test_analysis_units_keep_a_page_outside_every_section_in_page_order():
+    """A page no outline section covers is placed where it falls, not at the end."""
+    body = "Clause text that the analysis must read in order. " * 3
+    pages = [
+        {"page": 1, "text": "## 1. Purpose\n\n" + body, "markdown": "## 1. Purpose\n\n" + body},
+        {"page": 2, "text": body, "markdown": body},
+        {"page": 3, "text": "## 2. Scope\n\n" + body, "markdown": "## 2. Scope\n\n" + body},
+    ]
+    extracted = {"source_sha1": "s", "extracted_text_sha1": "t", "layout_version": 2, "pages": pages}
+    outline = {
+        "sections": [
+            {"id": "S-0001", "title": "1. Purpose", "level": 2, "heading_path": ["1. Purpose"],
+             "start_page": 1, "end_page": 1, "start_offset": 0, "end_offset": len(pages[0]["markdown"])},
+            {"id": "S-0002", "title": "2. Scope", "level": 2, "heading_path": ["2. Scope"],
+             "start_page": 3, "end_page": 3, "start_offset": 0, "end_offset": len(pages[2]["markdown"])},
+        ]
+    }
+    units = document_analysis.analysis_units(outline, extracted, max_characters=len(body) + 40)
+    order = [page for unit in units for page in unit["pages"]]
+    assert order == [1, 2, 3]
