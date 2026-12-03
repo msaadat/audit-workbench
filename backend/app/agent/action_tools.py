@@ -25,11 +25,12 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "list_artifacts",
-            "description": "List compact current artifacts, optionally filtered by artifact kinds. Use this before targeting an existing artifact.",
+            "description": "List compact current artifacts, optionally filtered by artifact kinds and by status (a value matches any status it begins: draft, confirmed, consolidated lead, absorbed, undecided, accepted, …). Use this before targeting an existing artifact.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "kinds": {"type": "array", "items": {"type": "string"}},
+                    "statuses": {"type": "array", "items": {"type": "string"}},
                     "limit": {"type": "integer", "minimum": 1, "maximum": MAX_ARTIFACTS},
                 },
             },
@@ -260,9 +261,18 @@ class ActionToolSession:
         except (TypeError, ValueError):
             limit = MAX_ARTIFACTS
         index = artifact_index.compact(artifact_index.build(self.workspace))
+        statuses = [
+            str(value).strip().casefold()
+            for value in (args.get("statuses") or [])
+            if str(value).strip()
+        ]
         artifacts = [
             item for item in index["artifacts"]
-            if not kinds or str(item.get("kind")) in kinds
+            if (not kinds or str(item.get("kind")) in kinds)
+            and (
+                not statuses
+                or str(item.get("status") or "").casefold().startswith(tuple(statuses))
+            )
         ]
         kept = artifacts[:limit]
         result = {
@@ -280,6 +290,10 @@ class ActionToolSession:
                 Counter(str(item.get("kind") or "") for item in index["artifacts"])
             ),
         }
+        if not kinds or "consolidation" in kinds:
+            note = consolidation_status(self.workspace, index["artifacts"])
+            if note is not None:
+                result["consolidation_status"] = note
         if self.include_operations:
             # One entry per *kind* present, not per artifact: what may be done
             # to a finding is a fact about findings, and repeating it beside
@@ -295,7 +309,14 @@ class ActionToolSession:
         ref = str(args.get("ref") or "").strip()
         entry = artifact_index.by_ref(artifact_index.build(self.workspace), ref)
         if entry is None:
-            raise WorkspaceError(f"Artifact '{ref}' was not found.")
+            note = (
+                consolidation_status(self.workspace, [])
+                if ref.startswith("consolidation:") else None
+            )
+            raise WorkspaceError(
+                f"Artifact '{ref}' was not found."
+                + (f" {note['message']}" if note else "")
+            )
         record = actions.artifact_snapshot(
             self.workspace, str(entry["kind"]), str(entry["id"])
         )
@@ -378,3 +399,42 @@ def describe_action_definitions(
 def prompts_checks() -> list[dict]:
     """Avoid importing prompt builders into this transport-neutral tool module."""
     return validation.registry_payload()
+
+
+def consolidation_status(workspace, entries: list[dict]) -> dict | None:
+    """Why no suggested consolidation is listed, when none is.
+
+    Suggestions are keyed by the exceptions they were made against, and only
+    the set made against today's exceptions is listed. A set the exceptions
+    have outgrown therefore vanishes from the listing without a trace, and a
+    reader asked to accept one of its groups searches for an id that will
+    never resolve. Saying the set is out of date — and what makes it current
+    again — is the answer, not an absence.
+    """
+
+    from .. import finding_consolidation
+
+    if any(str(item.get("kind") or "") == "consolidation" for item in entries):
+        return None
+    if finding_consolidation.load(workspace, finding_consolidation.basis_sha1(workspace)):
+        return None
+    newest = finding_consolidation.latest(workspace)
+    if newest is None:
+        return None
+    groups = [
+        str(group.get("group_id") or "")
+        for group in newest.get("groups") or []
+        if group.get("group_id")
+    ]
+    return {
+        "current": False,
+        "stale_groups": groups,
+        "suggested_at": newest.get("suggested_at"),
+        "message": (
+            f"The suggested consolidations on file ({len(groups)} groups, "
+            f"{', '.join(groups[:8])}) were made against exceptions that have "
+            "since changed, so none of them can be accepted or dismissed. Run "
+            "the findings.consolidated outcome to suggest them again for the "
+            "current exceptions."
+        ),
+    }

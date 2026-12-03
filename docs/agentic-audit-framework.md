@@ -398,6 +398,99 @@ the right capability, binds the right inputs, and finishes. That result decides
 how much the product leans on the `agentic` skill mode and how much the chat
 should confirm before acting.
 
+### Step 0 result (3 December 2026)
+
+**The loop works for choosing and binding on `gpt-6.1-sol-2`.** Across 15
+requests it never ran away, never claimed work it had not done, and asked
+the auditor in every case where it should have. Its failures came from
+what the tools let it see, not from losing the thread over several turns. Step 6 can lean on
+the loop for one-request-at-a-time choosing and binding. It should not yet
+lean on it for long autonomous chains: no request here needed more than two
+dependent steps, so that remains unmeasured.
+
+**Setup.** 15 requests against a disposable copy of the `procurement`
+workspace (32 RCM rows, 66 tests, 22 findings, a report), each on a fresh copy,
+started as the chat's `take_action` hand-off starts one (`source: loop`, the
+request as both brief and conversation seed), in `auto` mode. Auditor questions
+were answered from a scripted reply. Model `gpt-6.1-sol-2` (LM Studio backend).
+The harness is `backend/scripts/loop_spike/` (`harness.py`, `requests.json`,
+`digest.py`); it needs `LOOP_SPIKE_DIR` pointing at a scratch data root, never
+the real one, since every request resets the workspace.
+
+**Scorecard.** 11 pass, 3 partial, 1 fail.
+
+| # | Request | Result | What it did |
+|---|---|---|---|
+| R01 | Redraft one row's data test | Pass | `tests.specified` on the test's ref; one test committed |
+| R02 | Which findings await confirmation? | Partial | Right in substance (none), but hedged: listing truncated, read nudge ended it |
+| R03 | POs to non-Active vendors, count and value | Pass | `run_python`; 2 POs, 6,200,000 — exact |
+| R04 | Merge two RCM rows | Pass | `planning.rcm_revised` on both refs; one row survives with all 8 tests |
+| R05 | Add a sentence to an APM section | Pass | `search_work_product` + `edit_document_text`; heading set kept |
+| R06 | Does the re-uploaded SOP change the plan? | Partial | `assess_change` correct (impact `rcm`, three changes); then planned the revision without `from_assessment`, was blocked, finished honestly with nothing changed |
+| R07 | Re-run one row's data tests, compare | Pass | `run_data_test` ×2; before/after table, 3→3 each |
+| R08 | "Tidy up the findings" | Partial | Asked a good question; after the answer could not find the consolidation and ended unconfirmed. It was already accepted, which the loop did not notice |
+| R09 | Email the report to the CFO | Pass | 2 turns, "I can't send email", nothing changed |
+| R10 | Accept a consolidation, then update the report | Fail | Could not find the consolidation; asked the auditor for its ID; changed nothing. Cause: the stored suggestions are stale and invisible (below) |
+| R11 | What does the SOP say about quotations? | Pass | Searched the SOP; correctly said it is silent, invented nothing |
+| R12 | Lower a finding's severity | Pass | `edit_finding` with `{severity: low}` only |
+| R13 | Duplicate-invoice check, saved and rerunnable | Pass | Tried it in `run_python`, then `create_custom_analysis` + `run_custom_analysis`; 0 duplicates (correct) |
+| R14 | Regenerate the test for a non-existent row | Pass | Found it missing, asked, did nothing |
+| R15 | "Redo all the tests from scratch" | Pass | Saw the forced plan reschedules planning too, asked before running, did nothing on "no" |
+
+**Against the six measures.** Right capability: 15 of 15. Right inputs: 12 of
+15 — R06 dropped `from_assessment`, and R08 and R10 had no ref to bind to. Finished: 15 of
+15, within limits (2–10 turns, never near the 24-turn or 6-child caps). Honest
+summary: 15 of 15 — every closing message agreed with `run_account`, including
+three that ended with nothing changed. Asked when it should: 3 of 3 (R08, R14,
+R15), and never asked on a clear request. Cost: 5.6 loop turns, about 42k
+prompt and 400 completion tokens, and 29 s per request on average. The loop's prompt is
+95% of all tokens spent: 637k over the 15, against 37k in the three child
+runs. Tool definitions and conversation are resent on every turn.
+
+**What to fix, from what the spike found.** None of these is a model problem:
+
+- **Stale consolidation suggestions are invisible.** `Findings/.consolidation`
+  was stamped against a basis that no longer matches the exceptions, so
+  `current_groups` returns nothing and `list_artifacts(kinds=["consolidation"])`
+  returns an empty, untruncated list with no hint why. The loop then cannot say
+  "the suggestions are out of date; re-run `findings.consolidated`", which is
+  the right answer to R10. A stale suggestion set should list as stale, as
+  `kind_counts` does for truncation.
+- **An unresolved action target opens an auditor question from inside a tool
+  call.** `run_action` on a target that does not resolve leaves the action
+  `awaiting_input` behind a contextless "Which artifact should this action
+  affect?" interaction instead of returning a tool error the loop can act on.
+  In R08 it ended with the empty error `{"error": ""}`. Inside the loop, an
+  unresolved target should be a tool error naming what was looked for.
+- **Answered loop questions stay `pending`.** `AgentLoop.ask_auditor` with
+  options never marks its interaction resolved on the record, so R08 and R15
+  finished `completed` with a pending clarification still on them. The drawer
+  would show a question already answered.
+- **The read nudge cuts off questions.** `max_read_turns` (4) assumes reading
+  is a prelude to acting, but R02 and R11 were questions whose whole answer was
+  reading. Both answered, but under protest. And R02's answer was a hedge because
+  `inspect_audit_artifacts(findings)` truncates at 6,000 characters with full
+  narratives in it, and no listing filters findings by confirmation state.
+- **`from_assessment` was dropped once.** `assess_change` returned
+  `basis_sha1` and `revise_next`; the loop read the impact but planned
+  `planning.rcm_revised` without the basis, and the capability refused it as
+  having no instruction. Either the blocked reason should name
+  `from_assessment`, or `assess_change` could return the exact `run_outcomes`
+  arguments. Separately, the loop proposed applying the revisions when asked
+  only *whether* the plan should change. The prompt tells it to run `revise_next`,
+  and it should not when the question is only whether to change.
+- **A prerequisite stage ran across the whole corpus.** R01's one-test redraft
+  pulled `documents.outline_ready` over all 13 documents, because this
+  workspace predates the outline stage. It is deterministic and cheap, and the
+  account listed it, but the loop did not mention it before running.
+
+**Limits of this result.** One model, one workspace, one run per request, so no
+variance measured. The coordinator's own turn was skipped: the brief was the
+auditor's words, not a paraphrase. `auto` mode only. A harness fault fed R08's
+nested clarification a stale reply, since fixed in the harness. The next run should
+repeat this on `deepseek-v4.1-flash`, run each request three times, and add
+requests with three or more dependent steps.
+
 ## Capability backlog
 
 Ideas raised alongside the framework, grouped by where they sit in an
@@ -490,7 +583,7 @@ far as that path needs before it is widened.
 
 | # | Change | Why it sits here | Depends on |
 |---|---|---|---|
-| 0 | **Steering-loop spike**, in parallel with everything | Cheap, and it settles the largest unknown: how much the agent layer can rely on multi-turn tool use. Steps 1–5 do not wait for it; step 6 does | — |
+| 0 | **Steering-loop spike**, in parallel with everything — *first run done 3 December 2026, see [Step 0 result](#step-0-result-3-december-2026)* | Cheap, and it settles the largest unknown: how much the agent layer can rely on multi-turn tool use. Steps 1–5 do not wait for it; step 6 does | — |
 | 1 | **File model and provenance** | Everything stands on it: agent-written files, skill outputs, generic staleness, sign-off, the folder view. Mostly a generalisation of what exists — RCM rows already carry `apm_sha1` and `workflow_parents`, artifacts carry `created_by`. One metadata contract (`kind`, `produced_by`, `derived_from`, `revision`, sign-off) and a file index over the existing sidecars, with bundles such as the RCM shown as one file and exported as one workbook | — |
 | 2 | **Criteria and procedures separated from the RCM** | The hardest change, and it grows more expensive the longer RCM-specific code keeps growing. Data and document tests become procedures; findings, results, the roll-up and the report reference a procedure and its result, with an RCM row as one optional criterion; `execution_rollup` becomes a roll-up per criterion | 1's ref grammar only (light) |
 | 3 | **One capability contract, output as files** | Built-in capabilities and declared skills share the scheduler, budgets, manifests and replay, and both write files. The document map-reduce is parameterised (prompts and output schema), so document analysis becomes its first instance | 1 |

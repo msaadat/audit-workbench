@@ -396,6 +396,86 @@ def test_an_action_its_gating_refuses_does_not_block_later_actions(
     assert "Expression needs Polars code" not in json.dumps(results[1])
 
 
+def test_an_action_whose_target_does_not_exist_fails_back_to_the_loop(
+    monkeypatch, workspace_with_data
+):
+    """The loop chose the target, so the loop hears it does not exist.
+
+    It used to open a contextless "Which artifact should this action affect?"
+    question to the auditor from inside the tool call, and the run waited on it.
+    """
+
+    script = LoopScript(
+        tool_turn(
+            "run_action",
+            {
+                "action_type": "edit_finding",
+                "target": {"kind": "finding", "id": "F-NOSUCH"},
+                "args": {"changes": {"severity": "low"}},
+            },
+        ),
+        finish_turn("That finding does not exist."),
+    )
+    configured(monkeypatch, script)
+
+    started = start_loop(workspace_with_data, text="Lower F-NOSUCH to low.")
+    run = wait_run(workspace_with_data, started["id"], timeout=60)
+
+    assert run["status"] == "completed"
+    assert not [item for item in run.get("interactions") or [] if item["status"] == "pending"]
+    (action,) = run["actions"]
+    assert action["status"] == "failed"
+    assert "No current finding is 'F-NOSUCH'" in action["error"]
+    result = json.loads(
+        next(
+            item for item in agent_loop.ConversationStore(
+                workspace_with_data, run["id"]
+            ).load()["messages"]
+            if item["role"] == "tool"
+        )["content"]
+    )
+    assert result["status"] == "failed"
+    assert "list_artifacts" in result["error"]
+
+
+def test_a_revision_is_planned_with_the_instruction_it_will_run_with(
+    monkeypatch, workspace_with_data
+):
+    """Previewed without its instruction, every revision read as blocked."""
+
+    ws, _document_id = _assessed_workspace(workspace_with_data)
+    row = f"rcm:{ws.rcm[0]['id']}"
+    script = LoopScript(
+        tool_turn(
+            "plan_outcomes",
+            {"requested_outcomes": ["planning.rcm_revised"], "target_refs": [row]},
+        ),
+        tool_turn(
+            "plan_outcomes",
+            {
+                "requested_outcomes": ["planning.rcm_revised"],
+                "target_refs": [row],
+                "instruction": "Rate this risk medium.",
+            },
+            "call_2",
+        ),
+        finish_turn("Planned."),
+    )
+    configured(monkeypatch, script)
+
+    started = start_loop(ws, text="Rate the duplicate payments risk medium.")
+    run = wait_run(ws, started["id"], timeout=60)
+
+    plans = [
+        json.loads(item["content"])
+        for item in agent_loop.ConversationStore(ws, run["id"]).load()["messages"]
+        if item["role"] == "tool" and item["content"].startswith('{"definition"')
+    ]
+    without, with_instruction = plans
+    assert [entry["capability"] for entry in without["blocked"]] == ["planning.rcm_revised"]
+    assert not with_instruction["blocked"]
+    assert run["children"] == []
+
 def test_a_retry_of_a_failed_action_is_not_a_duplicate_intent(workspace_with_data):
     ws = workspace_with_data
     run = store.new_command_run(ws, "auto", {"source": "loop", "text": "Do work"})
@@ -752,6 +832,11 @@ def test_assess_change_names_the_revisions_to_run_and_their_order(
     # basis rather than redrafting either artifact from scratch.
     assert result["revise_next"] == ["planning.apm_revised", "planning.rcm_revised"]
     assert result["basis_sha1"]
+    # And the exact calls that apply it, so the basis cannot be left behind.
+    assert result["apply_with"] == [
+        {"requested_outcomes": ["planning.apm_revised"], "from_assessment": result["basis_sha1"]},
+        {"requested_outcomes": ["planning.rcm_revised"], "from_assessment": result["basis_sha1"]},
+    ]
     assert result["assessment"]["rcm_changes"][0]["rcm_id"] == row_id
     # Still nothing rewritten: naming the revisions is not making them.
     assert ws.reload().planning["apm_markdown"] == COMPLETE_APM
@@ -1677,6 +1762,11 @@ def test_ask_auditor_options_resolve_choice_id_to_option_label(monkeypatch, work
         next(item for item in conversation if item["role"] == "tool")["content"]
     )
     assert tool_reply["answer"] == "Redraft now"
+    # Settled on the record: a finished run showing the question still pending
+    # offered the auditor something already answered.
+    asked = next(item for item in run["interactions"] if item["id"] == interaction_id)
+    assert asked["status"] == "resolved"
+    assert asked["resolved_at"]
 
 
 def test_attached_document_ids_reach_the_loop_conversation(monkeypatch, workspace_with_data):

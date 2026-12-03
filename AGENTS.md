@@ -537,6 +537,15 @@ frontend/src/
   unfiltered list in a real workspace never reaches the tail kinds.
   `kind_counts` totals every kind before the cap for exactly that reason: a
   truncated page must read as a narrowing instruction, not as an empty kind.
+  `statuses` narrows by the start of an artifact's status (a finding is
+  `draft`, `confirmed`, `consolidated lead` or `absorbed into …`). Only the
+  consolidation suggestions made against today's exceptions are listed, so a
+  listing with none says why in `consolidation_status` when an outgrown set is
+  on file, and names `findings.consolidated` as what makes it current again.
+- An action the steering loop runs whose target does not resolve fails back to
+  the loop with what was looked for (`ActionExecution(ask_on_unresolved_target=False)`)
+  rather than opening a target question to the auditor from inside the tool
+  call; the loop chose the target, so it chooses again or asks in its own words.
 - A document is reachable two ways, and they answer different questions.
   `get_document_records` reads what the pipeline already extracted against the
   type's frozen schema — stated field values, each carrying the page and

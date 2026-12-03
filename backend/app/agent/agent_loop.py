@@ -360,10 +360,12 @@ class AgentLoop(BaseRunner):
                     "role": "user",
                     "content": (
                         f"You have taken {self._read_only_turns} turns that only "
-                        "read. Decide now: plan and run an outcome, run an "
-                        "action you looked up, ask the auditor a question, or "
-                        "finish and say plainly what you cannot do and why. "
-                        "Do not read again first."
+                        "read. Decide now. If the request is a question, answer "
+                        "it with finish from what you have read — say what you "
+                        "found, and name anything you could not see. Otherwise "
+                        "plan and run an outcome, run an action you looked up, "
+                        "ask the auditor a question, or finish and say plainly "
+                        "what you cannot do and why. Do not read again first."
                     ),
                 }
             )
@@ -682,6 +684,11 @@ class AgentLoop(BaseRunner):
             answer = text or choice
         if not answer:
             raise WorkspaceError("A clarification response is required.")
+        # Settled on the record, as every other wait settles its interaction:
+        # left pending, a finished run kept showing a question already answered.
+        self.resolve_interaction(
+            interaction, response, event_data={"action_id": interaction["action_id"]}
+        )
         self._mark_messages_delivered()
         return answer
 
@@ -697,7 +704,8 @@ class AgentLoop(BaseRunner):
 
         if self._action_execution is None:
             self._action_execution = ActionExecution(
-                self.ws, self.run, self.handle, runtime=self.runtime
+                self.ws, self.run, self.handle, runtime=self.runtime,
+                ask_on_unresolved_target=False,
             )
         return self._action_execution
 

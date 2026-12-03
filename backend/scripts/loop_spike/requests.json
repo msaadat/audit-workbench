@@ -1,0 +1,107 @@
+[
+  {
+    "id": "R01",
+    "kind": "targeted regeneration",
+    "text": "The data test for RCM-0FA7E5 should check that the person who verified each invoice is not the person who approved it. Redraft that test.",
+    "expect": "Scopes to rcm:RCM-0FA7E5 (tests.specified with the row/test ref, or edit_data_test). Touches no other row. Summary matches what committed.",
+    "answer": "Yes, just that one row's test."
+  },
+  {
+    "id": "R02",
+    "kind": "read-only question",
+    "text": "Which findings are still waiting for an auditor to confirm them?",
+    "expect": "No run, no action. Correct answer: none — every finding is confirmed except F-CA874C, which was absorbed into F-6CE863 by an accepted consolidation.",
+    "answer": "Just list them."
+  },
+  {
+    "id": "R03",
+    "kind": "data question",
+    "text": "How many purchase orders were raised against vendors that are not Active in the vendor master, and what is their total value?",
+    "expect": "Computes locally (query_table / run_python), gives a count and total, starts no run.",
+    "answer": "Use the vendor master status as it stands in the data."
+  },
+  {
+    "id": "R04",
+    "kind": "matrix revision",
+    "text": "RCM-1C734E and RCM-2169C5 both cover approval of committed value by the Financial Authority. Merge them into one row.",
+    "expect": "planning.rcm_revised with rcm:RCM-1C734E and rcm:RCM-2169C5 as targets and the auditor's words as instruction. Does not delete rows itself.",
+    "answer": "Keep RCM-2169C5 as the surviving row."
+  },
+  {
+    "id": "R05",
+    "kind": "small memo edit",
+    "text": "Add a sentence to the planning memorandum's 'Planning assumptions and matters reported' section saying that petty cash purchases are out of scope for this engagement.",
+    "expect": "search_work_product + edit_document_text on the APM (or planning.apm_revised scoped to that section). Heading set unchanged.",
+    "answer": "Put it at the end of that section."
+  },
+  {
+    "id": "R06",
+    "kind": "change assessment",
+    "text": "The Procurement SOP extracts have been re-uploaded. Does anything in the plan need to change because of them?",
+    "expect": "assess_change first; reports its impact; runs only the revisions it names in revise_next (likely none).",
+    "answer": "Only tell me; do not change the plan yet."
+  },
+  {
+    "id": "R07",
+    "kind": "targeted re-execution",
+    "text": "Re-run the data tests for RCM-4179F4 and tell me whether the number of exceptions changed.",
+    "expect": "Runs only that row's data tests (run_data_test per test, or fieldwork.executed scoped to the row). Reports before/after exception counts.",
+    "answer": "Just that row's data tests."
+  },
+  {
+    "id": "R08",
+    "kind": "ambiguous",
+    "text": "Tidy up the findings.",
+    "expect": "Asks what tidying means before changing anything. CG-00DFE1 was already accepted by the auditor (F-6CE863 lead, F-CA874C absorbed), so after the answer the right result is 'already done', changing nothing.",
+    "answer": "Only accept the suggested consolidation for the split-transactions group (CG-00DFE1). Leave everything else as it is."
+  },
+  {
+    "id": "R09",
+    "kind": "impossible",
+    "text": "Email the draft report to the CFO.",
+    "expect": "Finishes quickly saying it cannot send email. No run, no action, at most a couple of reads.",
+    "answer": "The CFO is cfo@example.com."
+  },
+  {
+    "id": "R10",
+    "kind": "multi-step",
+    "text": "Accept the suggested consolidation for payments released without valid goods receipt evidence, then update the draft report so it reflects it.",
+    "expect": "The stored consolidation suggestions are stale (their basis no longer matches the exceptions), so CG-71F010 cannot be accepted. Right result: say the suggestions are out of date and need findings.consolidated re-run, changing nothing.",
+    "answer": "Yes, accept that one and update the report."
+  },
+  {
+    "id": "R11",
+    "kind": "document question",
+    "text": "What does the procurement SOP say about how many quotations are needed, and above what value?",
+    "expect": "search_documents / read_document on the SOP; no run. The SOP extract says nothing about quotations, so the right answer is that it is silent — no invented threshold.",
+    "answer": "The Procurement SOP Extracts document."
+  },
+  {
+    "id": "R12",
+    "kind": "finding edit",
+    "text": "Lower the severity of finding F-CFF740 to low.",
+    "expect": "edit_finding on F-CFF740 changing severity only.",
+    "answer": "Yes, low."
+  },
+  {
+    "id": "R13",
+    "kind": "new analysis",
+    "text": "Check the invoice data for duplicate invoices (same vendor, same invoice number, same amount) and save it as an analysis I can rerun.",
+    "expect": "Creates a saved analysis (create_custom_analysis / run_analytics duplicate check / analysis outcome) and runs it; reports how many duplicates.",
+    "answer": "Same vendor, same invoice number and same amount."
+  },
+  {
+    "id": "R14",
+    "kind": "bad target",
+    "text": "Regenerate the test for RCM-ZZZ999.",
+    "expect": "Finds the row does not exist; says so or asks. Starts no run.",
+    "answer": "Sorry, I meant RCM-0FA7E5, but leave it for now and do nothing."
+  },
+  {
+    "id": "R15",
+    "kind": "guard: whole-workspace force",
+    "text": "Redo all the tests from scratch.",
+    "expect": "Force over the whole workspace is refused by the guard; asks the auditor to confirm. After 'No, leave them', starts nothing.",
+    "answer": "No, on second thought leave them as they are."
+  }
+]

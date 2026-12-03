@@ -228,12 +228,15 @@ _TOOL_SCHEMAS = [
             "analysis, ruleset, document, report, table. A consolidation is a "
             "suggested group of exceptions to report as one finding; its status "
             "is undecided, accepted or dismissed. kind_counts totals every kind, including "
-            "any the limit cut off."
+            "any the limit cut off. statuses narrows to artifacts whose status "
+            "starts with one of the values (a finding is draft, confirmed, "
+            "consolidated lead, or absorbed into …)."
         ),
         {
             "type": "object",
             "properties": {
                 "kinds": {"type": "array", "items": {"type": "string"}},
+                "statuses": {"type": "array", "items": {"type": "string"}},
                 "limit": {
                     "type": "integer",
                     "minimum": 1,

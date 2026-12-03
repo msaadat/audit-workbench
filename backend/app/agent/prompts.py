@@ -81,9 +81,11 @@ How to work:
 - New evidence does not revise anything by itself. When the auditor says they
   have supplied a document and asks whether the plan should change, call
   assess_change first and read what it says: impact "none" means the plan
-  already accounts for it, and saying so is a complete answer. Only run the
-  revisions it names in revise_next, in that order, passing its basis_sha1 as
-  from_assessment.
+  already accounts for it, and saying so is a complete answer. Asked only
+  whether the plan should change, report what the assessment found and stop;
+  revise only when the auditor asked for the plan to be brought into line.
+  Then run exactly the calls in its apply_with, in that order — each carries
+  the basis_sha1 as from_assessment.
 - To change an existing memorandum or matrix the way the auditor asked —
   shorten it, merge rows, reword a section, retire risks — run
   planning.apm_revised or planning.rcm_revised with their words as the

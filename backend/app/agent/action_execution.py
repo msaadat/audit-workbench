@@ -39,14 +39,23 @@ class ActionExecution(BaseRunner):
         handle,
         *,
         runtime: RunRuntime | None = None,
+        ask_on_unresolved_target: bool = True,
     ):
         """Create an action scheduler with an injectable per-run runtime.
 
         The optional dependency preserves the existing three-argument
         construction API while allowing the scheduler to be composed with a
         runtime supplied by its caller.
+
+        ``ask_on_unresolved_target`` decides who answers a target that does
+        not resolve. Asked of the auditor, the question has no context — it is
+        put from inside one tool call of a request they never see the
+        reasoning of. The steering loop passes ``False``: the action then
+        fails with what was looked for and what nearly matched, and the loop,
+        which chose the target, chooses again or asks in its own words.
         """
         super().__init__(workspace, run, handle, runtime=runtime)
+        self.ask_on_unresolved_target = ask_on_unresolved_target
 
     def _drain_inbox(self) -> None:
         """General chat is durable follow-up work, never active-graph steering."""
@@ -367,6 +376,8 @@ class ActionExecution(BaseRunner):
                     index, target["kind"], target.get("selector"), target.get("resolved_id")
                 )
             action["resolution"] = resolution
+            if not resolution.get("resolved_id") and not self.ask_on_unresolved_target:
+                raise WorkspaceError(_unresolved_target_message(target, resolution))
             if not resolution.get("resolved_id"):
                 if resolution.get("candidates"):
                     ledger.transition(action, "awaiting_input")
@@ -739,3 +750,25 @@ class ActionExecution(BaseRunner):
     def _save_action(self, action: dict) -> None:
         ledger.project_action_plan(self.run); self.save()
         self.emit("action_update", {"action": {k: action.get(k) for k in ("id", "type", "status", "error", "result_refs", "attempts")}})
+
+
+def _unresolved_target_message(target: dict, resolution: dict) -> str:
+    """Say what was looked for and what nearly matched, for a caller that chooses."""
+
+    kind = str(target.get("kind") or "artifact")
+    needle = str(target.get("resolved_id") or target.get("selector") or "").strip()
+    candidates = [
+        str(item.get("ref") or "")
+        for item in resolution.get("candidates") or []
+        if item.get("ref")
+    ][:5]
+    if candidates:
+        return (
+            f"'{needle}' matches more than one {kind}: {', '.join(candidates)}. "
+            "Name one by its id."
+        )
+    return (
+        f"No current {kind} is '{needle}'. List what exists with "
+        f"list_artifacts(kinds=['{kind}']); it may never have existed, or may "
+        "no longer be current."
+    )

@@ -265,6 +265,56 @@ def test_accepting_a_suggestion_the_exceptions_have_outgrown_is_refused(workspac
     assert "refresh" in response.text
 
 
+
+def test_a_suggestion_the_exceptions_have_outgrown_lists_as_out_of_date(workspace_with_data):
+    # Found by the steering-loop spike: an outgrown suggestion vanished from the
+    # listing without a trace, and the loop asked the auditor for an id that
+    # could never resolve instead of saying the suggestions needed refreshing.
+    from app.agent import action_tools
+
+    ws = _two_exceptions(workspace_with_data)
+    _basis, group = _suggest(ws)
+    session = action_tools.ActionToolSession(ws, [])
+    assert "consolidation_status" not in session.dispatch("list_artifacts", {"kinds": ["consolidation"]})
+
+    twin = next(item for item in ws.data_tests if item["title"] == "Right")
+    data_tests.update(ws, twin["id"], {
+        "spec": {"schema_version": 2, "steps": [{"label": "Right", "instruction": "Right", "table_refs": ["transactions"], "code": _selecting(1001)}]},
+    })
+    data_tests.run_all(ws)
+    ws = ws.reload()
+    session = action_tools.ActionToolSession(ws, [])
+
+    listed = session.dispatch("list_artifacts", {"kinds": ["consolidation"]})
+    assert listed["artifacts"] == []
+    status = listed["consolidation_status"]
+    assert status["current"] is False
+    assert status["stale_groups"] == [group["group_id"]]
+    assert "findings.consolidated" in status["message"]
+    # Asked for by id, the same answer rather than a bare "not found".
+    read = session.dispatch("get_artifact", {"ref": f"consolidation:{group['group_id']}"})
+    assert "findings.consolidated" in read["error"]
+    # A listing of other kinds says nothing about consolidations.
+    assert "consolidation_status" not in session.dispatch("list_artifacts", {"kinds": ["finding"]})
+
+
+def test_findings_can_be_listed_by_their_standing(workspace_with_data):
+    from app.agent import action_tools
+
+    ws = _two_drafts(workspace_with_data)
+    lead, member = _lead_and_member(ws)
+    third = findings.add(ws, {"title": "Standalone"})
+    findings.consolidate(ws, finding_ids=[lead["id"], member["id"]], lead_id=lead["id"], relation="shared_cause")
+    session = action_tools.ActionToolSession(ws.reload(), [])
+
+    def ids(statuses):
+        listed = session.dispatch("list_artifacts", {"kinds": ["finding"], "statuses": statuses})
+        return {item["id"] for item in listed["artifacts"]}
+
+    assert ids(["draft"]) == {third["id"]}
+    assert ids(["Absorbed"]) == {member["id"]}
+    assert ids(["draft", "consolidated"]) == {third["id"], lead["id"]}
+
 # --------------------------------------------------------------------------- #
 # The redraft of a lead from every member observation
 # --------------------------------------------------------------------------- #

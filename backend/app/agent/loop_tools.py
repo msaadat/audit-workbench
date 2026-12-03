@@ -194,6 +194,23 @@ def tool_schemas() -> list[dict]:
             "it. Name targets whenever you force."
         ),
     }
+    # Shared by plan_outcomes and run_outcomes: a revision is blocked until it
+    # is told what to change, so a plan previewed without these reported every
+    # revision blocked and the loop, told to plan first, stopped there.
+    instruction_field = {
+        "type": "string",
+        "description": (
+            "What the auditor wants different this time, in one or two plain "
+            "sentences. The workers read it as declared context."
+        ),
+    }
+    from_assessment_field = {
+        "type": "string",
+        "description": (
+            "For planning.rcm_revised or planning.apm_revised: the basis_sha1 "
+            "assess_change returned, to apply that assessment's changes."
+        ),
+    }
     return [
         _function(
             "plan_outcomes",
@@ -209,6 +226,8 @@ def tool_schemas() -> list[dict]:
                     "requested_outcomes": outcome_array,
                     "target_refs": target_array,
                     "generation_mode": generation_mode,
+                    "instruction": instruction_field,
+                    "from_assessment": from_assessment_field,
                 },
                 "required": ["requested_outcomes"],
             },
@@ -225,14 +244,7 @@ def tool_schemas() -> list[dict]:
                     "requested_outcomes": outcome_array,
                     "target_refs": target_array,
                     "generation_mode": generation_mode,
-                    "instruction": {
-                        "type": "string",
-                        "description": (
-                            "What the auditor wants different this time, in "
-                            "one or two plain sentences. The workers read it "
-                            "as declared context."
-                        ),
-                    },
+                    "instruction": instruction_field,
                     "review_each_stage": {
                         "type": "boolean",
                         "description": (
@@ -240,14 +252,7 @@ def tool_schemas() -> list[dict]:
                             "an effect in permission mode."
                         ),
                     },
-                    "from_assessment": {
-                        "type": "string",
-                        "description": (
-                            "For planning.rcm_revised or planning.apm_revised: "
-                            "the basis_sha1 assess_change returned, to apply "
-                            "that assessment's changes."
-                        ),
-                    },
+                    "from_assessment": from_assessment_field,
                 },
                 "required": ["requested_outcomes"],
             },
@@ -560,9 +565,18 @@ class LoopTools:
         target_refs = _string_list(args.get("target_refs")) or [WORKSPACE_TARGET]
         mode = _generation_mode(args.get("generation_mode"))
         definition_id = routing.validate_requested_outcomes(outcomes)
+        # Previewed under the context the child would run with, not the loop's
+        # own: a revision reads its instruction and assessment from there.
+        preview = {
+            **self.run,
+            "context": {
+                **(self.run.get("context") or {}),
+                **self._child_context(args),
+            },
+        }
         _, scope = routing.resolution_scope(
             self.ws,
-            self.run,
+            preview,
             {
                 "workflow_definition": definition_id,
                 "requested_outcomes": outcomes,
@@ -624,6 +638,19 @@ class LoopTools:
             "estimated_model_turns": sum(len(stage.get("units") or []) for stage in stages),
         }
 
+    @staticmethod
+    def _child_context(args: dict) -> dict:
+        """The instruction and assessment a child run of these args carries."""
+
+        context: dict = {}
+        instruction = str(args.get("instruction") or "").strip()
+        if instruction:
+            context["instruction"] = instruction
+        assessment = str(args.get("from_assessment") or "").strip()
+        if assessment:
+            context["from_assessment"] = assessment
+        return context
+
     def run_outcomes(self, args: dict) -> dict:
         outcomes = _string_list(args.get("requested_outcomes"))
         if not outcomes:
@@ -641,12 +668,9 @@ class LoopTools:
             "target_refs": target_refs,
             "generation_mode": mode,
         }
-        context = {"instruction": instruction} if instruction else {}
+        context = self._child_context(args)
         if bool(args.get("review_each_stage")):
             context["review_each_stage"] = True
-        assessment = str(args.get("from_assessment") or "").strip()
-        if assessment:
-            context["from_assessment"] = assessment
         child = self.loop.child_run(command, context)
         return {
             "definition": definition_id,
@@ -852,6 +876,12 @@ class LoopTools:
         assessment = planning_delta.load(self.ws.reload(), basis)
         if assessment is None:
             return {**report, "assessment": None}
+        revise_next = {
+            "none": [],
+            "apm": ["planning.apm_revised"],
+            "rcm": ["planning.rcm_revised"],
+            "both": ["planning.apm_revised", "planning.rcm_revised"],
+        }[str(assessment.get("impact") or "none")]
         return {
             **report,
             "assessment": {
@@ -862,13 +892,15 @@ class LoopTools:
             # revisions that apply this assessment, in order — the matrix reads
             # the memorandum, so a plan that revises both revises it first —
             # and the basis each takes as ``from_assessment``.
-            "revise_next": {
-                "none": [],
-                "apm": ["planning.apm_revised"],
-                "rcm": ["planning.rcm_revised"],
-                "both": ["planning.apm_revised", "planning.rcm_revised"],
-            }[str(assessment.get("impact") or "none")],
+            "revise_next": revise_next,
             "basis_sha1": basis,
+            # The exact call that applies it, one per revision in order. The
+            # basis was returned beside the list and still went unpassed once:
+            # a revision planned without it is blocked as having no request.
+            "apply_with": [
+                {"requested_outcomes": [outcome], "from_assessment": basis}
+                for outcome in revise_next
+            ],
         }
 
     def ask_auditor(self, args: dict) -> dict:
