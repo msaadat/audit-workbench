@@ -2540,6 +2540,69 @@ PRESETS.register(
 )
 
 
+# What an auditor-authored skill may read (framework slice S2). The skill names
+# which documents, tables and artifacts it was given; what reaches the model is
+# fixed here — pages through the document boundary, tables as schema and
+# profile with no row, artifacts as their bounded record — so no skill's own
+# files can widen it.
+PRESETS.register(
+    ContextPreset(
+        preset_id="skills.single",
+        spec=ContextSpec(
+            sources=(
+                ContextSource(
+                    id="documents",
+                    source_type="documents",
+                    required=False,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    representations=(ContextRepresentation("raw_pages"),),
+                    budget=ContextBudget(max_items=400, max_characters=60_000),
+                ),
+                ContextSource(
+                    id="table_metadata",
+                    source_type="tables",
+                    required=False,
+                    selector=ContextSelector(selector_id="tables.all"),
+                    representations=(ContextRepresentation("table_metadata"),),
+                    budget=ContextBudget(max_items=10, max_characters=12_000),
+                ),
+                ContextSource(
+                    id="table_profile",
+                    source_type="tables",
+                    required=False,
+                    selector=ContextSelector(selector_id="tables.all"),
+                    representations=(ContextRepresentation("table_profile"),),
+                    budget=ContextBudget(max_items=10, max_characters=16_000),
+                ),
+                ContextSource(
+                    id="artifacts",
+                    source_type="artifacts",
+                    required=False,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("current_artifact"),),
+                    budget=ContextBudget(max_items=10, max_characters=30_000),
+                ),
+                ContextSource(
+                    id="instruction",
+                    source_type="instructions",
+                    required=False,
+                    selector=ContextSelector(selector_id="instructions.current"),
+                    representations=(ContextRepresentation("auditor_instruction"),),
+                    budget=ContextBudget(max_items=1, max_characters=2_000),
+                ),
+            ),
+            budget=ContextBudget(max_items=431, max_characters=100_000),
+            privacy=ContextPrivacy(
+                allow_document_text=True,
+                allow_table_metadata=True,
+                allow_table_profiles=True,
+                allow_auditor_instruction=True,
+            ),
+        ),
+    )
+)
+
+
 __all__ = [
     "ContextPreset",
     "PRESETS",

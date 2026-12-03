@@ -337,6 +337,9 @@ _ARTIFACT_COLLECTIONS: dict[str, tuple[str, str]] = {
     "observations": ("Observations", "id"),
     "evidence_requests": ("EvidenceRequests", "id"),
     "findings": ("Findings", "id"),
+    # Free files (file model step 1f, minimal): work products of no built-in
+    # kind, written first by skills.
+    "files": ("Files", "id"),
 }
 _ARTIFACT_OBJECTS: dict[str, str] = {
     "report": "Reports/current.json",

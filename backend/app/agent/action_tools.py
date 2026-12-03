@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from .. import analytics, artifact_currency, cycle_vouching, tooling, validation
+from .. import analytics, artifact_currency, cycle_vouching, free_files, tooling, validation
 from ..workspaces import Workspace, WorkspaceError
 from . import actions, artifact_index, operations
 
@@ -150,6 +150,8 @@ def _model_artifact_record(record: object) -> object:
     values, citations, or extracted evidence for that mutation.
     """
 
+    if isinstance(record, dict) and record.get("content_type") == "table" and "output_kind" in record:
+        return free_files.model_view(record)
     if not isinstance(record, dict) or record.get("kind") != "cycle_vouch":
         return record
     reference = record.get("registry") or {}

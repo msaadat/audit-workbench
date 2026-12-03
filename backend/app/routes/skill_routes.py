@@ -1,0 +1,100 @@
+"""Skills and the free files they produce (framework slices S1–S3)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Body, HTTPException
+
+from .. import free_files, skills, workspaces
+from ..agent import runner
+from ..agent.workflows import skills as skills_workflow
+
+router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["skills"])
+
+
+def _ws(workspace_id: str):
+    return workspaces.load_workspace(workspace_id)
+
+
+# ------------------------------------------------------------------ skills
+@router.get("/skills")
+def list_skills(workspace_id: str):
+    return {"items": skills.list_skills(_ws(workspace_id))}
+
+
+@router.get("/skills/{name}")
+def get_skill(workspace_id: str, name: str, scope: str | None = None, version: str | None = None):
+    return skills.load_skill(_ws(workspace_id), name, scope=scope, version=version)
+
+
+@router.put("/skills")
+def save_skill(workspace_id: str, payload: dict = Body(...)):
+    """Create or update a skill from its files; the name comes from SKILL.md."""
+
+    return skills.save_skill(
+        _ws(workspace_id),
+        skill_md=str(payload.get("skill_md") or ""),
+        schema=payload.get("schema"),
+        script=payload.get("script"),
+        example=payload.get("example"),
+        scope=str(payload.get("scope") or "workspace"),
+    )
+
+
+@router.delete("/skills/{name}")
+def delete_skill(workspace_id: str, name: str, scope: str = "workspace"):
+    skills.remove_skill(_ws(workspace_id), name, scope=scope)
+    return {"deleted": name}
+
+
+@router.post("/skills/{name}/run")
+def run_skill(workspace_id: str, name: str, payload: dict = Body(default={})):
+    """Run one skill over the inputs named, as a durable workflow run.
+
+    ``inputs`` are refs (``document:<id>``, ``table:<name>``, or any other
+    artifact ref). ``instruction`` is what the auditor wants this time.
+    ``force`` asks again even when the same question was answered before.
+    """
+
+    ws = _ws(workspace_id)
+    skills.load_skill(ws, name)
+    inputs = [str(ref) for ref in payload.get("inputs") or [] if str(ref).strip()]
+    instruction = str(payload.get("instruction") or "").strip()
+    mode = str(payload.get("mode") or "auto")
+    try:
+        return runner.start_command_run(
+            ws,
+            mode if mode in {"auto", "permission"} else "auto",
+            {
+                "source": "tab_button",
+                "text": f"Run the {name} skill.",
+                "goal_template": "skill_run",
+                "requested_outcomes": list(skills_workflow.FULL_SKILL_OUTCOMES),
+                "target_refs": [f"skill:{name}", *inputs],
+                "generation_mode": "force" if payload.get("force") else "reuse_existing",
+            },
+            context={"instruction": instruction} if instruction else None,
+        )
+    except runner.AgentBusyError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+# ------------------------------------------------------------------- files
+@router.get("/files")
+def list_files(workspace_id: str):
+    return {"items": [free_files.summary(item) for item in _ws(workspace_id).files]}
+
+
+@router.get("/files/{file_id}")
+def get_file(workspace_id: str, file_id: str):
+    return free_files.get(_ws(workspace_id), file_id)
+
+
+@router.patch("/files/{file_id}")
+def rename_file(workspace_id: str, file_id: str, payload: dict = Body(...)):
+    return free_files.rename(_ws(workspace_id), file_id, str(payload.get("title") or ""))
+
+
+@router.delete("/files/{file_id}")
+def delete_file(workspace_id: str, file_id: str):
+    free_files.remove(_ws(workspace_id), file_id)
+    return {"deleted": file_id}

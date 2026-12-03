@@ -193,6 +193,38 @@ def _classification(getfixture):
 
 
 # --------------------------------------------------------------------------- #
+# skills
+# --------------------------------------------------------------------------- #
+
+
+@builds("skills.single")
+def _skill(getfixture):
+    class _Request:
+        unit_input = {
+            "skill": {
+                "name": "policy-checklist",
+                "instructions": "List what the policy requires.",
+                "schema": {
+                    "type": "object",
+                    "required": ["items"],
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["item"],
+                                "properties": {"item": {"type": "string"}},
+                            },
+                        }
+                    },
+                },
+            }
+        }
+
+    return {"items": [{"item": "Two signatures above 50,000"}]}, _Request()
+
+
+# --------------------------------------------------------------------------- #
 # analysis
 # --------------------------------------------------------------------------- #
 

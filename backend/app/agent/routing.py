@@ -45,6 +45,7 @@ from .workflows import analysis as analysis_workflow
 from .workflows import audit as audit_workflow
 from .workflows import doc_tests as doc_tests_workflow
 from .workflows import documents as documents_workflow
+from .workflows import skills as skills_workflow
 
 
 WORKFLOW_MODULES = {
@@ -52,6 +53,7 @@ WORKFLOW_MODULES = {
     analysis_workflow.WORKFLOW_ID: analysis_workflow,
     documents_workflow.WORKFLOW_ID: documents_workflow,
     doc_tests_workflow.WORKFLOW_ID: doc_tests_workflow,
+    skills_workflow.WORKFLOW_ID: skills_workflow,
 }
 
 # The five normalized routing results. ``workflow``, ``action`` and ``agent``
@@ -199,6 +201,7 @@ def template_outcomes(template: str) -> list[str] | None:
         or audit_capabilities.analysis_outcomes_for_template(template)
         or audit_capabilities.document_outcomes_for_template(template)
         or audit_capabilities.doc_test_outcomes_for_template(template)
+        or audit_capabilities.skill_outcomes_for_template(template)
     )
 
 

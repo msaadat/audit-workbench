@@ -15,6 +15,7 @@ from .. import (
     document_schemas,
     finding_consolidation,
     report,
+    skills,
     working_papers,
 )
 from ..workspaces import Workspace
@@ -181,6 +182,22 @@ def build(workspace: Workspace) -> dict:
     if workspace.analysis_summary:
         entries.append(_entry(
             "analysis_summary", "current", "EDA memo", workspace.analysis_summary,
+        ))
+    for meta in skills.list_skills(workspace):
+        entries.append(_entry(
+            "skill", meta["name"], meta["name"], meta,
+            body=str(meta.get("description") or ""),
+            status=f"{meta.get('mode')} · {meta.get('scope')}",
+        ))
+    for item in workspace.files:
+        entries.append(_entry(
+            "file", item["id"], str(item.get("title") or item["id"]), item,
+            body=str(item.get("output_kind") or ""),
+            status=str(item.get("output_kind") or "generic"),
+            linked=[
+                *([f"skill:{(item.get('skill') or {}).get('name')}"] if item.get("skill") else []),
+                *[str(ref) for ref in item.get("input_refs") or []],
+            ],
         ))
     for item in workspace.evidence_requests:
         entries.append(_entry(

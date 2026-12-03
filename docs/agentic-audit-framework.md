@@ -826,7 +826,44 @@ minimal part of 1f (a free-files area) is built with the first slice.
 | S5 | **The checklist skill** | "Checklist from a policy" as the first built-in skill and the vertical slice's first step | S4 |
 | S6 | **Writing a skill with the agent** | Draft `SKILL.md`, run it on a sample, adjust, save | step 6 |
 
-**Order, alongside the document-analysis plan.** S1 → S2 → S3 can start now.
+**S1–S3 done (3 December 2026, branch `skills-s1-s3`).**
+
+- **S1 — the skill store.** `app/skills.py` stores the skill folder (`SKILL.md`
+  with YAML front matter, `schema.json`, `script.py`, `example.json`). It
+  validates the folder and freezes each save as a content-hash version under
+  `.versions/`. Skills are scoped to the workspace or reusable, and a workspace
+  skill shadows a reusable one of the same name.
+  - Output schemas use a small JSON Schema subset in `app/skill_schema.py`, and
+    any keyword outside it is refused rather than silently ignored.
+  - `skill` and `file` are registered kinds, and both are listed by the
+    artifact index.
+  - A skill's `get_artifact` record carries `run_with`: no outcome produces a
+    skill, so the record says how to run it instead.
+- **S2 — `single` mode.** A skill runs through a fifth workflow,
+  `skills_workflow_v1`, with one capability, `skills.ran`. The request names one
+  `skill:` ref and its inputs, checked against the skill's declared inputs.
+  - The run is keyed by the skill version, the inputs' hashes and the
+    instruction, so asking the same question again is answered from disk.
+  - One registered worker, `skills.single`, has a fixed frame. The skill's
+    instructions, schema and version travel in the unit input, which is part of
+    the proposal's identity.
+  - Inputs arrive only through the `skills.single` preset: document pages,
+    table schema and profile (never rows), and artifact records.
+  - The answer is checked against the skill's schema, with one repair.
+  - The `skills.output` executor files the answer as a free file. The file's
+    provenance stamp derives it from the skill and its inputs, so editing either
+    makes the file stale.
+- **S3 — `script` mode.** The skill's Polars code runs through `sandbox.run`,
+  isolated, over the named tables. The result frame, capped at 10,000 rows and
+  reporting `rows_withheld`, is committed through `commit_local` and the same
+  executor.
+- **Minimal 1f.** A `Files` collection holds the outputs, with list, read,
+  rename and delete routes, alongside the skill routes
+  (`/skills`, `/skills/{name}/run`).
+- **Live check.** On `gpt-6.1-sol-2`, the checklist skill over the
+  procurement SOP wrote 29 cited items in one call, taking 38 seconds.
+
+**Order, alongside the document-analysis plan.** S1 → S2 → S3 are done.
 On the document side, stage F (3.3) and then stage G (3.4, 3.5) come next; S4
 and S5 follow stage F. Gap analysis is the plan's stage I, built there as a
 capability. Before stage F is built, its `requirements` schema is checked

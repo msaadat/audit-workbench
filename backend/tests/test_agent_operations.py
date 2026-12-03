@@ -37,11 +37,14 @@ def test_every_capability_declares_what_it_produces():
 
 
 def test_declared_refs_are_a_subset_of_the_known_artifact_kinds():
-    kinds = {
-        kind
-        for definition in actions.REGISTRY.all()
-        for kind in definition.target_kinds
-    } | {"table", "document", "planning", "observation", "doctest_item"}
+    # The kind registry is what says which kinds exist (file model 1a); every
+    # action target is one of them too.
+    from app import artifact_kinds
+
+    kinds = set(artifact_kinds.KIND_BY_NAME)
+    assert {
+        kind for definition in actions.REGISTRY.all() for kind in definition.target_kinds
+    } <= kinds
     for registry in audit_capabilities.REGISTRY_BY_WORKFLOW.values():
         for capability in registry.all():
             assert set(capability.produces) <= kinds, capability.id

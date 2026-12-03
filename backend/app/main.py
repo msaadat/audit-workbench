@@ -36,6 +36,7 @@ from .routes.doc_test_routes import router as doc_test_router
 from .routes.intake_routes import router as intake_router
 from .routes.planning_routes import router as planning_router
 from .routes.report_routes import router as report_router
+from .routes.skill_routes import router as skill_router
 from .routes.validation_routes import router as validation_router
 from .routes.workspace_routes import router as workspace_router
 from .assistant_settings import SettingsError
@@ -306,6 +307,7 @@ def create_app() -> FastAPI:
     app.include_router(assistant_router)
     app.include_router(assistant_chat_router)
     app.include_router(validation_router)
+    app.include_router(skill_router)
     app.include_router(agent_router)
     app.include_router(intake_router)
     app.include_router(planning_router)

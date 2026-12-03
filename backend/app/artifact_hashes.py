@@ -341,6 +341,22 @@ def _knowledge_pack(workspace: Workspace, item_id: str, ref: str) -> object:
     )
 
 
+def _skill(workspace: Workspace, item_id: str, ref: str) -> object:
+    # A skill is what its files say; its version hash is exactly that.
+    from . import skills
+
+    try:
+        return {"version": skills.load_skill(workspace, item_id)["version"]}
+    except WorkspaceError:
+        return None
+
+
+def _file(workspace: Workspace, item_id: str, ref: str) -> object:
+    return material_projection(
+        next((item for item in workspace.files if item.get("id") == item_id), None)
+    )
+
+
 #: The material projection of every registered kind, keyed by the kind's
 #: registered name. A test holds the two tables equal: a kind cannot be
 #: declared without saying what it hashes to.
@@ -368,6 +384,8 @@ _PROJECTORS = {
     "evidence_request": _evidence_request,
     "template": _template,
     "knowledge_pack": _knowledge_pack,
+    "skill": _skill,
+    "file": _file,
 }
 
 

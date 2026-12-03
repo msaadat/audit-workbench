@@ -425,6 +425,34 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
         return document_schemas.load_schema(workspace, item_id)
     if kind == "working_paper":
         return working_papers.stored_rcm_paper(workspace, item_id)
+    if kind == "file":
+        return copy.deepcopy(next((item for item in workspace.files if str(item.get("id")) == item_id), None))
+    if kind == "skill":
+        from .. import skills
+
+        try:
+            definition = skills.load_skill(workspace, item_id)
+        except WorkspaceError:
+            return None
+        return {
+            **{key: definition[key] for key in (
+                "name", "description", "mode", "output_kind", "inputs", "instructions",
+                "schema", "version", "scope",
+            )},
+            # A skill is run, not produced, so no outcome lists it among what it
+            # makes; the record says how to run it instead.
+            "run_with": {
+                "requested_outcomes": ["skills.ran"],
+                "target_refs": [
+                    f"skill:{definition['name']}",
+                    *(
+                        f"<{item['kind']} ref: {item['name']}>"
+                        for item in definition["inputs"]
+                    ),
+                ],
+                "instruction": "optional: what the auditor wants this time",
+            },
+        }
     if kind == "analysis_summary" and item_id == "current":
         return copy.deepcopy(workspace.analysis_summary) or None
     return None

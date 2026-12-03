@@ -220,6 +220,27 @@ KINDS: tuple[ArtifactKind, ...] = (
         note="Declared in workspace.json and listed as a table.",
     ),
     ArtifactKind(
+        "skill", "Skill", "bundle", "work_product", "text",
+        storage=("Skills",),
+        bundle_label="Skills",
+        note=(
+            "Auditor-authored capabilities: SKILL.md, an output schema, an "
+            "optional script and example, with every saved version kept. "
+            "Reusable skills live in the owner's home; a workspace skill "
+            "shadows a reusable one of the same name."
+        ),
+    ),
+    ArtifactKind(
+        "file", "File", "bundle", "work_product", "record",
+        storage=("Files",),
+        bundle_label="Files",
+        note=(
+            "Free files: work products of no built-in kind, such as a skill's "
+            "output. Each carries its own output kind (``generic`` unless the "
+            "producer names one) and its provenance."
+        ),
+    ),
+    ArtifactKind(
         "template", "Template", "bundle", "work_product", "text",
         storage=("Templates",),
         bundle_label="Templates",

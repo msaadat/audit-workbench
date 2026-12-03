@@ -26,6 +26,7 @@ from ..workflows import analysis as analysis_workflow
 from ..workflows import audit as audit_workflow
 from ..workflows import doc_tests as doc_tests_workflow
 from ..workflows import documents as documents_workflow
+from ..workflows import skills as skills_workflow
 from . import (
     analysis,
     doc_tests,
@@ -33,6 +34,7 @@ from . import (
     fieldwork,
     planning,
     reporting,
+    skills,
     sources,
     tests as tests_group,
 )
@@ -136,6 +138,11 @@ CAPABILITY_GROUPS = (
 ANALYSIS_CAPABILITY_GROUPS = (analysis,)
 DOCUMENT_CAPABILITY_GROUPS = (documents,)
 DOC_TEST_CAPABILITY_GROUPS = (doc_tests,)
+SKILL_CAPABILITY_GROUPS = (skills,)
+
+FULL_SKILL_OUTCOMES = skills_workflow.FULL_SKILL_OUTCOMES
+SKILL_TEMPLATE_OUTCOMES = skills_workflow.TEMPLATE_OUTCOMES
+skill_outcomes_for_template = skills_workflow.outcomes_for_template
 
 
 class AuditCompositionError(ValueError):
@@ -188,6 +195,12 @@ def build_documents_registry() -> CapabilityRegistry:
     return _build_registry(
         DOCUMENT_CAPABILITY_GROUPS, documents_workflow.BASIS_PRODUCERS
     )
+
+
+def build_skills_registry() -> CapabilityRegistry:
+    """Compose the skill-run capability registry."""
+
+    return _build_registry(SKILL_CAPABILITY_GROUPS, skills_workflow.BASIS_PRODUCERS)
 
 
 def build_doc_tests_registry() -> CapabilityRegistry:
@@ -375,11 +388,28 @@ def validate_doc_tests_composition(
     )
 
 
+def validate_skills_composition(
+    registry: CapabilityRegistry,
+    *,
+    executions: CapabilityExecutionRegistry | None = None,
+) -> CapabilityRegistry:
+    """Validate the composed registry against the authoritative skill graph."""
+
+    return validate_composition(
+        registry,
+        dependencies=skills_workflow.DEPENDENCIES,
+        groups=SKILL_CAPABILITY_GROUPS,
+        label="skills",
+        executions=executions,
+    )
+
+
 # Startup validation: build and validate each grouped composition at import time.
 AUDIT_REGISTRY = validate_audit_composition(build_audit_registry())
 ANALYSIS_REGISTRY = validate_analysis_composition(build_analysis_registry())
 DOCUMENTS_REGISTRY = validate_documents_composition(build_documents_registry())
 DOC_TESTS_REGISTRY = validate_doc_tests_composition(build_doc_tests_registry())
+SKILLS_REGISTRY = validate_skills_composition(build_skills_registry())
 # The live registry name used by routing and audit dispatch.
 REGISTRY = AUDIT_REGISTRY
 
@@ -390,6 +420,7 @@ REGISTRY_BY_WORKFLOW = {
     analysis_workflow.WORKFLOW_ID: ANALYSIS_REGISTRY,
     documents_workflow.WORKFLOW_ID: DOCUMENTS_REGISTRY,
     doc_tests_workflow.WORKFLOW_ID: DOC_TESTS_REGISTRY,
+    skills_workflow.WORKFLOW_ID: SKILLS_REGISTRY,
 }
 
 
@@ -477,6 +508,12 @@ __all__ = [
     "FULL_DOCUMENT_OUTCOMES",
     "REGISTRY",
     "REGISTRY_BY_WORKFLOW",
+    "SKILLS_REGISTRY",
+    "SKILL_TEMPLATE_OUTCOMES",
+    "FULL_SKILL_OUTCOMES",
+    "build_skills_registry",
+    "skill_outcomes_for_template",
+    "validate_skills_composition",
     "TEMPLATE_OUTCOMES",
     "analysis_outcomes_for_template",
     "analysis_workflow_state",

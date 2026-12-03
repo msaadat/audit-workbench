@@ -54,6 +54,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   'doc_tests.definitions_ready': 'Document test definitions',
   'doc_tests.executed': 'Document test execution',
   'doc_tests.dispositioned': 'Auditor disposition',
+  'skills.ran': 'Skill run',
 }
 
 /** An unregistered ID still has to read as something; never show a raw key. */

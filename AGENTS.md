@@ -232,6 +232,17 @@ backend/app/
 |  `- packs/                     namespaced business-cycle packs
 |- data_tests.py               - durable exploratory or RCM-linked data tests
 |- methodology.py              - methodology pack storage and retrieval
+|- skills.py                   - auditor-authored skills: SKILL.md (front matter
+|                                and instructions), schema.json, script.py,
+|                                example.json; validation, a content-hash
+|                                version frozen under .versions/ on every save,
+|                                workspace or reusable scope (a workspace skill
+|                                shadows a reusable one)
+|- skill_schema.py             - the JSON Schema subset a skill's output schema
+|                                may use; pure, so the worker can validate
+|- free_files.py               - free files (file model 1f, minimal): the
+|                                ``Files`` collection where skill outputs land,
+|                                JSON answers or capped result tables
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- findings.py                 - evidence-linked findings CRUD, promotion, and
 |                                template-derived narrative completeness
@@ -276,6 +287,7 @@ backend/app/
 |  |- document_routes.py       - document CRUD, extraction, QA, and activity
 |  |- doc_test_routes.py       - document test CRUD and execution
 |  |- report_routes.py         - findings/report endpoints and reconciliation
+|  |- skill_routes.py          - skills CRUD and run, and the free files
 |  `- debug_routes.py          - workspace debug console APIs and live stream
 `- agent/
 |- runtime/                 - RunRuntime contract and active durable-run
@@ -334,6 +346,12 @@ backend/app/
    |- doc_tests_execution.py   - the one Document Test unit binder plus the
    |                             standalone document-test composition, both
    |                             shared with the audit composition
+   |- skills_execution.py      - the skill-run composition: a ``single`` unit
+   |                             through the pipeline (``skills.single``
+   |                             worker, ``skills.single`` preset,
+   |                             ``skills.output`` executor), a ``script``
+   |                             unit through the sandbox and
+   |                             ``commit_local``
    |- context_bundles.py       - bounded command-router context bundle
    |- actions.py               - registered action catalog and executors
    |- ledger.py                - domain-neutral action graph validation
@@ -689,8 +707,9 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   `Imports/`, not a capability graph over the workspace. The decision, and the
   document-test migration that deleted `DocTestRunner`, are recorded in
   `docs/agent-protocol-runner-decisions.md`.
-- `WorkflowRunner` is the main capability scheduler and now serves four declared
-  workflows: the RCM audit lifecycle (`audit_workflow_v3`), the exploratory
+- `WorkflowRunner` is the main capability scheduler and now serves five declared
+  workflows (the fifth, `skills_workflow_v1`, runs one auditor-authored skill —
+  `skills.ran` — and files its output as a free file; see below): the RCM audit lifecycle (`audit_workflow_v3`), the exploratory
   data-analysis workflow (`analysis_workflow_v1`, which infers table
   relationships, materializes only evidence-supported joins, proposes rerunnable
   analysis definitions, and executes them locally), the document-analysis
