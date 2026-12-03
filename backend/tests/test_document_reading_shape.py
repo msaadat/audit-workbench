@@ -393,7 +393,9 @@ def test_a_statement_pdf_keeps_its_columns_for_the_reader():
     )
     extracted = documents.extract_document(ws, document["id"])
     page = extracted["pages"][0]
-    assert extracted["layout_version"] == documents.LAYOUT_VERSION
+    # Extraction gives the v1 layout view; the v2 structured view is added
+    # later by ``ensure_structure`` and never touches ``layout_text``.
+    assert extracted["layout_version"] == 1
     # The amount sits under the heading it was printed under, which is the one
     # thing that says whether it is a debit or a credit.
     assert _column(page["layout_text"], "279,000.00", "Credit")
@@ -403,11 +405,17 @@ def test_a_statement_pdf_keeps_its_columns_for_the_reader():
     assert reader_text == page["layout_text"]
 
 
-def test_an_older_extraction_gains_its_layout_without_moving_its_text_hash():
+def test_an_older_extraction_gains_its_layout_without_moving_its_text_hash(
+    monkeypatch,
+):
     """Re-extracting would reset the document's status and queue a search
     reindex for text that has not changed. The backfill writes the layout and
-    nothing else, so every hash keyed to the plain text stays where it was."""
+    nothing else, so every hash keyed to the plain text stays where it was.
 
+    Legacy mode pins the v1 layout backfill; the v2 structured upgrade is
+    covered in ``test_documents.py``."""
+
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "legacy")
     ws = workspaces.create_workspace("Layout backfill")
     document = documents.add_document(
         ws, "statement.pdf", _pdf(STATEMENT_PDF), category="evidence"

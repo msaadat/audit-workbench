@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import mimetypes
+import os
 import re
 import uuid
 import zipfile
@@ -21,6 +23,8 @@ from . import debug_store, llm, telemetry_db
 from .agent import prompts
 from .evidence import document_anchor
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
+
+_log = logging.getLogger(__name__)
 
 DOCUMENT_SUFFIXES = {
     ".pdf", ".txt", ".md", ".markdown", ".docx",
@@ -47,11 +51,294 @@ def display_name(document: object, fallback: str = "") -> str:
 
 
 MIN_TEXT_CHARACTERS = 40
-#: Bumped when the layout view's rendering changes. A cached PDF extraction
-#: below it carries no ``layout_text`` and is given one by :func:`ensure_layout`
-#: the next time a reader needs it.
-LAYOUT_VERSION = 1
+#: Bumped when the structured/layout view's rendering changes.
+#: - v1 added ``layout_text`` for PDFs.
+#: - v2 adds structured ``markdown``, ``regions``, ``picture_share``, and
+#:   ``headings`` for PDFs (PyMuPDF4LLM) and ``markdown`` + ``headings`` for
+#:   DOCX (MarkItDown), leaving ``text`` and ``extracted_text_sha1`` untouched.
+#: Existing extractions below this version are upgraded lazily by
+#: :func:`ensure_structure`.
+LAYOUT_VERSION = 2
 ASSISTANT_DOCUMENT_CONTEXT_MAX_CHARACTERS = 80_000
+
+
+def extractor_mode() -> str:
+    """Return ``'legacy'`` or ``'auto'`` from ``DOCUMENT_EXTRACTOR``."""
+    raw = str(os.environ.get("DOCUMENT_EXTRACTOR") or "auto").strip().lower()
+    return "legacy" if raw == "legacy" else "auto"
+
+
+def _load_pymupdf4llm():
+    """Return ``(pymupdf, pymupdf4llm)`` when auto mode is on and installed."""
+    if extractor_mode() == "legacy":
+        return None
+    try:
+        import pymupdf
+        try:
+            import pymupdf.layout  # noqa: F401 — activates layout regions
+        except ImportError:
+            pass
+        import pymupdf4llm
+    except ImportError:
+        return None
+    return pymupdf, pymupdf4llm
+
+
+def _load_markitdown():
+    """Return ``MarkItDown`` class when auto mode is on and installed."""
+    if extractor_mode() == "legacy":
+        return None
+    try:
+        from markitdown import MarkItDown
+    except ImportError:
+        return None
+    return MarkItDown
+
+
+_ATX_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
+_BOLD_LINE_RE = re.compile(r"^(?:[-*+]\s+)?\*\*(.+?)\*\*\s*$")
+# A clause number followed by a capitalised title: ``1.1 Scope``, ``6.5. Risk``,
+# ``4. PROCEDURES``, ``XI. Governance``, ``1 Introduction``. Each number part is
+# at most two digits, so years (``2024 Annual Report``), amounts and dotted
+# dates (``30.06.2025``) never qualify, and the title must start with a capital,
+# so ``1.5 million customers`` does not either.
+_NUMBERED_CLAUSE_RE = re.compile(
+    r"^(?:\d{1,2}(?:\.\d{1,2})+\.?|\d{1,2}\.?|[IVXLCDM]{1,6}\.)\s+[A-Z(\"'“]"
+)
+_DATE_LEAD_RE = re.compile(
+    r"^\d{1,2}\.?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)\b",
+    re.IGNORECASE,
+)
+_INLINE_EMPHASIS_RE = re.compile(r"(\*\*|__|\*|_|`)")
+
+
+def _clean_heading_text(raw: str) -> str:
+    text = _INLINE_EMPHASIS_RE.sub("", str(raw or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _promoted_heading_level(text: str) -> int:
+    token = text.split(None, 1)[0].rstrip(".")
+    if token.replace(".", "").isdigit():
+        return min(6, 2 + token.count("."))
+    return 2
+
+
+def extract_markdown_headings(markdown: str) -> list[dict]:
+    """Extract headings from page Markdown, keeping library levels plus clause promotion.
+
+    Library ``#`` headings retain their exact level. A standalone bold line or
+    bold list item beginning with a clause number (e.g. ``4. Procedures``,
+    ``6.5. Risk & Credit Policy``, ``XI. Scope``) is promoted as a heading
+    (eval §5.2, §7.6). Content inside fenced code blocks or PyMuPDF4LLM
+    picture-text comments is ignored.
+    """
+    headings: list[dict] = []
+    in_fence = False
+    in_picture = False
+    for raw_line in str(markdown or "").splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if "<!-- Start of picture text -->" in stripped:
+            in_picture = True
+            continue
+        if "<!-- End of picture text -->" in stripped:
+            in_picture = False
+            continue
+        if in_picture or not stripped or stripped.startswith("|"):
+            continue
+        atx = _ATX_HEADING_RE.match(stripped)
+        if atx:
+            text = _clean_heading_text(atx.group(2))
+            if text:
+                headings.append({"text": text, "level": len(atx.group(1))})
+            continue
+        bold = _BOLD_LINE_RE.match(stripped)
+        if bold:
+            text = _clean_heading_text(bold.group(1))
+            if (
+                text
+                and len(text) <= 140
+                and _NUMBERED_CLAUSE_RE.match(text)
+                and not _DATE_LEAD_RE.match(text)
+            ):
+                headings.append(
+                    {"text": text, "level": _promoted_heading_level(text)}
+                )
+    return headings
+
+
+_PAGE_NUMBER_ONLY_RE = re.compile(
+    r"^(?:page\s*)?\d+(?:\s*(?:of|/)\s*\d+)?$", re.IGNORECASE
+)
+
+
+_NUMBER_RE = re.compile(r"\d{1,5}")
+
+
+def _header_footer_text(text: str) -> str:
+    cleaned = _INLINE_EMPHASIS_RE.sub("", str(text or ""))
+    return re.sub(r"\s+", " ", cleaned).strip().casefold()
+
+
+def _strip_running_headers_footers(chunks: list[Mapping]) -> list[str]:
+    """Strip true running ``page-header`` / ``page-footer`` spans without dropping unique headings.
+
+    ``pymupdf-layout`` occasionally labels a unique top-of-page chapter heading
+    (e.g. ``4. PROCEDURES FOR MANAGEMENT OF OUTSOURCING ARRANGEMENTS``) as
+    ``page-header``, so a box is stripped only when it is evidently running:
+
+    - its text repeats exactly on at least two pages;
+    - it differs from page to page only by a number that tracks the page
+      (``Page 3 of 51`` on page 3, ``Page 4 of 51`` on page 4, or a printed page
+      number offset by front matter) — two pages sharing the same
+      printed-minus-physical offset for the same template;
+    - or it is a standalone page number.
+
+    Varying numbers that do not track the page, such as ``CHAPTER 4`` on page
+    12 and ``CHAPTER 5`` on page 20, are headings and are kept.
+    """
+    exact_pages: dict[str, set[int]] = {}
+    offset_pages: dict[tuple[str, int], set[int]] = {}
+    per_chunk: list[list[tuple[int, int, str, str, str, set[int]]]] = []
+    for idx, chunk in enumerate(chunks, 1):
+        meta = chunk.get("metadata") or {}
+        page_no = int(
+            (meta.get("page_number") or meta.get("page") or idx)
+            if isinstance(meta, Mapping)
+            else idx
+        )
+        text = str(chunk.get("text") or "")
+        entries: list[tuple[int, int, str, str, str, set[int]]] = []
+        for box in chunk.get("page_boxes") or []:
+            if not isinstance(box, Mapping):
+                continue
+            if str(box.get("class") or "") not in {"page-header", "page-footer"}:
+                continue
+            pos = box.get("pos")
+            if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                continue
+            start, end = int(pos[0]), int(pos[1])
+            if start < 0 or end <= start or end > len(text):
+                continue
+            snippet = text[start:end].strip()
+            if not snippet:
+                continue
+            exact = _header_footer_text(snippet)
+            template = _NUMBER_RE.sub("#", exact)
+            offsets = {int(n) - page_no for n in _NUMBER_RE.findall(exact)}
+            entries.append((start, end, snippet, exact, template, offsets))
+            exact_pages.setdefault(exact, set()).add(page_no)
+            for offset in offsets:
+                offset_pages.setdefault((template, offset), set()).add(page_no)
+        per_chunk.append(entries)
+
+    cleaned_texts: list[str] = []
+    for chunk, entries in zip(chunks, per_chunk):
+        text = str(chunk.get("text") or "")
+        drop_spans = sorted(
+            (
+                (start, end)
+                for start, end, snippet, exact, template, offsets in entries
+                if len(exact_pages.get(exact, ())) >= 2
+                or any(
+                    len(offset_pages.get((template, offset), ())) >= 2
+                    for offset in offsets
+                )
+                or _PAGE_NUMBER_ONLY_RE.match(_clean_heading_text(snippet))
+            ),
+            reverse=True,
+        )
+        for start, end in drop_spans:
+            text = text[:start] + text[end:]
+        cleaned_texts.append(re.sub(r"\n{3,}", "\n\n", text).strip())
+    return cleaned_texts
+
+
+def _structured_pdf_pages(path: Path) -> dict[int, dict] | None:
+    """Run PyMuPDF4LLM with layout boxes over ``path``, returning per-page dicts."""
+    loaded = _load_pymupdf4llm()
+    if loaded is None:
+        return None
+    pymupdf, pymupdf4llm = loaded
+    page_areas: dict[int, float] = {}
+    pdf_doc = pymupdf.open(str(path))
+    try:
+        for idx, page in enumerate(pdf_doc, 1):
+            rect = page.rect
+            page_areas[idx] = max(1.0, float(rect.width) * float(rect.height))
+    finally:
+        pdf_doc.close()
+    raw_chunks = [
+        chunk
+        for chunk in (
+            pymupdf4llm.to_markdown(
+                str(path),
+                page_chunks=True,
+                use_ocr=False,
+            )
+            or []
+        )
+        if isinstance(chunk, Mapping)
+    ]
+    cleaned_markdowns = _strip_running_headers_footers(raw_chunks)
+    by_page: dict[int, dict] = {}
+    for idx, (chunk, markdown) in enumerate(
+        zip(raw_chunks, cleaned_markdowns), 1
+    ):
+        meta = chunk.get("metadata") or {}
+        page_no = int(
+            meta.get("page_number") or meta.get("page") or idx
+        )
+        page_area = page_areas.get(page_no, 1.0)
+        regions: list[dict] = []
+        picture_area = 0.0
+        for box in chunk.get("page_boxes") or []:
+            if not isinstance(box, Mapping):
+                continue
+            raw_bbox = box.get("bbox")
+            if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) < 4:
+                continue
+            x0, y0, x1, y1 = (float(raw_bbox[i]) for i in range(4))
+            area = max(0.0, (x1 - x0) * (y1 - y0))
+            area_share = round(min(1.0, area / page_area), 4)
+            region_class = str(box.get("class") or "")
+            regions.append(
+                {
+                    "class": region_class,
+                    "bbox": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)],
+                    "area_share": area_share,
+                }
+            )
+            if region_class == "picture":
+                picture_area += area_share
+        by_page[page_no] = {
+            "markdown": markdown,
+            "regions": regions,
+            "picture_share": round(min(1.0, picture_area), 4),
+            "headings": extract_markdown_headings(markdown),
+        }
+    return by_page
+
+
+def _structured_docx(path: Path) -> dict | None:
+    """Run MarkItDown on ``path``, returning ``markdown`` and ``headings``."""
+    markitdown_cls = _load_markitdown()
+    if markitdown_cls is None:
+        return None
+    result = markitdown_cls().convert(str(path))
+    markdown = str(getattr(result, "text_content", "") or "").strip()
+    return {
+        "markdown": markdown,
+        "headings": extract_markdown_headings(markdown),
+    }
 
 
 def utcnow() -> str:
@@ -500,51 +787,151 @@ def _pdf_pages(path: Path) -> list[dict]:
     return pages
 
 
-def ensure_layout(workspace: Workspace, doc_id: str) -> dict | None:
-    """Give a cached PDF extraction its layout view, once, and return it.
+STRUCTURE_FIELDS = ("markdown", "regions", "picture_share", "headings")
+_EMPTY_STRUCTURE = {"markdown": "", "regions": [], "picture_share": 0.0, "headings": []}
 
-    For PDFs extracted before the layout view existed. Re-extracting them would
-    work and would also re-set their status and queue a search reindex for text
-    that has not changed; this writes only the layout beside the text it already
-    has, so ``extracted_text_sha1`` and everything keyed to it stay put. A
-    payload already at :data:`LAYOUT_VERSION`, or one that is not a PDF, is
-    returned as it is.
+
+def _structure_target_version(suffix: str) -> int:
+    """The layout version this install can produce for a source suffix."""
+    if suffix == ".pdf":
+        return LAYOUT_VERSION if _load_pymupdf4llm() is not None else 1
+    if suffix == ".docx":
+        return LAYOUT_VERSION if _load_markitdown() is not None else 0
+    return 0
+
+
+def extraction_needs_structure(payload: Mapping | None) -> bool:
+    """True when :func:`ensure_structure` would do work on this extraction.
+
+    A structured pass that failed for the current target version is recorded
+    as ``structure_error`` and is not retried until the source or
+    :data:`LAYOUT_VERSION` changes, so readiness cannot loop on a PDF the
+    layout model cannot open.
     """
+    if payload is None or payload.get("state") == "failed":
+        return False
+    suffix = str(payload.get("source_suffix") or "").lower()
+    target = _structure_target_version(suffix)
+    if target <= int(payload.get("layout_version") or 0):
+        return False
+    error = payload.get("structure_error")
+    if isinstance(error, Mapping) and int(error.get("layout_version") or 0) >= target:
+        return False
+    return True
+
+
+def document_needs_structure(workspace: Workspace, doc_id: str) -> bool:
+    return extraction_needs_structure(cached_extraction(workspace, doc_id))
+
+
+def ensure_structure(workspace: Workspace, doc_id: str) -> dict | None:
+    """Lazily upgrade a cached PDF or DOCX extraction to :data:`LAYOUT_VERSION`.
+
+    Adds ``layout_text`` (v1, PDFs) and structured ``markdown``, ``regions``,
+    ``picture_share``, and ``headings`` (v2, PDFs via PyMuPDF4LLM and DOCX via
+    MarkItDown) beside existing ``text`` and ``transcript`` fields without
+    modifying ``text``, ``extracted_text_sha1``, ``transcript_sha1``, or search
+    index state. A payload already at the target version, an unsupported
+    suffix, or one whose structured pass already failed for this version is
+    returned unchanged. A failure is logged and recorded as
+    ``structure_error`` so it is not retried on every call.
+    """
+    from . import document_analysis
 
     payload = _read_extraction(workspace, doc_id)
-    if payload is None or payload.get("source_suffix") != ".pdf":
+    if not extraction_needs_structure(payload):
         return payload
-    if int(payload.get("layout_version") or 0) >= LAYOUT_VERSION:
-        return payload
-    doc = _document(workspace, doc_id)
-    try:
-        reader = PdfReader(str(document_path(workspace, doc)))
-        layouts = {
-            number: _layout_text(page)
-            for number, page in enumerate(reader.pages, 1)
+
+    with document_analysis.document_lock(workspace, doc_id):
+        payload = _read_extraction(workspace, doc_id)
+        if not extraction_needs_structure(payload):
+            return payload
+        suffix = str(payload.get("source_suffix") or "").lower()
+        target_version = _structure_target_version(suffix)
+        doc = _document(workspace, doc_id)
+        path = document_path(workspace, doc)
+        current_version = int(payload.get("layout_version") or 0)
+        error: str | None = None
+        if suffix == ".pdf":
+            layouts: dict[int, str] = {}
+            if current_version < 1:
+                try:
+                    reader = PdfReader(str(path))
+                    layouts = {
+                        number: _layout_text(page)
+                        for number, page in enumerate(reader.pages, 1)
+                    }
+                except Exception:
+                    layouts = {}
+            structured: dict[int, dict] | None = None
+            if target_version >= 2:
+                try:
+                    structured = _structured_pdf_pages(path)
+                except Exception as failure:
+                    error = f"{type(failure).__name__}: {failure}"
+                    _log.warning(
+                        "Structured PDF extraction failed for document %s: %s",
+                        doc_id,
+                        error,
+                        exc_info=True,
+                    )
+            achieved_version = (
+                2 if structured is not None else max(current_version, 1)
+            )
+            new_pages: list[dict] = []
+            for page in payload.get("pages") or []:
+                page_no = int(page.get("page") or 0)
+                updated_page = dict(page)
+                if (
+                    current_version < 1
+                    and updated_page.get("text")
+                    and layouts.get(page_no)
+                    and not updated_page.get("layout_text")
+                ):
+                    updated_page["layout_text"] = layouts[page_no]
+                if structured is not None:
+                    updated_page.update(structured.get(page_no) or _EMPTY_STRUCTURE)
+                new_pages.append(updated_page)
+        else:
+            docx_struct: dict | None = None
+            try:
+                docx_struct = _structured_docx(path)
+            except Exception as failure:
+                error = f"{type(failure).__name__}: {failure}"
+                _log.warning(
+                    "Structured DOCX extraction failed for document %s: %s",
+                    doc_id,
+                    error,
+                    exc_info=True,
+                )
+            achieved_version = LAYOUT_VERSION if docx_struct is not None else current_version
+            new_pages = [
+                {**dict(page), **docx_struct}
+                if idx == 0 and docx_struct is not None
+                else dict(page)
+                for idx, page in enumerate(payload.get("pages") or [])
+            ]
+        upgraded = {
+            key: value for key, value in payload.items() if key != "structure_error"
         }
-    except Exception:
-        layouts = {}
-    upgraded = {
-        **payload,
-        "layout_version": LAYOUT_VERSION,
-        "pages": [
-            {
-                **page,
-                **(
-                    {"layout_text": layouts[int(page.get("page") or 0)]}
-                    if page.get("text") and layouts.get(int(page.get("page") or 0))
-                    else {}
-                ),
+        upgraded["pages"] = new_pages
+        if achieved_version:
+            upgraded["layout_version"] = achieved_version
+        if achieved_version < target_version:
+            upgraded["structure_error"] = {
+                "layout_version": target_version,
+                "error": error or "The structured extractor returned nothing.",
+                "at": utcnow(),
             }
-            for page in payload.get("pages") or []
-        ],
-    }
-    write_json_atomic(cache_path(workspace, doc_id), upgraded)
-    cache = _extraction_cache.get()
-    if cache is not None:
-        cache[(str(workspace.root), str(doc_id))] = upgraded
-    return upgraded
+        write_json_atomic(cache_path(workspace, doc_id), upgraded)
+        cache = _extraction_cache.get()
+        if cache is not None:
+            cache[(str(workspace.root), str(doc_id))] = upgraded
+        return upgraded
+
+
+#: Backward-compatible alias for :func:`ensure_structure`.
+ensure_layout = ensure_structure
 
 
 def _docx_page(path: Path) -> list[dict]:
@@ -565,6 +952,8 @@ def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) 
     doc = _document(workspace, doc_id)
     cache = cache_path(workspace, doc_id)
     previous_transcripts: dict[int, dict] = {}
+    previous_structure: dict[int, dict] = {}
+    previous_layout: dict = {}
     if cache.exists():
         try:
             payload = json.loads(cache.read_text(encoding="utf-8"))
@@ -578,6 +967,22 @@ def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) 
                         pno = int(prev_page.get("page") or 0)
                         if pno >= 1:
                             previous_transcripts[pno] = dict(prev_page["transcript"])
+                # The structured view is a pure function of the unchanged
+                # source, and costs the layout model ~0.5–0.8 s a page, so a
+                # forced re-extraction keeps it rather than discarding it.
+                if int(payload.get("layout_version") or 0) >= 2:
+                    previous_layout["layout_version"] = int(payload["layout_version"])
+                    for prev_page in payload.get("pages") or []:
+                        if isinstance(prev_page, dict):
+                            fields = {
+                                key: prev_page[key]
+                                for key in STRUCTURE_FIELDS
+                                if key in prev_page
+                            }
+                            if fields:
+                                previous_structure[int(prev_page.get("page") or 0)] = fields
+                if isinstance(payload.get("structure_error"), dict):
+                    previous_layout["structure_error"] = dict(payload["structure_error"])
         except (OSError, json.JSONDecodeError):
             pass
     path = document_path(workspace, doc)
@@ -644,8 +1049,19 @@ def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) 
             "extracted_at": utcnow(),
             "error": None,
         }
+        # Extraction stays fast (pypdf / stdlib): it runs inside the upload
+        # request. The structured view is added afterwards by
+        # :func:`ensure_structure`, from the workflow's ``documents.text_ready``
+        # stage on the run's own thread.
         if suffix == ".pdf":
-            payload["layout_version"] = LAYOUT_VERSION
+            payload["layout_version"] = 1
+        if previous_layout and suffix in {".pdf", ".docx"}:
+            for page in pages:
+                page.update(previous_structure.get(int(page.get("page") or 0), {}))
+            if "layout_version" in previous_layout:
+                payload["layout_version"] = previous_layout["layout_version"]
+            if "structure_error" in previous_layout:
+                payload["structure_error"] = previous_layout["structure_error"]
     except Exception as error:
         payload = {
             "document_id": doc_id,

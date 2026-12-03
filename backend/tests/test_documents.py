@@ -295,3 +295,320 @@ def test_missing_prepared_file_is_typed_failure_not_reprepared():
     ):
         document_media.prepare_document_page(workspace, document["id"], 1)
     assert not missing.exists()
+
+
+# ---------------------------------------------- Stage B: structured extraction
+def _require_pymupdf4llm():
+    pytest.importorskip("pymupdf")
+    pytest.importorskip("pymupdf4llm")
+
+
+def _structured_pdf_fixture(*, with_blank_second_page: bool = False) -> bytes:
+    import pymupdf
+
+    pdf = pymupdf.open()
+    try:
+        page = pdf.new_page(width=595, height=842)
+        page.insert_text((72, 90), "1. Procurement Policy", fontsize=20)
+        page.insert_text(
+            (72, 130),
+            "All vendor engagements above USD 50,000 require documented Finance Director approval.",
+            fontsize=11,
+        )
+        page.insert_text((72, 175), "1.1 Approval Thresholds", fontsize=15)
+        page.insert_text(
+            (72, 205),
+            "Department heads may approve purchases up to USD 10,000 before commitment.",
+            fontsize=11,
+        )
+        if with_blank_second_page:
+            page2 = pdf.new_page(width=595, height=842)
+            page2.insert_image(page2.rect, stream=_image_bytes((400, 300)))
+        return pdf.tobytes()
+    finally:
+        pdf.close()
+
+
+def _structured_docx_fixture() -> bytes:
+    from io import BytesIO
+    import zipfile
+
+    docx_xml = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>"
+        "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>"
+        "<w:body>"
+        "<w:p><w:pPr><w:pStyle w:val='Heading1'/></w:pPr><w:r><w:t>1. Purpose</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>All purchases require approval before commitment.</w:t></w:r></w:p>"
+        "<w:p><w:pPr><w:pStyle w:val='Heading2'/></w:pPr><w:r><w:t>1.1 Thresholds</w:t></w:r></w:p>"
+        "<w:tbl>"
+        "<w:tr><w:tc><w:p><w:r><w:t>Role</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Limit</w:t></w:r></w:p></w:tc></w:tr>"
+        "<w:tr><w:tc><w:p><w:r><w:t>CFO</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>50,000</w:t></w:r></w:p></w:tc></w:tr>"
+        "</w:tbl>"
+        "</w:body></w:document>"
+    )
+    content_types = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>"
+        "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'>"
+        "<Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/>"
+        "<Default Extension='xml' ContentType='application/xml'/>"
+        "<Override PartName='/word/document.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/>"
+        "</Types>"
+    )
+    rels = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>"
+        "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+        "<Relationship Id='rId1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument' Target='word/document.xml'/>"
+        "</Relationships>"
+    )
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", rels)
+        zf.writestr("word/document.xml", docx_xml)
+    return buf.getvalue()
+
+
+def test_upload_stays_fast_and_text_ready_adds_structure_without_moving_sha1(monkeypatch):
+    _require_pymupdf4llm()
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "auto")
+    ws = workspaces.create_workspace("Structured PDF extraction")
+    doc = documents.add_document(ws, "policy.pdf", _structured_pdf_fixture())
+
+    # Upload runs pypdf only: the layout model never runs inside the request.
+    legacy = documents.cached_extraction(ws, doc["id"])
+    assert legacy["layout_version"] == 1
+    assert "markdown" not in legacy["pages"][0]
+    assert "regions" not in legacy["pages"][0]
+    legacy_text = legacy["pages"][0]["text"]
+    legacy_sha = legacy["extracted_text_sha1"]
+    assert documents.document_needs_structure(ws, doc["id"])
+
+    structured = documents.ensure_structure(ws, doc["id"])
+    assert structured["layout_version"] == documents.LAYOUT_VERSION == 2
+    assert not documents.document_needs_structure(ws, doc["id"])
+    assert structured["extracted_text_sha1"] == legacy_sha
+    page = structured["pages"][0]
+    assert page["text"] == legacy_text
+    assert "Procurement Policy" in page["markdown"]
+    assert isinstance(page["regions"], list) and page["regions"]
+    assert all(
+        {"class", "bbox", "area_share"} <= set(region)
+        for region in page["regions"]
+    )
+    assert 0.0 <= page["picture_share"] <= 1.0
+    assert isinstance(page["headings"], list)
+    assert any("Procurement Policy" in h["text"] for h in page["headings"])
+
+
+def test_ensure_structure_upgrades_v1_pdf_and_preserves_sha1_and_transcript(monkeypatch):
+    _require_pymupdf4llm()
+    ws = workspaces.create_workspace("Lazy PDF upgrade")
+    doc = documents.add_document(
+        ws, "policy-mixed.pdf", _structured_pdf_fixture(with_blank_second_page=True)
+    )
+
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "legacy")
+    legacy = documents.extract_document(ws, doc["id"], force=True)
+    assert legacy["layout_version"] == 1
+    legacy_sha = legacy["extracted_text_sha1"]
+
+    with_transcript = documents.save_page_transcript(
+        ws,
+        doc["id"],
+        2,
+        {
+            "markdown": "Signed by Chief Financial Officer on 14-04-2026.",
+            "model": "vision-test",
+            "profile_hash": "sha256:aaa",
+        },
+    )
+    transcript_sha = with_transcript["transcript_sha1"]
+
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "auto")
+    upgraded = documents.ensure_structure(ws, doc["id"])
+    assert upgraded is not None
+    assert upgraded["layout_version"] == 2
+    assert upgraded["extracted_text_sha1"] == legacy_sha
+    assert upgraded["transcript_sha1"] == transcript_sha
+    assert upgraded["pages"][0]["text"] == legacy["pages"][0]["text"]
+    assert "Procurement Policy" in upgraded["pages"][0]["markdown"]
+    assert upgraded["pages"][1]["transcript"]["markdown"] == (
+        "Signed by Chief Financial Officer on 14-04-2026."
+    )
+
+
+def test_structured_docx_extraction_and_v1_to_v2_upgrade(monkeypatch):
+    pytest.importorskip("markitdown")
+    ws = workspaces.create_workspace("Structured DOCX extraction")
+    doc = documents.add_document(ws, "policy.docx", _structured_docx_fixture())
+
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "legacy")
+    legacy = documents.extract_document(ws, doc["id"], force=True)
+    assert "layout_version" not in legacy
+    assert "markdown" not in legacy["pages"][0]
+    legacy_text = legacy["pages"][0]["text"]
+    legacy_sha = legacy["extracted_text_sha1"]
+
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "auto")
+    upgraded = documents.ensure_structure(ws, doc["id"])
+    assert upgraded is not None
+    assert upgraded["layout_version"] == 2
+    assert upgraded["extracted_text_sha1"] == legacy_sha
+    assert upgraded["pages"][0]["text"] == legacy_text
+    assert "| CFO | 50,000 |" in upgraded["pages"][0]["markdown"]
+    assert upgraded["pages"][0]["headings"] == [
+        {"text": "1. Purpose", "level": 1},
+        {"text": "1.1 Thresholds", "level": 2},
+    ]
+
+    # A forced re-extraction of the unchanged source keeps the structured view
+    # rather than paying for the layout pass again.
+    fresh = documents.extract_document(ws, doc["id"], force=True)
+    assert fresh["layout_version"] == 2
+    assert fresh["extracted_text_sha1"] == legacy_sha
+    assert fresh["pages"][0]["text"] == legacy_text
+    assert fresh["pages"][0]["headings"] == upgraded["pages"][0]["headings"]
+
+
+def test_extract_markdown_headings_keeps_library_levels_and_promotes_numbered_bold():
+    md = "\n".join(
+        [
+            "## **1. Overview**",
+            "### 1.1 Scope",
+            "**4. Procedures for Outsourcing**",
+            "- **6.5. Risk & Credit Policy**",
+            "**XI. Governance**",
+            "**Note:** Not a numbered clause heading.",
+            "**2024 Annual Report**",
+            "**30 June 2025**",
+            "**1.5 million customers served**",
+            "**30.06.2025 Board meeting**",
+            "**1 Introduction**",
+            "| **1. Table Cell** | Value |",
+            "<!-- Start of picture text -->",
+            "## 99. Inside Flowchart",
+            "<!-- End of picture text -->",
+            "```",
+            "# Not a heading inside code",
+            "```",
+        ]
+    )
+    assert documents.extract_markdown_headings(md) == [
+        {"text": "1. Overview", "level": 2},
+        {"text": "1.1 Scope", "level": 3},
+        {"text": "4. Procedures for Outsourcing", "level": 2},
+        {"text": "6.5. Risk & Credit Policy", "level": 3},
+        {"text": "XI. Governance", "level": 2},
+        {"text": "1 Introduction", "level": 2},
+    ]
+
+
+def test_strip_running_headers_footers_keeps_unique_headings_and_drops_repeats():
+    chunks = [
+        {
+            "text": "SOP - Outsourcing Page 1\n\n**4. PROCEDURES**\n\nBody one.",
+            "page_boxes": [
+                {"class": "page-footer", "pos": (0, 24)},
+                {"class": "page-header", "pos": (26, 43)},
+            ],
+        },
+        {
+            "text": "SOP - Outsourcing Page 2\n\nBody two.",
+            "page_boxes": [
+                {"class": "page-footer", "pos": (0, 24)},
+            ],
+        },
+    ]
+    cleaned = documents._strip_running_headers_footers(chunks)
+    assert "SOP - Outsourcing" not in cleaned[0]
+    assert "SOP - Outsourcing" not in cleaned[1]
+    assert "**4. PROCEDURES**" in cleaned[0]
+    assert documents.extract_markdown_headings(cleaned[0]) == [
+        {"text": "4. PROCEDURES", "level": 2}
+    ]
+
+
+def test_strip_running_headers_keeps_chapter_headings_whose_numbers_do_not_track_the_page():
+    chunks = [
+        {
+            "metadata": {"page_number": 12},
+            "text": "CHAPTER 4\n\nBody twelve.\n\nPolicy manual | Page 10",
+            "page_boxes": [
+                {"class": "page-header", "pos": (0, 9)},
+                {"class": "page-footer", "pos": (25, 48)},
+            ],
+        },
+        {
+            "metadata": {"page_number": 13},
+            "text": "Body thirteen.\n\nPolicy manual | Page 11",
+            "page_boxes": [{"class": "page-footer", "pos": (16, 39)}],
+        },
+        {
+            "metadata": {"page_number": 20},
+            "text": "CHAPTER 5\n\nBody twenty.\n\nPolicy manual | Page 18",
+            "page_boxes": [
+                {"class": "page-header", "pos": (0, 9)},
+                {"class": "page-footer", "pos": (25, 48)},
+            ],
+        },
+    ]
+    cleaned = documents._strip_running_headers_footers(chunks)
+    assert cleaned[0].startswith("CHAPTER 4")
+    assert cleaned[2].startswith("CHAPTER 5")
+    # The footer's printed number is the physical page minus two on every
+    # page, so it is a running footer even with front-matter numbering.
+    assert all("Policy manual" not in text for text in cleaned)
+
+
+def test_failed_structured_pass_is_recorded_and_not_retried(monkeypatch):
+    _require_pymupdf4llm()
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "auto")
+    ws = workspaces.create_workspace("Structure failure")
+    doc = documents.add_document(ws, "policy.pdf", _structured_pdf_fixture())
+    sha = documents.cached_extraction(ws, doc["id"])["extracted_text_sha1"]
+
+    calls = []
+
+    def broken(path):
+        calls.append(path)
+        raise RuntimeError("layout model could not open the file")
+
+    monkeypatch.setattr(documents, "_structured_pdf_pages", broken)
+    first = documents.ensure_structure(ws, doc["id"])
+    assert first["layout_version"] == 1
+    assert first["extracted_text_sha1"] == sha
+    assert first["structure_error"]["layout_version"] == documents.LAYOUT_VERSION
+    assert "could not open" in first["structure_error"]["error"]
+    assert not documents.document_needs_structure(ws, doc["id"])
+
+    documents.ensure_structure(ws, doc["id"])
+    assert len(calls) == 1
+    # A forced re-extraction of the same source keeps the verdict too.
+    documents.extract_document(ws, doc["id"], force=True)
+    assert not documents.document_needs_structure(ws, doc["id"])
+
+
+def test_text_ready_schedules_the_structure_upgrade_for_extracted_documents(monkeypatch):
+    _require_pymupdf4llm()
+    from app.agent.capabilities import documents as document_capabilities
+
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "auto")
+    ws = workspaces.create_workspace("Structure readiness")
+    doc = documents.add_document(ws, "policy.pdf", _structured_pdf_fixture())
+
+    readiness = document_capabilities._text_ready(ws, {})
+    assert readiness.state == "missing"
+    assert readiness.details["unstructured"] == 1
+    units = document_capabilities._text_units(ws, {})
+    assert [unit.parent_refs for unit in units] == [(f"document:{doc['id']}",)]
+
+    documents.ensure_structure(ws, doc["id"])
+    assert document_capabilities._text_ready(ws, {}).state == "satisfied"
+    assert document_capabilities._text_units(ws, {}) == []
+
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "legacy")
+    other = workspaces.create_workspace("Structure readiness legacy")
+    documents.add_document(other, "policy.pdf", _structured_pdf_fixture())
+    assert document_capabilities._text_ready(other, {}).state == "satisfied"

@@ -130,12 +130,25 @@ loader use only the Python standard library.
 ## Stack
 
 - **Backend** — Python 3.12, FastAPI, Polars (the only data engine),
-  XlsxWriter/fastexcel, pypdf, Pillow, and pypdfium2.
+  XlsxWriter/fastexcel, pypdf, Pillow, pypdfium2, PyMuPDF4LLM + `pymupdf-layout`
+  (structured PDF extraction), and MarkItDown (structured DOCX extraction). The
+  structured extractors are installed by default but optional at runtime: set
+  `DOCUMENT_EXTRACTOR=legacy`, or uninstall them, to keep `pypdf`/stdlib DOCX
+  only.
 - **Frontend** — Vue 3, TypeScript, Vite, PrimeVue 4, and Chart.js.
 - **Storage** — local JSON artifacts plus workspace source/evidence files under
   `Workspaces/` by default; set `WORKBENCH_DATA` to override the root. SQLite
   holds the control plane (`workbench.db`) and each workspace's telemetry and
   event logs (`telemetry.db`).
+
+## Licences
+
+- **PyMuPDF / PyMuPDF4LLM (`pymupdf`, `pymupdf4llm`, `pymupdf-layout`)** are
+  distributed under the **GNU AGPL-3.0** (accepted for internal use only in this
+  deployment). They are optional at runtime: uninstalling them or setting
+  `DOCUMENT_EXTRACTOR=legacy` falls back cleanly to `pypdf` (BSD) and
+  `pypdfium2` (Apache-2.0 / BSD).
+- **MarkItDown (`markitdown[docx]`)** is distributed under the **MIT** licence.
 
 ## Development
 

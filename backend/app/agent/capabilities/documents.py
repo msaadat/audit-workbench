@@ -716,17 +716,33 @@ def _text_ready(workspace: Workspace, scope: dict) -> Readiness:
         for document_id in document_scope.document_ids
         if document_service.cached_extraction(workspace, document_id) is None
     ]
+    # An extraction cached before the structured view existed (or by a fast
+    # upload, which never runs the layout model) is upgraded here, on the run's
+    # thread, so prose documents reach the outline and section stages with
+    # their headings, not only the evidence documents a read happens to touch.
+    unstructured = [
+        document_id
+        for document_id in document_scope.document_ids
+        if document_id not in pending
+        and document_service.document_needs_structure(workspace, document_id)
+    ]
     details = {
         "documents": len(document_scope.document_ids),
         "unextracted": len(pending),
+        "unstructured": len(unstructured),
     }
-    if not pending:
+    if not pending and not unstructured:
         return Readiness("satisfied", details=details)
-    return Readiness(
-        "missing",
-        (f"{counted(len(pending), 'document')} {verb(len(pending), 'has', 'have')} no extracted text",),
-        details=details,
-    )
+    reasons = []
+    if pending:
+        reasons.append(
+            f"{counted(len(pending), 'document')} {verb(len(pending), 'has', 'have')} no extracted text"
+        )
+    if unstructured:
+        reasons.append(
+            f"{counted(len(unstructured), 'document')} {verb(len(unstructured), 'has', 'have')} no structured layout yet"
+        )
+    return Readiness("missing", tuple(reasons), details=details)
 
 
 def _text_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
@@ -744,6 +760,7 @@ def _text_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
         for document_id in document_scope.document_ids
         if forced
         or document_service.cached_extraction(workspace, document_id) is None
+        or document_service.document_needs_structure(workspace, document_id)
     ]
 
 

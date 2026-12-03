@@ -33,19 +33,24 @@ field by field. The same test found three gaps on the evidence path that predate
 phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
-**Stages A1 (2.5), A2 (2.4 and 2.6), and step V1 (first part of A3) are done**
-and passed live acceptance on both the Test workspace (run
-`20261203-072111-6fc1d3`, zero-turn rerun `20261203-072259-0fe639`) and scanned
-voucher A in `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16
-fields identical to the born-digital invoice). The rest of the plan is built in
-the small stages below, one at a time, each shippable on its own and each with
-its own "done when".
+**Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), and B (2.1) are
+done** and passed acceptance:
+- **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
+  rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
+  `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
+  identical to the born-digital invoice).
+- **Stage B (2.1)** upgraded all three Test workspace PDFs in place (`LAYOUT_VERSION`
+  1 → 2) at `0.53–0.76 s/page` with unchanged `extracted_text_sha1`,
+  `transcript_sha1`, and `search=ready` manifests.
+
+The rest of the plan is built in the small stages below, one at a time, each
+shippable on its own and each with its own "done when".
 
 | Phase | What it delivers | Effort | Status |
 |---|---|---|---|
 | 0 | A report that measures a run the same way every time | 0.5 | **Done** |
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
-| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.4, 2.5, 2.6 done (stages A1+A2)**; 2.1–2.3 planned (B, C, J) |
+| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.4, 2.5, 2.6 done (stages A1, A2, B)**; 2.2–2.3 planned (C, J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | Planned |
 | 4 | Retrieval over sections and notes | 4–5 | Planned |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
@@ -72,7 +77,7 @@ decision (4.4), come after it.
 | **A2 (Done)** | 2.4, rest of 2.6 | 3 | A1 | Scans transcribed at intake, per page, searchable before analysis; vision settable in the settings screen |
 | A3 (**V1 done**; V2, V4, V5 remaining) | V1, V2, V4, V5 | 4 | A2 | Scanned vouchers typed and read (**V1 done**); evidence coverage that counts pages producing fields; schemas guarded against one document reshaping them |
 | L | V3 | 3 | A3 | Multi-voucher packs split into one typed document per voucher |
-| B | 2.1 (with DOCX) | 2 | – | Page Markdown, layout regions and headings stored beside today's text, no hash change |
+| **B (Done)** | 2.1 (with DOCX) | 2 | – | Page Markdown, layout regions and headings stored beside today's text, no hash change |
 | C | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
 | D | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
 | E | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
@@ -479,7 +484,7 @@ Design: eval §5.1, §7.5–§7.7. PyMuPDF4LLM for PDFs (AGPL, accepted for inte
 use), MarkItDown for DOCX, no local OCR, and the configured model for textless
 and visual pages.
 
-### 2.1 An extractor interface beside today's extraction (2 days) — stage B
+### 2.1 An extractor interface beside today's extraction (2 days) — stage B — **Done**
 **Change.** Each extracted page keeps today's plain `text` and gains:
 - `markdown` (headings, lists, tables);
 - `regions` (`[{class, bbox, area_share}]` from the layout model);
@@ -512,6 +517,38 @@ upgrade writes the new fields without touching `text` or its sha.
 
 **Done when.** The Test workspace's three extractions upgrade in place with
 unchanged shas, and their headings match eval §7.5.
+
+**Status: done.**
+- **Implementation:** `LAYOUT_VERSION` bumped 1 → 2 in `app/documents.py`;
+  `ensure_structure` (keeping `ensure_layout` alias) lazily upgrades cached v0/v1
+  PDFs (PyMuPDF4LLM + `pymupdf-layout`) and DOCX files (MarkItDown) under
+  `document_lock` without touching `text`, `extracted_text_sha1`, `transcript`,
+  `transcript_sha1`, or search manifests. Upload stays on pypdf/stdlib; the
+  structured pass runs in `documents.text_ready`, whose readiness counts
+  documents still below the installed target version, so prose documents in
+  existing workspaces upgrade too. A failed pass is logged and recorded as
+  `structure_error` and is not retried until the source or `LAYOUT_VERSION`
+  changes; a forced re-extraction of an unchanged source keeps the structure. `DOCUMENT_EXTRACTOR=auto|legacy`
+  selects structured vs `pypdf`/stdlib fallback. AGPL (PyMuPDF/PyMuPDF4LLM,
+  internal use only) and MIT (MarkItDown) recorded in `README.md`.
+- **Running header/footer stripping (as built):** instead of passing
+  `header=False, footer=False` unconditionally (which dropped SOP p12's unique
+  chapter heading `4. PROCEDURES FOR MANAGEMENT OF OUTSOURCING ARRANGEMENTS`
+  because `pymupdf-layout` tagged it `page-header`), `_strip_running_headers_footers`
+  drops only `page-header`/`page-footer` boxes whose text repeats exactly across
+  ≥ 2 pages, whose only varying number tracks the page (same printed-minus-physical
+  offset on ≥ 2 pages), or that are a standalone page number. `CHAPTER 4` and
+  `CHAPTER 5` tagged as headers are kept.
+- **Test workspace verification:** all three PDFs upgraded in place with
+  identical `extracted_text_sha1`, `transcript_sha1`, and `search=ready`:
+  - `c6_annex_ii` (24p): `12.66 s` (`0.53 s/p`), `48` headings, `pic>=0.25=[]`
+  - `outsourcing_arrangements_sop` (51p): `33.50 s` (`0.66 s/p`), `92` headings
+    (including p12 `4. PROCEDURES…`, `4.8.1–4.8.10`, and `7. EXTERNAL REFERENCE`;
+    running footers stripped), `pic>=0.25` covers all 7 flowcharts pp. 43–49
+    (`0.64–0.69`) plus p50 (`0.3202`)
+  - `policy_for_outsourcing_arrangements` (45p): `34.08 s` (`0.76 s/p`), `56`
+    headings (including `6.5. Risk & Credit Policy`, `7. Approvals`, `10. Material
+    Outsourcing`), `pic>=0.25=[]`
 
 ### 2.2 The model reads Markdown; citations resolve against stored Markdown (2 days) — stage C
 **Change.** Map units are given page `markdown` instead of plain text, with

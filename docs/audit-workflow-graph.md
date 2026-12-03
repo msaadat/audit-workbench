@@ -788,10 +788,10 @@ full-audit closure schedules them in.
 | | |
 | --- | --- |
 | Depends on | — |
-| Units | one per document (`document_text:<doc>`) |
-| Binding | **deterministic** (`documents.extract`) — local text extraction |
+| Units | one per document lacking extracted text or below the installed structured `LAYOUT_VERSION` (`document_text:<doc>`) |
+| Binding | **deterministic** (`documents.extract`) — local text extraction plus lazy in-place `ensure_structure` upgrade (PyMuPDF4LLM for PDFs, MarkItDown for DOCX; `DOCUMENT_EXTRACTOR=legacy` disables structured extraction) |
 | Context | none: no model sees this capability's inputs |
-| Output | cached document text under `Documents/` |
+| Output | cached document text and structured layer (`markdown`, `regions`, `picture_share`, `headings`) under `Documents/.extracted/<id>.json` without altering `extracted_text_sha1` |
 
 ### `documents.pages_transcribed` — Document page transcription
 

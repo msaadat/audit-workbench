@@ -457,6 +457,16 @@ class DocumentWorkflowExecution(BaseRunner):
             document_id,
             force=workflow_scope(self.run).get("generation_mode") == "force",
         )
+        if str(extracted.get("state") or "") != "failed":
+            # The structured view (page Markdown, regions, headings) is the
+            # slow half of extraction, so upload leaves it to this stage.
+            extracted = document_service.ensure_structure(self.ws, document_id) or extracted
+            if isinstance(extracted.get("structure_error"), dict):
+                self._warn_once(
+                    f"'{self._title(document_id)}' has no structured layout: "
+                    f"{extracted['structure_error'].get('error')}. Its plain text "
+                    "is still analysed."
+                )
         self.ws = self.ws.reload()
         state = str(extracted.get("state") or "")
         if state == "failed":
@@ -1191,9 +1201,9 @@ class DocumentWorkflowExecution(BaseRunner):
         document_type = str(
             unit_input.get("document_type") or ""
         ) or document_classification.document_type(self.ws, document_id)
-        # A PDF extracted before the layout view existed gets it here, the one
-        # moment it is needed, rather than re-extracting every document.
-        document_service.ensure_layout(self.ws, document_id)
+        # A PDF or DOCX extracted before the structured/layout view existed
+        # upgrades lazily in place without changing extracted_text_sha1.
+        document_service.ensure_structure(self.ws, document_id)
         extracted = analyzable(self.ws, document_id)
         if extracted is None:
             return self._unreadable_document(document_id)

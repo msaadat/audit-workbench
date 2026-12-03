@@ -7,3 +7,6 @@ python-multipart>=0.0.9
 pypdf>=5.0
 pillow>=11.0
 pypdfium2>=4.30
+pymupdf4llm>=0.2
+pymupdf-layout>=0.2
+markitdown[docx]>=0.1
