@@ -482,33 +482,71 @@ demonstration that the product understands the data).
 
 ## Migration path
 
-No rewrite. Each step ships on its own and leaves the product working.
+No rewrite. The framework is built first, in dependency order, but **vertically**:
+one thin end-to-end path drives every layer, and each layer is built only as
+far as that path needs before it is widened.
 
-1. **A folder view over what exists.** Present existing artifacts as a folder
-   tree — bundles shown as one file, exportable as one workbook — add a
-   free-file area, and give the agent `read_file` and `write_file`. Pages open
-   from the folder.
-2. **Standard provenance metadata** — `produced_by`, `derived_from`, revision,
-   sign-off — on every file, with a generic out-of-date badge.
-3. **Separate criteria and procedures from the RCM.** Findings, results, the
-   roll-up and the report reference procedures; the RCM becomes one producer
-   of them. This is the hardest step and the one the rest depends on.
-4. **The checklist audit as the second methodology.** It proves the
-   abstraction on a real, different audit type and reuses findings and the
-   report unchanged.
-5. **Methodologies as declarations** — kinds, playbook, templates, phases —
-   and multiple workstreams per engagement.
-6. **Skills** on the shared capability contract, with document analysis as the
-   first built-in skill and checklist generation and gap analysis as the next
-   two.
+### Priority order
 
-Alongside: fill the knowledge-pack slot (no framework needed), run the
-steering-loop spike before leaning on agentic behaviour, and add a backend Word
-writer and connectors as the skills that need them arrive.
+| # | Change | Why it sits here | Depends on |
+|---|---|---|---|
+| 0 | **Steering-loop spike**, in parallel with everything | Cheap, and it settles the largest unknown: how much the agent layer can rely on multi-turn tool use. Steps 1–5 do not wait for it; step 6 does | — |
+| 1 | **File model and provenance** | Everything stands on it: agent-written files, skill outputs, generic staleness, sign-off, the folder view. Mostly a generalisation of what exists — RCM rows already carry `apm_sha1` and `workflow_parents`, artifacts carry `created_by`. One metadata contract (`kind`, `produced_by`, `derived_from`, `revision`, sign-off) and a file index over the existing sidecars, with bundles such as the RCM shown as one file and exported as one workbook | — |
+| 2 | **Criteria and procedures separated from the RCM** | The hardest change, and it grows more expensive the longer RCM-specific code keeps growing. Data and document tests become procedures; findings, results, the roll-up and the report reference a procedure and its result, with an RCM row as one optional criterion; `execution_rollup` becomes a roll-up per criterion | 1's ref grammar only (light) |
+| 3 | **One capability contract, output as files** | Built-in capabilities and declared skills share the scheduler, budgets, manifests and replay, and both write files. The document map-reduce is parameterised (prompts and output schema), so document analysis becomes its first instance | 1 |
+| 4 | **Methodologies as data** | The audit graph moves from code into a methodology declaration (kinds, playbook, templates, phases), and the engagement record is driven by it. The controls audit becomes the first methodology and behaves exactly as today | 2, 3 |
+| 5 | **The checklist methodology** | Proves 2–4: a branch-visit checklist audit runs end to end with no RCM code | 2, 3, 4 |
+| 6 | **The agent over the layers** | Tools for files, running a capability or skill, starting a playbook, asking the auditor — shaped by what the spike found | 1, 3, 4, spike |
+| 7 | **On top** | Skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | 1–6 |
 
-**The proof point is step 4.** If a branch-visit checklist audit runs end to
+Steps 1 and 2 can run in parallel: they touch different code and meet only at
+the ref grammar. After that the order is sequential.
+
+### The vertical slice
+
+Building each layer to completion before the next risks months with nothing
+to show, and an abstraction designed without its second use case comes out
+shaped like its first — here, like the RCM. So the first slice is one thin path
+that crosses every layer:
+
+> policy document → **checklist generated** (step 3, written as a file by
+> step 1) → **checklist items as criteria, responses as results** (step 2) →
+> exception → observation → finding → report, under a **checklist
+> methodology** (steps 4–5)
+
+Each layer is built only as far as this path needs:
+
+- **Files** — the metadata contract, a `checklist` kind, a free-file area, and
+  a folder listing that shows the new file beside the existing artifacts.
+- **Object model** — `criterion`, `procedure` and `result` as interfaces;
+  checklist items and responses implement them; findings and the report accept
+  a procedure reference. The RCM path keeps working through its existing
+  references for now.
+- **Capabilities** — the document map-reduce with a checklist prompt and output
+  schema, as a built-in capability.
+- **Methodology** — a minimal checklist methodology declaration: its kinds, a
+  three-step playbook, and its engagement-record phases.
+
+The slice forces every abstraction to serve two different audit types from the
+start and produces something demonstrable early. Then each layer is widened:
+the controls audit moves fully onto the procedure model, the audit graph moves
+into its methodology declaration, more file kinds and the folder UI follow, and
+skill authoring comes last.
+
+### Alongside
+
+- **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)
+  (the criteria resolver, the test-generation validator coercions, the
+  reference-table exemption) stay valid: they sit in built-in capabilities that
+  survive the restructuring unchanged. They take hours, do not conflict with
+  the framework work, and can go first.
+- **Fill the knowledge-pack slot** — no framework needed.
+- **A backend Word writer and connectors** arrive with the skills that need
+  them.
+
+**The proof point is step 5.** If a branch-visit checklist audit runs end to
 end without touching a code path that knows about the RCM, the framework is
-general. If it does not, step 3 is not finished.
+general. If it does not, step 2 is not finished.
 
 ## Open questions
 
