@@ -1,0 +1,530 @@
+# A general-purpose agentic framework for auditing
+
+Audit Workbench today is a strong but single-shaped product: an RCM-driven
+controls audit with an exploratory data-analysis branch and a document
+pipeline beside it. This document sets out where it could go next — a
+general-purpose audit agent over a working folder, with audit methodologies
+declared as data and capabilities that auditors can extend themselves — and
+sketches an architecture that gets there without giving up the properties
+that make the current product trustworthy.
+
+It is a brainstorm and direction document, not an implementation plan. It
+collects the discussion that followed [tool-loop-evaluation.md](tool-loop-evaluation.md):
+skills, connectors, a working folder, non-RCM audit types, and a backlog of
+capability ideas. Every file path below is under `backend/app/` unless it says
+otherwise.
+
+## Vision
+
+An auditor opens an engagement and works with an agent over a folder of
+engagement files. The agent can read and write anything an auditor would
+handle — spreadsheets, Word documents, PDFs, recordings, transcripts, data
+extracts — and connect to the client's data sources. It can run the firm's
+audit methodologies end to end, or do one bounded thing on request: draft a
+checklist from a policy, run a gap analysis against a regulation, transcribe a
+walkthrough and pull out the controls. When the firm needs something the
+product does not do, an auditor describes it, the agent helps write it as a
+*skill*, the auditor tries it on a sample and saves it, and from then on it is
+one more thing the agent can do.
+
+A controls audit with an RCM, a branch-visit checklist audit, a regulatory gap
+assessment and a data-analytics review are all the same product: different
+methodologies over the same folder, the same evidence model, the same findings
+register and the same report.
+
+Throughout, the computation stays local and exact, every file says where it
+came from and whether it is still current, and a person signs off what the
+agent drafted.
+
+## Objectives
+
+1. **One working folder.** Every input and every generated artifact is a file
+   in the engagement folder, visible and navigable as such. The agent can
+   create, read and revise files, not only the artifact types the code
+   anticipates.
+2. **Methodology as data.** Audits that do not use an RCM — checklist audits,
+   branch visits, regulatory compliance reviews, gap assessments,
+   investigations — run on the same core without code paths of their own.
+3. **Extensible by auditors.** An auditor can create a skill (with the agent's
+   help), test it on a sample, version it and reuse it across engagements,
+   without a developer.
+4. **Modular document analysis.** Extraction, chunking, transcription,
+   citation binding and budgeting become shared machinery that any skill can
+   use, rather than one fixed narrative analysis.
+5. **Open to data.** Connectors bring ERP extracts, document repositories and
+   GRC data into the folder; the agent reads and writes Excel and Word.
+6. **No loss of rigour.** Strict artifact contracts, the context boundary,
+   provenance, revisioned writes, replay and human sign-off hold for every
+   file, including ones the agent created ad hoc.
+
+## Where the product is today
+
+The constraints this document addresses, as they stand in the code:
+
+- **The workspace layout is the data model.** A workspace is a fixed set of
+  typed directories — `Planning/RCM`, `DataTests`, `DocTests`, `Findings`,
+  `CycleRulesets`, `DocumentSchemas`, `WorkingPapers`, `Reports` and so on —
+  plus a handful of singleton objects in `workspaces._ARTIFACT_OBJECTS`. There
+  is nowhere for a file of a kind the code did not anticipate.
+- **Pages are per artifact type.** Inputs are listed under Documents and Data;
+  each generated artifact has its own page. There is no way for the agent to
+  produce "a checklist" or "a meeting transcript" and put it somewhere.
+- **The audit is one graph.** `agent/workflows/audit.py` declares one 36-step
+  lifecycle in which the RCM sits in the middle: findings, roll-ups, working
+  papers and the report all reach back to RCM rows. A checklist-only audit has
+  no RCM and therefore no path through the product.
+- **Document analysis is hard-coded.** `agent/workers/documents.py` carries
+  fixed map, merge and reduce prompts (`CHUNK_SYSTEM`, `GROUP_MERGE_SYSTEM`,
+  `REDUCTION_SYSTEM`) producing one output: a cited narrative.
+- **The extension points that exist are unused.** Editable templates
+  (`templates/*.md`) already define what an APM, finding or report must say,
+  and knowledge packs (`methodology.py`) are versioned, scoped to a workspace
+  or reusable across an auditor's engagements, and declared as a context source
+  for planning and test generation. No workspace has a `KnowledgePacks` folder,
+  and the methodology source was empty on every recorded test-generation call.
+- **The steering loop has no field record.** `AgentLoop` exists and is wired,
+  but has zero recorded runs; every recorded run went through the workflow
+  engine.
+
+## Design principles
+
+- **The agent routes; capabilities execute.** The agent decides *what* to do —
+  which capability or skill, over which inputs — in one or two turns. The work
+  itself runs as a declared, bounded pipeline with a validator. This plays to
+  what the evaluation found the current providers do reliably (single bounded
+  calls with repair) and keeps long tool loops for the few tasks that need them.
+- **General composition, strict types.** The current quality comes from tight
+  contracts: validators that know what an RCM row, a test and a finding are.
+  Generality belongs in how pieces are composed, not in erasing the types.
+  Generic files are for what genuinely has no type.
+- **Compute locally, send the result.** The context boundary in `AGENTS.md`
+  applies unchanged: rows are computed over in Polars, and a model sees
+  results, schemas and bounded, declared exceptions.
+- **Provenance on everything.** Every file records who or what produced it,
+  from which inputs, at which versions.
+- **People sign off.** An agent-drafted file is a draft until a person has
+  reviewed it, and the record says who and when.
+- **Durable and replayable.** Manifests, proposal sidecars, receipts and
+  `LLM_REPLAY` keep working for every capability, built-in or user-defined.
+
+## Architecture
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ Agent        reads and writes files, runs capabilities and   │
+│              skills, starts playbooks, asks the auditor      │
+├──────────────────────────────────────────────────────────────┤
+│ Methodology  engagement types as data: artifact kinds,       │
+│              playbook graph, templates, skills, phases       │
+├──────────────────────────────────────────────────────────────┤
+│ Capabilities built-in (code) and skills (declared), one      │
+│              contract: inputs → bounded model/compute → file │
+├──────────────────────────────────────────────────────────────┤
+│ Working      every artifact is a file with a kind,           │
+│ folder       provenance and revision; files reference each   │
+│              other by stable refs                            │
+└──────────────────────────────────────────────────────────────┘
+```
+
+Each layer depends only on the one below it. The four are described bottom up.
+
+### 1. The working folder
+
+**Everything is a file; some files have kinds.** Each file in the engagement
+folder carries:
+
+| Field | Meaning |
+|---|---|
+| content | Markdown, xlsx, docx, PDF, audio, image, a table, or a structured record |
+| `kind` | `apm`, `rcm`, `checklist`, `transcript`, `finding`, `memo`, … or `generic`. The kind decides the schema, the viewer/editor, and how a model may see the file |
+| `produced_by` | a person, or a run with the capability or skill and its version |
+| `derived_from` | the inputs it was made from, each as `{ref, sha}` |
+| `revision` | the optimistic-concurrency revision, as workspace writes have now |
+| sign-off | prepared by, reviewed by, when, and whether the content changed since |
+
+What this gives:
+
+- **The agent can create any file.** "Make a checklist from this policy"
+  writes `Fieldwork/Branch visit checklist` (kind `checklist`). "Transcribe this
+  meeting" keeps the recording and writes `Meetings/2026-12-03 CFO
+  interview.md` (kind `transcript`), whose `derived_from` names the recording.
+- **Pages become viewers.** The APM page is the viewer for kind `apm`, the RCM
+  grid the viewer for kind `rcm`; an unknown kind gets a generic viewer.
+  Navigation is the folder plus the engagement record, rather than one page per
+  artifact type.
+- **Staleness becomes generic.** If every derived file records the hash of each
+  input, "this checklist was generated from version 2 of the policy, and
+  version 3 is now in the folder" works for every kind. Today each capability
+  writes its own `readiness()` staleness logic; most of that reduces to a
+  shared rule, with capability-specific readiness kept where a kind needs more.
+- **References are addresses.** The ref grammar the agent already uses
+  (`rcm:RCM-A52EC3#criteria`, `doctest:…`, `planning:apm`) becomes the address
+  of anything in the folder.
+
+**Bundles: shown as one file, stored as records.** Some artifacts are one file
+to the auditor but many records underneath, and must stay that way. The RCM is
+the clearest case:
+
+- **Stored** as it is now — one JSON record per row — because each row has its
+  own identity, its own revision, its own `test_refs`, and other artifacts cite
+  a single row's criteria. Per-row records are also what keep concurrent edits
+  and partial revisions (`planning.rcm_revised`) safe.
+- **Shown** in the folder as a single item, "Risk and control matrix", opening
+  in the grid.
+- **Exported** as one Excel workbook, and importable from one.
+
+Findings, tests, observations and document schemas are bundles of the same
+kind. The storage under the folder changes little: the per-record sidecars stay
+where they are; what is new is the folder namespace over them, the shared
+metadata, and free files beside them.
+
+**The context boundary travels with the kind.** A kind declares how a model
+may see a file: a table is never sent as rows; a document goes through the
+bounded document context; a memo may be read whole; a recording is never sent,
+only its transcript. A file the agent creates inherits its kind's rule, so
+"everything is a file" never turns into "paste the file into the prompt".
+
+### 2. A common audit object model
+
+This is the change that makes non-RCM audits possible. Today the chain is
+fixed — risk → control → test → result → finding — with the RCM row at the
+centre. Generalised, every audit type is made of the same few objects:
+
+| Object | Controls audit (today) | Branch or regulatory checklist | Compliance gap assessment |
+|---|---|---|---|
+| **Criterion** — what should be true | control objective in an RCM row | checklist item | regulation clause |
+| **Procedure** — how it is checked | data test, document test, cycle vouching | inspection, question, photo, sample | mapping a clause to policy passages |
+| **Result** — per item | test run and its exceptions | response (yes / no / n/a) with evidence | covered / partial / missing |
+| **Evidence** | rows, document pages | photos, documents, interview notes | policy citations |
+| **Observation → finding** | same | same | same |
+| **Report** | same | same | same |
+
+The RCM becomes *one way of producing criteria and procedures*; a checklist is
+another; a regulation register is a third. Everything downstream of procedures
+— results, observations, findings, sign-off, the report, the engagement record
+— is shared and references a procedure, never an RCM row directly.
+
+The single most important refactor is therefore: **findings, roll-ups and the
+report depend on procedures and results, not on RCM rows.** With that in place
+a checklist audit reuses roughly two-thirds of the product unchanged.
+
+RCM-specific machinery — the cycle design, the cycle ruleset, cycle vouching,
+the matrix's revision and retirement records — stays, as capabilities of the
+controls-audit methodology rather than as the spine of every audit.
+
+### 3. Capabilities and skills
+
+A **capability** is: declared inputs, a bounded model call or a local
+computation, a validated output file, and provenance. There are two ways to
+write one, and one way to run them:
+
+- **Built-in capabilities** are written in code with strict validators — the
+  APM, the cycle, the RCM, test generation, findings, the report. They keep
+  their current worker/executor contracts.
+- **Skills** are declared by auditors and run in generic modes. Today's
+  document analysis becomes a built-in skill of the map-reduce mode.
+
+Both go through the same scheduler, budgets, context resolver, manifests,
+proposal sidecars, receipts and replay.
+
+#### What a skill is
+
+A folder, much as in coding agents:
+
+- **`SKILL.md`** — frontmatter (name, description, declared inputs, output
+  kind, run mode) and the instructions in plain language. The description is
+  what the agent matches a request against.
+- **An output schema** — for example checklist rows
+  (`item | requirement | evidence expected | citation`) or gap rows
+  (`clause | status | evidence | citation | gap`).
+- **An optional script** — Python run through `sandbox.run`, for table or
+  Excel transforms.
+- **An example** — one sample input and its accepted output, kept as a
+  regression check the author can rerun after any edit.
+
+#### Run modes
+
+| Mode | Shape | Examples |
+|---|---|---|
+| `single` | one call over a bounded input | summarise a contract, draft an interview plan |
+| `map_reduce` | one call per chunk or per item, then a merge | checklist from a policy, gap analysis against a regulation, obligation extraction |
+| `script` | sandboxed Polars / Python, no model | reshape an Excel extract, reconcile two files |
+| `agentic` | a tool loop | open-ended investigation — only once a model has shown it can do this reliably |
+
+The first three cover nearly everything an auditor would write, and none of
+them needs a long tool loop.
+
+#### Document analysis, decoupled
+
+The document pipeline is already the right engine; it is just hard-wired to
+one output. With the prompts and the output schema supplied by the skill:
+
+- **Checklist from a document** — the chunk map extracts obligations with
+  citations, the group merge de-duplicates them, and the reduction writes
+  checklist rows. Same pipeline, different prompts and schema.
+- **Gap analysis against a regulation** — the unit becomes a regulation
+  clause. For each clause, the relevant policy passages are retrieved locally
+  (lexically or by local embeddings), and one call judges covered, partial or
+  missing, with citations. The output states its coverage — "142 of 150
+  clauses assessed, 8 not reached" — for the same reason `rows_withheld`
+  exists: a partial gap analysis that reads as complete is worse than none.
+
+Extraction, page transcription, chunking, citation binding, budgeting and
+coverage reporting become the shared document layer every skill reuses.
+
+#### Writing a skill with the agent
+
+Skills are user-authored, with the agent's help — not self-modifying agent
+behaviour. For "generate a skill for checklist generation":
+
+1. The agent drafts `SKILL.md` and the output schema, and asks for a sample
+   document.
+2. It runs the draft on the sample and shows the result.
+3. The auditor adjusts the instructions or the schema, reruns, and saves.
+4. Saving freezes a version identified by its hash and keeps the accepted
+   output as the skill's example.
+
+Skills live at workspace scope or reusable across an auditor's engagements,
+the scoping `methodology.py` already implements for knowledge packs. Every
+output records the skill version that produced it.
+
+Two rules keep this safe:
+
+- **A skill declares its inputs; it cannot widen its own access.** The context
+  resolver still decides what reaches the model. No skill reaches
+  `table_rows`, and skill scripts run in the existing sandbox.
+- **Sharing beyond one auditor is a publishing step.** In multi-user mode a
+  skill offered to other users goes through an admin review.
+
+#### Knowledge, as distinct from procedure
+
+Not every reusable piece is a procedure. Firm methodology, industry risk
+libraries and cycle guidance ("in procurement, test the approval matrix at its
+own grain") are *knowledge* that built-in capabilities read. That slot already
+exists — the `methodology` context source — and is empty. Filling it is the
+cheapest improvement in this document and needs no framework.
+
+### 4. Methodologies
+
+A **methodology** (engagement type) is a declaration, not code:
+
+- the artifact kinds the engagement uses;
+- the **playbook** — a graph over capabilities and skills, validated at
+  startup as the graphs are today;
+- the templates (what the memorandum, a finding and the report must contain);
+- default skills and knowledge packs;
+- the engagement record's phases, so progress is shown in the methodology's own
+  terms rather than always data → planning → fieldwork → report.
+
+Examples:
+
+| Methodology | Playbook in brief |
+|---|---|
+| Controls audit | today's `audit_workflow_v3`, unchanged |
+| Checklist audit (branch visit, regulatory inspection) | select or generate the checklist (from a regulation, a policy or a prior visit) → fieldwork responses with evidence (on site, photos, documents) → exceptions as observations → findings → report |
+| Compliance gap assessment | regulation → requirement register → mapping to policies → gap register → report |
+| Data-analytics review | today's `analysis_workflow_v1` and the EDA memo |
+| Investigation | evidence log → timeline → memo |
+
+Real engagements mix these: a controls audit with five branch visits, a
+compliance review with a data-analytics component. An engagement therefore
+holds one or more **workstreams**, each with its own methodology, sharing one
+folder, one findings register and one report.
+
+### The agent
+
+The agent sits on top of the four layers. Its tools are:
+
+- **Files** — list, read (through the kind's context rule), write, revise.
+- **Capabilities and skills** — run one, on named inputs.
+- **Playbooks** — start, continue, or run part of a methodology's graph.
+- **The auditor** — ask, propose, request approval.
+
+A playbook is one plan the agent can follow, not the only one: any capability
+or skill also runs on its own, because each is self-contained. "Run a gap
+analysis of this policy against the regulation" needs no playbook.
+
+The agent is **not** one large tool loop over everything. Its job is choosing
+and binding, and the work runs as declared pipelines. Skill selection in chat
+is a description match and a confirmation — one turn, no loop.
+
+### Connectors and file I/O
+
+- **Read connectors** — ERP extracts (SAP, Oracle, Dynamics), SharePoint or
+  OneDrive folders, GRC tools — land their data as files in the folder: an
+  imported table or an imported document. Polars still computes; the manifest
+  still records what was supplied. Each connector is a declared source type
+  under its own permission, as `staged_files` is today.
+- **Write connectors** — posting to a ticketing system, emailing a client a
+  request list — are a new kind of external side effect and go through the
+  approval-batch machinery. Nothing does this today.
+- **Network access** stays in the backend process, never in the sandbox. The
+  multi-user sandbox has no network on purpose.
+- **Data leaving the machine** through a third-party connector is a separate
+  privacy question from the model-context boundary and needs its own policy.
+- **Excel** read and write already exist (fastexcel, XlsxWriter). **Word**
+  is read through markitdown but written only in the browser
+  (`frontend/src/ui/documentDocx.ts`); agent-produced Word files need a
+  backend writer.
+- **Recordings** need local transcription to produce `transcript` files.
+
+## What must be preserved
+
+- **Strict artifact contracts** for every built-in kind.
+- **The context boundary**, enforced per kind, with every declared permission
+  and its cap unchanged.
+- **Revisioned writes and optimistic concurrency** for every file, free files
+  included.
+- **Manifests, proposal sidecars, receipts and replay** for every capability,
+  skill runs included.
+- **Hash-identified contracts.** A skill version is part of a run's identity,
+  just as a worker's prompt hash is now.
+- **Human sign-off**, now recorded on every file rather than implied by a page.
+- **Coverage honesty.** Any output built from a subset — a partial checklist,
+  a gap analysis that did not reach every clause — states what it left out.
+
+## Model reliability
+
+[tool-loop-evaluation.md](tool-loop-evaluation.md) found that the current
+providers are reliable on single bounded calls with repair, and that there is
+no field evidence of multi-turn tool use on them: the steering loop has never
+run in a recorded workspace. The architecture above is shaped by that finding —
+the agent routes, pipelines execute — but a general-purpose agent still leans
+on the loop for choosing and binding.
+
+Before building on it, run a spike: 10–15 representative general requests
+through the steering loop on the current models, measuring whether it picks
+the right capability, binds the right inputs, and finishes. That result decides
+how much the product leans on the `agentic` skill mode and how much the chat
+should confirm before acting.
+
+## Capability backlog
+
+Ideas raised alongside the framework, grouped by where they sit in an
+engagement. They are independent of the architecture; most become easier with
+it, and several are natural skills or methodologies.
+
+**Before fieldwork**
+
+- **PBC request management** — draft the request list from the planned
+  procedures (which report, period, fields), track what arrived, and at intake
+  match each file to its request and flag gaps (wrong period, missing column).
+- **Client upload portal** — a restricted link for uploading against requests.
+- **IPE / completeness checks** — reconcile each extract to control totals
+  (ledger balances, row counts, period boundaries) before anything is tested
+  on it.
+- **Prior-year rollforward** — start from last year's engagement, flag what
+  changed, compare results year on year.
+
+**Understanding the process**
+
+- **Walkthrough and interview ingestion** — a transcript (or a recording,
+  transcribed locally) to a walkthrough memo, a process narrative and the
+  controls it identifies; the `interview.md` template already exists.
+- **Process mining** — the data map already infers the chain, the dated steps
+  and who performed each; draw it as a process map with variants and
+  frequencies, and check conformance against the cycle design.
+- **Flowchart generation** from the cycle and the walkthrough.
+
+**Testing**
+
+- **Statistical sampling** — sample sizes (attribute, monetary-unit),
+  reproducible selection with a recorded seed, results, and extrapolation.
+- **Local anomaly detection** — isolation forests and clustering beside the
+  rule-based analytics.
+- **Fraud scenario library** — packaged scenarios with their tests (ghost
+  vendors, split purchases, round-sum payments), naturally shipped as skills.
+- **Photo and physical evidence** — counts and asset verification through the
+  vision pipeline; central to branch-visit checklists.
+- **Continuous monitoring** — rerun the tests on each new extract on a
+  schedule and alert on new exceptions.
+
+**After the report**
+
+- **Issue tracking and remediation** — action plans, owners, due dates,
+  follow-up and retesting, with remediation evidence through the document
+  pipeline.
+- **Management responses** attached to findings and carried into the report.
+- **Audit committee deck** — a pptx summary of findings, ratings and status.
+
+**Working as a team**
+
+- **Review and sign-off** — preparer and reviewer sign-offs, review notes and
+  cleared states, on every file.
+- **Assignment and budget** — tests assigned to staff, hours against budget.
+- **Portfolio view** — risks and findings across engagements, feeding a
+  risk-based annual plan.
+- **Knowledge across engagements** — search past findings, tests and RCMs.
+
+**Platform and the AI layer**
+
+- **Evaluation harness** — generalise `backend/tests/eda_answer_key.py` so
+  every capability has reference workspaces and a scorecard; a model or prompt
+  change then produces numbers rather than an impression.
+- **Model routing per stage** — cheaper models for chunk maps, stronger ones
+  for reductions and planning, with cost and quality tracked per stage.
+- **Local and offline models** — the transport is OpenAI-compatible, so Ollama
+  or vLLM can serve engagements that must send nothing out.
+- **PII redaction** before documents reach a model.
+- **Evidence trace view** — from a report sentence through the finding, the
+  procedure, the exception row and the document page, in one click.
+- **A proactive agent** — when new files arrive, run the change assessment
+  (`planning.change_assessed`) unprompted and propose what to update.
+- **Multilingual documents** — evidence in any language, work products in the
+  firm's.
+
+If five were chosen: the **evaluation harness** (it makes every other AI change
+measurable), **PBC management with IPE checks** (the start of every
+engagement), **statistical sampling** (expected by practitioners, fully
+deterministic), **review and sign-off** (what makes agent-drafted work
+defensible), and **process mining** (mostly built already, and the clearest
+demonstration that the product understands the data).
+
+## Migration path
+
+No rewrite. Each step ships on its own and leaves the product working.
+
+1. **A folder view over what exists.** Present existing artifacts as a folder
+   tree — bundles shown as one file, exportable as one workbook — add a
+   free-file area, and give the agent `read_file` and `write_file`. Pages open
+   from the folder.
+2. **Standard provenance metadata** — `produced_by`, `derived_from`, revision,
+   sign-off — on every file, with a generic out-of-date badge.
+3. **Separate criteria and procedures from the RCM.** Findings, results, the
+   roll-up and the report reference procedures; the RCM becomes one producer
+   of them. This is the hardest step and the one the rest depends on.
+4. **The checklist audit as the second methodology.** It proves the
+   abstraction on a real, different audit type and reuses findings and the
+   report unchanged.
+5. **Methodologies as declarations** — kinds, playbook, templates, phases —
+   and multiple workstreams per engagement.
+6. **Skills** on the shared capability contract, with document analysis as the
+   first built-in skill and checklist generation and gap analysis as the next
+   two.
+
+Alongside: fill the knowledge-pack slot (no framework needed), run the
+steering-loop spike before leaning on agentic behaviour, and add a backend Word
+writer and connectors as the skills that need them arrive.
+
+**The proof point is step 4.** If a branch-visit checklist audit runs end to
+end without touching a code path that knows about the RCM, the framework is
+general. If it does not, step 3 is not finished.
+
+## Open questions
+
+- **Workstream boundaries.** Does a finding belong to a workstream or to the
+  engagement? How does one report draw from several methodologies?
+- **Methodology versioning.** What happens to an engagement in flight when its
+  methodology is edited? (Pin the version at creation and migrate on request is
+  the likely answer, mirroring how frozen document schemas behave.)
+- **Who may edit a methodology** — any auditor, or a methodology owner per
+  firm — and how changes are reviewed in multi-user mode.
+- **Offline fieldwork.** Branch visits often happen without a connection; does
+  checklist fieldwork need an offline client, or is upload-afterwards enough?
+- **Engagement record.** How the record view generalises from today's fixed
+  phases to methodology-declared phases without losing the readiness detail it
+  shows now.
+- **Existing workspaces.** Whether step 3 migrates existing RCM workspaces or,
+  as with `SCHEMA_VERSION` 3, starts fresh and keeps old workspaces readable.
+- **Skill sharing between firms or teams**, and whether skills can depend on
+  other skills.
