@@ -484,6 +484,31 @@ runs. Tool definitions and conversation are resent on every turn.
   workspace predates the outline stage. It is deterministic and cheap, and the
   account listed it, but the loop did not mention it before running.
 
+**Fixed the same day, and re-run.** The first five issues were fixed:
+- the loop's questions are resolved on the record;
+- an unresolved target fails back to the loop (`ask_on_unresolved_target=False`);
+- `list_artifacts` gained a `statuses` filter and a `consolidation_status` that
+  says an outgrown suggestion set is out of date, and whether re-running
+  `findings.consolidated` can help (here it could not, since every exception was
+  already drafted);
+- the read nudge tells a question to answer;
+- `plan_outcomes` takes `instruction` and `from_assessment`, so a revision no
+  longer previews as blocked;
+- `assess_change` returns the exact `apply_with` calls, and the prompt revises only
+  when asked to.
+
+The five affected requests on the same model:
+
+| # | Before | After |
+|---|---|---|
+| R02 | Partial — hedged on a truncated list | Nearly a pass — used `statuses: ["draft"]`, found none; still mentions the earlier truncated read |
+| R06 | Partial — tried to revise, dropped the basis | Pass — assessed, reported the three changes, revised nothing "because you asked only whether" |
+| R08 | Partial — empty error, unexplained | Pass — found the suggestion stale, asked before refreshing, changed nothing |
+| R10 | Fail — asked the auditor for an id | Pass — 4 turns instead of 9, 28k prompt tokens instead of 93k: stale, already drafted, merge on the Findings page |
+| R11 | Pass (cut by the nudge) | Pass, unchanged |
+
+The scorecard is now 14 pass and 1 near-pass.
+
 **Limits of this result.** One model, one workspace, one run per request, so no
 variance measured. The coordinator's own turn was skipped: the brief was the
 auditor's words, not a paraphrase. `auto` mode only. A harness fault fed R08's

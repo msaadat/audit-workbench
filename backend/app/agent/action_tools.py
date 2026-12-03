@@ -426,15 +426,29 @@ def consolidation_status(workspace, entries: list[dict]) -> dict | None:
         for group in newest.get("groups") or []
         if group.get("group_id")
     ]
+    groupable = len(finding_consolidation.groupable_observations(workspace))
+    # Re-running the suggestion only helps when something is left to group:
+    # it is offered exceptions not yet drafted or decided, and with fewer than
+    # two it is satisfied and does nothing. Naming it regardless sent the loop
+    # to plan a refresh that scheduled no work.
+    remedy = (
+        "Run the findings.consolidated outcome to suggest them again for the "
+        f"{groupable} exceptions not yet drafted or decided."
+        if groupable >= 2
+        else (
+            "Nothing is left to suggest again: every exception they covered is "
+            "now drafted as a finding or already decided. Drafted findings are "
+            "merged by the auditor on the Findings page."
+        )
+    )
     return {
         "current": False,
         "stale_groups": groups,
         "suggested_at": newest.get("suggested_at"),
+        "groupable_exceptions": groupable,
         "message": (
             f"The suggested consolidations on file ({len(groups)} groups, "
             f"{', '.join(groups[:8])}) were made against exceptions that have "
-            "since changed, so none of them can be accepted or dismissed. Run "
-            "the findings.consolidated outcome to suggest them again for the "
-            "current exceptions."
+            f"since changed, so none of them can be accepted or dismissed. {remedy}"
         ),
     }

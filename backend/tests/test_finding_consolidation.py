@@ -266,7 +266,7 @@ def test_accepting_a_suggestion_the_exceptions_have_outgrown_is_refused(workspac
 
 
 
-def test_a_suggestion_the_exceptions_have_outgrown_lists_as_out_of_date(workspace_with_data):
+def test_a_suggestion_the_exceptions_have_outgrown_lists_as_out_of_date(workspace_with_data, monkeypatch):
     # Found by the steering-loop spike: an outgrown suggestion vanished from the
     # listing without a trace, and the loop asked the auditor for an id that
     # could never resolve instead of saying the suggestions needed refreshing.
@@ -290,10 +290,19 @@ def test_a_suggestion_the_exceptions_have_outgrown_lists_as_out_of_date(workspac
     status = listed["consolidation_status"]
     assert status["current"] is False
     assert status["stale_groups"] == [group["group_id"]]
-    assert "findings.consolidated" in status["message"]
+    assert "can be accepted" in status["message"]
+    # Two undrafted exceptions remain, so suggesting again is the remedy.
+    assert status["groupable_exceptions"] == 2
+    assert "Run the findings.consolidated outcome" in status["message"]
     # Asked for by id, the same answer rather than a bare "not found".
     read = session.dispatch("get_artifact", {"ref": f"consolidation:{group['group_id']}"})
-    assert "findings.consolidated" in read["error"]
+    assert "Run the findings.consolidated outcome" in read["error"]
+    # With every exception drafted there is nothing to suggest again, and
+    # naming the outcome would send a reader to run one that does nothing.
+    monkeypatch.setattr(finding_consolidation, "groupable_observations", lambda _ws: [])
+    drafted = session.dispatch("list_artifacts", {"kinds": ["consolidation"]})["consolidation_status"]
+    assert "Nothing is left to suggest again" in drafted["message"]
+    assert "findings.consolidated" not in drafted["message"]
     # A listing of other kinds says nothing about consolidations.
     assert "consolidation_status" not in session.dispatch("list_artifacts", {"kinds": ["finding"]})
 

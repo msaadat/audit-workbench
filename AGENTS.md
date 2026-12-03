@@ -541,7 +541,8 @@ frontend/src/
   `draft`, `confirmed`, `consolidated lead` or `absorbed into …`). Only the
   consolidation suggestions made against today's exceptions are listed, so a
   listing with none says why in `consolidation_status` when an outgrown set is
-  on file, and names `findings.consolidated` as what makes it current again.
+  on file — naming `findings.consolidated` only when at least two exceptions
+  are left to group, and otherwise saying drafted findings are merged by hand.
 - An action the steering loop runs whose target does not resolve fails back to
   the loop with what was looked for (`ActionExecution(ask_on_unresolved_target=False)`)
   rather than opening a target question to the auditor from inside the tool
