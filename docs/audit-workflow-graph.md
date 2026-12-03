@@ -4,7 +4,7 @@ What each stage of an audit run actually does: what it waits for, what it is
 shown, what it asks a model, what it writes back, and what it costs.
 
 This is a reference for the **executable** audit lifecycle as the code declares
-it today — `audit_workflow_v3`, 36 capabilities. It is derived from
+it today — `audit_workflow_v3`, 37 capabilities. It is derived from
 `backend/app/agent/workflows/audit.py`, the grouped capability declarations
 under `backend/app/agent/capabilities/`, the context presets in
 `backend/app/agent/context/presets.py`, and the execution bindings in
@@ -64,6 +64,7 @@ Capability modules attach behaviour to these IDs; they never restate an edge.
                               │                        │
   documents.text_ready        │                        │
         ├──► documents.pages_transcribed               │
+        │        ├──► documents.outline_ready          │
         │        ├──► documents.categorized ──► documents.types_classified
         │        │            │                          │      │
         │        │            │                  documents.evidence_read
@@ -361,6 +362,7 @@ the dependent can still do.*
 | `report.working_draft` | `findings.drafted` | |
 | `audit.verified` | `working_papers.generated`, `report.working_draft` | |
 | `documents.pages_transcribed` | `documents.text_ready` | One unextractable document must not withhold transcribing the others. |
+| `documents.outline_ready` | `documents.text_ready`, `documents.pages_transcribed` | One unextractable or untranscribed document must not block outlining the others. |
 | `documents.categorized` | `documents.pages_transcribed` | One untranscribed page or unconfigured vision profile must not block categorizing text documents. |
 | `documents.analysis_chunks_ready` | `documents.text_ready`, `documents.pages_transcribed`, `documents.categorized` | One unextractable, untranscribed, or uncategorized document must not withhold the others. |
 | `documents.analysis_groups_merged` | `documents.analysis_chunks_ready` | Partial chunks still consolidate for the documents that succeeded. |
@@ -816,6 +818,21 @@ are reported in readiness, run warnings, and coverage (`visual_page_limit_reache
 when no vision profile is configured, units settle as `awaiting_confirmation`
 (`document_requires_vision`) without blocking sibling text documents.
 
+### `documents.outline_ready` — Document outline
+
+| | |
+| --- | --- |
+| Depends on | `documents.text_ready`, `documents.pages_transcribed` |
+| Units | one per extracted document without a current outline (`document_outline:<doc>`) |
+| Binding | deterministic (`_bind_outline`) — calls `document_outline.ensure_outline` with zero model turns |
+| Context | none — pure local structural build |
+| Output | `Documents/.outline/<id>.json` holding cleaned `headings` (`[{text, level, page, text_offset}]`), `sections` (contiguous spans with `heading_path` and page ranges, or 5-page fallback groups when no headings exist), `embedded_documents` (from `Page X of Y` restarts), and informational PDF `bookmarks` + `bookmark_agreement` |
+
+Readiness is keyed on `extracted_text_sha1` + `transcript_sha1` + `layout_version` +
+`OUTLINE_VERSION`. Applies numbered-bold clause promotion with sibling library-level
+inheritance, drops contents-page headings, repeated running titles (≥ 3 pages), and
+`Note:` / wrapped-fragment noise, and cleans up on `replace_document` / `remove_document`.
+
 ### `documents.categorized` — Document classification
 
 | | |
@@ -892,10 +909,10 @@ rebuilds it.
 | | |
 | --- | --- |
 | Depends on | `documents.text_ready`, `documents.pages_transcribed`, `documents.categorized` |
-| Units | one per bounded source chunk (`document_chunk:<doc>:<chunk>`), packing consecutive eligible text pages up to `ANALYSIS_CHUNK_CHARACTERS` (24k) with `[[page N]]` markers, plus per-page visual units when routed (`document_visual_page_analysis`) |
+| Units | one per bounded source chunk (`document_chunk:<doc>:<chunk>`), packing consecutive eligible pages (preferring stored canonical `markdown` with `origin="structured_markdown"`, falling back to raw `text` or `model_transcript`) up to `ANALYSIS_CHUNK_CHARACTERS` (24k) with `[[page N]]` markers, plus per-page visual units when routed (`document_visual_page_analysis`) |
 | Binding | pipeline, **proposal-only** (`executor_id=None`) — a chunk analysis is run-local; its durable home is the unit's proposal sidecar, not a workspace collection |
 | Context | one preset per unit kind: `documents.analysis_chunk` / `documents.analysis_visual_page` / `documents.analysis_structured` |
-| Output | `{summary_markdown, audit_notes_markdown, citations[]}` with globally unique chunk/page-prefixed citation IDs (`ac03-c1`, `v045-c1`) |
+| Output | `{summary_markdown, audit_notes_markdown, citations[]}` with globally unique chunk/page-prefixed citation IDs (`ac03-c1`, `v045-c1`); citations resolve against the stored `markdown` span (with `origin="structured_markdown"`, exact offsets/hash, and unambiguous raw `text` back-mapping attached at reduction commit) |
 | Barrier | **parallel** — independent, and they commit nothing |
 
 The category edge is not optional here. This pass excludes transaction

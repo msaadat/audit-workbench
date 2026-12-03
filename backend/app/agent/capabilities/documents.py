@@ -30,6 +30,7 @@ from ... import (
     document_classification,
     document_masters,
     document_media,
+    document_outline,
     document_schemas,
     document_types,
     documents as document_service,
@@ -50,6 +51,7 @@ from ..workflows import documents as documents_workflow
 CAPABILITY_IDS: tuple[str, ...] = (
     "documents.text_ready",
     "documents.pages_transcribed",
+    "documents.outline_ready",
     "documents.categorized",
     "documents.types_classified",
     "documents.evidence_read",
@@ -439,9 +441,12 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
 
     Visual-only and unusable pages without a stored transcript are excluded
     *before* packing so an untranscribed scan never pollutes a packed text
-    chunk. Pages carrying a persisted intake transcript enter the text stream
-    with ``origin='model_transcript'`` so they are analysed and cited without a
-    second vision call.
+    chunk. Structured pages prefer their stored canonical ``markdown`` layer
+    (``origin='structured_markdown'``) so tables and de-headered prose reach
+    the model intact; legacy or plain extractions fall back to raw ``text``
+    (``origin='extracted_text'``). Pages carrying a persisted intake transcript
+    enter the text stream with ``origin='model_transcript'`` so they are
+    analysed and cited without a second vision call.
     """
     extracted = analyzable(workspace, document_id)
     if extracted is None:
@@ -450,10 +455,20 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
     eligible_pages: list[dict] = []
     for page in extracted.get("pages") or []:
         text = str(page.get("text") or "")
+        markdown = str(page.get("markdown") or "")
         is_textless = bool(page.get("image_only")) or bool(
             page.get("no_usable_text_no_image")
         )
-        if not is_textless and text:
+        if not is_textless and markdown.strip():
+            eligible_pages.append(
+                {
+                    **dict(page),
+                    "text": markdown,
+                    "characters": len(markdown),
+                    "origin": "structured_markdown",
+                }
+            )
+        elif not is_textless and text:
             eligible_pages.append({**dict(page), "origin": "extracted_text"})
         elif not full_visual and document_service.page_has_transcript(page):
             transcript_md = document_service.page_transcript_markdown(page)
@@ -877,6 +892,77 @@ def _documents_pages_transcribed() -> Capability:
         _pages_transcribed_units,
         context="documents.page_transcription",
         barrier="all_settled_parallel",
+        invalidate_on=("documents",),
+        produces=("document",),
+        accepts_refs=("document",),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# documents.outline_ready
+# --------------------------------------------------------------------------- #
+def _outline_ready(workspace: Workspace, scope: dict) -> Readiness:
+    """Every extracted document carries a current deterministic outline sidecar."""
+    document_scope = corpus_scope(workspace, scope)
+    blocked = _unknown_documents(document_scope)
+    if blocked is not None:
+        return blocked
+    pending: list[str] = []
+    for document_id in document_scope.document_ids:
+        extracted = document_service.cached_extraction(workspace, document_id)
+        if extracted is None or str(extracted.get("state") or "") == "failed":
+            continue
+        if not document_outline.is_current(workspace, document_id, extracted):
+            pending.append(document_id)
+    details = {
+        "documents": len(document_scope.document_ids),
+        "missing_outline": len(pending),
+    }
+    if not pending:
+        return Readiness("satisfied", details=details)
+    return Readiness(
+        "missing",
+        (
+            f"{counted(len(pending), 'document')} "
+            f"{verb(len(pending), 'has', 'have')} no current outline",
+        ),
+        details=details,
+    )
+
+
+def _outline_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    document_scope = corpus_scope(workspace, scope)
+    known = {str(item.get("id")): item for item in workspace.documents}
+    forced = _forced(scope)
+    units: list[UnitSpec] = []
+    for document_id in document_scope.document_ids:
+        extracted = document_service.cached_extraction(workspace, document_id)
+        if extracted is None or str(extracted.get("state") or "") == "failed":
+            continue
+        if not forced and document_outline.is_current(workspace, document_id, extracted):
+            continue
+        units.append(
+            UnitSpec(
+                semantic_unit_id("document_outline", document_id),
+                "document_outline",
+                f"Build outline — {known[document_id].get('title') or document_id}",
+                (f"document:{document_id}",),
+                {"document_id": document_id},
+            )
+        )
+    return units
+
+
+def _documents_outline_ready() -> Capability:
+    return Capability(
+        "documents.outline_ready",
+        "document_outline",
+        "Document outline",
+        "document_outline",
+        documents_workflow.dependencies("documents.outline_ready"),
+        _outline_ready,
+        _outline_units,
+        context=None,
         invalidate_on=("documents",),
         produces=("document",),
         accepts_refs=("document",),
@@ -2101,6 +2187,7 @@ DOCUMENT_SCOPE_CHECKPOINT = "document_scope"
 STAGE_CHECKPOINTS: dict[str, str] = {
     "documents.text_ready": DOCUMENT_SCOPE_CHECKPOINT,
     "documents.pages_transcribed": DOCUMENT_SCOPE_CHECKPOINT,
+    "documents.outline_ready": DOCUMENT_SCOPE_CHECKPOINT,
     "documents.analysis_chunks_ready": DOCUMENT_SCOPE_CHECKPOINT,
 }
 
@@ -2108,6 +2195,7 @@ STAGE_CHECKPOINTS: dict[str, str] = {
 _BUILDERS = {
     "documents.text_ready": _documents_text_ready,
     "documents.pages_transcribed": _documents_pages_transcribed,
+    "documents.outline_ready": _documents_outline_ready,
     "documents.categorized": _documents_categorized,
     "documents.types_classified": _documents_types_classified,
     "documents.evidence_read": _documents_evidence_read,

@@ -15,11 +15,18 @@ import json
 import math
 from pathlib import Path
 import re
+import threading
 from typing import Iterable
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
+
+# PDFium's C library uses process-global state and is not thread-safe. Every
+# PDFium call in the process goes through this lock — parallel transcription
+# units, the viewer's page renders and the highlight lookup, which run on
+# request threads beside a live run — while LLM calls still run concurrently.
+_PDFIUM_LOCK = threading.RLock()
 
 PREPARATION_IMPLEMENTATION = "audit-workbench-document-media-v1"
 PREPARATION_POLICY = {
@@ -103,29 +110,30 @@ def _source_image(
                 raise MediaPreparationError(
                     "PDF visual rendering requires pypdfium2."
                 ) from error
-            pdf = pdfium.PdfDocument(str(path))
-            try:
-                if not 1 <= int(page) <= len(pdf):
-                    raise MediaPreparationError(
-                        f"PDF page {page} does not exist."
-                    )
-                pdf_page = pdf[int(page) - 1]
+            with _PDFIUM_LOCK:
+                pdf = pdfium.PdfDocument(str(path))
                 try:
-                    width_points, height_points = pdf_page.get_size()
-                    requested_scale = PREPARATION_POLICY["render_pdf_dpi"] / 72
-                    safe_scale = min(
-                        requested_scale,
-                        8_192 / max(1.0, width_points, height_points),
-                    )
-                    rendered = pdf_page.render(scale=safe_scale)
+                    if not 1 <= int(page) <= len(pdf):
+                        raise MediaPreparationError(
+                            f"PDF page {page} does not exist."
+                        )
+                    pdf_page = pdf[int(page) - 1]
                     try:
-                        image = rendered.to_pil().copy()
+                        width_points, height_points = pdf_page.get_size()
+                        requested_scale = PREPARATION_POLICY["render_pdf_dpi"] / 72
+                        safe_scale = min(
+                            requested_scale,
+                            8_192 / max(1.0, width_points, height_points),
+                        )
+                        rendered = pdf_page.render(scale=safe_scale)
+                        try:
+                            image = rendered.to_pil().copy()
+                        finally:
+                            rendered.close()
                     finally:
-                        rendered.close()
+                        pdf_page.close()
                 finally:
-                    pdf_page.close()
-            finally:
-                pdf.close()
+                    pdf.close()
             return image, int(page)
 
         with Image.open(path) as source:
@@ -422,6 +430,11 @@ def _render_pdf_page_cached(
 ) -> bytes:
     """Render one PDF page to PNG bytes, cached by content hash and page."""
     del source_sha1
+    with _PDFIUM_LOCK:
+        return _render_pdf_page(path_str, page, dpi)
+
+
+def _render_pdf_page(path_str: str, page: int, dpi: int) -> bytes:
     try:
         import pypdfium2 as pdfium
     except ImportError as error:
@@ -796,6 +809,12 @@ def _locate_audit_notes(
 
 
 def locate_analysis_highlights(workspace: Workspace, document_id: str) -> dict:
+    """Locate analysis citations on the PDF's pages, under the PDFium lock."""
+    with _PDFIUM_LOCK:
+        return _locate_analysis_highlights(workspace, document_id)
+
+
+def _locate_analysis_highlights(workspace: Workspace, document_id: str) -> dict:
     """Locate normalized PDF bounding boxes for every extracted field or citation."""
     from . import document_analysis, documents
 

@@ -664,7 +664,7 @@ def replace_document(workspace: Workspace, doc_id: str, filename: str, content: 
     The stable document ID lets existing links resolve to the current file while
     their stored source hash continues to reveal that the evidence has changed.
     """
-    from . import document_analysis, document_search
+    from . import document_analysis, document_outline, document_search
     with document_analysis.document_lock(workspace, doc_id):
         doc = _document(workspace, doc_id)
         source, suffix, _ = _validate_upload(filename, str(doc.get("category") or ""))
@@ -680,6 +680,7 @@ def replace_document(workspace: Workspace, doc_id: str, filename: str, content: 
         if old_path is not None and old_path != target:
             old_path.unlink(missing_ok=True)
         cache_path(workspace, doc_id).unlink(missing_ok=True)
+        document_outline.remove_sidecars(workspace, doc_id)
         doc.update(
             file=target.name,
             source=source,
@@ -717,9 +718,15 @@ def remove_document(workspace: Workspace, doc_id: str) -> None:
     except WorkspaceError:
         pass
     cache_path(workspace, doc_id).unlink(missing_ok=True)
-    from . import document_analysis, document_classification, document_search
+    from . import (
+        document_analysis,
+        document_classification,
+        document_outline,
+        document_search,
+    )
     document_analysis.remove_sidecars(workspace, doc_id)
     document_classification.remove_sidecars(workspace, doc_id)
+    document_outline.remove_sidecars(workspace, doc_id)
     document_search.remove_sidecars(workspace, doc_id)
     workspace.documents.remove(doc)
     workspace.save()

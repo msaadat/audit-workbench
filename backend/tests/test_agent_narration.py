@@ -861,6 +861,7 @@ def test_next_steps_come_from_readiness_and_preserve_declared_outcomes():
         if step["capability"] == "documents.analysis_generated":
             # Both branches of the documents graph, or evidence is left untyped.
             assert step["requested_outcomes"] == [
+                "documents.outline_ready",
                 "documents.categorized",
                 "documents.types_classified",
                 "documents.schemas_stamped",

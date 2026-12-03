@@ -44,6 +44,10 @@ WORKFLOW_ID = "documents_workflow_v1"
 DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "documents.text_ready": (),
     "documents.pages_transcribed": ("documents.text_ready",),
+    "documents.outline_ready": (
+        "documents.text_ready",
+        "documents.pages_transcribed",
+    ),
     "documents.categorized": ("documents.pages_transcribed",),
     "documents.types_classified": ("documents.categorized",),
     "documents.evidence_read": ("documents.types_classified",),
@@ -74,6 +78,7 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
 AUDIT_CAPABILITY_IDS: tuple[str, ...] = (
     "documents.text_ready",
     "documents.pages_transcribed",
+    "documents.outline_ready",
     "documents.categorized",
     "documents.types_classified",
     "documents.evidence_read",
@@ -96,6 +101,7 @@ BASIS_PRODUCERS: dict[str, tuple[str, ...]] = {
 # "Analyze these documents" requests the generated outcome. Auditor review is
 # never requested on the agent's behalf.
 FULL_DOCUMENT_OUTCOMES = [
+    "documents.outline_ready",
     "documents.categorized",
     "documents.types_classified",
     "documents.schemas_stamped",

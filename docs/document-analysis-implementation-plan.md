@@ -33,8 +33,8 @@ field by field. The same test found three gaps on the evidence path that predate
 phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
-**Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), and B (2.1) are
-done** and passed acceptance:
+**Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2)
+and D (3.1) are done** and passed acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -42,6 +42,11 @@ done** and passed acceptance:
 - **Stage B (2.1)** upgraded all three Test workspace PDFs in place (`LAYOUT_VERSION`
   1 → 2) at `0.53–0.76 s/page` with unchanged `extracted_text_sha1`,
   `transcript_sha1`, and `search=ready` manifests.
+- **Stage C (2.2)** map units read the stored page Markdown, and citations
+  resolve against it (Policy pp. 2–11 and SOP p. 50 tables included) while
+  fabricated excerpts are still dropped.
+- **Stage D (3.1)** built outlines for all three Test PDFs with no model call,
+  matching 70/70 contents-page headings (eval §7.5).
 
 The rest of the plan is built in the small stages below, one at a time, each
 shippable on its own and each with its own "done when".
@@ -50,8 +55,8 @@ shippable on its own and each with its own "done when".
 |---|---|---|---|
 | 0 | A report that measures a run the same way every time | 0.5 | **Done** |
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
-| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.4, 2.5, 2.6 done (stages A1, A2, B)**; 2.2–2.3 planned (C, J) |
-| 3 | Outline, durable section notes, two-level merge by section | 10–12 | Planned |
+| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
+| 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1 done (stage D)**; 3.2–3.5 planned (E, F, G) |
 | 4 | Retrieval over sections and notes | 4–5 | Planned |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
@@ -78,8 +83,8 @@ decision (4.4), come after it.
 | A3 (**V1 done**; V2, V4, V5 remaining) | V1, V2, V4, V5 | 4 | A2 | Scanned vouchers typed and read (**V1 done**); evidence coverage that counts pages producing fields; schemas guarded against one document reshaping them |
 | L | V3 | 3 | A3 | Multi-voucher packs split into one typed document per voucher |
 | **B (Done)** | 2.1 (with DOCX) | 2 | – | Page Markdown, layout regions and headings stored beside today's text, no hash change |
-| C | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
-| D | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
+| **C (Done)** | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
+| **D (Done)** | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
 | E | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
 | F | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 reads |
 | G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
@@ -550,7 +555,7 @@ unchanged shas, and their headings match eval §7.5.
     headings (including `6.5. Risk & Credit Policy`, `7. Approvals`, `10. Material
     Outsourcing`), `pic>=0.25=[]`
 
-### 2.2 The model reads Markdown; citations resolve against stored Markdown (2 days) — stage C
+### 2.2 The model reads Markdown; citations resolve against stored Markdown (2 days) — stage C — **Done**
 **Change.** Map units are given page `markdown` instead of plain text, with
 `page-header` and `page-footer` regions removed before storage so the model
 reads a stored canonical `markdown` layer. Because `pypdf`'s raw `text` has
@@ -581,6 +586,29 @@ cleanly to its stored span; an excerpt not in the page is still dropped.
 
 **Done when.** On the Test workspace (including Policy pp. 2–11 and SOP p. 50),
 citation survival (citations kept ÷ declared) is no lower than with plain text.
+
+**Status: done.**
+- **Implementation:** `chunk_specs` (`app/agent/capabilities/documents.py`) and
+  `analysis_chunks` (`app/document_analysis.py`) prefer stored canonical
+  `markdown` (`origin="structured_markdown"`) when available, falling back to
+  raw `text` (`extracted_text`) or `model_transcript`. `validate_citations`
+  checks exact match then Markdown-formatting-normalized match (`normalized_index`)
+  on the reported page before searching sibling pages. A resolved citation
+  carries the stored span's `start_character`/`end_character`,
+  `origin="structured_markdown"` and `stored_excerpt_hash` (the hash of the
+  exact stored Markdown span). Its `excerpt` is that span's readable text
+  (`markdown_plain_text`, with table pipes, `**` and `<br>` removed), and
+  `excerpt_hash` hashes the excerpt. The excerpt is shown to the auditor,
+  carried into evidence anchors, and searched for in the PDF's text layer to
+  draw highlights, so it must read as the document does.
+  `map_span_to_raw_text` and `attach_raw_text_offsets` (called in `_bind_reduction`
+  `accept()` without bloating chunk context bundles) attach unambiguous
+  `raw_start_character`/`raw_end_character` offsets onto `structured_markdown`
+  citations while retaining table-reordered or `pypdf`-split spans cleanly.
+- **Verification:** Policy pp. 2–11 Markdown table excerpts (`<br>`, `**`, `|`)
+  and SOP p. 50 ICM table excerpts resolve to their exact reported pages and
+  stored spans while fabricated excerpts are dropped; `text`,
+  `extracted_text_sha1`, and `document_search._resolve` remain unchanged.
 
 ### 2.3 Route pages to the model by text layer and layout (1 day) — stage J
 **Change.** A page goes to the model when either of these holds:
@@ -949,7 +977,7 @@ On the `procurementsol` copy, with the four test vouchers:
 
 Design: eval §5.2–§5.7, §5.10.
 
-### 3.1 `documents.outline_ready` (2 days) — stage D
+### 3.1 `documents.outline_ready` (2 days) — stage D — **Done**
 **Change.** A deterministic capability, with no model call. It builds
 `Documents/.outline/<id>.json` from the page headings (2.1):
 - `headings`: `[{text, level, page, text_offset}]`;
@@ -980,6 +1008,30 @@ outline_ready`.
 - the page-group fallback;
 - the three Test PDFs' outlines against their contents pages (70/70, eval
   §7.5).
+
+**Status: done.**
+- **Implementation:** pure `app/document_outline.py` (`OUTLINE_VERSION = 1`)
+  persists `Documents/.outline/<id>.json`, keyed on `extracted_text_sha1` +
+  `transcript_sha1` + `layout_version` + `OUTLINE_VERSION`, with sidecar cleanup
+  in `replace_document` / `remove_document`. Wired `documents.outline_ready`
+  (`("documents.text_ready", "documents.pages_transcribed")`) across
+  `workflows/documents.py`, `workflows/audit.py` (audit graph **36 → 37**),
+  `capabilities/documents.py`, `documents_execution.py` (`_bind_outline`),
+  `audit_execution.py`, and `capabilityLabels.ts`. Also serialized PDFium C
+  calls in `document_media.py` (`_PDFIUM_LOCK`) to prevent intermittent parallel
+  page-render races.
+- **Test workspace verification:** `ensure_outline` persisted outlines for all
+  three PDFs with unchanged `extracted_text_sha1`, `transcript_sha1`, and
+  `search=ready`, matching **70/70** contents-page headings (eval §7.5):
+  - `c6_annex_ii` (24p): `47` headings, `47` sections, `contents_pages=[2]`,
+    `15/15` TOC recall
+  - `outsourcing_arrangements_sop` (51p): `91` headings (including transcribed
+    p51 `11. SIGN OFFS`), `92` sections, `contents_pages=[3]`, `19/19` TOC recall
+  - `policy_for_outsourcing_arrangements` (45p): `56` headings (promoted
+    `6.5.` inherits `H5` under `6.`, `7.`/`10.` inherit `H3`; transcribed p45
+    `Policy Signoffs:` included), `56` sections, `contents_pages=[14, 15]`,
+    `embedded_documents=[1–11 SUMMARY OF CHANGES, 12–45 Policy for Outsourcing
+    Arrangements]`, `bookmark_agreement=2/4 (0.5)`, `36/36` TOC recall
 
 ### 3.2 Section units replace page packing (1.5 days) — stage E
 **Change.** Analysis units are built from outline sections: consecutive

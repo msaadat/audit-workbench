@@ -159,6 +159,7 @@ UNNARRATED_CAPABILITIES = frozenset({
     "sources.imported",
     "documents.text_ready",
     "documents.pages_transcribed",
+    "documents.outline_ready",
     "documents.analysis_chunks_ready",
     "documents.analysis_groups_merged",
     "documents.analysis_generated",
@@ -3322,6 +3323,10 @@ _PARTIAL_DEPENDENCIES = {
     # partial for the same reason — one unanalyzable document does not withhold
     # the analyses of the others.
     "documents.pages_transcribed": {"documents.text_ready"},
+    "documents.outline_ready": {
+        "documents.text_ready",
+        "documents.pages_transcribed",
+    },
     "documents.categorized": {"documents.pages_transcribed"},
     "documents.analysis_chunks_ready": {
         "documents.text_ready",

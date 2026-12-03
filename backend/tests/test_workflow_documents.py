@@ -204,6 +204,10 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
     assert documents_workflow.DEPENDENCIES == {
         "documents.text_ready": (),
         "documents.pages_transcribed": ("documents.text_ready",),
+        "documents.outline_ready": (
+            "documents.text_ready",
+            "documents.pages_transcribed",
+        ),
         "documents.categorized": ("documents.pages_transcribed",),
         "documents.types_classified": ("documents.categorized",),
         "documents.evidence_read": ("documents.types_classified",),
@@ -218,12 +222,14 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
         "documents.analysis_reviewed": ("documents.analysis_generated",),
     }
     assert documents_workflow.FULL_DOCUMENT_OUTCOMES == [
+        "documents.outline_ready",
         "documents.categorized",
         "documents.types_classified",
         "documents.schemas_stamped",
         "documents.analysis_generated",
     ]
     assert documents_workflow.outcomes_for_template("document_analysis") == [
+        "documents.outline_ready",
         "documents.categorized",
         "documents.types_classified",
         "documents.schemas_stamped",
@@ -1051,6 +1057,7 @@ def test_reuse_does_not_assess_currency(monkeypatch):
     assert finished["workflow"]["reused_capabilities"] == [
         "documents.text_ready",
         "documents.pages_transcribed",
+        "documents.outline_ready",
         "documents.categorized",
         "documents.types_classified",
         "documents.evidence_read",
@@ -3201,3 +3208,85 @@ def test_document_analysis_context_allowlist_includes_visual_page_limit():
     from app.agent import routing
 
     assert "visual_page_limit" in routing.TEMPLATE_RUN_CONTEXT_KEYS["document_analysis"]
+
+
+def test_workflow_feeds_structured_markdown_and_persists_markdown_citations(
+    monkeypatch,
+):
+    """Stage C (2.2): map chunks send stored Markdown and committed citations retain origin."""
+    ws, document = _policy_workspace("Structured Markdown workflow")
+    extracted = documents.extract_document(ws, document["id"])
+    raw_text = extracted["pages"][0]["text"]
+    md_text = (
+        "## **1. Approval Controls**\n\n"
+        "| Threshold | Approver |\n"
+        "|---|---|\n"
+        "| Over PKR 5M | Board Risk<br>Committee |\n\n"
+        f"{raw_text}"
+    )
+    # Attach structured markdown directly to cached extraction without altering text or sha.
+    cache_file = documents.cache_path(ws, document["id"])
+    updated = {
+        **extracted,
+        "layout_version": documents.LAYOUT_VERSION,
+        "pages": [{**extracted["pages"][0], "markdown": md_text}],
+    }
+    cache_file.write_text(json.dumps(updated), encoding="utf-8")
+
+    chunks = document_capabilities.chunk_specs(ws, document["id"], {"document_ids": [document["id"]]})
+    assert len(chunks) == 1
+    assert chunks[0]["text"] == md_text
+    assert chunks[0]["segments"][0]["origin"] == "structured_markdown"
+
+    seen_map_prompts: list[str] = []
+
+    def _map_response(user: str) -> dict:
+        seen_map_prompts.append(user)
+        return {
+            "summary_markdown": "## Summary\n\nBoard approval applies above PKR 5M [C1] and policy rules apply [C2].",
+            "audit_notes_markdown": "## Notes\n\nInspect approvals [C1] [C2].",
+            "citations": [
+                {
+                    "id": "C1",
+                    "page": 1,
+                    "excerpt": "Over PKR 5M Board Risk Committee",
+                },
+                {
+                    "id": "C2",
+                    "page": 1,
+                    "excerpt": raw_text[:60].strip(),
+                },
+            ],
+        }
+
+    _fake_model(monkeypatch, {MAP_TAG: _map_response})
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze structured policy",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{document['id']}"],
+            },
+            context={"document_ids": [document["id"]], "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed"
+    assert seen_map_prompts and "| Over PKR 5M | Board Risk<br>Committee |" in seen_map_prompts[0]
+
+    loaded = workspaces.load_workspace(ws.id)
+    detail = document_analysis.load_analysis(loaded, document["id"])
+    citations = detail["effective"]["citations"]
+    assert len(citations) == 2
+    assert all(c.get("origin") == "structured_markdown" for c in citations)
+    # C1 lives only in the Markdown table (with <br>), C2 also maps unambiguously to raw text.
+    table_cit = next(c for c in citations if "PKR 5M" in c["excerpt"])
+    prose_cit = next(c for c in citations if "PKR 5M" not in c["excerpt"])
+    assert "raw_start_character" not in table_cit
+    assert prose_cit["raw_start_character"] == 0
+    assert raw_text[prose_cit["raw_start_character"] : prose_cit["raw_end_character"]] == prose_cit["excerpt"]
+

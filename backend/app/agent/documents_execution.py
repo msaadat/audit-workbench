@@ -26,6 +26,7 @@ from .. import (
     document_classification,
     document_masters,
     document_media,
+    document_outline,
     document_schemas,
     document_types,
     intake,
@@ -146,6 +147,7 @@ class DocumentWorkflowExecution(BaseRunner):
     stage_titles = {
         "document_text": "Document text",
         "document_transcription": "Document page transcription",
+        "document_outline": "Document outline",
         "document_categories": "Document classification",
         "document_types": "Document types",
         "document_masters": "Evidence readings",
@@ -479,6 +481,51 @@ class DocumentWorkflowExecution(BaseRunner):
             return self._unreadable_document(document_id, (document_ref(document_id),))
         pages = len(extracted.get("pages") or [])
         self.task_detail(task, f"{self._title(document_id)}: {counted(pages, 'page')} extracted.")
+        self.task_status(task, "completed")
+        return DeterministicUnitResult("succeeded", (document_ref(document_id),))
+
+    # ------------------------------------------------- documents.outline_ready
+    def _bind_outline(
+        self,
+        subject: Workspace,
+        run: dict,
+        capability: workflow.Capability,
+        stage: dict,
+        unit: dict,
+    ) -> DeterministicUnitResult:
+        """Deterministic execution for ``documents.outline_ready`` (zero model calls)."""
+        self.ws = subject
+        document_id = self._parent(unit, "document")
+        task = self.add_task(
+            "document_outline", "workflow:document_outline", "Document outline"
+        )
+        self.task_status(task, "running")
+        outline = document_outline.ensure_outline(
+            self.ws,
+            document_id,
+            force=workflow_scope(self.run).get("generation_mode") == "force",
+        )
+        self.ws = self.ws.reload()
+        if outline is None:
+            self.task_detail(
+                task, f"{self._title(document_id)}: no extractable content."
+            )
+            self.task_status(task, "completed")
+            return self._unreadable_document(document_id, (document_ref(document_id),))
+        headings_count = len(outline.get("headings") or [])
+        sections_count = len(outline.get("sections") or [])
+        if outline.get("fallback"):
+            detail = (
+                f"{self._title(document_id)}: "
+                f"{counted(sections_count, 'page-group section')} (no headings)."
+            )
+        else:
+            detail = (
+                f"{self._title(document_id)}: "
+                f"{counted(headings_count, 'heading')}, "
+                f"{counted(sections_count, 'section')}."
+            )
+        self.task_detail(task, detail)
         self.task_status(task, "completed")
         return DeterministicUnitResult("succeeded", (document_ref(document_id),))
 
@@ -1877,6 +1924,9 @@ class DocumentWorkflowExecution(BaseRunner):
                         "against analyzed chunks."
                     )
                 reattached_citations.append(dict(full))
+            reattached_citations = document_analysis.attach_raw_text_offsets(
+                reattached_citations, extracted
+            )
             included_analyses = [
                 item
                 for item in analyses
@@ -2521,6 +2571,10 @@ class DocumentWorkflowExecution(BaseRunner):
 # warning is the one edge kept blocking below.
 _PARTIAL_DEPENDENCIES = {
     "documents.pages_transcribed": {"documents.text_ready"},
+    "documents.outline_ready": {
+        "documents.text_ready",
+        "documents.pages_transcribed",
+    },
     "documents.categorized": {"documents.pages_transcribed"},
     "documents.types_classified": {"documents.categorized"},
     "documents.evidence_read": {"documents.types_classified"},
@@ -2589,6 +2643,7 @@ _PIPELINE_BINDERS = {
 }
 _DETERMINISTIC_BINDERS = {
     "documents.text_ready": ("_bind_extraction", {"deterministic": "documents.extract"}),
+    "documents.outline_ready": ("_bind_outline", {"deterministic": "documents.outline"}),
     "documents.analysis_reviewed": (
         "_bind_review",
         {"deterministic": "documents.review"},

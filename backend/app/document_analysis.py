@@ -621,6 +621,22 @@ def _packed_length(pack: list[tuple[int, str, str]]) -> int:
     return total
 
 
+def _page_chunk_source(page: Mapping[str, object]) -> tuple[str, str]:
+    """Select the canonical text layer and origin for one page in analysis chunks.
+
+    When a caller has not explicitly pinned ``origin`` (such as ``model_transcript``
+    or legacy ``extracted_text``), structured ``markdown`` is preferred over raw
+    ``pypdf`` ``text`` so map units read clean tables and de-headered prose.
+    """
+    explicit_origin = str(page.get("origin") or "")
+    markdown = str(page.get("markdown") or "")
+    if explicit_origin == "structured_markdown" and markdown.strip():
+        return markdown, "structured_markdown"
+    if not explicit_origin and markdown.strip():
+        return markdown, "structured_markdown"
+    return str(page.get("text") or ""), explicit_origin or "extracted_text"
+
+
 def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARACTERS) -> list[dict]:
     """Build complete, non-overlapping model chunks packing consecutive pages up to max_characters."""
     limit = max(1, int(max_characters))
@@ -647,11 +663,10 @@ def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARAC
         pack = []
 
     for page in extracted.get("pages") or []:
-        text = str(page.get("text") or "")
+        text, origin = _page_chunk_source(page)
         if not text:
             continue
         page_no = int(page["page"])
-        origin = str(page.get("origin") or "extracted_text")
         if len(text) > limit:
             _flush_pack()
             start = 0
@@ -699,8 +714,218 @@ def analysis_chunks(extracted: dict, max_characters: int = ANALYSIS_CHUNK_CHARAC
     return chunks
 
 
-def validate_citations(citations: list[dict], chunks: list[dict], source_sha1: str) -> list[dict]:
-    allowed: dict[int, list[tuple[str, str]]] = {}
+_MD_TABLE_SEP_ROW_RE = re.compile(
+    r"[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*(?=\r?\n|$)"
+)
+_MD_ATX_PREFIX_RE = re.compile(r"[ \t]*#{1,6}[ \t]+")
+_HTML_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_HTML_INLINE_TAG_RE = re.compile(
+    r"</?(?:u|sup|sub|b|i|em|strong)>", re.IGNORECASE
+)
+_MIN_NORMALIZED_MATCH_CHARS = 6
+
+
+def normalized_index(text: str, *, markdown: bool = False) -> tuple[str, list[int]]:
+    """Build a casefolded, whitespace-collapsed string with a per-character index map.
+
+    Returns ``(normalized, positions)`` where ``positions[k]`` is the character
+    index in ``text`` that produced ``normalized[k]``. When ``markdown=True``,
+    Markdown structural/formatting syntax (ATX ``#`` prefixes, table pipes and
+    separator rows, ``<br>`` tags, inline HTML emphasis tags, and ``**``/``__``/
+    ``*``/``_``/`` ` `` emphasis markers) is ignored so plain-text excerpts quoted
+    from Markdown tables or headings map back to their exact stored span.
+    """
+    source = str(text or "")
+    n = len(source)
+    chars: list[str] = []
+    positions: list[int] = []
+    prev_space = True
+
+    def _emit_space(idx: int) -> None:
+        nonlocal prev_space
+        if not prev_space:
+            chars.append(" ")
+            positions.append(idx)
+            prev_space = True
+
+    def _emit_char(ch: str, idx: int) -> None:
+        nonlocal prev_space
+        for folded in ch.casefold():
+            chars.append(folded)
+            positions.append(idx)
+        prev_space = False
+
+    i = 0
+    while i < n:
+        ch = source[i]
+        if markdown:
+            if i == 0 or source[i - 1] == "\n":
+                sep_match = _MD_TABLE_SEP_ROW_RE.match(source, i)
+                if sep_match:
+                    _emit_space(i)
+                    i = sep_match.end()
+                    continue
+                atx_match = _MD_ATX_PREFIX_RE.match(source, i)
+                if atx_match:
+                    _emit_space(i)
+                    i = atx_match.end()
+                    continue
+            if ch == "<":
+                br_match = _HTML_BR_RE.match(source, i)
+                if br_match:
+                    _emit_space(i)
+                    i = br_match.end()
+                    continue
+                tag_match = _HTML_INLINE_TAG_RE.match(source, i)
+                if tag_match:
+                    i = tag_match.end()
+                    continue
+            if ch == "|":
+                _emit_space(i)
+                i += 1
+                continue
+            if ch == "`":
+                i += 1
+                continue
+            if ch in {"*", "_"}:
+                if i + 1 < n and source[i + 1] == ch:
+                    i += 2
+                    continue
+                prev_alnum = i > 0 and source[i - 1].isalnum()
+                next_alnum = i + 1 < n and source[i + 1].isalnum()
+                if not (prev_alnum and next_alnum):
+                    i += 1
+                    continue
+        if ch.isspace():
+            _emit_space(i)
+            i += 1
+            continue
+        _emit_char(ch, i)
+        i += 1
+
+    if chars and chars[-1] == " ":
+        chars.pop()
+        positions.pop()
+    return "".join(chars), positions
+
+
+_MD_DOUBLE_MARK_RE = re.compile(r"\*\*|__|`")
+_MD_SINGLE_MARK_RE = re.compile(r"(?<![^\W_])[*_]|[*_](?![^\W_])")
+
+
+def markdown_plain_text(span: str) -> str:
+    """The readable text of a stored Markdown span, with its syntax removed.
+
+    A citation's ``excerpt`` is shown to the auditor, carried into evidence
+    anchors, and searched for in the PDF's own text layer to draw highlights,
+    so it must read as the document does — not as ``|**CFO**|50,000|<br>``.
+    The exact stored span stays addressable through the citation's offsets and
+    ``stored_excerpt_hash``. Mirrors what :func:`normalized_index` ignores.
+    """
+    text = _HTML_BR_RE.sub(" ", str(span or ""))
+    text = _HTML_INLINE_TAG_RE.sub("", text)
+    lines: list[str] = []
+    for line in text.splitlines():
+        separator = _MD_TABLE_SEP_ROW_RE.match(line)
+        if separator and not line[separator.end():].strip():
+            continue
+        atx = _MD_ATX_PREFIX_RE.match(line)
+        if atx:
+            line = line[atx.end():]
+        lines.append(line)
+    text = "\n".join(lines).replace("|", " ")
+    text = _MD_DOUBLE_MARK_RE.sub("", text)
+    text = _MD_SINGLE_MARK_RE.sub("", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def map_span_to_raw_text(excerpt: str, raw_text: str) -> tuple[int, int] | None:
+    """Map a validated Markdown excerpt back to an unambiguous raw ``text`` span.
+
+    Returns ``(start, end)`` in ``raw_text`` only when the formatting-normalized
+    excerpt appears exactly once in ``normalized_index(raw_text)``. Returns
+    ``None`` when the span is ambiguous or diverges due to table column
+    reordering or ``pypdf`` intra-word spacing.
+    """
+    needle, _ = normalized_index(excerpt, markdown=True)
+    if not needle:
+        return None
+    haystack, positions = normalized_index(raw_text, markdown=False)
+    if not haystack:
+        return None
+    first = haystack.find(needle)
+    if first < 0:
+        return None
+    if haystack.find(needle, first + 1) >= 0:
+        return None
+    end_idx = first + len(needle) - 1
+    return positions[first], positions[end_idx] + 1
+
+
+def attach_raw_text_offsets(
+    citations: list[dict], extracted: Mapping[str, object] | None
+) -> list[dict]:
+    """Attach unambiguous raw-text offsets onto ``structured_markdown`` citations."""
+    if not citations or not isinstance(extracted, Mapping):
+        return [dict(item) for item in citations or []]
+    raw_by_page = {
+        int(page.get("page") or 0): str(page.get("text") or "")
+        for page in extracted.get("pages") or []
+        if int(page.get("page") or 0) > 0 and str(page.get("text") or "")
+    }
+    output: list[dict] = []
+    for raw in citations:
+        item = dict(raw)
+        if (
+            str(item.get("origin") or "") == "structured_markdown"
+            and item.get("raw_start_character") is None
+        ):
+            raw_text = raw_by_page.get(int(item.get("page") or 0), "")
+            if raw_text:
+                span = map_span_to_raw_text(str(item.get("excerpt") or ""), raw_text)
+                if span is not None:
+                    item["raw_start_character"] = span[0]
+                    item["raw_end_character"] = span[1]
+        output.append(item)
+    return output
+
+
+def _match_in_segment(
+    excerpt: str,
+    seg_text: str,
+    seg_origin: str,
+    norm_cache: dict[int, tuple[str, list[int]]],
+    seg_key: int,
+) -> tuple[int, int] | None:
+    """Resolve ``excerpt`` against one segment, returning ``(rel_start, rel_end)``."""
+    exact_idx = seg_text.find(excerpt)
+    if exact_idx >= 0:
+        return exact_idx, exact_idx + len(excerpt)
+    if seg_origin != "structured_markdown":
+        return None
+    needle, _ = normalized_index(excerpt, markdown=True)
+    if len(needle) < _MIN_NORMALIZED_MATCH_CHARS:
+        return None
+    cached = norm_cache.get(seg_key)
+    if cached is None:
+        cached = normalized_index(seg_text, markdown=True)
+        norm_cache[seg_key] = cached
+    haystack, positions = cached
+    idx = haystack.find(needle)
+    if idx < 0:
+        return None
+    return positions[idx], positions[idx + len(needle) - 1] + 1
+
+
+def validate_citations(
+    citations: list[dict],
+    chunks: list[dict],
+    source_sha1: str,
+    *,
+    raw_pages: Mapping[int, str] | None = None,
+) -> list[dict]:
+    allowed: dict[int, list[tuple[int, str, str, int]]] = {}
+    seg_counter = 0
     for chunk in chunks:
         chunk_text = str(chunk.get("text") or "")
         segments = chunk.get("segments") or []
@@ -708,6 +933,7 @@ def validate_citations(citations: list[dict], chunks: list[dict], source_sha1: s
             for segment in segments:
                 seg_page = int(segment["page"])
                 seg_origin = str(segment.get("origin") or "extracted_text")
+                seg_start = int(segment.get("start_character") or 0)
                 if "text" in segment:
                     seg_text = str(segment.get("text") or "")
                 else:
@@ -716,14 +942,26 @@ def validate_citations(citations: list[dict], chunks: list[dict], source_sha1: s
                         segment.get("length")
                         if segment.get("length") is not None
                         else int(segment.get("end_character") or 0)
-                        - int(segment.get("start_character") or 0)
+                        - seg_start
                     )
                     seg_text = chunk_text[offset : offset + max(0, length)]
-                allowed.setdefault(seg_page, []).append((seg_text, seg_origin))
+                seg_counter += 1
+                allowed.setdefault(seg_page, []).append(
+                    (seg_counter, seg_text, seg_origin, seg_start)
+                )
         else:
             for page in chunk.get("pages") or []:
-                allowed.setdefault(int(page), []).append((chunk_text, "extracted_text"))
+                seg_counter += 1
+                allowed.setdefault(int(page), []).append(
+                    (
+                        seg_counter,
+                        chunk_text,
+                        "extracted_text",
+                        int(chunk.get("start_character") or 0),
+                    )
+                )
     sorted_pages = sorted(allowed)
+    norm_cache: dict[int, tuple[str, list[int]]] = {}
     output, seen = [], set()
     for value in citations or []:
         try:
@@ -733,8 +971,8 @@ def validate_citations(citations: list[dict], chunks: list[dict], source_sha1: s
         # Older saved responses and some OpenAI-compatible providers use the
         # unambiguous synonym ``exact_excerpt``.  Normalize only when the
         # canonical field is absent, then subject it to the same page-scoped
-        # exact-containment gate below.  This is compatibility, not a weaker
-        # evidence rule: paraphrases and out-of-chunk text are still dropped.
+        # containment gate below.  This is compatibility, not a weaker evidence
+        # rule: paraphrases and out-of-chunk text are still dropped.
         excerpt = str(
             value.get("excerpt") or value.get("exact_excerpt") or ""
         ).strip()
@@ -742,36 +980,107 @@ def validate_citations(citations: list[dict], chunks: list[dict], source_sha1: s
             continue
         resolved_page: int | None = None
         resolved_origin = "extracted_text"
-        for seg_text, seg_origin in allowed.get(reported_page, ()):
-            if excerpt in seg_text:
+        resolved_span: tuple[int, int] | None = None
+        canonical_excerpt = excerpt
+        # Prefer the reported page first (exact, then Markdown-normalized for
+        # structured_markdown) so a plain-text quote from a table cell on page 2
+        # with ``<br>`` markers stays on page 2 instead of jumping to a later
+        # prose repetition on page 16; only fall back to other pages in the
+        # chunk when the reported page has no match.
+        for seg_key, seg_text, seg_origin, seg_start in allowed.get(reported_page, ()):
+            exact_idx = seg_text.find(excerpt)
+            if exact_idx >= 0:
                 resolved_page = reported_page
                 resolved_origin = seg_origin
+                resolved_span = (seg_start + exact_idx, seg_start + exact_idx + len(excerpt))
+                canonical_excerpt = excerpt
                 break
+        if resolved_page is None:
+            for seg_key, seg_text, seg_origin, seg_start in allowed.get(reported_page, ()):
+                if seg_origin != "structured_markdown":
+                    continue
+                matched = _match_in_segment(
+                    excerpt, seg_text, seg_origin, norm_cache, seg_key
+                )
+                if matched is not None:
+                    rel_start, rel_end = matched
+                    resolved_page = reported_page
+                    resolved_origin = seg_origin
+                    resolved_span = (seg_start + rel_start, seg_start + rel_end)
+                    canonical_excerpt = seg_text[rel_start:rel_end]
+                    break
         if resolved_page is None:
             for candidate_page in sorted_pages:
                 if candidate_page == reported_page:
                     continue
-                for seg_text, seg_origin in allowed.get(candidate_page, ()):
-                    if excerpt in seg_text:
+                for seg_key, seg_text, seg_origin, seg_start in allowed.get(candidate_page, ()):
+                    exact_idx = seg_text.find(excerpt)
+                    if exact_idx >= 0:
                         resolved_page = candidate_page
                         resolved_origin = seg_origin
+                        resolved_span = (
+                            seg_start + exact_idx,
+                            seg_start + exact_idx + len(excerpt),
+                        )
+                        canonical_excerpt = excerpt
                         break
                 if resolved_page is not None:
                     break
         if resolved_page is None:
+            for candidate_page in sorted_pages:
+                if candidate_page == reported_page:
+                    continue
+                for seg_key, seg_text, seg_origin, seg_start in allowed.get(candidate_page, ()):
+                    if seg_origin != "structured_markdown":
+                        continue
+                    matched = _match_in_segment(
+                        excerpt, seg_text, seg_origin, norm_cache, seg_key
+                    )
+                    if matched is not None:
+                        rel_start, rel_end = matched
+                        resolved_page = candidate_page
+                        resolved_origin = seg_origin
+                        resolved_span = (seg_start + rel_start, seg_start + rel_end)
+                        canonical_excerpt = seg_text[rel_start:rel_end]
+                        break
+                if resolved_page is not None:
+                    break
+        if resolved_page is None or resolved_span is None:
             continue
-        key = (resolved_page, excerpt)
+        # ``canonical_excerpt`` is the exact stored span. On the Markdown layer
+        # it can carry table pipes, ``**`` and ``<br>``; the excerpt kept is its
+        # readable text, and the span itself is pinned by offsets and hash.
+        shown_excerpt = (
+            markdown_plain_text(canonical_excerpt) or canonical_excerpt
+            if resolved_origin == "structured_markdown"
+            else canonical_excerpt
+        )
+        key = (resolved_page, shown_excerpt)
         if key in seen:
             continue
         seen.add(key)
         entry: dict[str, object] = {
             "id": str(value.get("id") or len(output) + 1),
             "page": resolved_page,
-            "excerpt": excerpt,
-            "excerpt_hash": hashlib.sha1(excerpt.encode()).hexdigest(),
+            "excerpt": shown_excerpt,
+            "excerpt_hash": hashlib.sha1(shown_excerpt.encode()).hexdigest(),
             "source_sha1": source_sha1,
+            "start_character": resolved_span[0],
+            "end_character": resolved_span[1],
         }
-        if resolved_origin == "model_transcript":
+        if resolved_origin == "structured_markdown":
+            entry["origin"] = "structured_markdown"
+            entry["stored_excerpt_hash"] = hashlib.sha1(
+                canonical_excerpt.encode()
+            ).hexdigest()
+            if raw_pages is not None:
+                raw_page_text = str(raw_pages.get(resolved_page) or "")
+                if raw_page_text:
+                    raw_span = map_span_to_raw_text(canonical_excerpt, raw_page_text)
+                    if raw_span is not None:
+                        entry["raw_start_character"] = raw_span[0]
+                        entry["raw_end_character"] = raw_span[1]
+        elif resolved_origin == "model_transcript":
             entry["evidence_kind"] = "model_generated_transcription"
             entry["auditor_confirmed"] = False
         output.append(entry)

@@ -603,3 +603,127 @@ def test_assistant_status_and_settings_expose_and_update_vision_profile(monkeypa
     reset = client.patch("/api/assistant/settings", json={"vision_profile": None})
     assert reset.status_code == 200
     assert reset.json()["vision_profile"]["configuration_source"] != "settings.agent_vision"
+
+
+def test_markdown_chunks_and_citations_resolve_reordered_tables_and_broken_pypdf_spacing():
+    """Stage C (2.2): map chunks carry stored Markdown; citations resolve against it."""
+    raw_page_1 = (
+        "Summary of Proposed Changes Page 2 of 11\n"
+        "S. No. Heading Existing Proposed\n"
+        "1. Overview c onduct of ou tsourcing\n"
+        "Approval must be obtained from the Board Risk Committee prior to execution."
+    )
+    md_page_1 = (
+        "## **1. Overview**\n\n"
+        "|**S. No.**|**Heading**|**Existing**|**Proposed**|\n"
+        "|---|---|---|---|\n"
+        "|1.|**Overview**|Legacy guidelines|Conduct of outsourcing arrangements "
+        "in conformity<br>with SBP Framework|\n\n"
+        "Approval must be obtained from the Board Risk Committee prior to execution."
+    )
+    extracted = {
+        "pages": [
+            {
+                "page": 1,
+                "text": raw_page_1,
+                "markdown": md_page_1,
+            }
+        ]
+    }
+    chunks = document_analysis.analysis_chunks(extracted)
+    assert len(chunks) == 1
+    assert chunks[0]["text"] == md_page_1
+    assert chunks[0]["segments"][0]["origin"] == "structured_markdown"
+
+    validated = document_analysis.validate_citations(
+        [
+            # 1. Plain-text quote across a Markdown table cell with <br> and **
+            #    where raw pypdf text had broken spacing ("c onduct", "ou tsourcing")
+            #    and reordered columns.
+            {
+                "id": "c1",
+                "page": 1,
+                "excerpt": "Conduct of outsourcing arrangements in conformity with SBP Framework",
+            },
+            # 2. Verbatim Markdown table excerpt.
+            {
+                "id": "c2",
+                "page": 1,
+                "excerpt": "|1.|**Overview**|Legacy guidelines|",
+            },
+            # 3. Unambiguous prose present in both Markdown and raw text.
+            {
+                "id": "c3",
+                "page": 1,
+                "excerpt": "Approval must be obtained from the Board Risk Committee prior to execution.",
+            },
+            # 4. Non-existent / fabricated excerpt must still be dropped.
+            {
+                "id": "c4",
+                "page": 1,
+                "excerpt": "This fabricated clause does not appear anywhere on the page.",
+            },
+        ],
+        chunks,
+        "sha-md-test",
+        raw_pages={1: raw_page_1},
+    )
+    by_id = {item["id"]: item for item in validated}
+    assert set(by_id) == {"c1", "c2", "c3"}
+
+    def stored(citation):
+        return md_page_1[citation["start_character"] : citation["end_character"]]
+
+    def sha(value):
+        import hashlib
+
+        return hashlib.sha1(value.encode()).hexdigest()
+
+    # c1 resolves to the exact stored Markdown span (including <br>) and keeps
+    # origin='structured_markdown' even though raw pypdf text diverged. The
+    # excerpt itself is the span's readable text: it is shown to the auditor,
+    # carried into evidence anchors, and searched for in the PDF to highlight.
+    c1 = by_id["c1"]
+    assert c1["origin"] == "structured_markdown"
+    assert "<br>" in stored(c1)
+    assert c1["stored_excerpt_hash"] == sha(stored(c1))
+    assert c1["excerpt"] == (
+        "Conduct of outsourcing arrangements in conformity with SBP Framework"
+    )
+    assert c1["excerpt_hash"] == sha(c1["excerpt"])
+    assert "raw_start_character" not in c1
+
+    # c2 verbatim Markdown table excerpt keeps its exact stored span, and its
+    # excerpt loses the table syntax.
+    c2 = by_id["c2"]
+    assert c2["origin"] == "structured_markdown"
+    assert stored(c2) == "|1.|**Overview**|Legacy guidelines|"
+    assert c2["excerpt"] == "1. Overview Legacy guidelines"
+    assert "raw_start_character" not in c2
+
+    # c3 maps cleanly to both stored Markdown and unambiguous raw pypdf text.
+    c3 = by_id["c3"]
+    assert c3["origin"] == "structured_markdown"
+    assert stored(c3) == c3["excerpt"]
+    assert (
+        raw_page_1[c3["raw_start_character"] : c3["raw_end_character"]]
+        == "Approval must be obtained from the Board Risk Committee prior to execution."
+    )
+
+    # attach_raw_text_offsets attaches the exact same raw span without bloating chunks.
+    detached = [{k: v for k, v in c3.items() if not k.startswith("raw_")}]
+    attached = document_analysis.attach_raw_text_offsets(detached, extracted)
+    assert attached[0]["raw_start_character"] == c3["raw_start_character"]
+    assert attached[0]["raw_end_character"] == c3["raw_end_character"]
+
+
+
+def test_markdown_plain_text_strips_syntax_but_keeps_words():
+    plain = document_analysis.markdown_plain_text
+    assert plain("## **1. Overview**") == "1. Overview"
+    assert plain("|**Role**|Limit|\n|---|---|\n|CFO|50,000<br>PKR|") == (
+        "Role Limit CFO 50,000 PKR"
+    )
+    assert plain("snake_case_name and 5*3 and *emphasis*") == (
+        "snake_case_name and 5*3 and emphasis"
+    )
