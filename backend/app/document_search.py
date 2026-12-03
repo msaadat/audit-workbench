@@ -97,9 +97,13 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def _manifest_identity(text_sha1: str, analysis_content_sha1: str = "") -> dict:
+def _manifest_identity(
+    text_sha1: str,
+    analysis_content_sha1: str = "",
+    transcript_sha1: str = "",
+) -> dict:
     backend = embedding.get_backend()
-    return {
+    identity = {
         "extracted_text_sha1": text_sha1,
         "embedding_model_sha256": getattr(backend, "model_sha256", None),
         "embedding_model": getattr(backend, "model_id", None),
@@ -108,12 +112,19 @@ def _manifest_identity(text_sha1: str, analysis_content_sha1: str = "") -> dict:
         "search_chunker_version": SEARCH_CHUNKER_VERSION,
         "analysis_content_sha1": analysis_content_sha1,
     }
+    if transcript_sha1:
+        identity["transcript_sha1"] = transcript_sha1
+    return identity
 
 
-def index_identity(text_sha1: str, analysis_content_sha1: str = "") -> str:
+def index_identity(
+    text_sha1: str,
+    analysis_content_sha1: str = "",
+    transcript_sha1: str = "",
+) -> str:
     return hashlib.sha1(
         json.dumps(
-            _manifest_identity(text_sha1, analysis_content_sha1),
+            _manifest_identity(text_sha1, analysis_content_sha1, transcript_sha1),
             sort_keys=True,
         ).encode()
     ).hexdigest()
@@ -170,13 +181,31 @@ def _resolve(extracted: dict, chunk: dict) -> str | None:
 
 
 def _index_payload(extracted: dict, analysis: dict | None) -> dict:
-    pages = [
-        {**dict(page), "origin": "extracted_text", "analysis_id": None}
-        for page in extracted.get("pages") or []
-        if str(page.get("text") or "")
-    ]
+    from . import documents
+
+    pages: list[dict] = []
+    has_page_transcripts = False
+    for page in extracted.get("pages") or []:
+        text = str(page.get("text") or "")
+        transcript_md = documents.page_transcript_markdown(page)
+        if text:
+            pages.append({**dict(page), "origin": "extracted_text", "analysis_id": None})
+        if transcript_md:
+            has_page_transcripts = True
+            pages.append(
+                {
+                    "page": int(page.get("page") or 1),
+                    "text": transcript_md,
+                    "characters": len(transcript_md),
+                    "origin": "model_transcript",
+                    "analysis_id": None,
+                }
+            )
+    # Legacy one-blob fallback for analyses generated before per-page intake
+    # transcription existed; skipped once the extraction carries per-page
+    # transcripts so scanned pages are never indexed twice.
     derived = str((analysis or {}).get("derived_text_markdown") or "").strip()
-    if derived:
+    if derived and not has_page_transcripts:
         citation_pages = [
             int(item.get("page") or 0)
             for item in (analysis or {}).get("citations") or []
@@ -235,7 +264,13 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
         derived_text = str(
             (analysis or {}).get("derived_text_markdown") or ""
         ).strip()
-        if document.get("text_state") == "image_only" and not derived_text:
+        cached = documents.cached_extraction(workspace, document_id)
+        cached_transcript_sha = documents.transcript_sha1(cached)
+        if (
+            document.get("text_state") == "image_only"
+            and not derived_text
+            and not cached_transcript_sha
+        ):
             manifest = {"schema_version": 1, "document_id": document_id,
                         "source_sha1": document.get("sha1"), "state": "unsupported",
                         "error": "No extractable text; OCR is not available."}
@@ -248,12 +283,15 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
             raise WorkspaceError(extracted.get("error") or "Document extraction failed.")
         text_sha = document_analysis.extracted_text_sha(extracted)
         analysis_content_sha1 = document_analysis.derived_text_index_sha(analysis)
+        t_sha1 = documents.transcript_sha1(extracted)
         indexed_payload = _index_payload(extracted, analysis)
         chunks = search_chunks(indexed_payload)
         if not chunks:
             manifest = {"schema_version": 1, "document_id": document_id,
-                        "source_sha1": document.get("sha1"), **_manifest_identity(text_sha, analysis_content_sha1),
-                        "identity": index_identity(text_sha, analysis_content_sha1), "state": "unsupported",
+                        "source_sha1": document.get("sha1"),
+                        **_manifest_identity(text_sha, analysis_content_sha1, t_sha1),
+                        "identity": index_identity(text_sha, analysis_content_sha1, t_sha1),
+                        "state": "unsupported",
                         "chunk_count": 0, "error": "The document contains no searchable text."}
             write_json_atomic(_manifest_path(workspace, document_id), manifest)
             document_analysis.update_status(workspace, document_id, search_index_state="unsupported")
@@ -281,8 +319,10 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
                 array("f", vector).tofile(handle)
         vector_tmp.replace(_vectors_path(workspace, document_id))
         manifest = {"schema_version": 1, "document_id": document_id,
-                    "source_sha1": document.get("sha1"), **_manifest_identity(text_sha, analysis_content_sha1),
-                    "identity": index_identity(text_sha, analysis_content_sha1), "state": "ready",
+                    "source_sha1": document.get("sha1"),
+                    **_manifest_identity(text_sha, analysis_content_sha1, t_sha1),
+                    "identity": index_identity(text_sha, analysis_content_sha1, t_sha1),
+                    "state": "ready",
                     "chunk_count": len(chunks), "vector_count": len(vectors),
                     "created_at": documents.utcnow(), "error": vector_error,
                     "lexical_only": not bool(vectors)}
@@ -299,6 +339,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
     manifest = _read_json(_manifest_path(workspace, document_id))
     if not manifest:
         analysis = _current_analysis(workspace, document)
+        cached = documents.cached_extraction(workspace, document_id)
         return {
             "document_id": document_id,
             "state": (
@@ -307,6 +348,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
                 and not str(
                     (analysis or {}).get("derived_text_markdown") or ""
                 ).strip()
+                and not documents.transcript_sha1(cached)
                 else "pending"
             ),
         }
@@ -315,6 +357,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
     expected = index_identity(
         document_analysis.extracted_text_sha(extracted),
         document_analysis.derived_text_index_sha(analysis),
+        documents.transcript_sha1(extracted),
     )
     state = manifest.get("state") or "pending"
     if manifest.get("identity") != expected or manifest.get("source_sha1") != document.get("sha1"):
@@ -435,10 +478,14 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
             result["end_character"] = result["start_character"] + remaining
         document = known[result["document_id"]]
         anchor = document_anchor(document, result["page"], result["excerpt"], generated_by="document-search")
-        if result["origin"] == "vision_transcript":
+        if result["origin"] in {"vision_transcript", "model_transcript"}:
             anchor.update(
                 evidence_kind="model_generated_transcription",
                 analysis_id=result.get("analysis_id"),
+                auditor_confirmed=False,
+            )
+            result.update(
+                evidence_kind="model_generated_transcription",
                 auditor_confirmed=False,
             )
         result.update(title=document.get("title") or document.get("source"), citation_id=anchor["id"], citation=anchor)

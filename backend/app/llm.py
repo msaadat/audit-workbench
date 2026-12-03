@@ -594,6 +594,46 @@ def is_configured() -> bool:
         return False
 
 
+def _configured_visual_page_limit() -> int:
+    from . import document_media
+
+    try:
+        return max(
+            1,
+            int(
+                os.environ.get("DOCUMENT_VISUAL_PAGE_LIMIT")
+                or document_media.DEFAULT_VISUAL_PAGE_LIMIT
+            ),
+        )
+    except ValueError:
+        return document_media.DEFAULT_VISUAL_PAGE_LIMIT
+
+
+def _vision_status_fields() -> dict:
+    limit = _configured_visual_page_limit()
+    try:
+        vision_profile = resolve_model_profile("vision")
+        configured = bool(
+            vision_profile.configured and "vision" in vision_profile.capabilities
+        )
+        return {
+            "vision_configured": configured,
+            "vision_provider": vision_profile.provider,
+            "vision_model": vision_profile.model,
+            "vision_profile": vision_profile.to_dict(),
+            "vision_unavailability_reason": (
+                None if configured else vision_profile.unavailability_reason
+            ),
+            "visual_page_limit": limit,
+        }
+    except (LLMError, assistant_settings.SettingsError) as error:
+        return {
+            "vision_configured": False,
+            "vision_unavailability_reason": str(error),
+            "visual_page_limit": limit,
+        }
+
+
 def status() -> dict:
     """What the frontend needs to decide whether to offer the assistant."""
     try:
@@ -601,13 +641,13 @@ def status() -> dict:
     except (LLMError, assistant_settings.SettingsError) as error:
         return {
             "configured": False,
-            "vision_configured": False,
             "backend": assistant_settings.DEFAULT_PROVIDER,
             "provider": assistant_settings.DEFAULT_PROVIDER,
             "model": "",
             "base_url": "",
             "providers": assistant_settings.provider_options(),
             "error": str(error),
+            **_vision_status_fields(),
         }
     return {
         "configured": bool(settings.api_key),
@@ -617,6 +657,7 @@ def status() -> dict:
         "model": settings.model,
         "base_url": settings.base_url,
         "providers": assistant_settings.provider_options(),
+        **_vision_status_fields(),
     }
 
 
@@ -641,7 +682,7 @@ def agent_status() -> dict:
             "error": str(error),
         }
     text_profile = resolve_model_profile("agent")
-    result = {
+    return {
         "configured": bool(settings.api_key),
         "replay": llm_replay.enabled(),
         "backend": settings.backend,
@@ -649,24 +690,8 @@ def agent_status() -> dict:
         "model": settings.model,
         "base_url": settings.base_url,
         "text_profile": text_profile.to_dict(),
+        **_vision_status_fields(),
     }
-    try:
-        vision_profile = resolve_model_profile("vision")
-        result["vision_configured"] = bool(
-            vision_profile.configured and "vision" in vision_profile.capabilities
-        )
-        result["vision_provider"] = vision_profile.provider
-        result["vision_model"] = vision_profile.model
-        result["vision_profile"] = vision_profile.to_dict()
-        result["vision_unavailability_reason"] = (
-            None
-            if result["vision_configured"]
-            else vision_profile.unavailability_reason
-        )
-    except (LLMError, assistant_settings.SettingsError) as error:
-        result["vision_configured"] = False
-        result["vision_unavailability_reason"] = str(error)
-    return result
 
 
 # --------------------------------------------------------------------------- #

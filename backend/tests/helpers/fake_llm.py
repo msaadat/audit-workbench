@@ -164,11 +164,22 @@ def _scripted_user_view(messages: list[dict]) -> str:
     """What the model was asked, as the one string a script reads."""
     if not messages or messages[-1].get("role") != "user":
         return messages[-1]["content"] if messages else ""
-    return "\n\n".join(
-        message["content"]
-        for message in messages[1:]
-        if message.get("role") == "user" and isinstance(message.get("content"), str)
-    )
+    parts: list[str] = []
+    for message in messages[1:]:
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            text = "\n".join(
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text" and block.get("text")
+            )
+            if text:
+                parts.append(text)
+    return "\n\n".join(parts)
 
 
 def _planning_cycle_response(user: str) -> dict:

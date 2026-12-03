@@ -162,6 +162,146 @@ def _read_extraction(workspace: Workspace, doc_id: str) -> dict | None:
     return payload
 
 
+def page_transcript_markdown(page: Mapping[str, object] | None) -> str:
+    """Return the persisted model-generated transcript Markdown for one page, or ''."""
+    if not isinstance(page, Mapping):
+        return ""
+    transcript = page.get("transcript")
+    if not isinstance(transcript, Mapping):
+        return ""
+    return str(transcript.get("markdown") or "").strip()
+
+
+def page_has_transcript(page: Mapping[str, object] | None) -> bool:
+    return bool(page_transcript_markdown(page))
+
+
+def page_is_blank_transcript(page: Mapping[str, object] | None) -> bool:
+    """Whether a page was explicitly settled as blank by intake transcription."""
+    if not isinstance(page, Mapping):
+        return False
+    transcript = page.get("transcript")
+    return isinstance(transcript, Mapping) and bool(transcript.get("blank"))
+
+
+def page_transcription_settled(page: Mapping[str, object] | None) -> bool:
+    """Whether intake transcription already settled this page (text or blank).
+
+    Unlike :func:`page_has_transcript` (which is true only for non-empty
+    Markdown and drives text consumers), this is also true for genuinely blank
+    separator pages so they are never re-sent to the vision model on later runs.
+    """
+    return page_has_transcript(page) or page_is_blank_transcript(page)
+
+
+def page_effective_text(page: Mapping[str, object] | None) -> tuple[str, str]:
+    """Return ``(text, origin)`` for one page, preferring usable extracted text."""
+    if not isinstance(page, Mapping):
+        return "", "extracted_text"
+    raw = str(page.get("text") or "")
+    transcript = page_transcript_markdown(page)
+    if len(raw.strip()) >= MIN_TEXT_CHARACTERS or not transcript:
+        return raw, "extracted_text"
+    return transcript, "model_transcript"
+
+
+def transcript_sha1(extracted: Mapping[str, object] | None) -> str:
+    """Hash of persisted per-page transcripts in an extraction, or '' when none exist.
+
+    Kept separate from ``extracted_text_sha1`` so adding or updating a scanned
+    page's transcript never invalidates hashes keyed on raw extracted text,
+    while still triggering search-index updates.
+    """
+    if not isinstance(extracted, Mapping):
+        return ""
+    entries: list[tuple[int, str]] = []
+    for page in extracted.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        markdown = page_transcript_markdown(page)
+        if markdown:
+            entries.append((int(page.get("page") or 0), markdown))
+    if not entries:
+        return ""
+    entries.sort(key=lambda item: item[0])
+    digest = hashlib.sha1()
+    for page_no, markdown in entries:
+        digest.update(f"\n\fTRANSCRIPT:{page_no}\n".encode("utf-8"))
+        digest.update(markdown.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def save_page_transcript(
+    workspace: Workspace,
+    doc_id: str,
+    page: int,
+    transcript: Mapping[str, object],
+) -> dict:
+    """Persist one page's model transcript inside ``Documents/.extracted/<id>.json``.
+
+    Holds the per-document lock and reloads from disk so parallel page
+    transcriptions on the same PDF never clobber each other. Raw ``text`` and
+    ``extracted_text_sha1`` stay untouched.
+    """
+    from . import document_analysis
+
+    page_no = int(page)
+    blank = bool(transcript.get("blank") or transcript.get("blank_page"))
+    markdown = str(transcript.get("markdown") or "").strip()
+    if not markdown and not blank:
+        raise WorkspaceError("Page transcript markdown cannot be blank.")
+    record = {
+        "markdown": "" if blank and not markdown else markdown,
+        **({"blank": True} if blank and not markdown else {}),
+        "model": str(transcript.get("model") or ""),
+        "profile_hash": str(transcript.get("profile_hash") or ""),
+        "generated_at": str(transcript.get("generated_at") or utcnow()),
+        "auditor_confirmed": False,
+        **(
+            {"agent_run_id": str(transcript["agent_run_id"])}
+            if transcript.get("agent_run_id")
+            else {}
+        ),
+        **(
+            {"unit_id": str(transcript["unit_id"])}
+            if transcript.get("unit_id")
+            else {}
+        ),
+        **(
+            {"prepared_media_set_hash": str(transcript["prepared_media_set_hash"])}
+            if transcript.get("prepared_media_set_hash")
+            else {}
+        ),
+    }
+    with document_analysis.document_lock(workspace, doc_id):
+        payload = _read_extraction(workspace, doc_id)
+        if payload is None:
+            raise WorkspaceError(
+                f"Document '{doc_id}' has no cached extraction to attach a transcript to."
+            )
+        pages = [dict(item) for item in payload.get("pages") or []]
+        updated_page = False
+        for item in pages:
+            if int(item.get("page") or 0) == page_no:
+                item["transcript"] = record
+                updated_page = True
+                break
+        if not updated_page:
+            raise WorkspaceError(
+                f"Document '{doc_id}' does not have page {page_no}."
+            )
+        updated = {
+            **payload,
+            "pages": pages,
+            "transcript_sha1": transcript_sha1({"pages": pages}),
+        }
+        write_json_atomic(cache_path(workspace, doc_id), updated)
+        cache = _extraction_cache.get()
+        if cache is not None:
+            cache[(str(workspace.root), str(doc_id))] = updated
+        return updated
+
+
 def _validate_upload(filename: str, category: str) -> tuple[str, str, str]:
     source = Path(filename or "document").name
     suffix = Path(source).suffix.lower()
@@ -424,11 +564,20 @@ def _docx_page(path: Path) -> list[dict]:
 def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) -> dict:
     doc = _document(workspace, doc_id)
     cache = cache_path(workspace, doc_id)
-    if cache.exists() and not force:
+    previous_transcripts: dict[int, dict] = {}
+    if cache.exists():
         try:
             payload = json.loads(cache.read_text(encoding="utf-8"))
-            if payload.get("source_sha1") == doc.get("sha1"):
-                return payload
+            if isinstance(payload, dict) and payload.get("source_sha1") == doc.get("sha1"):
+                if not force:
+                    return payload
+                for prev_page in payload.get("pages") or []:
+                    if isinstance(prev_page, dict) and isinstance(
+                        prev_page.get("transcript"), dict
+                    ):
+                        pno = int(prev_page.get("page") or 0)
+                        if pno >= 1:
+                            previous_transcripts[pno] = dict(prev_page["transcript"])
         except (OSError, json.JSONDecodeError):
             pass
     path = document_path(workspace, doc)
@@ -512,7 +661,18 @@ def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) 
         digest.update(f"\n\fPAGE:{int(page.get('page') or 0)}\n".encode())
         digest.update(str(page.get("text") or "").encode("utf-8"))
     payload["extracted_text_sha1"] = digest.hexdigest()
+    if previous_transcripts and payload.get("state") != "failed":
+        for page in payload.get("pages") or []:
+            pno = int(page.get("page") or 0)
+            if pno in previous_transcripts:
+                page["transcript"] = previous_transcripts[pno]
+        preserved_sha1 = transcript_sha1(payload)
+        if preserved_sha1:
+            payload["transcript_sha1"] = preserved_sha1
     write_json_atomic(cache, payload)
+    active_cache = _extraction_cache.get()
+    if active_cache is not None:
+        active_cache[(str(workspace.root), str(doc_id))] = payload
     doc.update(pages=len(payload["pages"]) or None, text_state=payload["state"])
     workspace.save()
     from . import document_analysis
@@ -520,7 +680,7 @@ def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) 
     current_analysis = document_analysis.generated_record(workspace, doc_id)
     has_derived_text = bool(
         (current_analysis or {}).get("derived_text_markdown")
-    )
+    ) or bool(payload.get("transcript_sha1"))
     document_analysis.update_status(
         workspace,
         doc_id,

@@ -50,6 +50,7 @@ from .model import (
 
 CHUNK_WORKER_ID = "documents.analysis_chunk"
 VISUAL_WORKER_ID = "documents.analysis_visual_page"
+TRANSCRIBE_WORKER_ID = "documents.page_transcription"
 GROUP_MERGE_WORKER_ID = "documents.analysis_group_merge"
 REDUCTION_WORKER_ID = "documents.analysis_reduction"
 
@@ -188,6 +189,23 @@ one of the supplied chunk analyses declares: never renumber a marker or write a
 new one, and drop the marker rather than cite an id no chunk carries. Return
 exactly derived_text_markdown, summary_markdown, and audit_notes_markdown.
 {JSON_RULES} {LANGUAGE_RULES}"""
+
+
+TRANSCRIBE_SYSTEM = f"""[agent:document_page_transcription]
+Transcribe all visible text, headings, lists, tables, stamps, signatures,
+dates, labels, and annotations from the supplied page image into faithful
+Markdown in reading order. The views may contain an overview followed by
+overlapping detail tiles; treat them as one page and do not duplicate text
+visible in more than one part.
+
+Transcribe verbatim — do not summarize, paraphrase, comment, or omit sections.
+Preserve Markdown headings, tables, numbers, and names exactly as printed or
+written. If a word or signature is unreadable, write `[illegible]` in place of
+only that unreadable span rather than guessing or refusing the page.
+
+Return one JSON object with `transcription_markdown` (string) and optional `blank_page` (boolean).
+If the page carries no text or marks at all, return {{"transcription_markdown": "", "blank_page": true}}.
+{JSON_RULES}"""
 
 
 VISUAL_SYSTEM = f"""[agent:document_analysis_visual_map]
@@ -1051,6 +1069,129 @@ def run_chunk_worker(
 
 
 # --------------------------------------------------------------------------- #
+# documents.page_transcription
+# --------------------------------------------------------------------------- #
+_TRANSCRIPTION_REFUSAL_RE = re.compile(
+    r"^(?:"
+    r"i(?:'m| am)\s+sorry|"
+    r"i\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:transcribe|read|process|assist|help|view|see)|"
+    r"sorry,?\s+i\s+(?:cannot|can't)|"
+    r"as\s+an\s+ai|"
+    r"unable\s+to\s+(?:transcribe|read)|"
+    r"here\s+is\s+a\s+summary\b|"
+    r"this\s+(?:page|image|document)\s+(?:summarizes|contains\s+a\s+summary|appears\s+to\s+be\s+a\s+summary)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _transcribe_response_schema(response: str) -> Mapping[str, Any]:
+    payload = _json_object(response)
+    return {
+        "transcription_markdown": payload.get("transcription_markdown"),
+        "blank_page": bool(payload.get("blank_page")),
+    }
+
+
+def validate_transcription_proposal(
+    proposal: Mapping[str, Any],
+    request: WorkerRequest,
+) -> Mapping[str, Any]:
+    handles = _supplied_media(request)
+    document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
+    blank_page = bool(proposal.get("blank_page"))
+    transcription = str(proposal.get("transcription_markdown") or "").strip()
+    if not transcription:
+        if not blank_page:
+            raise WorkerResponseValidationError(
+                "Required field was blank: transcription_markdown (set "
+                "`blank_page: true` only when the page carries no text or marks)"
+            )
+    else:
+        blank_page = False
+        first_line = next(
+            (line.strip() for line in transcription.splitlines() if line.strip()),
+            "",
+        )
+        if _TRANSCRIPTION_REFUSAL_RE.match(first_line):
+            raise WorkerResponseValidationError(
+                "transcription_markdown must contain verbatim page text, not a "
+                "refusal or summary."
+            )
+    page = int(handles[0]["page"])
+    return {
+        "document_id": str(document.get("document_id") or ""),
+        "page": page,
+        "transcription_markdown": "" if blank_page else transcription,
+        "blank_page": blank_page,
+        "prepared_media_set_hash": str(
+            handles[0].get("prepared_set_hash") or ""
+        ),
+    }
+
+
+def run_transcription_worker(
+    request: WorkerRequest,
+    gateway: ModelGateway,
+    attempt: WorkerAttempt,
+) -> str:
+    handles = _supplied_media(request)
+    document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
+    user = (
+        "DOCUMENT METADATA (context only):\n"
+        f"{json.dumps(document_metadata(document), separators=(',', ':'), default=str)}\n"
+        f"PAGE: {handles[0]['page']}\n"
+        "PREPARED PARTS (overview first, then row-major details):\n"
+        + json.dumps(
+            [
+                {
+                    key: item.get(key)
+                    for key in (
+                        "page",
+                        "variant",
+                        "tile_order",
+                        "width",
+                        "height",
+                        "prepared_sha256",
+                    )
+                }
+                for item in handles
+            ],
+            default=str,
+        )
+    )
+    if attempt.is_repair:
+        user += (
+            "\n\nYour previous response could not be used: "
+            + "; ".join(attempt.validation_errors)
+            + ". Return one JSON object with verbatim `transcription_markdown`."
+        )
+    activity = dict(request.activity)
+    activity.setdefault(
+        "context_metrics",
+        {
+            "worker_kind": "document_page_transcription",
+            "total_characters": request.context.supplied_size.characters,
+            "estimated_tokens": request.context.supplied_size.estimated_tokens,
+            "image_count": request.context.supplied_size.media_items,
+            "prepared_bytes": request.context.supplied_size.media_bytes,
+            "prepared_pixels": request.context.supplied_size.media_pixels,
+            "estimated_image_tokens": (
+                request.context.supplied_size.estimated_image_tokens
+            ),
+        },
+    )
+    return gateway.complete(
+        TRANSCRIBE_SYSTEM,
+        user,
+        activity,
+        attempt=attempt.number,
+        media=tuple(handles),
+        required_capabilities=("vision",),
+    )
+
+
+# --------------------------------------------------------------------------- #
 # documents.analysis_visual_page
 # --------------------------------------------------------------------------- #
 def _visual_response_schema(response: str) -> Mapping[str, Any]:
@@ -1480,6 +1621,30 @@ CHUNK_WORKER = WorkerDefinition(
     semantic_validator=validate_chunk_proposal,
 )
 
+TRANSCRIBE_RESPONSE_SCHEMA = WorkerResponseSchema(
+    schema_id="documents.page_transcription.response",
+    schema_hash=_sha256_text(
+        "document-page-transcription-response:v1:transcription-markdown"
+    ),
+    validator=_transcribe_response_schema,
+)
+TRANSCRIBE_WORKER = WorkerDefinition(
+    worker_id=TRANSCRIBE_WORKER_ID,
+    prompt_hash=_sha256_text(TRANSCRIBE_SYSTEM),
+    response_schema=TRANSCRIBE_RESPONSE_SCHEMA,
+    repair_policy=WorkerRepairPolicy(
+        max_repair_attempts=1,
+        guidance_hash=_sha256_text(
+            "Repair the page transcription so it returns verbatim Markdown text "
+            "from the supplied page image parts."
+        ),
+    ),
+    implementation=run_transcription_worker,
+    required_model_capabilities=("vision",),
+    semantic_validator=validate_transcription_proposal,
+)
+
+
 VISUAL_RESPONSE_SCHEMA = WorkerResponseSchema(
     schema_id="documents.analysis_visual_page.response",
     schema_hash=_sha256_text(
@@ -1545,6 +1710,7 @@ REDUCTION_WORKER = WorkerDefinition(
 )
 
 WORKERS.register(CHUNK_WORKER)
+WORKERS.register(TRANSCRIBE_WORKER)
 WORKERS.register(VISUAL_WORKER)
 WORKERS.register(GROUP_MERGE_WORKER)
 WORKERS.register(REDUCTION_WORKER)
@@ -3249,6 +3415,11 @@ def run_read_worker(
         for field in master_fields
         if str(field.get("scope") or "") != "document"
     ]
+    media_kwargs: dict[str, Any] = (
+        {"media": tuple(handles), "required_capabilities": ("vision",)}
+        if handles
+        else {}
+    )
     message = gateway.complete(
         _read_system(descriptor),
         user,
@@ -3260,6 +3431,7 @@ def run_read_worker(
             "function": {"name": READ_SUBMISSION_TOOL},
         },
         return_message=True,
+        **media_kwargs,
     )
     return submission_response(message, READ_SUBMISSION_TOOL)
 
@@ -3317,6 +3489,10 @@ __all__ = [
     "REDUCTION_SYSTEM",
     "REDUCTION_WORKER",
     "REDUCTION_WORKER_ID",
+    "TRANSCRIBE_RESPONSE_SCHEMA",
+    "TRANSCRIBE_SYSTEM",
+    "TRANSCRIBE_WORKER",
+    "TRANSCRIBE_WORKER_ID",
     "VISUAL_RESPONSE_SCHEMA",
     "VISUAL_SYSTEM",
     "VISUAL_WORKER",

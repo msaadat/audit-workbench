@@ -47,7 +47,9 @@ from .capabilities.documents import (
     analysis_unit_specs,
     analyzable,
     chunk_specs,
+    corpus_scope,
     evidence_read_media,
+    evidence_read_page_origins,
     evidence_read_pages,
     evidence_read_text,
     has_generated_analysis,
@@ -55,6 +57,9 @@ from .capabilities.documents import (
     preparation_model_turns,
     read_over_window,
     resolve_document_scope,
+    transcribable_pages,
+    transcription_plan,
+    unsupported_visual_documents,
     visual_page_limit,
 )
 from .context import (
@@ -75,6 +80,8 @@ from .executors.documents import (
     DocumentClassificationExecutorTarget,
     DocumentReadExecutorTarget,
     DocumentStampExecutorTarget,
+    DocumentTranscriptExecutorTarget,
+    TRANSCRIPT_EXECUTOR_ID,
     DOCUMENT_REVIEW_REQUIRED,
     DOCUMENT_REQUIRES_VISION,
     DOCUMENT_TEXT_UNAVAILABLE,
@@ -120,6 +127,7 @@ from .workers.documents import (
     CHUNK_WORKER_ID,
     GROUP_MERGE_WORKER_ID,
     REDUCTION_WORKER_ID,
+    TRANSCRIBE_WORKER_ID,
     VISUAL_WORKER_ID,
 )
 
@@ -137,6 +145,7 @@ class DocumentWorkflowExecution(BaseRunner):
 
     stage_titles = {
         "document_text": "Document text",
+        "document_transcription": "Document page transcription",
         "document_categories": "Document classification",
         "document_types": "Document types",
         "document_masters": "Evidence readings",
@@ -162,6 +171,7 @@ class DocumentWorkflowExecution(BaseRunner):
         self.sidecars = UnitSidecarStore(workspace, run["id"])
         self.unit_pipeline: UnitPipeline | None = None
         self.scheduler: WorkflowRunner | None = None
+        self._emitted_warnings: set[str] = set()
 
     # ------------------------------------------------------------- scheduling
     def _refresh_dynamic_limits(self) -> None:
@@ -186,6 +196,10 @@ class DocumentWorkflowExecution(BaseRunner):
             and not item.get("unsupported_reason")
             for item in specs
         )
+        transcription_units = len(
+            document_capabilities._pages_transcribed_units(self.ws, scope)
+        )
+        total_vision_units = visual_units + transcription_units
         preparation = preparation_model_turns(self.ws, scope)
         planned_groups = sum(
             len(groups)
@@ -197,7 +211,7 @@ class DocumentWorkflowExecution(BaseRunner):
         prompt_allowance = (
             4 * 12_000
             + text_units * 12_000
-            + visual_units * 20_480
+            + total_vision_units * 20_480
             + planned_groups * 15_000
             + max(1, len(document_scope.document_ids)) * 12_000
             + preparation * 12_000
@@ -207,13 +221,19 @@ class DocumentWorkflowExecution(BaseRunner):
                 "max_model_turns": calculated,
                 "max_estimated_prompt_tokens": prompt_allowance,
                 "max_completion_tokens": calculated * 4_000,
-                "max_image_parts": max(4, visual_units * 4),
+                "max_units_per_stage": max(
+                    250,
+                    len(specs),
+                    transcription_units,
+                    visual_page_limit(scope),
+                ),
+                "max_image_parts": max(4, total_vision_units * 4),
                 "max_prepared_image_bytes": max(
                     12 * 1024 * 1024,
-                    visual_units * 12 * 1024 * 1024,
+                    total_vision_units * 12 * 1024 * 1024,
                 ),
                 "max_prepared_image_pixels": max(
-                    12_000_000, visual_units * 12_000_000
+                    12_000_000, total_vision_units * 12_000_000
                 ),
             },
             grow_only=True,
@@ -451,6 +471,212 @@ class DocumentWorkflowExecution(BaseRunner):
         self.task_detail(task, f"{self._title(document_id)}: {counted(pages, 'page')} extracted.")
         self.task_status(task, "completed")
         return DeterministicUnitResult("succeeded", (document_ref(document_id),))
+
+    # ------------------------------------------ documents.pages_transcribed
+    def _warn_once(self, message: str) -> None:
+        if message in self._emitted_warnings:
+            return
+        self._emitted_warnings.add(message)
+        self.warn(message)
+
+    def _warn_transcription_omissions(self) -> None:
+        """Surface run-level visual-limit omissions and unsupported non-PDF scans."""
+        scope = workflow_scope(self.run)
+        doc_scope = corpus_scope(self.ws, scope)
+        _allowed, withheld = transcription_plan(self.ws, doc_scope.document_ids, scope)
+        if withheld:
+            by_doc: dict[str, list[int]] = {}
+            for item in withheld:
+                by_doc.setdefault(str(item["document_id"]), []).append(int(item["page"]))
+            titles = ", ".join(
+                f"'{self._title(doc_id)}' ({counted(len(pages), 'page')})"
+                for doc_id, pages in by_doc.items()
+            )
+            limit = visual_page_limit(scope)
+            self._warn_once(
+                f"{counted(len(withheld), 'page')} in {titles} were not "
+                f"transcribed: over the visual page limit ({limit})."
+            )
+        for item in unsupported_visual_documents(self.ws, doc_scope.document_ids):
+            self._warn_once(
+                f"'{item['title']}' ({item['suffix']}) contains "
+                f"{counted(len(item['pages']), 'image-only page')} that cannot "
+                "be transcribed yet (document_visual_source_unsupported)."
+            )
+
+    def _warn_uncategorized_textless(self) -> None:
+        """Warn when extracted documents still lack any text layer for categorization."""
+        scope = workflow_scope(self.run)
+        doc_scope = corpus_scope(self.ws, scope)
+        classifiable_ids = {
+            str(doc.get("id"))
+            for doc in document_classification.classifiable(self.ws)
+        }
+        for document_id in doc_scope.document_ids:
+            if document_classification.category(self.ws, document_id):
+                continue
+            if document_service.cached_extraction(self.ws, document_id) is None:
+                continue
+            if document_id not in classifiable_ids:
+                self._warn_once(
+                    f"'{self._title(document_id)}' could not be categorized "
+                    "because it has no usable text layer (no_text_layer)."
+                )
+
+    def _transcription_spec_for_unit(
+        self, document_id: str, unit_id: str
+    ) -> dict | None:
+        scope = workflow_scope(self.run)
+        doc_scope = corpus_scope(self.ws, scope)
+        allowed, _withheld = transcription_plan(self.ws, doc_scope.document_ids, scope)
+        for spec in allowed:
+            if str(spec.get("document_id")) != str(document_id):
+                continue
+            expected_id = semantic_unit_id(
+                "document_page_transcription",
+                document_id,
+                int(spec["page"]),
+                spec["prepared_set_identity"],
+            )
+            if expected_id == unit_id:
+                return spec
+        return None
+
+    def _bind_transcription(
+        self,
+        subject: Workspace,
+        run: dict,
+        capability: workflow.Capability,
+        stage: dict,
+        unit: dict,
+    ) -> BoundUnitPipeline | DeterministicUnitResult:
+        """Bind one scanned PDF page to intake transcription and persist it per page."""
+        self.ws = subject
+        document_id = self._parent(unit, "document")
+        spec = self._transcription_spec_for_unit(document_id, str(unit["id"]))
+        if spec is None:
+            return DeterministicUnitResult(
+                "skipped",
+                (),
+                "This page no longer requires intake transcription.",
+            )
+        page_no = int(spec["page"])
+        task = self.add_task(
+            "document_transcription",
+            "workflow:document_transcription",
+            "Document page transcription",
+        )
+        vision = dict((self.run.get("model_profiles") or {}).get("vision") or {})
+        if (
+            not vision.get("configured")
+            or "vision" not in (vision.get("capabilities") or [])
+        ):
+            self.task_detail(
+                task,
+                f"{self._title(document_id)} page {page_no}: a vision profile is required.",
+            )
+            self.task_status(task, "completed")
+            return DeterministicUnitResult(
+                "awaiting_confirmation",
+                (),
+                DOCUMENT_REQUIRES_VISION,
+            )
+        try:
+            handles = document_media.prepare_document_page(
+                self.ws, document_id, page_no
+            )
+        except document_media.MediaPreparationError as error:
+            self.warn(
+                f"'{self._title(document_id)}' page {page_no} could not be prepared: {error}"
+            )
+            self.task_detail(task, str(error))
+            self.task_status(task, "completed")
+            return DeterministicUnitResult(
+                "awaiting_confirmation",
+                (),
+                VISUAL_PREPARATION_FAILED,
+            )
+        expected = parent_hashes(self.ws, [document_ref(document_id)])
+        target = DocumentTranscriptExecutorTarget(
+            self.ws,
+            self.run["id"],
+            document_id,
+            page=page_no,
+            model=str(vision.get("model") or ""),
+            profile_hash=str(vision.get("profile_hash") or ""),
+        )
+
+        def context_provider():
+            return resolve_context(
+                self,
+                self.context_resolver,
+                capability,
+                unit,
+                document_visual_page_scope(self.ws, document_id, handles),
+            )
+
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            self.ws = target.workspace
+            document_analysis.repair_status(self.ws, document_id)
+            self.emit(
+                "workspace_changed",
+                {"kind": "document_transcript", "id": document_id, "page": page_no},
+            )
+            self.task_detail(
+                task,
+                f"{self._title(document_id)}: transcribed page {page_no}.",
+            )
+            self.task_status(task, "completed")
+            refs = (
+                tuple(outcome.receipt.artifact_refs)
+                if outcome.receipt
+                else (f"document_transcript:{document_id}:{page_no}",)
+            )
+            return DeterministicUnitResult("succeeded", refs)
+
+        return BoundUnitPipeline(
+            request=UnitPipelineRequest(
+                capability_id=capability.id,
+                unit_id=unit["id"],
+                worker_id=TRANSCRIBE_WORKER_ID,
+                executor_id=TRANSCRIPT_EXECUTOR_ID,
+                unit_input={
+                    "kind": unit.get("kind"),
+                    "input_sha1": unit.get("input_sha1"),
+                    "parent_refs": list(unit.get("parent_refs") or []),
+                    "document_id": document_id,
+                    "page": page_no,
+                },
+                activity={
+                    "artifact_refs": list(unit.get("parent_refs") or []),
+                    "document_ids": [document_id],
+                    "task_id": task["id"],
+                    "page_ranges": [page_no],
+                },
+                expected_revision=self.ws.revision,
+                expected_parents=expected,
+                capability_definition_hash=workflow.capability_definition_hash(
+                    capability
+                ),
+                approval_kind=None,
+                proposal_reference=unit.get("proposal_sidecar"),
+                receipt_reference=unit.get("receipt_sidecar"),
+                model_profile_hash=str(vision.get("profile_hash") or "") or None,
+                input_modalities=("text", "image"),
+                prepared_media_hashes=tuple(
+                    sorted(str(item["prepared_sha256"]) for item in handles)
+                ),
+                media_policy_hash=document_media.PREPARATION_POLICY_HASH,
+            ),
+            context_provider=context_provider,
+            context_identity_provider=lambda manifest: self.context_resolver.execution_identity(
+                capability, manifest
+            ),
+            target=target,
+            approval_provider=None,
+            readiness_provider=None,
+            on_committed=on_committed,
+        )
 
     # -------------------------------------- documents.analysis_chunks_ready
     def _bind_chunk(
@@ -991,6 +1217,12 @@ class DocumentWorkflowExecution(BaseRunner):
         handles, unsupported = self._prepared_read_media(document_id, media)
         if unsupported:
             return DeterministicUnitResult("awaiting_confirmation", (), unsupported)
+        vision = dict((self.run.get("model_profiles") or {}).get("vision") or {})
+        if handles and (
+            not vision.get("configured")
+            or "vision" not in (vision.get("capabilities") or [])
+        ):
+            handles = []
         task = self.add_task(
             "document_analysis", "workflow:document_analysis", "Document analysis"
         )
@@ -1007,6 +1239,7 @@ class DocumentWorkflowExecution(BaseRunner):
                 else "analyze"
             ),
             vocabulary_mode=mode,
+            page_origins=evidence_read_page_origins(self.ws, document_id),
         )
         request = UnitPipelineRequest(
             capability_id=capability.id,
@@ -1649,6 +1882,11 @@ class DocumentWorkflowExecution(BaseRunner):
                 ),
                 "vision_used": any(
                     item.get("modality") == "image" for item in included_analyses
+                )
+                or any(
+                    str(citation.get("evidence_kind") or "")
+                    == "model_generated_transcription"
+                    for citation in reattached_citations
                 ),
             }
             if str(proposal.get("analysis_profile") or "") == "structured":
@@ -2049,6 +2287,11 @@ class DocumentWorkflowExecution(BaseRunner):
         visual_limit = visual_page_limit(scope)
         for page in visual_candidates[visual_limit:]:
             _record_omission(page, "visual_page_limit_reached")
+        doc_scope = corpus_scope(self.ws, scope)
+        _, run_withheld = transcription_plan(self.ws, doc_scope.document_ids, scope)
+        for item in run_withheld:
+            if str(item.get("document_id")) == str(document_id):
+                _record_omission(int(item["page"]), "visual_page_limit_reached")
         omitted_pages = sorted(
             {item["page"] for item in omissions} - analyzed_set
         )
@@ -2200,6 +2443,8 @@ class DocumentWorkflowExecution(BaseRunner):
         """Close the run on real document outcomes, not on unit bookkeeping."""
 
         self.ws = subject
+        self._warn_transcription_omissions()
+        self._warn_uncategorized_textless()
         document_scope = self.scope()
         units = [unit for stage in stages for unit in stage.get("units") or []]
         failed = sum(unit.get("status") in {"failed", "conflict"} for unit in units)
@@ -2265,7 +2510,8 @@ class DocumentWorkflowExecution(BaseRunner):
 # there is no shared stage left for it to fall through. What replaces the
 # warning is the one edge kept blocking below.
 _PARTIAL_DEPENDENCIES = {
-    "documents.categorized": {"documents.text_ready"},
+    "documents.pages_transcribed": {"documents.text_ready"},
+    "documents.categorized": {"documents.pages_transcribed"},
     "documents.types_classified": {"documents.categorized"},
     "documents.evidence_read": {"documents.types_classified"},
     # Partial, and the guarantee it used to carry moved to where it belongs. A
@@ -2283,6 +2529,7 @@ _PARTIAL_DEPENDENCIES = {
     "documents.schemas_stamped": {"documents.evidence_read"},
     "documents.analysis_chunks_ready": {
         "documents.text_ready",
+        "documents.pages_transcribed",
         "documents.categorized",
     },
     "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},
@@ -2291,6 +2538,10 @@ _PARTIAL_DEPENDENCIES = {
 }
 
 _PIPELINE_BINDERS = {
+    "documents.pages_transcribed": (
+        "_bind_transcription",
+        {"worker": TRANSCRIBE_WORKER_ID, "executor": TRANSCRIPT_EXECUTOR_ID},
+    ),
     "documents.evidence_read": (
         "_bind_evidence_read",
         {"worker": READ_WORKER_ID, "executor": "documents.read"},
@@ -2414,6 +2665,10 @@ def build_documents_workflow_runner(
         checkpoint = STAGE_CHECKPOINTS.get(capability.id)
         if checkpoint is not None:
             checkpoint_handlers[checkpoint]()
+        if capability.id == "documents.pages_transcribed":
+            adapter._warn_transcription_omissions()
+        if capability.id == "documents.categorized":
+            adapter._warn_uncategorized_textless()
         if capability.id == "documents.analysis_groups_merged":
             adapter._prepare_group_merge_plan()
 

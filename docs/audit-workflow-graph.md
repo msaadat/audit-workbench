@@ -4,7 +4,7 @@ What each stage of an audit run actually does: what it waits for, what it is
 shown, what it asks a model, what it writes back, and what it costs.
 
 This is a reference for the **executable** audit lifecycle as the code declares
-it today — `audit_workflow_v3`, 35 capabilities. It is derived from
+it today — `audit_workflow_v3`, 36 capabilities. It is derived from
 `backend/app/agent/workflows/audit.py`, the grouped capability declarations
 under `backend/app/agent/capabilities/`, the context presets in
 `backend/app/agent/context/presets.py`, and the execution bindings in
@@ -63,17 +63,18 @@ Capability modules attach behaviour to these IDs; they never restate an edge.
                        sources.imported ───────────────┐
                               │                        │
   documents.text_ready        │                        │
-        ├──► documents.categorized ──► documents.types_classified
-        │            │                          │      │
-        │            │                  documents.evidence_read
-        │            │                          │
-        │            │                  documents.schemas_stamped ──┐
-        │            │                                              │
-        └──► documents.analysis_chunks_ready                        │
-                     │                                              │
-             documents.analysis_groups_merged                       │
-                     │                                              │
-             documents.analysis_generated ───┐                      │
+        ├──► documents.pages_transcribed               │
+        │        ├──► documents.categorized ──► documents.types_classified
+        │        │            │                          │      │
+        │        │            │                  documents.evidence_read
+        │        │            │                          │
+        │        │            │                  documents.schemas_stamped ──┐
+        │        │            │                                              │
+        └────────┴───► documents.analysis_chunks_ready                       │
+                              │                                              │
+                      documents.analysis_groups_merged                       │
+                              │                                              │
+                      documents.analysis_generated ───┐                      │
                                              │                      │
   data.relationships_inferred                │                      │
         └──► data.join_utility_ready         │                      │
@@ -208,7 +209,7 @@ one:
 | Workflow | Chain |
 | --- | --- |
 | `analysis_workflow_v1` | `data.relationships_inferred` → `data.join_utility_ready` → `data.joins_ready`; `analysis.register_ready` → `analysis.definitions_ready` → `analysis.inputs_ready` → `analysis.executed` → `analysis.summarized`; `analysis.profiled` (off `data.relationships_inferred`) → `analysis.inputs_ready` |
-| `documents_workflow_v1` | `documents.text_ready` → `categorized` → `types_classified` → `evidence_read` → `schemas_stamped`; `analysis_chunks_ready` → `analysis_generated` → `analysis_reviewed` |
+| `documents_workflow_v1` | `documents.text_ready` → `pages_transcribed` → `categorized` → `types_classified` → `evidence_read` → `schemas_stamped`; `analysis_chunks_ready` → `analysis_groups_merged` → `analysis_generated` → `analysis_reviewed` |
 | `doc_tests_workflow_v2` | `doc_tests.definitions_ready` → `doc_tests.executed` → `doc_tests.dispositioned` |
 
 The audit graph composes the document capabilities through
@@ -359,8 +360,11 @@ the dependent can still do.*
 | `results.rolled_up` | `fieldwork.executed` | |
 | `report.working_draft` | `findings.drafted` | |
 | `audit.verified` | `working_papers.generated`, `report.working_draft` | |
-| `documents.analysis_chunks_ready` | `documents.text_ready` only | One unextractable document must not withhold the others. The `documents.categorized` edge is **blocking**: a failed category unit withholds chunk analysis. |
-| `documents.analysis_generated` | `documents.analysis_chunks_ready` | One unanalyzable document must not withhold the others. |
+| `documents.pages_transcribed` | `documents.text_ready` | One unextractable document must not withhold transcribing the others. |
+| `documents.categorized` | `documents.pages_transcribed` | One untranscribed page or unconfigured vision profile must not block categorizing text documents. |
+| `documents.analysis_chunks_ready` | `documents.text_ready`, `documents.pages_transcribed`, `documents.categorized` | One unextractable, untranscribed, or uncategorized document must not withhold the others. |
+| `documents.analysis_groups_merged` | `documents.analysis_chunks_ready` | Partial chunks still consolidate for the documents that succeeded. |
+| `documents.analysis_generated` | `documents.analysis_groups_merged` | One unanalyzable document must not withhold the others. |
 | `data.join_utility_ready` | `data.relationships_inferred` | Diagnosis is local and per pair. |
 | `analysis.register_ready` / `definitions_ready` / `executed` / `summarized` | the previous analysis step | One procedure that would not execute must not withhold the memo. |
 
@@ -380,9 +384,11 @@ The table lives in `_PARTIAL_DEPENDENCIES`, apart from the edges in
   concession — for `documents.evidence_read` it *is* the mechanism, because a
   per-document read can only agree with its siblings about a vocabulary if it
   can see what they settled.
-- **`all_settled_parallel`**: only for capabilities whose units are independent
-  and commit nothing. Currently `tests.specified`,
-  `tests.promoted_from_analysis`, and `documents.analysis_chunks_ready`.
+- **`all_settled_parallel`**: for capabilities whose units are independent
+  and commit either nothing (proposal-only) or disjoint per-item records under
+  their own lock/parent guard. Currently `documents.pages_transcribed`,
+  `documents.analysis_chunks_ready`, `documents.analysis_groups_merged`,
+  `tests.specified`, and `tests.promoted_from_analysis`.
   `workflow.stable_all_settled` fans them out under `max_llm_concurrency`,
   never fail-fast, and returns results in unit-ID order so the durable
   transcript is identical regardless of completion timing.
@@ -548,6 +554,7 @@ it: `llm.chat` retries transport and rate-limit errors up to
 | `fieldwork.cycle_vouch` | `{cells[]: check_id, verdict, compared, reason}` | yes | 1 | — | yes |
 | `reporting.finding` | Markdown draft (title / severity / narrative) | **no** | 1 | — | yes |
 | `reporting.finding_consolidation` | `{groups[]: observation_ids, lead_observation_id, relation, basis, proposed_title, root_cause_hypothesis, rationale; singletons[]}` | yes | 1 | — | yes — every observation placed once; a `same_condition` group needs every pair in the overlap table at Jaccard ≥ 0.5; a `shared_cause` group needs every pair in the table or in one process |
+| `documents.page_transcription` | `{transcription_markdown, blank_page?}` | yes | 1 | **vision** | yes |
 | `documents.category` | `{category, confidence, rationale}` | yes | 1 | — | no |
 | `documents.classification` | document type assignment | yes | 1 | — | yes |
 | `documents.evidence_read` | `{records[]: fields[], document_fields[], new_fields[]}` | yes | **2** | — | yes |
@@ -735,6 +742,7 @@ Budgets below are `items / characters`.
 | `fieldwork.cycle_vouch` | 1 / 40k | document_text | `cycle_item` (req) — the whole linked cycle and its pending checks as one candidate, because a comparison needs both sides |
 | `reporting.finding_draft` | 32 / 280k | template_text, document_text, **datatest_exception_rows**, auditor_instruction | `observation`, `rcm_row`, `test`, `execution_result`, `finding_template` (all req), `exception_rows` (opt, 10k), `instruction`; for a consolidated lead's redraft also `sibling_observations`, `sibling_execution_results`, `sibling_exception_rows` (opt, 8 each, the same per-member caps) and `consolidation_brief` (opt) |
 | `reporting.finding_consolidation` | 320 / 100k | document_text, **datatest_exception_keys**, auditor_instruction | `exception_observations` (req, 60/48k — id, summary, count, process, risk, control, test title, entity keys), `observation_exception_keys` (req, 60/24k — the flagged ids per observation, capped), `observation_overlaps` (req, one table of every pair sharing ids or a process), `instruction` |
+| `documents.page_transcription` | 5 / 4k | document_text, **document_images** | `document_metadata` (req, 2k), `document_page_images` (req, 4 images / 12MB / 12M px) |
 | `documents.category` | 1 / 6k | document_text | `document_category` (req) — the opening page |
 | `documents.classification` | 1 / 6k | document_text | `document_classification` (req) |
 | `documents.evidence_read` | 7 / 49k | document_text, document_images | `document_pages` (req, 48k), `document_page_images` (opt, 6) |
@@ -785,11 +793,34 @@ full-audit closure schedules them in.
 | Context | none: no model sees this capability's inputs |
 | Output | cached document text under `Documents/` |
 
-### `documents.categorized` — Document classification
+### `documents.pages_transcribed` — Document page transcription
 
 | | |
 | --- | --- |
 | Depends on | `documents.text_ready` |
+| Units | one per textless PDF page without a settled transcript (`document_page_transcription:<doc>:<page>:<media_hash>`), bounded once per run across all scoped documents by `visual_page_limit` (default 500); includes evidence PDFs so scanned vouchers become classifiable and readable; excludes standalone images |
+| Binding | pipeline — worker `documents.page_transcription` (`required_model_capabilities=("vision",)`), executor `documents.transcript` |
+| Context | `documents.page_transcription` — document metadata plus prepared page image tiles (up to 4 images / 12MB / 12M px) |
+| Output | `{transcription_markdown, blank_page?}` — verbatim Markdown in reading order, or `blank_page: true` for genuinely empty pages; validator rejects blank output unless `blank_page: true`, as well as refusals and summaries |
+| Commit | writes per-page `transcript` (`{markdown, blank?, model, profile_hash, generated_at, auditor_confirmed: false, ...}`) and top-level `transcript_sha1` into `Documents/.extracted/<id>.json` under `document_lock` without altering `text` or `extracted_text_sha1`; preserved across forced re-extraction while `source_sha1` is unchanged |
+| Barrier | **parallel** — page units are independent and merge under `document_lock` via `mutate` |
+
+Runs before categorization so scanned PDFs (both planning prose and scanned
+evidence vouchers) enter `documents.categorized`, `documents.evidence_read`
+(which receives both the prefixed transcript text and the page images),
+`documents.analysis_chunks_ready` (prose pages run as text chunks with
+`origin="model_transcript"`, avoiding a duplicate vision call), and
+`document_search` (per-page index with `evidence_kind="model_generated_transcription"`
+and `auditor_confirmed=False`). Pages over the run-level `visual_page_limit`
+are reported in readiness, run warnings, and coverage (`visual_page_limit_reached`);
+when no vision profile is configured, units settle as `awaiting_confirmation`
+(`document_requires_vision`) without blocking sibling text documents.
+
+### `documents.categorized` — Document classification
+
+| | |
+| --- | --- |
+| Depends on | `documents.pages_transcribed` |
 | Units | one per uncategorized document (`document_category:<doc>`) |
 | Binding | pipeline — worker `documents.category`, executor `documents.category` |
 | Context | `documents.category` — the document's **opening page** only (1 item / 6k) |
@@ -860,7 +891,7 @@ rebuilds it.
 
 | | |
 | --- | --- |
-| Depends on | `documents.text_ready`, `documents.categorized` |
+| Depends on | `documents.text_ready`, `documents.pages_transcribed`, `documents.categorized` |
 | Units | one per bounded source chunk (`document_chunk:<doc>:<chunk>`), packing consecutive eligible text pages up to `ANALYSIS_CHUNK_CHARACTERS` (24k) with `[[page N]]` markers, plus per-page visual units when routed (`document_visual_page_analysis`) |
 | Binding | pipeline, **proposal-only** (`executor_id=None`) — a chunk analysis is run-local; its durable home is the unit's proposal sidecar, not a workspace collection |
 | Context | one preset per unit kind: `documents.analysis_chunk` / `documents.analysis_visual_page` / `documents.analysis_structured` |

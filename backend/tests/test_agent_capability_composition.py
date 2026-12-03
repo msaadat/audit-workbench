@@ -297,6 +297,7 @@ def test_only_independent_non_committing_unit_expansions_declare_the_parallel_ba
     }
 
     assert parallel == {
+        "documents.pages_transcribed",
         "documents.analysis_chunks_ready",
         "documents.analysis_groups_merged",
         "tests.specified",

@@ -56,7 +56,9 @@ from .capabilities.documents import (
     DOCUMENT_SCOPE_CHECKPOINT,
     STAGE_CHECKPOINTS as DOCUMENT_STAGE_CHECKPOINTS,
     analysis_unit_specs,
+    corpus_scope,
     resolve_document_scope,
+    transcription_plan,
 )
 from .capabilities import planning as planning_capabilities
 from .capabilities import reporting as reporting_capabilities
@@ -156,6 +158,7 @@ UNNARRATED_CAPABILITIES = frozenset({
     # did has nothing of its own to narrate.
     "sources.imported",
     "documents.text_ready",
+    "documents.pages_transcribed",
     "documents.analysis_chunks_ready",
     "documents.analysis_groups_merged",
     "documents.analysis_generated",
@@ -525,6 +528,14 @@ class AuditWorkflowExecution(ActionExecution):
             and not spec.get("unsupported_reason")
             for spec in document_specs
         )
+        corpus_documents = corpus_scope(self.ws, document_scope)
+        allowed_transcriptions, _ = transcription_plan(
+            self.ws, corpus_documents.document_ids, document_scope
+        )
+        transcription_units = sum(
+            not item["has_transcript"] for item in allowed_transcriptions
+        )
+        image_units = visual_units + transcription_units
         # Group merges are planned only once the chunk maps have settled
         # (``DocumentWorkflowExecution._prepare_group_merge_plan`` writes the
         # plan into this run's scope at the start of that stage), so they are
@@ -539,6 +550,7 @@ class AuditWorkflowExecution(ActionExecution):
         )
         document_turns = (
             len(document_specs)
+            + transcription_units * 2
             + planned_groups
             + max(1, len(resolved_documents.document_ids))
         )
@@ -547,6 +559,7 @@ class AuditWorkflowExecution(ActionExecution):
             calculated * 10_000
             + text_units * 2_000
             + visual_units * 10_480
+            + transcription_units * 20_480
             + planned_groups * 5_000
         )
         self.update_limits(
@@ -554,18 +567,22 @@ class AuditWorkflowExecution(ActionExecution):
                 "max_model_turns": calculated,
                 "max_estimated_prompt_tokens": prompt_allowance,
                 "max_completion_tokens": calculated * 4_000,
-                "max_image_parts": max(4, visual_units * 4),
+                "max_image_parts": max(4, image_units * 4),
                 "max_prepared_image_bytes": max(
                     12 * 1024 * 1024,
-                    visual_units * 12 * 1024 * 1024,
+                    image_units * 12 * 1024 * 1024,
                 ),
                 "max_prepared_image_pixels": max(
-                    12_000_000, visual_units * 12_000_000
+                    12_000_000, image_units * 12_000_000
                 ),
-                # ``fieldwork.executed`` fans out one unit per assessment, so a
-                # typed population raises the stage's unit ceiling as well as
-                # its turn budget.
-                "max_units_per_stage": qa_pairs + DOC_TEST_UNIT_HEADROOM,
+                # ``fieldwork.executed`` fans out one unit per assessment, and
+                # large scanned PDFs can fan out one transcription unit per
+                # page, so raise the stage's unit ceiling alongside its turns.
+                "max_units_per_stage": max(
+                    qa_pairs + DOC_TEST_UNIT_HEADROOM,
+                    len(document_specs) + 2,
+                    transcription_units + 2,
+                ),
             },
             grow_only=True,
         )
@@ -3304,7 +3321,13 @@ _PARTIAL_DEPENDENCIES = {
     # the scoped document dependency is for. The document chain's own edges are
     # partial for the same reason — one unanalyzable document does not withhold
     # the analyses of the others.
-    "documents.analysis_chunks_ready": {"documents.text_ready"},
+    "documents.pages_transcribed": {"documents.text_ready"},
+    "documents.categorized": {"documents.pages_transcribed"},
+    "documents.analysis_chunks_ready": {
+        "documents.text_ready",
+        "documents.pages_transcribed",
+        "documents.categorized",
+    },
     "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},
     "documents.analysis_generated": {"documents.analysis_groups_merged"},
     # Sources are partial for a related but distinct reason. An auditor can
@@ -3724,6 +3747,10 @@ def build_audit_workflow_runner(
         checkpoint = stage_checkpoints.get(capability.id)
         if checkpoint is not None and run.get("mode") == "permission":
             checkpoint_handlers[checkpoint]()
+        if capability.id == "documents.pages_transcribed":
+            document_adapter._warn_transcription_omissions()
+        if capability.id == "documents.categorized":
+            document_adapter._warn_uncategorized_textless()
         if capability.id == "documents.analysis_groups_merged":
             document_adapter._prepare_group_merge_plan()
         stage_review(adapter, capability, stage)

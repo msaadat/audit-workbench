@@ -711,6 +711,36 @@ def _reduction(getfixture):
     return proposal, request
 
 
+@builds("documents.page_transcription")
+def _page_transcription(getfixture):
+    from app.agent.workers.documents import (
+        DOCUMENT_METADATA_SOURCE_ID,
+        DOCUMENT_VISUAL_SOURCE_ID,
+    )
+
+    request = _documents_request(
+        "documents.page_transcription",
+        "documents.pages_transcribed",
+        (
+            DOCUMENT_VISUAL_SOURCE_ID,
+            "document:d1#p1",
+            "document_page_image",
+            {"page": 1, "tile_order": 1, "media_id": "m1"},
+        ),
+        (
+            DOCUMENT_METADATA_SOURCE_ID,
+            "document:d1",
+            "document_metadata",
+            {"document_id": "d1", "source_sha1": SOURCE_SHA1},
+        ),
+    )
+    proposal = {
+        "transcription_markdown": CHUNK_TEXT,
+        "notes": "",
+    }
+    return proposal, request
+
+
 @builds("documents.analysis_visual_page")
 def _visual(getfixture):
     from app.agent.workers.documents import (

@@ -43,7 +43,8 @@ WORKFLOW_ID = "documents_workflow_v1"
 # consumes exactly what the previous one made durable.
 DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "documents.text_ready": (),
-    "documents.categorized": ("documents.text_ready",),
+    "documents.pages_transcribed": ("documents.text_ready",),
+    "documents.categorized": ("documents.pages_transcribed",),
     "documents.types_classified": ("documents.categorized",),
     "documents.evidence_read": ("documents.types_classified",),
     "documents.schemas_stamped": ("documents.evidence_read",),
@@ -59,6 +60,7 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
     # removes, relocated.
     "documents.analysis_chunks_ready": (
         "documents.text_ready",
+        "documents.pages_transcribed",
         "documents.categorized",
     ),
     "documents.analysis_groups_merged": ("documents.analysis_chunks_ready",),
@@ -71,6 +73,7 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
 # generated analysis.
 AUDIT_CAPABILITY_IDS: tuple[str, ...] = (
     "documents.text_ready",
+    "documents.pages_transcribed",
     "documents.categorized",
     "documents.types_classified",
     "documents.evidence_read",

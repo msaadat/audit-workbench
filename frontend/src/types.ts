@@ -2552,6 +2552,7 @@ export interface AssistantStatus {
   vision_provider?: string
   vision_model?: string
   vision_unavailability_reason?: string | null
+  visual_page_limit?: number
   text_profile?: ModelProfileStatus
   vision_profile?: ModelProfileStatus
   error?: string

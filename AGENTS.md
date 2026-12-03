@@ -676,14 +676,15 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   audit-shaped glue: which worker/executor and declared context a unit uses,
   approval items, post-commit bookkeeping, checkpoint handlers, and the audit
   completion projection.
-- The audit graph is 35 capabilities and is documented stage by stage —
+- The audit graph is 36 capabilities and is documented stage by stage —
   dependencies, readiness rules, unit expansions, per-stage context, worker and
   executor bindings, input/output shapes, budgets, and the on-disk sidecars — in
   [docs/audit-workflow-graph.md](docs/audit-workflow-graph.md). Its structure in
   one line: `sources.imported` heads the graph and the agent can never perform
-  it; the document branch (`text_ready` → `categorized` → `types_classified` →
-  `evidence_read` → `schemas_stamped`, and `text_ready`+`categorized` →
-  `analysis_chunks_ready` → `analysis_groups_merged` → `analysis_generated`) and
+  it; the document branch (`text_ready` → `pages_transcribed` → `categorized` →
+  `types_classified` → `evidence_read` → `schemas_stamped`, and
+  `text_ready`+`pages_transcribed`+`categorized` → `analysis_chunks_ready` →
+  `analysis_groups_merged` → `analysis_generated`) and
   the exploratory-analysis branch both run ahead of planning; planning is
   `context_ready` → `apm_ready` → `cycle_ready` (which also waits for
   `schemas_stamped`) → `rcm_ready`; testing is `cycle_ruleset_approved` →

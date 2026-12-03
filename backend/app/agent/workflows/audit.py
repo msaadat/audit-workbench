@@ -53,6 +53,9 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
     # offer to write a memorandum about nothing.
     "sources.imported": (),
     "documents.text_ready": documents_workflow.dependencies("documents.text_ready"),
+    "documents.pages_transcribed": documents_workflow.dependencies(
+        "documents.pages_transcribed"
+    ),
     # What a document is *to this engagement*, read from its opening page. It
     # precedes the type because the type is only asked of evidence, and because
     # a category guessed from a filename put policy material under voucher

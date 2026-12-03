@@ -23,36 +23,55 @@ means. Section references like "eval §2.3" point into the evaluation.
 **Effort** is in developer-days for one person familiar with the codebase. The
 figures are rough.
 
-## Status (2 December 2026)
+## Status (3 December 2026)
 
 **Phases 0 and 1 are done**, committed in `3ded4fb`, and passed their live
 acceptance run on the Test workspace (run `20261202-091049-1a7b7f`; results
-under "Phase 1 acceptance"). The rest of the plan is built in the small stages
-below, one at a time, each shippable on its own and each with its own "done
-when".
+under "Phase 1 acceptance"). They leave transaction evidence unchanged: re-read
+on a copy of `procurementsol`, its 10 born-digital vouchers came out identical
+field by field. The same test found three gaps on the evidence path that predate
+phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
+under "Evidence documents".
+
+**Stages A1 (2.5), A2 (2.4 and 2.6), and step V1 (first part of A3) are done**
+and passed live acceptance on both the Test workspace (run
+`20261203-072111-6fc1d3`, zero-turn rerun `20261203-072259-0fe639`) and scanned
+voucher A in `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16
+fields identical to the born-digital invoice). The rest of the plan is built in
+the small stages below, one at a time, each shippable on its own and each with
+its own "done when".
 
 | Phase | What it delivers | Effort | Status |
 |---|---|---|---|
 | 0 | A report that measures a run the same way every time | 0.5 | **Done** |
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
-| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | 2.6 partly done (vision configured); rest planned |
+| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.4, 2.5, 2.6 done (stages A1+A2)**; 2.1–2.3 planned (B, C, J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | Planned |
 | 4 | Retrieval over sections and notes | 4–5 | Planned |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
+| V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
 
 ## Build order
 
 Phase numbers say *what* a step is; this table says *when* it is built. The
-order puts the scanned-document gap first, because it is the one remaining
-completeness gap (a scan over 20 pages is partly omitted, and a scan's text is
-not searchable by page), then takes the shortest path to phase 5's mapping.
+order puts the completeness gaps first, then takes the shortest path to phase
+5's mapping:
+- **Scanned prose (A1–A2):** a scan over 20 pages is partly omitted, and a
+  scan's text is not searchable by page.
+- **Evidence (A3, L):** a scanned voucher is never read, a pack of vouchers is
+  read as one voucher of the wrong type, and either can reshape a type's schema
+  (see "Evidence documents"). A3 follows A2 directly because it corrects A2's
+  scope.
+
 Steps that phase 5 does not need, layout routing (2.3) and the embedding
 decision (4.4), come after it.
 
 | Stage | Steps | Effort | Needs | Delivers |
 |---|---|---|---|---|
-| A1 | 2.5 | 0.5 | – | No hard 20-page vision cap; a sized, reported budget |
-| A2 | 2.4, rest of 2.6 | 3 | A1 | Scans transcribed at intake, per page, searchable before analysis; vision settable in the settings screen |
+| **A1 (Done)** | 2.5 | 0.5 | – | No hard 20-page vision cap; a sized, reported per-run budget (default 500) |
+| **A2 (Done)** | 2.4, rest of 2.6 | 3 | A1 | Scans transcribed at intake, per page, searchable before analysis; vision settable in the settings screen |
+| A3 (**V1 done**; V2, V4, V5 remaining) | V1, V2, V4, V5 | 4 | A2 | Scanned vouchers typed and read (**V1 done**); evidence coverage that counts pages producing fields; schemas guarded against one document reshaping them |
+| L | V3 | 3 | A3 | Multi-voucher packs split into one typed document per voucher |
 | B | 2.1 (with DOCX) | 2 | – | Page Markdown, layout regions and headings stored beside today's text, no hash change |
 | C | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
 | D | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
@@ -554,18 +573,22 @@ vision, and nothing else—unless `pymupdf-layout` classifies SOP p50 (the
 0.25 (verify p50's box class and Markdown table output; if p50 extracts cleanly
 as a Markdown table, 9 pages go to vision rather than 10).
 
-### 2.4 Transcription at intake, stored per page (2.5 days) — stage A2
+### 2.4 Transcription at intake, stored per page (2.5 days) — stage A2 — **Done**
 **Change.** A new capability, `documents.pages_transcribed`, runs after
 `documents.text_ready` and **before** `documents.categorized`, because
 categorisation reads the first page and a scanned document has none. It has
 one unit per routed page. Built in stage A2, before layout routing exists, it
 routes **textless pages only** (fewer than `MIN_TEXT_CHARACTERS` in `text`,
 checked by our code); stage J (2.3) later adds visual pages to the same
-capability without changing it. Standalone image files (`IMAGE_SUFFIXES`) and
-documents already categorized as `evidence` are excluded so scanned
-transaction vouchers stay on `documents.evidence_read`'s direct vision path
-instead of paying a duplicate transcription turn or losing visual cues (stamps,
-signatures). The worker sends the page image and asks for a Markdown
+capability without changing it. Standalone image files (`IMAGE_SUFFIXES`) are
+excluded. **Evidence documents are not**, correcting an earlier version of this
+step: it excluded documents categorised as `evidence` so that scanned vouchers
+would "stay on `documents.evidence_read`'s direct vision path", but that path
+never reaches a fully scanned voucher. Typing reads only text, a document with
+no text is never classifiable, and an untyped document is never read (step V1,
+measured on 2 December). A scanned voucher is transcribed like any other textless
+page; `evidence_read` still receives its page images as well, so stamps and
+signatures are not lost. The worker sends the page image and asks for a Markdown
 transcription only (the spike's prompt, eval §7.5), and its validator rejects
 model refusal boilerplate or summaries in place of verbatim text. The executor
 writes it into the extraction as `pages[n].transcript`:
@@ -601,7 +624,8 @@ Downstream:
 **Tests.**
 - `tests/test_workflow_documents.py`: a scanned two-page fixture yields two
   transcription units before categorisation; transcripts are indexed per page;
-  re-running with no change makes no call.
+  re-running with no change makes no call; a scanned voucher already
+  categorised as `evidence` is transcribed too (step V1).
 - `tests/test_document_analysis_search.py`: a search hit on a transcript
   carries `evidence_kind`.
 
@@ -609,7 +633,28 @@ Downstream:
 before categorisation, and searching an approver's name finds Policy p45,
 flagged as model-generated.
 
-### 2.5 Replace the 20-page vision cap with a sized budget (0.5 day) — stage A1
+**Status: done** (live acceptance on Test workspace, run `20261203-072111-6fc1d3`,
+and zero-turn rerun `20261203-072259-0fe639`).
+- **Live transcription:** `documents.pages_transcribed` ran 2 parallel calls on
+  `gpt-6.1-sol-2` (`21s` wall time, `0` retries, `6,340` prompt / `1,182`
+  completion tokens), storing verbatim Markdown transcripts for Policy p45
+  (`transcript_sha1=ba46d31a...`, all 16 policy signoffs) and SOP p51
+  (`transcript_sha1=fd5458c1...`, full 11-row signoff table plus margin note)
+  while leaving all three `extracted_text_sha1` values unchanged.
+- **Search provenance:** searching `"Muhammad Jawaid Iqbal"` and `"Arif Akmal
+  Saifee"` returned Policy p45 as rank #1 (`origin=model_transcript`,
+  `evidence_kind=model_generated_transcription`, `auditor_confirmed=false`);
+  searching `"Shoaib Saleem Butt"` and `"Section 3.1 business responsibilities"`
+  returned SOP p51 as rank #1 with the same provenance.
+- **Reuse & as-built details:** re-running `Analyse the documents.`
+  (`20261203-072259-0fe639`) reused all 9 document capabilities with `0` model
+  turns; `extract_document(force=True)` preserves stored transcripts and
+  `transcript_sha1` while `source_sha1` is unchanged (only `force_transcription`
+  re-transcribes); blank separator pages settle cleanly with `blank_page: true`
+  (`page_transcription_settled`) instead of failing; non-PDF image-only files
+  (`.docx` scans) emit a `document_visual_source_unsupported` warning.
+
+### 2.5 Replace the 20-page vision cap with a sized budget (0.5 day) — stage A1 — **Done**
 **Change.** `document_media.MAX_VISUAL_PAGES = 20` stops being a hard ceiling.
 The number of transcription units is sized by
 `_refresh_dynamic_limits` (model turns and image parts) like other units, under
@@ -617,13 +662,23 @@ a per-run cap `DOCUMENT_VISUAL_PAGE_LIMIT` that defaults to 500. Pages beyond
 the cap are omitted with reason `visual_page_limit`.
 
 **Code.** `app/document_media.py`, `app/agent/capabilities/documents.py`
-(`visual_page_limit`), `app/agent/routing.py` (`document_visual_page_limit`),
-and `app/agent/documents_execution.py` (`_refresh_dynamic_limits`).
+(`visual_page_limit`, `transcription_plan`), `app/agent/routing.py`
+(`document_visual_page_limit`, `TEMPLATE_RUN_CONTEXT_KEYS["document_analysis"]`),
+`app/agent/documents_execution.py` and `app/agent/audit_execution.py`
+(`_refresh_dynamic_limits`).
 
-**Tests.** A 30-page scanned fixture expands 30 units. With a cap of 10, it
-expands 10 and records 20 omissions.
+**Tests.** A 30-page scanned fixture expands 30 units; with a cap of 10 it
+expands 10 and records 20 omissions. Across two 3-page scanned PDFs with
+`visual_page_limit=4`, `transcription_plan` enforces the cap once per run (4
+units), emits a run warning naming the 2 withheld pages, marks readiness bounded,
+and records `visual_page_limit_reached` omissions in the second document's
+coverage (`completed_with_open_items`).
 
-### 2.6 Configure the model as vision-capable (0.5 day) — partly done; rest in stage A2
+**Status: done** (live run `20261203-072111-6fc1d3` confirmed `visual_page_limit:
+500` and `max_units_per_stage: 500`; omission code stays
+`visual_page_limit_reached` to match Phase 1).
+
+### 2.6 Configure the model as vision-capable (0.5 day) — stage A2 — **Done**
 **Change.** Document the three settings (`AGENT_VISION_PROVIDER`,
 `AGENT_VISION_MODEL`, `AGENT_VISION_CAPABILITIES=vision`) in `.env.example` and
 the README, and expose them in the settings screen through the existing
@@ -636,13 +691,20 @@ caller omits it.
 **Done when.** The run record's `model_profiles.vision` shows `configured: true`
 and `capabilities: ["vision"]`, with no `unavailability_reason`.
 
-**Status: partly done.**
-- **Configured:** the three settings are set in this deployment's `.env`, and
-  the phase 1 acceptance run met this step's "done when".
-- **Documented:** they were already in `.env.example` and the README.
+**Status: done.**
+- **Configured & documented:** `.env`, `.env.example`, and README document
+  `AGENT_VISION_*`; live run `20261203-072111-6fc1d3` confirmed
+  `model_profiles.vision` is `configured: true`, `capabilities: ["vision"]`,
+  `unavailability_reason: null`.
 - **Temperature verified:** `llm.configured_temperature()` sends none unless
   one is set in settings, and the gateway holds no sampling policy.
-- **Remaining, in stage A2:** exposing the profile in the settings screen.
+- **Settings UI & API:** `GET /api/assistant/status` and
+  `PATCH /api/assistant/settings` now expose `vision_configured`,
+  `vision_profile`, `vision_provider`, `vision_model`,
+  `vision_unavailability_reason`, and `visual_page_limit`. Reusable
+  `VisionSettingsDrawer.vue` is wired into both the global `AppHeader.vue` kebab
+  menu (for admins / single-user) and `DocumentsTab.vue`, with environment
+  override notice, active visual page limit display, and Reset-to-default.
 
 ### Phase 2 acceptance
 - **Extraction:** the three Test PDFs extract at under 1 s per page locally.
@@ -652,6 +714,197 @@ and `capabilities: ["vision"]`, with no `unavailability_reason`.
 - **Analysis:** the SOP analysis describes the IT outsourcing flow on p48 step
   by step.
 - **Hashes:** no existing `extracted_text_sha1` changed.
+
+---
+
+## Evidence documents: scans, packs and coverage (6–7 days)
+
+Phases 0–2 are about prose: policies, procedures, regulations. Transaction
+evidence (vouchers, invoices, receipts) takes a different path (categorise →
+type → read against the type's master → stamp the schema), and phase 1 did not
+change it. A test on 2 December checked that path against scanned and multi-page
+vouchers.
+
+**What was measured.** On a copy of `procurementsol`
+(`procurementsol_phase1test`, `ws_1a23613f113aa733f1633f8`), with a vision
+model configured:
+
+- **One-page, born-digital vouchers are read correctly.** All 10 re-read with
+  the phase 1 code (run `20261202-092658-89fe51`). Every value checkable against
+  the data tables was right (71/71), all 184 stated values appear verbatim in the
+  page text, and the readings were identical, field by field, to those made
+  before phase 1.
+- **Scans and packs are not.** Four test vouchers built from the same documents
+  (run `20261202-114524-657f19`):
+
+| Test voucher | What happened |
+|---|---|
+| A: invoice, scanned (1 page, no text) | Never typed, never read, no analysis. The run finished `completed` with no warning. |
+| B: 4-page pack with text (payment voucher, invoice, goods receipt, PO) | Read in full and correctly (52 fields, all 4 pages), but typed and stored as **one payment voucher**. It widened the `payment_voucher` schema from 14 to 44 fields and bumped it to version 2. |
+| C: payment voucher with text, plus scanned invoice and receipt | Only page 1 read. Both page images reached the reader, which filled only the payment-voucher fields; coverage still reports pages 1–3 as analysed. |
+| D: pack B fully scanned | Same as A. |
+
+The test files were built in a temporary folder from `procurementsol`'s own
+vouchers: scans are its pages rendered at 150 dpi with no text layer, and packs
+are its single vouchers merged. Step V5 rebuilds them as fixtures. These gaps
+predate phase 1: none of them comes from its changes.
+
+### V1 Scanned vouchers are transcribed, typed and read (1 day) — stage A3 — **Done**
+**Change.** A fully scanned voucher reaches the evidence path. Step 2.4
+transcribes its textless pages like any other document's (the evidence
+exclusion is removed). Categorisation and typing then read the transcript
+through `classification_text`, and `evidence_read` reads the transcript text
+**and** the page images (`evidence_read_media` already supplies them), so stamps
+and signatures still count. Values read from a transcript are cited as
+`model_generated_transcription`.
+
+Until V1 lands, a textless document that is never categorised must not pass
+silently. The run warns, naming the document, and the stage that would have read
+it reports it as unread with reason `no_text_layer`.
+
+**Why.** `document_classification.classifiable()` excludes any document with no
+text on any page, and `documents.categorized`, `documents.types_classified` and
+`documents.evidence_read` all expand over it. Its docstring says the text
+capability reports these documents, but that stage is often not in the run (it
+was not in run `20261202-114524-657f19`), so nothing reported them.
+
+**Code.**
+- `app/agent/capabilities/documents.py`: `transcribable_pages` drops the
+  `intake.EVIDENCE_DOCUMENT_CATEGORIES` exclusion.
+- `app/document_classification.py`: `classification_text` reads a page's
+  transcript when it has no text (the in-progress stage A2 already counts
+  transcripts in `classifiable()`).
+- `app/agent/capabilities/documents.py`: `evidence_read_text` includes
+  transcripts, marked as such.
+- The warning sits in `documents_execution` at the end of the evidence stages.
+
+**Tests.** `tests/test_workflow_documents.py`: a scanned one-page invoice is
+transcribed, categorised, typed and read; with no vision model, the run warns
+and names it.
+
+**Done when.** Test vouchers A and D are typed and read, and A's fields match
+the born-digital invoice's reading.
+
+**Status: done** (landed alongside A1+A2; live acceptance on Test voucher A in
+`procurementsol_phase1test`, run `20261203-072346-625a7f`).
+- **Live scanned invoice A (`94a7843faf`):** 3 model calls total (`1`
+  transcription, `1` classification, `1` evidence read; `0` retries, `0`
+  warnings). Typed as `vendor_invoice` and read with both the prefixed
+  transcript (`[Page 1 — model transcription, not auditor-confirmed]`) and the
+  prepared page image (also fixing a pre-existing omission in `run_read_worker`
+  that dropped `handles` on `gateway.complete`). All **16/16 fields** matched
+  the born-digital invoice (`681840aa10`) character-for-character, with all
+  15/15 citations stamped `evidence_kind: "model_generated_transcription"` and
+  `auditor_confirmed: false`, and `vision_used: true`.
+- **No-text-layer warning:** any extracted document still uncategorized without
+  a text layer emits a run warning with reason `no_text_layer`. (Test voucher D
+  is a 4-page scanned pack and is left for V2–V5 / stage L so it does not widen
+  a schema before V4's schema guard lands.)
+
+### V2 Evidence coverage counts pages that produced fields (1 day) — stage A3
+**Change.** A reading's coverage lists the pages that a stated value cites, not
+the pages the reader was given. A supplied page with no cited value is omitted
+with reason `supplied_not_read`, the reading is `partial`, and the run warns
+("2 of 3 pages produced no fields"). The reader's prompt also says that pages
+after the first may be attached supporting documents, and that their values
+belong in the reading.
+
+**Why.** Pack C's reading reports pages 1–3 as analysed when two of them
+produced nothing. That is the same misreport phase 1 removed from prose
+analysis, on the evidence path.
+
+**Code.** The stamp and read commit in `app/agent/executors/documents.py` (the
+coverage written onto the structured analysis), and `READ_SYSTEM` in
+`app/agent/workers/documents.py`.
+
+**Tests.** A three-page reading whose citations name only page 1 commits as
+`partial` with pages 2–3 as `supplied_not_read`.
+
+**Done when.** Pack C either reads pages 2–3 or reports them as unread.
+
+### V3 Packs are split into one document per voucher (3 days) — stage L
+**Change.** Before typing, a new deterministic step finds document boundaries
+inside a multi-page evidence file. Each part becomes a **sub-document**: a page
+range of the parent file, with its own type, reading and schema stamp, and
+citations that point to the parent's pages. Boundaries come first from what is
+cheap and exact:
+- a title line that changes from page to page (`PAYMENT VOUCHER`, `TAX
+  INVOICE`, `GOODS RECEIPT NOTE`, `PURCHASE ORDER`);
+- a change in the voucher's own identifier (`INV2024105`, `PO2024105`, …);
+- bookmarks, where the file has them.
+
+Only where these disagree or are absent does one bounded model call per file
+propose the boundaries, with every page's first lines as input. A file that
+splits into one part is handled exactly as today.
+
+**Why.** Today a file is one document of one type. Pack B's invoice, goods
+receipt and PO were read as fields of a payment voucher, so the cycle's
+invoice ↔ PO ↔ receipt tests cannot see them as evidence of their own types.
+
+**Code.**
+- *New* `documents.segmented` capability between `documents.pages_transcribed`
+  and `documents.types_classified`.
+- Sub-document records in the document inventory, with `parent_id` and
+  `pages`.
+- `document_classification`, `evidence_read_text`, `evidence_read_media` and
+  the citation anchor accept a sub-document's page range.
+- The audit graph grows by one capability.
+
+**Tests.** Pack B splits into four sub-documents typed `payment_voucher`,
+`vendor_invoice`, `goods_receipt` and `purchase_order`. A one-voucher file
+produces one part. A pack whose titles are missing falls back to the model call.
+
+**Done when.** Packs B and D yield four typed, read sub-documents each, and
+their fields match the corresponding single vouchers' readings.
+
+### V4 A single document cannot reshape a type's schema (1.5 days) — stage A3
+**Change.** At `documents.schemas_stamped`, a field a reading would add to a
+type's schema is held for auditor review, and is not added, when either:
+- the field already belongs to another type's schema (`invoice_amount` on a
+  payment voucher); or
+- one document would grow the schema by more than a set share (by default 50%)
+  or a set number of fields.
+
+Held fields are listed with their source document. The schema stays at its
+version until the auditor accepts or rejects them.
+
+**Why.** Pack B grew the `payment_voucher` schema from 14 to 44 fields and moved
+it to version 2. That changes the vocabulary every payment voucher is read and
+tested against, and makes the cycle (stamped with `schema_basis`) stale. V3
+removes the main cause; this guard catches the rest, such as a voucher with an
+unusual attachment.
+
+**Code.** The schema stamp executor and `app/document_schemas.py`. A
+`held_fields` list on the schema, shown on the Documents page.
+
+**Tests.** A reading that adds a field owned by another type leaves the schema
+version unchanged and records the field as held.
+
+**Done when.** Re-running pack B before V3 leaves `payment_voucher` at 14
+fields, version 1, with 30 held fields.
+
+### V5 Evidence fixtures and acceptance (0.5 day) — with stage A3
+A script rebuilds the four test vouchers from `docs/sample-procurement/`'s
+voucher PDFs into fixtures, re-runs them on a copy of `procurementsol`, and
+checks the acceptance below, as the 2 December check did.
+
+**Limits that stay.** A document is read in one call: at most 48,000 characters
+of text (`EVIDENCE_READ_CHARACTERS`) and 6 page images
+(`EVIDENCE_READ_VISUAL_MEDIA`). Anything larger is reported as unread, not read
+in part. V3 keeps packs under these limits by splitting them. A single voucher
+over them (a long multi-page invoice of line items) needs the reader to work in
+windows, and is not planned yet. A single-type multi-page voucher within the
+limits was not tested.
+
+### Evidence acceptance
+On the `procurementsol` copy, with the four test vouchers:
+- **Scans:** A and D are typed and read; no textless document passes without a
+  warning.
+- **Packs:** B and D split into four typed sub-documents each.
+- **Mixed pages:** C's scanned pages produce fields, or are reported as unread.
+- **Schemas:** `payment_voucher` keeps its 14 fields and version 1.
+- **No regression:** the 10 born-digital vouchers' readings are unchanged
+  field by field (71/71 table values).
 
 ---
 

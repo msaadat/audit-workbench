@@ -229,6 +229,7 @@ def test_partial_goal_prunes_current_prerequisites():
         # The workspace carries no document, so every document capability is
         # satisfied and reused without expanding a single unit.
         "documents.text_ready",
+        "documents.pages_transcribed",
         "documents.categorized",
         "documents.analysis_chunks_ready",
         "documents.analysis_groups_merged",

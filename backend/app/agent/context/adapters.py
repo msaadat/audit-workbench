@@ -4284,6 +4284,11 @@ def document_chunk_scope(
                             else int(seg.get("end_character") or 0)
                             - int(seg.get("start_character") or 0)
                         ),
+                        **(
+                            {"origin": str(seg["origin"])}
+                            if seg.get("origin")
+                            else {}
+                        ),
                     }
                     for seg in chunk.get("segments") or []
                 ]

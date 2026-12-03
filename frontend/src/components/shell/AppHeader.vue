@@ -5,6 +5,7 @@ import Menu from 'primevue/menu'
 import type { MenuItem } from 'primevue/menuitem'
 
 import SectionSwitcher from './SectionSwitcher.vue'
+import VisionSettingsDrawer from './VisionSettingsDrawer.vue'
 import { useAppearance } from '../../composables/useAppearance'
 import { useSession } from '../../composables/useSession'
 import { useShell } from '../../composables/useShell'
@@ -44,11 +45,15 @@ const { trail, engagement } = useShell()
 const { theme, presenting, cycleTheme } = useAppearance()
 
 const switcherOpen = ref(false)
+const visionSettingsOpen = ref(false)
 const engagementWrap = ref<HTMLElement | null>(null)
 const kebab = ref<InstanceType<typeof Menu> | null>(null)
 
 /** Single-user installations have nobody to switch to, so the account rows go. */
 const showAccount = computed(() => !session.state.singleUser && session.state.user !== null)
+const canConfigureVision = computed(
+  () => session.state.singleUser || session.state.user?.is_admin === true,
+)
 
 const THEME_LABEL = { system: 'System', light: 'Light', dark: 'Dark' } as const
 const THEME_ICON = {
@@ -79,6 +84,13 @@ const kebabItems = computed<MenuItem[]>(() => {
     },
     { separator: true },
   ]
+  if (canConfigureVision.value) {
+    items.push({
+      label: 'Vision profile',
+      icon: 'aw-icon aw-icon-eye',
+      command: () => { visionSettingsOpen.value = true },
+    })
+  }
   if (current) {
     items.push({
       label: 'Diagnostics',
@@ -211,6 +223,7 @@ onUnmounted(() => {
       ><i class="aw-icon aw-icon-ellipsis-vertical" aria-hidden="true" /></button>
       <Menu ref="kebab" :model="kebabItems" popup />
     </div>
+    <VisionSettingsDrawer v-if="canConfigureVision" v-model:visible="visionSettingsOpen" />
   </header>
 </template>
 

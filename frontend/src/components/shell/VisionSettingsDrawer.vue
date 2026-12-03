@@ -1,0 +1,243 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useToast } from 'primevue/usetoast'
+import Button from 'primevue/button'
+import Drawer from 'primevue/drawer'
+import InputText from 'primevue/inputtext'
+import Select from 'primevue/select'
+import { api } from '../../api'
+import type { AssistantProvider, AssistantStatus } from '../../types'
+
+const visible = defineModel<boolean>('visible', { default: false })
+const emit = defineEmits<{ saved: [status: AssistantStatus] }>()
+
+const toast = useToast()
+const settingsStatus = ref<AssistantStatus | null>(null)
+const loading = ref(false)
+const busy = ref(false)
+const provider = ref('')
+const model = ref('')
+
+const providerOptions = computed(() => settingsStatus.value?.providers || [])
+const selectedProvider = computed<AssistantProvider | undefined>(() =>
+  providerOptions.value.find(item => item.id === provider.value),
+)
+const modelOptions = computed(() => {
+  const item = selectedProvider.value
+  if (!item) return []
+  return [...new Set([...(item.models || []), item.vision_model || ''].filter(Boolean))]
+})
+
+const currentProfile = computed(() => settingsStatus.value?.vision_profile ?? null)
+const envOverrideActive = computed(() => currentProfile.value?.configuration_source === 'environment')
+const hasSavedOverride = computed(() => currentProfile.value?.configuration_source === 'settings.agent_vision')
+const unavailabilityReason = computed(() => settingsStatus.value?.vision_unavailability_reason || null)
+
+async function loadStatus() {
+  loading.value = true
+  try {
+    const status = await api.get<AssistantStatus>('/api/assistant/status')
+    settingsStatus.value = status
+    const current = status.vision_profile
+    provider.value = current?.provider || status.provider || status.backend || ''
+    const matched = (status.providers || []).find(item => item.id === provider.value)
+    model.value = current?.model || matched?.vision_model || matched?.default_model || ''
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not load vision settings', detail: String(error), life: 5000 })
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(visible, open => {
+  if (open) void loadStatus()
+})
+
+watch(provider, () => {
+  const item = selectedProvider.value
+  if (item && !modelOptions.value.includes(model.value)) {
+    model.value = item.vision_model || item.default_model
+  }
+})
+
+async function save() {
+  if (!provider.value || !model.value.trim()) return
+  busy.value = true
+  try {
+    const updated = await api.patch<AssistantStatus>('/api/assistant/settings', {
+      vision_profile: {
+        provider: provider.value,
+        model: model.value.trim(),
+        capabilities: ['vision'],
+      },
+    })
+    settingsStatus.value = updated
+    emit('saved', updated)
+    visible.value = false
+    toast.add({
+      severity: 'success',
+      summary: 'Vision profile saved',
+      detail: `${provider.value} / ${model.value.trim()}`,
+      life: 3000,
+    })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Vision profile not saved', detail: String(error), life: 5000 })
+  } finally {
+    busy.value = false
+  }
+}
+
+async function resetToDefault() {
+  busy.value = true
+  try {
+    const updated = await api.patch<AssistantStatus>('/api/assistant/settings', {
+      vision_profile: null,
+    })
+    settingsStatus.value = updated
+    const current = updated.vision_profile
+    provider.value = current?.provider || updated.provider || updated.backend || ''
+    model.value = current?.model || selectedProvider.value?.vision_model || selectedProvider.value?.default_model || ''
+    emit('saved', updated)
+    toast.add({ severity: 'success', summary: 'Vision profile reset to default', life: 3000 })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not reset vision profile', detail: String(error), life: 5000 })
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <Drawer
+    v-model:visible="visible"
+    position="right"
+    header="Vision profile"
+    :style="{ width: 'min(34rem, 96vw)' }"
+  >
+    <div class="vision-settings">
+      <p>
+        Used only for scanned PDF page transcription and standalone image documents
+        (up to {{ settingsStatus?.visual_page_limit ?? 500 }} visual pages per run via
+        <code>DOCUMENT_VISUAL_PAGE_LIMIT</code>).
+        Once transcribed, later stages reuse the saved per-page markdown without resending page images.
+      </p>
+
+      <div v-if="currentProfile" class="vision-summary">
+        <span class="vision-summary__state" :data-configured="settingsStatus?.vision_configured ? 'yes' : 'no'">
+          {{ settingsStatus?.vision_configured ? 'Active' : 'Not ready' }}
+        </span>
+        <code>{{ currentProfile.provider }} / {{ currentProfile.model }}</code>
+      </div>
+
+      <p v-if="envOverrideActive" class="settings-notice">
+        Environment variables (<code>AGENT_VISION_PROVIDER</code> / <code>AGENT_VISION_MODEL</code>) are set and take precedence over saved UI settings.
+      </p>
+
+      <label>
+        <span>Provider</span>
+        <Select
+          v-model="provider"
+          :options="providerOptions"
+          optionLabel="label"
+          optionValue="id"
+          :disabled="loading || busy"
+        />
+      </label>
+
+      <label>
+        <span>Model</span>
+        <Select
+          v-if="modelOptions.length"
+          v-model="model"
+          :options="modelOptions"
+          editable
+          :disabled="loading || busy"
+        />
+        <InputText
+          v-else
+          v-model="model"
+          placeholder="Vision-capable model name"
+          :disabled="loading || busy"
+        />
+      </label>
+
+      <p v-if="unavailabilityReason" class="settings-warning">{{ unavailabilityReason }}</p>
+
+      <div class="drawer-foot">
+        <Button
+          v-if="hasSavedOverride"
+          label="Reset to default"
+          size="small"
+          severity="secondary"
+          text
+          :disabled="loading || busy"
+          @click="resetToDefault"
+        />
+        <span class="drawer-foot__spacer" />
+        <Button label="Cancel" size="small" severity="secondary" outlined @click="visible = false" />
+        <Button
+          label="Save vision profile"
+          icon="aw-icon aw-icon-save"
+          size="small"
+          :loading="busy"
+          :disabled="loading || !provider || !model.trim()"
+          @click="save"
+        />
+      </div>
+    </div>
+  </Drawer>
+</template>
+
+<style scoped>
+.vision-settings { display: grid; gap: 1rem; }
+.vision-settings > p { margin: 0; color: var(--aw-muted); line-height: 1.5; }
+.vision-settings label { display: grid; gap: .35rem; font-weight: 600; }
+.vision-settings label :deep(.p-select), .vision-settings label .p-inputtext { width: 100%; }
+.vision-summary {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-canvas);
+  font-size: var(--aw-text-xs);
+}
+.vision-summary__state {
+  padding: .1rem .45rem;
+  border-radius: var(--aw-radius-pill);
+  font-weight: 600;
+}
+.vision-summary__state[data-configured='yes'] {
+  background: var(--aw-ok-soft, var(--aw-info-soft));
+  color: var(--aw-ok);
+}
+.vision-summary__state[data-configured='no'] {
+  background: var(--aw-warn-soft);
+  color: var(--aw-warn-ink);
+}
+.vision-summary code { overflow-wrap: anywhere; }
+.settings-notice {
+  padding: .65rem;
+  border: 1px solid var(--aw-info-line);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-info-soft);
+  color: var(--aw-info);
+  font-size: var(--aw-text-xs);
+}
+.settings-warning {
+  padding: .65rem;
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-warn-soft);
+  color: var(--aw-warn-ink);
+  font-size: var(--aw-text-xs);
+}
+.drawer-foot {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding-top: .875rem;
+  border-top: 1px solid var(--aw-border);
+}
+.drawer-foot__spacer { flex: 1; }
+</style>

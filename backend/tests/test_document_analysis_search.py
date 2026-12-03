@@ -499,3 +499,107 @@ def test_analysis_chunks_pack_pages_and_validate_citations_per_segment():
         max_characters=60,
     )
     assert [chunk["pages"] for chunk in split_chunks] == [[1], [2], [3], [3], [3]]
+
+
+def test_per_page_transcript_indexes_before_analysis_and_stamps_provenance():
+    from io import BytesIO
+    from PIL import Image
+
+    ws = workspaces.create_workspace("Transcript search provenance")
+    pages = [Image.new("RGB", (600, 400), "white") for _ in range(2)]
+    buf = BytesIO()
+    pages[0].save(buf, format="PDF", save_all=True, append_images=pages[1:])
+    pdf_bytes = buf.getvalue()
+
+    doc = documents.add_document(ws, "scanned-board.pdf", pdf_bytes, category="minutes")
+    extracted = documents.extract_document(ws, doc["id"])
+    original_text_sha = extracted["extracted_text_sha1"]
+    assert next(d for d in workspaces.load_workspace(ws.id).documents if d["id"] == doc["id"])["text_state"] == "image_only"
+
+    # Persist per-page transcripts before any analysis exists.
+    documents.save_page_transcript(
+        ws,
+        doc["id"],
+        1,
+        {
+            "markdown": "Board Meeting Minutes: Opening roll call and quorum confirmed.",
+            "model": "vision-test",
+            "profile_hash": "sha256:aaa",
+        },
+    )
+    after = documents.save_page_transcript(
+        ws,
+        doc["id"],
+        2,
+        {
+            "markdown": "Resolution 42: Approved treasury limit increase to USD 5 million.",
+            "model": "vision-test",
+            "profile_hash": "sha256:aaa",
+        },
+    )
+    assert after["extracted_text_sha1"] == original_text_sha
+    assert after["transcript_sha1"] == documents.transcript_sha1(after)
+    assert after["transcript_sha1"]
+
+    document_search.build_index(ws, doc["id"])
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+
+    search_payload = document_search.search(
+        ws, "Resolution 42 treasury limit", document_ids=[doc["id"]]
+    )
+    hits = search_payload["results"]
+    assert hits
+    assert hits[0]["page"] == 2
+    assert hits[0]["origin"] == "model_transcript"
+    assert hits[0]["evidence_kind"] == "model_generated_transcription"
+    assert hits[0]["auditor_confirmed"] is False
+
+    # Updating a page's transcript flips the index stale via transcript_sha1.
+    documents.save_page_transcript(
+        ws,
+        doc["id"],
+        2,
+        {
+            "markdown": "Resolution 42: Approved treasury limit increase to USD 7 million.",
+            "model": "vision-test",
+            "profile_hash": "sha256:bbb",
+        },
+    )
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "stale"
+    document_search.build_index(ws, doc["id"])
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+
+
+def test_assistant_status_and_settings_expose_and_update_vision_profile(monkeypatch):
+    for key in ("AGENT_VISION_PROVIDER", "AGENT_VISION_MODEL", "AGENT_VISION_CAPABILITIES"):
+        monkeypatch.delenv(key, raising=False)
+    client = TestClient(create_app())
+
+    initial = client.get("/api/assistant/status")
+    assert initial.status_code == 200
+    body = initial.json()
+    assert "vision_configured" in body
+    assert "vision_profile" in body
+    assert "vision_provider" in body
+    assert "vision_model" in body
+    assert body["visual_page_limit"] >= 1
+
+    updated = client.patch(
+        "/api/assistant/settings",
+        json={
+            "vision_profile": {
+                "provider": "openrouter",
+                "model": "qwen/qwen2.5-vl-72b-instruct",
+                "capabilities": ["vision"],
+            }
+        },
+    )
+    assert updated.status_code == 200
+    updated_body = updated.json()
+    assert updated_body["vision_profile"]["provider"] == "openrouter"
+    assert updated_body["vision_profile"]["model"] == "qwen/qwen2.5-vl-72b-instruct"
+    assert updated_body["vision_profile"]["configuration_source"] == "settings.agent_vision"
+
+    reset = client.patch("/api/assistant/settings", json={"vision_profile": None})
+    assert reset.status_code == 200
+    assert reset.json()["vision_profile"]["configuration_source"] != "settings.agent_vision"

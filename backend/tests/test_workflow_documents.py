@@ -203,12 +203,14 @@ def _policy_workspace(name: str = "Document workflow", *, text: str | None = Non
 def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
     assert documents_workflow.DEPENDENCIES == {
         "documents.text_ready": (),
-        "documents.categorized": ("documents.text_ready",),
+        "documents.pages_transcribed": ("documents.text_ready",),
+        "documents.categorized": ("documents.pages_transcribed",),
         "documents.types_classified": ("documents.categorized",),
         "documents.evidence_read": ("documents.types_classified",),
         "documents.schemas_stamped": ("documents.evidence_read",),
         "documents.analysis_chunks_ready": (
             "documents.text_ready",
+            "documents.pages_transcribed",
             "documents.categorized",
         ),
         "documents.analysis_groups_merged": ("documents.analysis_chunks_ready",),
@@ -233,10 +235,12 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
     # schema edge coming off ``analysis_chunks_ready``: this pass carries
     # planning prose, which needs no vocabulary, and making a policy summary wait
     # on eighteen payment instructions bought nothing. What it does still wait
-    # for is the category, because excluding evidence from this pass requires
-    # knowing which documents are evidence.
+    # for is page transcription and the category, because scanned PDFs must be
+    # readable before categorization and excluding evidence requires knowing
+    # which documents are evidence.
     assert registry.closure(["documents.analysis_generated"]) == [
         "documents.text_ready",
+        "documents.pages_transcribed",
         "documents.categorized",
         "documents.analysis_chunks_ready",
         "documents.analysis_groups_merged",
@@ -244,6 +248,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
     ]
     assert registry.closure(["documents.schemas_stamped"]) == [
         "documents.text_ready",
+        "documents.pages_transcribed",
         "documents.categorized",
         "documents.types_classified",
         "documents.evidence_read",
@@ -1045,6 +1050,7 @@ def test_reuse_does_not_assess_currency(monkeypatch):
     assert len([call for call in fake.calls if call["tag"] == MAP_TAG]) == 1
     assert finished["workflow"]["reused_capabilities"] == [
         "documents.text_ready",
+        "documents.pages_transcribed",
         "documents.categorized",
         "documents.types_classified",
         "documents.evidence_read",
@@ -1156,6 +1162,7 @@ def test_standalone_and_planning_use_the_same_workers_and_executor():
     # type's accumulating master, and there is no sample worker and no
     # reconciliation, because there is no guess left to police.
     assert {
+        "documents.page_transcription",
         "documents.analysis_chunk",
         "documents.analysis_visual_page",
         "documents.analysis_group_merge",
@@ -1165,8 +1172,9 @@ def test_standalone_and_planning_use_the_same_workers_and_executor():
         "documents.evidence_read",
         "documents.analysis_structured",
     } <= workers
-    assert len({name for name in workers if name.startswith("documents.")}) == 8
+    assert len({name for name in workers if name.startswith("documents.")}) == 9
     assert {name for name in executors if name.startswith("documents.")} == {
+        "documents.transcript",
         "documents.analysis",
         "documents.category",
         "documents.classification",
@@ -1808,9 +1816,11 @@ def test_one_failed_reading_no_longer_blocks_the_rest_of_the_corpus():
 
     assert may_proceed("documents.evidence_read", "documents.types_classified")
     assert may_proceed("documents.analysis_chunks_ready", "documents.categorized")
+    assert may_proceed("documents.analysis_chunks_ready", "documents.pages_transcribed")
     assert may_proceed("documents.analysis_chunks_ready", "documents.text_ready")
     assert may_proceed("documents.types_classified", "documents.categorized")
-    assert may_proceed("documents.categorized", "documents.text_ready")
+    assert may_proceed("documents.categorized", "documents.pages_transcribed")
+    assert may_proceed("documents.pages_transcribed", "documents.text_ready")
 
 
 def test_a_failed_reading_stops_only_its_own_type_being_stamped():
@@ -2365,3 +2375,829 @@ def test_full_audit_budget_counts_planned_group_merges():
         after["max_estimated_prompt_tokens"] - before["max_estimated_prompt_tokens"]
         == 3 * 15_000
     )
+
+
+def _scanned_pdf_bytes(page_count: int) -> bytes:
+    """Create a real multi-page raster-only PDF with zero embedded text."""
+    pages = [Image.new("RGB", (600, 400), "white") for _ in range(page_count)]
+    buf = BytesIO()
+    pages[0].save(
+        buf,
+        format="PDF",
+        save_all=True,
+        append_images=pages[1:],
+    )
+    return buf.getvalue()
+
+
+def _install_vision_snapshot(monkeypatch, *, configured: bool = True) -> None:
+    monkeypatch.setattr(
+        llm,
+        "model_profile_snapshot",
+        lambda: {
+            "text": {
+                "name": "text",
+                "provider": "local",
+                "model": "test",
+                "capabilities": [],
+                "configuration_source": "test",
+                "configured": True,
+                "base_url": "http://local.test/v1",
+                "profile_hash": f"sha256:{'1' * 64}",
+                "unavailability_reason": None,
+            },
+            "vision": {
+                "name": "vision",
+                "provider": "local",
+                "model": "test-vision",
+                "capabilities": ["vision"] if configured else [],
+                "configuration_source": "test",
+                "configured": configured,
+                "base_url": "http://local.test/v1",
+                "profile_hash": f"sha256:{'2' * 64}",
+                "unavailability_reason": (
+                    None if configured else "No vision profile is configured."
+                ),
+            },
+        },
+    )
+
+
+def test_visual_page_limit_scales_past_twenty_and_caps_cleanly():
+    ws = workspaces.create_workspace("Large scanned PDF budget")
+    document = documents.add_document(
+        ws, "scanned-30.pdf", _scanned_pdf_bytes(30), category="policy"
+    )
+    documents.extract_document(ws, document["id"])
+    loaded = workspaces.load_workspace(ws.id)
+
+    # Stage A1: default limit is 500, so all 30 textless pages expand cleanly.
+    pages = document_capabilities.transcribable_pages(loaded, document["id"], {})
+    assert [entry["page"] for entry in pages] == list(range(1, 31))
+    units = document_capabilities._pages_transcribed_units(
+        loaded, {"document_ids": [document["id"]]}
+    )
+    assert len(units) == 30
+
+    # An explicit smaller limit caps transcription and records omissions cleanly.
+    capped_scope = {"document_ids": [document["id"]], "visual_page_limit": 10}
+    assert [
+        entry["page"]
+        for entry in document_capabilities.transcribable_pages(
+            loaded, document["id"], capped_scope
+        )
+    ] == list(range(1, 11))
+    specs = document_capabilities.analysis_unit_specs(
+        loaded, document["id"], capped_scope
+    )
+    assert [spec["page"] for spec in specs] == list(range(1, 11))
+    run = store.new_command_run(
+        loaded,
+        "auto",
+        {
+            "source": "tab_button",
+            "text": "Analyze capped scan",
+            "goal_template": "document_analysis",
+            "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+            "target_refs": [f"document:{document['id']}"],
+        },
+        context={**capped_scope, "action": "analyze"},
+    )
+    assert resolve_route(loaded, run) == "workflow"
+    run = store.load_run(loaded, run["id"])
+    adapter = DocumentWorkflowExecution(
+        loaded, run, runner.RunHandle(loaded.id, run["id"])
+    )
+    coverage = adapter._coverage(
+        document["id"],
+        documents.cached_extraction(loaded, document["id"]),
+        [],
+        [],
+        [],
+    )
+    limit_omissions = [
+        item["page"]
+        for item in coverage["omissions"]
+        if item.get("reason") == "visual_page_limit_reached"
+    ]
+    assert limit_omissions == list(range(11, 31))
+
+
+def test_scanned_pdf_transcribes_before_categorization_and_reuses_transcript(
+    monkeypatch,
+):
+    ws = workspaces.create_workspace("Scanned policy transcription")
+    document = documents.add_document(ws, "scanned-policy.pdf", _scanned_pdf_bytes(2))
+    before_extract = documents.extract_document(ws, document["id"])
+    original_text_sha = before_extract["extracted_text_sha1"]
+    assert next(d for d in workspaces.load_workspace(ws.id).documents if d["id"] == document["id"])["text_state"] == "image_only"
+
+    _install_vision_snapshot(monkeypatch)
+    seen_category_prompts: list[str] = []
+
+    def transcribe_handler(user: str) -> dict:
+        if "page 2" in user.lower() or "document_page_images\n" in user and "#p2" in user:
+            return {
+                "transcription_markdown": (
+                    "## Section 2\n\nAnnual review is performed by the Audit Committee "
+                    "every Q4 and signed off by the Chair."
+                ),
+                "notes": "",
+            }
+        return {
+            "transcription_markdown": (
+                "## Board Procurement Policy\n\nDual approval is required for all "
+                "expenditures above $50,000 before any commitment is made."
+            ),
+            "notes": "",
+        }
+
+    def category_handler(user: str) -> dict:
+        seen_category_prompts.append(user)
+        return {
+            "category": "policy",
+            "confidence": "high",
+            "rationale": "States dual approval procurement rules.",
+        }
+
+    def packed_chunk_handler(user: str) -> dict:
+        return {
+            "summary_markdown": (
+                "## Summary\n\nDual approval is required above $50,000 [C1] "
+                "with annual Audit Committee review [C2]."
+            ),
+            "audit_notes_markdown": (
+                "## Notes\n\nVerify dual approvals [C1] and Q4 Chair sign-off [C2]."
+            ),
+            "citations": [
+                {
+                    "id": "C1",
+                    "page": 1,
+                    "excerpt": "Dual approval is required for all expenditures above $50,000",
+                },
+                {
+                    "id": "C2",
+                    "page": 2,
+                    "excerpt": "Annual review is performed by the Audit Committee",
+                },
+            ],
+        }
+
+    fake = _fake_model(
+        monkeypatch,
+        {
+            "agent:document_page_transcription": transcribe_handler,
+            "agent:document_category": category_handler,
+            MAP_TAG: packed_chunk_handler,
+        },
+    )
+
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze scanned policy",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{document['id']}"],
+            },
+            context={"document_ids": [document["id"]], "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed", [
+        (s["capability"], s["status"], [(u["id"], u["status"], u.get("error")) for u in s.get("units") or []])
+        for s in finished["workflow"]["stages"]
+    ]
+    assert not [c for c in fake.calls if c["tag"] == "agent:document_analysis_visual_map"]
+
+    # Both pages transcribed once, before categorization, with zero duplicate visual calls.
+    transcribe_calls = [
+        c for c in fake.calls if c["tag"] == "agent:document_page_transcription"
+    ]
+    assert len(transcribe_calls) == 2
+    assert any("Dual approval is required" in p for p in seen_category_prompts)
+
+    loaded = workspaces.load_workspace(ws.id)
+    extracted = documents.cached_extraction(loaded, document["id"])
+    assert extracted["extracted_text_sha1"] == original_text_sha
+    assert extracted["transcript_sha1"]
+    for page in extracted["pages"]:
+        assert page["text"] == ""
+        assert page["transcript"]["markdown"]
+        assert page["transcript"]["auditor_confirmed"] is False
+        assert page["transcript"]["model"] == "test-vision"
+
+    doc_meta = next(d for d in loaded.documents if d["id"] == document["id"])
+    assert doc_meta["category"] == "policy"
+
+    analysis = document_analysis.load_analysis(loaded, document["id"])
+    effective = analysis["effective"]
+    assert effective is not None
+    assert effective["vision_used"] is True
+    assert effective["citations"]
+    assert all(
+        c.get("evidence_kind") == "model_generated_transcription"
+        and c.get("auditor_confirmed") is False
+        for c in effective["citations"]
+    )
+
+    # Re-running with force=True reuses stored transcripts (0 new transcription calls).
+    finished_again = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Refresh scanned policy",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{document['id']}"],
+            },
+            context={
+                "document_ids": [document["id"]],
+                "action": "refresh",
+                "force": True,
+            },
+        )["id"],
+    )
+    assert finished_again["status"] == "completed"
+    assert (
+        len([c for c in fake.calls if c["tag"] == "agent:document_page_transcription"])
+        == 2
+    )
+
+
+def test_transcription_validator_rejects_refusal_and_summary():
+    from app.agent.workers import WorkerResponseValidationError
+
+    request = SimpleNamespace(
+        context=SimpleNamespace(
+            items=(
+                SimpleNamespace(
+                    source_id="document_metadata",
+                    source_ref="document:d1",
+                    representation="current_artifact",
+                    content={"document_id": "d1", "source_sha1": "abc"},
+                    metadata={},
+                ),
+                SimpleNamespace(
+                    source_id="document_page_images",
+                    source_ref="document:d1#p1",
+                    representation="page_image",
+                    content={"page": 1, "tile_order": 0, "media_id": "m1"},
+                    metadata={"page": 1, "tile_order": 0},
+                ),
+            ),
+        ),
+    )
+
+    with pytest.raises(WorkerResponseValidationError, match="blank"):
+        document_workers.validate_transcription_proposal(
+            {"transcription_markdown": "   "}, request
+        )
+    with pytest.raises(WorkerResponseValidationError, match="refusal"):
+        document_workers.validate_transcription_proposal(
+            {"transcription_markdown": "I cannot transcribe this blurry scanned image."},
+            request,
+        )
+    with pytest.raises(WorkerResponseValidationError, match="refusal"):
+        document_workers.validate_transcription_proposal(
+            {"transcription_markdown": "This page summarizes the procurement controls."},
+            request,
+        )
+    valid = document_workers.validate_transcription_proposal(
+        {"transcription_markdown": "Clause 1.1: Invoices require CFO approval.", "notes": ""},
+        request,
+    )
+    assert valid["transcription_markdown"] == "Clause 1.1: Invoices require CFO approval."
+    assert valid["blank_page"] is False
+
+    blank_valid = document_workers.validate_transcription_proposal(
+        {"transcription_markdown": "", "blank_page": True},
+        request,
+    )
+    assert blank_valid["transcription_markdown"] == ""
+    assert blank_valid["blank_page"] is True
+
+
+def test_transcription_excludes_standalone_images_but_includes_evidence_pdfs():
+    ws = workspaces.create_workspace("Transcription scope")
+    img_buf = BytesIO()
+    Image.new("RGB", (600, 400), "white").save(img_buf, format="PNG")
+    png_doc = documents.add_document(ws, "chart.png", img_buf.getvalue())
+    evidence_pdf = documents.add_document(
+        ws, "invoice-scan.pdf", _scanned_pdf_bytes(2), category="evidence"
+    )
+    documents.extract_document(ws, png_doc["id"])
+    documents.extract_document(ws, evidence_pdf["id"])
+    loaded = workspaces.load_workspace(ws.id)
+
+    assert document_capabilities.transcribable_pages(loaded, png_doc["id"], {}) == []
+    assert [
+        item["page"]
+        for item in document_capabilities.transcribable_pages(loaded, evidence_pdf["id"], {})
+    ] == [1, 2]
+
+
+def test_scanned_pdf_without_vision_pauses_transcription_without_blocking_text_doc(
+    monkeypatch,
+):
+    ws = workspaces.create_workspace("Mixed scanned and text without vision")
+    scan_doc = documents.add_document(ws, "scan.pdf", _scanned_pdf_bytes(1))
+    text_doc = documents.add_document(
+        ws,
+        "policy.txt",
+        b"Procurement Policy: All purchases above $10,000 require director approval.",
+        category="policy",
+    )
+    _install_vision_snapshot(monkeypatch, configured=False)
+    _fake_model(monkeypatch)
+
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze mixed corpus",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{scan_doc['id']}", f"document:{text_doc['id']}"],
+            },
+            context={"document_ids": [scan_doc["id"], text_doc["id"]], "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed_with_open_items"
+    transcription_stage = next(
+        s for s in finished["workflow"]["stages"] if s["capability"] == "documents.pages_transcribed"
+    )
+    assert any(
+        u["status"] == "awaiting_confirmation"
+        and u["error"] == document_executors.DOCUMENT_REQUIRES_VISION
+        for u in transcription_stage["units"]
+    )
+    # The text policy was NOT blocked by the unconfigured vision profile.
+    loaded = workspaces.load_workspace(ws.id)
+    assert document_analysis.generated_record(loaded, text_doc["id"]) is not None
+
+
+def test_scanned_evidence_voucher_transcribes_reads_with_images_and_stamps_provenance(
+    monkeypatch,
+):
+    from app.agent.context import presets as context_presets
+
+    ws = workspaces.create_workspace("Scanned evidence voucher")
+    voucher = documents.add_document(
+        ws, "invoice-scan.pdf", _scanned_pdf_bytes(1), category="evidence"
+    )
+    documents.extract_document(ws, voucher["id"])
+    _install_vision_snapshot(monkeypatch)
+
+    seen_read_prompts: list[str] = []
+    seen_read_calls: list[dict] = []
+
+    def transcribe_handler(_user: str) -> dict:
+        return {
+            "transcription_markdown": (
+                "INVOICE INV-2026-009\nVendor: Acme Supplies\nAmount: USD 12,500.00\n"
+                "Approved by: Finance Director (stamped)"
+            ),
+            "blank_page": False,
+        }
+
+    def read_handler(user: str) -> dict:
+        seen_read_prompts.append(user)
+        return {
+            "records": [{"fields": []}],
+            "document_fields": [],
+            "new_fields": [
+                {
+                    "name": "invoice_number",
+                    "role": "identifier",
+                    "value_type": "identifier",
+                    "description": "Invoice reference number",
+                    "values": [
+                        {"record": 1, "value": "INV-2026-009", "citation": "C1"}
+                    ],
+                },
+                {
+                    "name": "invoice_amount",
+                    "role": "attribute",
+                    "value_type": "amount",
+                    "description": "Total invoice amount",
+                    "values": [
+                        {"record": 1, "value": "USD 12,500.00", "citation": "C2"}
+                    ],
+                },
+            ],
+            "renames": [],
+            "citations": [
+                {"id": "C1", "page": 1, "excerpt": "INVOICE INV-2026-009"},
+                {"id": "C2", "page": 1, "excerpt": "Amount: USD 12,500.00"},
+            ],
+            "audit_notes": ["Verify stamp signature against authority matrix."],
+        }
+
+    fake = _fake_model(
+        monkeypatch,
+        {
+            "agent:document_page_transcription": transcribe_handler,
+            "agent:document_classification": {
+                "document_type": "vendor_invoice",
+                "confidence": "high",
+                "rationale": "Vendor invoice with amount and approval stamp.",
+            },
+            "agent:document_evidence_read": read_handler,
+        },
+    )
+
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze scanned voucher",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{voucher['id']}"],
+            },
+            context={"document_ids": [voucher["id"]], "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed", [
+        (
+            s["capability"],
+            s["status"],
+            [(u["id"], u["status"], u.get("error")) for u in s.get("units") or []],
+        )
+        for s in finished["workflow"]["stages"]
+    ]
+    loaded = workspaces.load_workspace(ws.id)
+    # Evidence reader received BOTH the prefixed transcript text AND the page image.
+    assert seen_read_prompts
+    assert "[Page 1 — model transcription, not auditor-confirmed]" in seen_read_prompts[0]
+    assert "INV-2026-009" in seen_read_prompts[0]
+    read_calls = [c for c in fake.calls if c["tag"] == "agent:document_evidence_read"]
+    assert len(read_calls) == 1
+    assert any(
+        isinstance(part, dict) and part.get("type") == "image_url"
+        for msg in read_calls[0]["messages"]
+        if isinstance(msg.get("content"), list)
+        for part in msg["content"]
+    )
+    assert [
+        item["page"]
+        for item in document_capabilities.evidence_read_media(loaded, voucher["id"], {})
+    ] == [1]
+
+    # Citations landing on the transcript page carry model-transcription provenance.
+    reading = document_analysis.generated_record(loaded, voucher["id"])
+    assert reading is not None
+    assert reading["analysis_profile"] == "structured"
+    assert reading.get("vision_used") is True
+    assert reading["citations"]
+    assert all(
+        c.get("evidence_kind") == "model_generated_transcription"
+        and c.get("auditor_confirmed") is False
+        for c in reading["citations"]
+    )
+
+    # read_over_window counts transcript characters against EVIDENCE_READ_CHARACTERS.
+    documents.save_page_transcript(
+        loaded,
+        voucher["id"],
+        1,
+        {
+            "markdown": "X" * (context_presets.EVIDENCE_READ_CHARACTERS + 200),
+            "model": "test-vision",
+            "profile_hash": "sha256:aaa",
+        },
+    )
+    over = document_capabilities.read_over_window(
+        workspaces.load_workspace(ws.id), voucher["id"], {}
+    )
+    assert over is not None
+    assert "characters" in over
+
+
+def test_forced_extract_and_forced_run_preserve_stored_transcripts(monkeypatch):
+    ws = workspaces.create_workspace("Forced extract preserves transcripts")
+    document = documents.add_document(
+        ws, "scanned-policy.pdf", _scanned_pdf_bytes(2), category="policy"
+    )
+    documents.extract_document(ws, document["id"])
+    documents.save_page_transcript(
+        ws,
+        document["id"],
+        1,
+        {
+            "markdown": "Board policy: Dual approval required above $25,000.",
+            "model": "test-vision",
+            "profile_hash": "sha256:aaa",
+        },
+    )
+    saved = documents.save_page_transcript(
+        ws,
+        document["id"],
+        2,
+        {
+            "markdown": "Annual review is completed by the Audit Committee.",
+            "model": "test-vision",
+            "profile_hash": "sha256:aaa",
+        },
+    )
+    before_sha = saved["transcript_sha1"]
+    assert before_sha
+
+    # Direct force=True re-extraction keeps transcripts and transcript_sha1 intact.
+    reextracted = documents.extract_document(ws, document["id"], force=True)
+    assert reextracted.get("transcript_sha1") == before_sha
+    assert all(documents.page_has_transcript(p) for p in reextracted["pages"])
+
+    # A forced workflow run (generation_mode="force") makes 0 transcription calls.
+    _install_vision_snapshot(monkeypatch)
+    fake = _fake_model(
+        monkeypatch,
+        {
+            "agent:document_page_transcription": lambda _u: pytest.fail(
+                "Forced analysis run must not re-transcribe settled pages"
+            ),
+            MAP_TAG: lambda _u: {
+                "summary_markdown": "## Summary\n\nDual approval required. [C1]",
+                "audit_notes_markdown": "## Notes\n\nCheck approvals. [C1]",
+                "citations": [
+                    {
+                        "id": "C1",
+                        "page": 1,
+                        "excerpt": "Board policy: Dual approval required above $25,000.",
+                    }
+                ],
+            },
+        },
+    )
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Regenerate policy analysis",
+                "goal_template": "document_analysis",
+                "generation_mode": "force",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{document['id']}"],
+            },
+            context={"document_ids": [document["id"]], "action": "refresh"},
+        )["id"],
+    )
+    assert finished["status"] == "completed"
+    assert not [c for c in fake.calls if c["tag"] == "agent:document_page_transcription"]
+    after = documents.cached_extraction(workspaces.load_workspace(ws.id), document["id"])
+    assert after["transcript_sha1"] == before_sha
+
+    # Only force_transcription=True re-expands settled pages.
+    assert (
+        document_capabilities._pages_transcribed_units(
+            workspaces.load_workspace(ws.id),
+            {"document_ids": [document["id"]], "generation_mode": "force"},
+        )
+        == []
+    )
+    assert (
+        len(
+            document_capabilities._pages_transcribed_units(
+                workspaces.load_workspace(ws.id),
+                {"document_ids": [document["id"]], "force_transcription": True},
+            )
+        )
+        == 2
+    )
+
+
+def test_blank_page_transcription_settles_without_failing_or_retrying(monkeypatch):
+    ws = workspaces.create_workspace("Blank separator page")
+    document = documents.add_document(
+        ws, "policy-with-blank.pdf", _scanned_pdf_bytes(2), category="policy"
+    )
+    documents.extract_document(ws, document["id"])
+    _install_vision_snapshot(monkeypatch)
+
+    def transcribe_handler(user: str) -> dict:
+        if "PAGE: 2" in user:
+            return {"transcription_markdown": "", "blank_page": True}
+        return {
+            "transcription_markdown": "Procurement Policy: All POs require manager sign-off.",
+            "blank_page": False,
+        }
+
+    fake = _fake_model(
+        monkeypatch,
+        {
+            "agent:document_page_transcription": transcribe_handler,
+            MAP_TAG: lambda _u: {
+                "summary_markdown": "## Summary\n\nPOs require manager sign-off. [C1]",
+                "audit_notes_markdown": "## Notes\n\nTest PO sign-offs. [C1]",
+                "citations": [
+                    {
+                        "id": "C1",
+                        "page": 1,
+                        "excerpt": "Procurement Policy: All POs require manager sign-off.",
+                    }
+                ],
+            },
+        },
+    )
+
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze policy with blank page",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{document['id']}"],
+            },
+            context={"document_ids": [document["id"]], "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed"
+    loaded = workspaces.load_workspace(ws.id)
+    extracted = documents.cached_extraction(loaded, document["id"])
+    page2 = extracted["pages"][1]
+    assert page2["transcript"]["blank"] is True
+    assert page2["transcript"]["markdown"] == ""
+    assert documents.page_transcription_settled(page2) is True
+    assert documents.page_has_transcript(page2) is False
+    doc_meta = next(d for d in loaded.documents if d["id"] == document["id"])
+    assert document_capabilities._visual_page(doc_meta, extracted, page2, {}) == (False, None)
+    assert document_capabilities._visual_page(
+        doc_meta, extracted, page2, {}, keep_transcribed=True
+    ) == (False, None)
+
+    # Second run makes 0 transcription calls because the blank page is settled.
+    before_calls = len(
+        [c for c in fake.calls if c["tag"] == "agent:document_page_transcription"]
+    )
+    assert before_calls == 2
+    assert (
+        document_capabilities._pages_transcribed_ready(
+            loaded, {"document_ids": [document["id"]]}
+        ).satisfied
+        is True
+    )
+    assert (
+        document_capabilities._pages_transcribed_units(
+            loaded, {"document_ids": [document["id"]]}
+        )
+        == []
+    )
+
+
+def test_run_level_visual_page_limit_caps_across_documents_and_reports_withheld(
+    monkeypatch,
+):
+    ws = workspaces.create_workspace("Run-level visual page cap")
+    doc_a = documents.add_document(
+        ws, "scan-a.pdf", _scanned_pdf_bytes(3), category="policy"
+    )
+    doc_b = documents.add_document(
+        ws, "scan-b.pdf", _scanned_pdf_bytes(3), category="policy"
+    )
+    documents.extract_document(ws, doc_a["id"])
+    documents.extract_document(ws, doc_b["id"])
+    loaded = workspaces.load_workspace(ws.id)
+    first_id, second_id = sorted([doc_a["id"], doc_b["id"]])
+
+    scope = {"document_ids": [doc_a["id"], doc_b["id"]], "visual_page_limit": 4}
+    allowed, withheld = document_capabilities.transcription_plan(
+        loaded, [doc_a["id"], doc_b["id"]], scope
+    )
+    assert len(allowed) == 4
+    assert len(withheld) == 2
+    assert [(item["document_id"], item["page"]) for item in withheld] == [
+        (second_id, 2),
+        (second_id, 3),
+    ]
+    assert len(document_capabilities._pages_transcribed_units(loaded, scope)) == 4
+    readiness = document_capabilities._pages_transcribed_ready(loaded, scope)
+    assert readiness.details["withheld_pages"] == 2
+    assert readiness.details["coverage_bounded"] is True
+    assert readiness.details["omission_reason"] == "visual_page_limit_reached"
+
+    _install_vision_snapshot(monkeypatch)
+    fake = _fake_model(
+        monkeypatch,
+        {
+            "agent:document_page_transcription": lambda u: {
+                "transcription_markdown": f"Policy clause on page ({u.splitlines()[1]}).",
+                "blank_page": False,
+            },
+            MAP_TAG: lambda u: {
+                "summary_markdown": "## Summary\n\nPolicy rule stated. [C1]",
+                "audit_notes_markdown": "## Notes\n\nReview policy rule. [C1]",
+                "citations": [
+                    {
+                        "id": "C1",
+                        "page": 1,
+                        "excerpt": "Policy clause on page",
+                    }
+                ],
+            },
+        },
+    )
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze both scanned policies",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{doc_a['id']}", f"document:{doc_b['id']}"],
+            },
+            context={**scope, "action": "analyze"},
+        )["id"],
+    )
+    assert finished["status"] == "completed_with_open_items", finished.get("warnings")
+    assert (
+        len([c for c in fake.calls if c["tag"] == "agent:document_page_transcription"])
+        == 4
+    )
+    assert not [c for c in fake.calls if c["tag"] == "agent:document_analysis_visual_map"]
+    warnings = list(finished.get("warnings") or [])
+    assert any("over the visual page limit (4)" in w for w in warnings), warnings
+
+    # Second document's coverage reports pages 2 and 3 omitted with visual_page_limit_reached.
+    after_ws = workspaces.load_workspace(ws.id)
+    second_analysis = document_analysis.generated_record(after_ws, second_id)
+    assert second_analysis is not None
+    assert second_analysis["coverage"]["state"] == "partial"
+    assert second_analysis["coverage"]["omitted_pages"] == [2, 3]
+    assert {
+        (item["page"], item["reason"])
+        for item in second_analysis["coverage"]["omissions"]
+    } >= {(2, "visual_page_limit_reached"), (3, "visual_page_limit_reached")}
+
+    # Readiness after the 4 allowed pages finish still notes the 2 withheld pages.
+    post_readiness = document_capabilities._pages_transcribed_ready(after_ws, scope)
+    assert post_readiness.satisfied is True
+    assert post_readiness.details["withheld_pages"] == 2
+    assert post_readiness.details["coverage_bounded"] is True
+    assert any("visual page limit" in reason for reason in post_readiness.reasons)
+
+
+def test_unsupported_docx_scan_and_textless_doc_emit_warnings(monkeypatch):
+    import zipfile
+
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+        )
+        img = BytesIO()
+        Image.new("RGB", (200, 200), "white").save(img, format="PNG")
+        archive.writestr("word/media/image1.png", img.getvalue())
+
+    ws = workspaces.create_workspace("Unsupported docx scan warning")
+    docx_doc = documents.add_document(ws, "pasted-scan.docx", buf.getvalue())
+    _install_vision_snapshot(monkeypatch)
+    _fake_model(monkeypatch)
+
+    finished = wait_run(
+        ws,
+        runner.start_command_run(
+            ws,
+            "auto",
+            {
+                "source": "tab_button",
+                "text": "Analyze docx scan",
+                "goal_template": "document_analysis",
+                "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+                "target_refs": [f"document:{docx_doc['id']}"],
+            },
+            context={"document_ids": [docx_doc["id"]], "action": "analyze"},
+        )["id"],
+    )
+    warnings = list(finished.get("warnings") or [])
+    assert any("document_visual_source_unsupported" in w for w in warnings), warnings
+    assert any("no_text_layer" in w for w in warnings), warnings
+
+
+def test_document_analysis_context_allowlist_includes_visual_page_limit():
+    from app.agent import routing
+
+    assert "visual_page_limit" in routing.TEMPLATE_RUN_CONTEXT_KEYS["document_analysis"]

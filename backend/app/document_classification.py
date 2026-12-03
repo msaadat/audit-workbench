@@ -434,9 +434,13 @@ def classifiable(workspace: Workspace) -> list[dict]:
         if not extraction:
             continue
         # Pages alone are not enough: an image-only PDF has pages carrying no
-        # text. Requiring text here is what keeps a unit from expanding only to
-        # settle for review the moment it is bound.
-        if any(str(page.get("text") or "").strip() for page in extraction.get("pages") or []):
+        # text unless intake transcription populated a per-page transcript.
+        # Requiring usable text or transcript here keeps a unit from expanding
+        # only to settle for review the moment it is bound.
+        if any(
+            documents.page_effective_text(page)[0].strip()
+            for page in extraction.get("pages") or []
+        ):
             values.append(document)
     return values
 
@@ -662,10 +666,14 @@ def classification_text(
     if not extraction:
         return ""
     selected = sorted(
-        (page for page in (extraction.get("pages") or []) if page.get("text")),
-        key=lambda page: int(page.get("page") or 0),
+        (
+            (int(page.get("page") or 0), documents.page_effective_text(page)[0].strip())
+            for page in (extraction.get("pages") or [])
+            if documents.page_effective_text(page)[0].strip()
+        ),
+        key=lambda item: item[0],
     )[:max(1, int(pages))]
-    text = "\n\n".join(str(page.get("text") or "").strip() for page in selected)
+    text = "\n\n".join(body for _, body in selected)
     return text[:max(1, int(characters))].strip()
 
 

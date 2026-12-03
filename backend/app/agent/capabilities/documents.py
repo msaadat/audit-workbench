@@ -21,7 +21,9 @@ itself perform the work.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from ... import (
     document_analysis,
@@ -47,6 +49,7 @@ from ..workflows import documents as documents_workflow
 
 CAPABILITY_IDS: tuple[str, ...] = (
     "documents.text_ready",
+    "documents.pages_transcribed",
     "documents.categorized",
     "documents.types_classified",
     "documents.evidence_read",
@@ -326,31 +329,150 @@ def analyzable(workspace: Workspace, document_id: str) -> dict | None:
     return extracted
 
 
+def _routed_pdf_pages(workspace: Workspace, document_id: str) -> list[dict]:
+    """Unbounded textless PDF pages for one document, in page order.
+
+    Routes textless PDF pages only (fewer than ``MIN_TEXT_CHARACTERS`` in raw
+    ``text``), across all categories including ``evidence`` so scanned vouchers
+    become classifiable and reach ``documents.evidence_read`` with both their
+    transcript and their page images. Standalone image files keep their own
+    visual path.
+    """
+    extracted = document_service.cached_extraction(workspace, document_id)
+    if extracted is None or extracted.get("state") == "failed":
+        return []
+    suffix = str(extracted.get("source_suffix") or "").lower()
+    if suffix in document_service.IMAGE_SUFFIXES or suffix != ".pdf":
+        return []
+    document = next(
+        (item for item in workspace.documents if str(item.get("id")) == str(document_id)),
+        None,
+    )
+    if document is None:
+        return []
+    source_sha1 = str(document.get("sha1") or "")
+    specs: list[dict] = []
+    for page in extracted.get("pages") or []:
+        if len(str(page.get("text") or "").strip()) >= document_service.MIN_TEXT_CHARACTERS:
+            continue
+        page_no = int(page.get("page") or 0)
+        if page_no < 1:
+            continue
+        prepared_set_identity = document_media.planned_prepared_set_hash(
+            source_sha1, page_no
+        )
+        specs.append(
+            {
+                "document_id": str(document_id),
+                "page": page_no,
+                "frame": page_no,
+                "prepared_set_identity": prepared_set_identity,
+                "has_transcript": document_service.page_transcription_settled(page),
+            }
+        )
+    return specs
+
+
+def transcription_plan(
+    workspace: Workspace,
+    document_ids: Sequence[str],
+    scope: dict,
+) -> tuple[list[dict], list[dict]]:
+    """Gather textless PDF pages across ``document_ids`` and apply ``visual_page_limit`` once.
+
+    Returns ``(allowed, withheld)`` in stable ``(document_id, page)`` order so
+    a run-level cap bounds total vision calls across the corpus and every
+    withheld page is accounted for rather than silently dropped.
+    """
+    ordered_ids = sorted({str(item) for item in document_ids if str(item)})
+    gathered = [
+        spec
+        for document_id in ordered_ids
+        for spec in _routed_pdf_pages(workspace, document_id)
+    ]
+    limit = visual_page_limit(scope)
+    return gathered[:limit], gathered[limit:]
+
+
+def unsupported_visual_documents(
+    workspace: Workspace, document_ids: Sequence[str]
+) -> list[dict]:
+    """Non-PDF, non-standalone-image documents carrying image-only pages (e.g. pasted-scan .docx)."""
+    known = {str(item.get("id")): item for item in workspace.documents}
+    findings: list[dict] = []
+    for document_id in sorted({str(item) for item in document_ids if str(item)}):
+        extracted = document_service.cached_extraction(workspace, document_id)
+        if extracted is None or extracted.get("state") == "failed":
+            continue
+        suffix = str(extracted.get("source_suffix") or "").lower()
+        if suffix == ".pdf" or suffix in document_service.IMAGE_SUFFIXES:
+            continue
+        pages = [
+            int(page.get("page") or 0)
+            for page in extracted.get("pages") or []
+            if bool(page.get("image_only"))
+        ]
+        if pages:
+            doc = known.get(document_id) or {}
+            findings.append(
+                {
+                    "document_id": document_id,
+                    "title": str(doc.get("title") or doc.get("source") or document_id),
+                    "suffix": suffix,
+                    "pages": pages,
+                    "reason": "document_visual_source_unsupported",
+                }
+            )
+    return findings
+
+
+def transcribable_pages(
+    workspace: Workspace, document_id: str, scope: dict
+) -> list[dict]:
+    """Textless PDF pages routed for intake transcription for one document, bounded by visual_page_limit."""
+    allowed, _withheld = transcription_plan(workspace, [document_id], scope)
+    return allowed
+
+
 def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dict]:
     """The bounded source chunks one document contributes, in page order.
 
-    Visual-only and unusable pages are excluded *before* packing so a scanned
-    page never splits or pollutes a packed text chunk, and ``page_limit`` stays
-    page-based over eligible text pages.
+    Visual-only and unusable pages without a stored transcript are excluded
+    *before* packing so an untranscribed scan never pollutes a packed text
+    chunk. Pages carrying a persisted intake transcript enter the text stream
+    with ``origin='model_transcript'`` so they are analysed and cited without a
+    second vision call.
     """
     extracted = analyzable(workspace, document_id)
     if extracted is None:
         return []
-    eligible_pages = [
-        page
-        for page in extracted.get("pages") or []
-        if not bool(page.get("image_only"))
-        and not bool(page.get("no_usable_text_no_image"))
-        and bool(str(page.get("text") or ""))
-    ]
+    full_visual = _full_visual_coverage(scope, document_id)
+    eligible_pages: list[dict] = []
+    for page in extracted.get("pages") or []:
+        text = str(page.get("text") or "")
+        is_textless = bool(page.get("image_only")) or bool(
+            page.get("no_usable_text_no_image")
+        )
+        if not is_textless and text:
+            eligible_pages.append({**dict(page), "origin": "extracted_text"})
+        elif not full_visual and document_service.page_has_transcript(page):
+            transcript_md = document_service.page_transcript_markdown(page)
+            eligible_pages.append(
+                {
+                    **dict(page),
+                    "text": transcript_md,
+                    "characters": len(transcript_md),
+                    "origin": "model_transcript",
+                }
+            )
     limit = page_limit(scope)
     if limit:
         eligible_pages = eligible_pages[:limit]
     chunks = document_analysis.analysis_chunks({"pages": eligible_pages})
     # The opening chunk is the first one carrying text, which is not page 1
-    # when the cover is a scan. Only that chunk is asked for front-matter
-    # governance metadata, so it is marked here rather than inferred from its
-    # page number.
+    # when the cover is an untranscribed scan. Only that chunk is asked for
+    # front-matter governance metadata, so it is marked here rather than
+    # inferred from its page number.
     for index, chunk in enumerate(chunks):
         chunk["opening"] = index == 0
     return chunks
@@ -358,18 +480,15 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
 
 def visual_page_limit(scope: dict) -> int:
     try:
-        return min(
-            document_media.MAX_VISUAL_PAGES,
-            max(
-                1,
-                int(
-                    scope.get("visual_page_limit")
-                    or document_media.MAX_VISUAL_PAGES
-                ),
+        return max(
+            1,
+            int(
+                scope.get("visual_page_limit")
+                or document_media.DEFAULT_VISUAL_PAGE_LIMIT
             ),
         )
     except (TypeError, ValueError):
-        return document_media.MAX_VISUAL_PAGES
+        return document_media.DEFAULT_VISUAL_PAGE_LIMIT
 
 
 def _full_visual_coverage(scope: dict, document_id: str) -> bool:
@@ -384,26 +503,44 @@ def _visual_page(
     extracted: dict,
     page: dict,
     scope: dict,
+    *,
+    keep_transcribed: bool = False,
 ) -> tuple[bool, str | None]:
-    """Apply the plan's four-clause visual routing predicate."""
+    """Apply the plan's visual routing predicate.
+
+    Prose analysis (``keep_transcribed=False``) skips pages that already carry a
+    settled intake transcript so scanned PDFs never pay a second vision call.
+    Evidence reading (``keep_transcribed=True``) keeps images for transcribed
+    non-blank pages so stamps and signatures remain visible alongside the
+    transcript. Pages settled as blank are never routed visually except under
+    explicit full visual coverage.
+    """
 
     suffix = str(extracted.get("source_suffix") or "").lower()
     standalone = suffix in document_service.IMAGE_SUFFIXES
     if standalone:
         return True, None
+    if _full_visual_coverage(scope, str(document.get("id"))):
+        return True, None
+    if document_service.page_is_blank_transcript(page):
+        return False, None
+    if not keep_transcribed and document_service.page_has_transcript(page):
+        return False, None
     if suffix == ".docx" and bool(page.get("image_only")):
         return False, "document_visual_source_unsupported"
     if bool(page.get("image_only")):
         return True, None
     if suffix == ".pdf" and bool(page.get("no_usable_text_no_image")):
         return True, None
-    if _full_visual_coverage(scope, str(document.get("id"))):
-        return True, None
     return False, None
 
 
 def analysis_unit_specs(
-    workspace: Workspace, document_id: str, scope: dict
+    workspace: Workspace,
+    document_id: str,
+    scope: dict,
+    *,
+    keep_transcribed: bool = False,
 ) -> list[dict]:
     """Generalized text and visual map units in document source order."""
 
@@ -430,14 +567,25 @@ def analysis_unit_specs(
         )
     routed_visual: list[tuple[dict, str | None]] = []
     for page in extracted.get("pages") or []:
-        selected, unsupported = _visual_page(document, extracted, page, scope)
+        selected, unsupported = _visual_page(
+            document, extracted, page, scope, keep_transcribed=keep_transcribed
+        )
         if selected or unsupported:
             routed_visual.append((page, unsupported))
+    run_withheld_pages: set[int] = set()
+    if not keep_transcribed and not _full_visual_coverage(scope, document_id):
+        doc_scope = corpus_scope(workspace, scope)
+        _, withheld = transcription_plan(workspace, doc_scope.document_ids, scope)
+        run_withheld_pages = {
+            int(item["page"])
+            for item in withheld
+            if str(item.get("document_id")) == str(document_id)
+        }
     limit = visual_page_limit(scope)
     allowed_visual_pages = {
         int(page.get("page") or 0)
         for page, unsupported in routed_visual[:limit]
-        if unsupported is None
+        if unsupported is None and int(page.get("page") or 0) not in run_withheld_pages
     }
     unsupported_by_page = {
         int(page.get("page") or 0): unsupported
@@ -613,6 +761,106 @@ def _documents_text_ready() -> Capability:
         context=None,
         invalidate_on=("documents",),
     
+        produces=("document",),
+        accepts_refs=("document",),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# documents.pages_transcribed
+# --------------------------------------------------------------------------- #
+def _pages_transcribed_ready(workspace: Workspace, scope: dict) -> Readiness:
+    """Every textless PDF page within the run's visual budget carries a settled transcript."""
+    document_scope = corpus_scope(workspace, scope)
+    blocked = _unknown_documents(document_scope)
+    if blocked is not None:
+        return blocked
+    allowed, withheld = transcription_plan(workspace, document_scope.document_ids, scope)
+    pending = [spec for spec in allowed if not spec["has_transcript"]]
+    withheld_by_document: dict[str, list[int]] = {}
+    for spec in withheld:
+        withheld_by_document.setdefault(str(spec["document_id"]), []).append(
+            int(spec["page"])
+        )
+    details: dict[str, Any] = {
+        "documents": len(document_scope.document_ids),
+        "pending_pages": len(pending),
+        "withheld_pages": len(withheld),
+        "coverage_bounded": bool(withheld),
+    }
+    if withheld:
+        details["omission_reason"] = "visual_page_limit_reached"
+        details["withheld_by_document"] = withheld_by_document
+    if not pending:
+        reasons = (
+            (
+                f"{counted(len(withheld), 'scanned page')} omitted: over the "
+                f"visual page limit ({visual_page_limit(scope)})",
+            )
+            if withheld
+            else ()
+        )
+        return Readiness("satisfied", reasons=reasons, details=details)
+    reasons_list = [f"{counted(len(pending), 'scanned page')} awaiting transcription"]
+    if withheld:
+        reasons_list.append(
+            f"{counted(len(withheld), 'scanned page')} omitted: over the "
+            f"visual page limit ({visual_page_limit(scope)})"
+        )
+    return Readiness(
+        "missing",
+        tuple(reasons_list),
+        details=details,
+    )
+
+
+def _pages_transcribed_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    """One parallel transcription unit per textless PDF page lacking a settled transcript."""
+    document_scope = corpus_scope(workspace, scope)
+    known = {str(item.get("id")): item for item in workspace.documents}
+    forced_transcription = bool(scope.get("force_transcription"))
+    allowed, _withheld = transcription_plan(workspace, document_scope.document_ids, scope)
+    units: list[UnitSpec] = []
+    for spec in allowed:
+        if not forced_transcription and spec["has_transcript"]:
+            continue
+        document_id = str(spec["document_id"])
+        title = (known.get(document_id) or {}).get("title") or document_id
+        page_no = int(spec["page"])
+        units.append(
+            UnitSpec(
+                semantic_unit_id(
+                    "document_page_transcription",
+                    document_id,
+                    page_no,
+                    spec["prepared_set_identity"],
+                ),
+                "document_page_transcription",
+                f"Transcribe {title} — page {page_no}",
+                (f"document:{document_id}",),
+                {
+                    "document_id": document_id,
+                    "page": page_no,
+                    "frame": page_no,
+                    "prepared_set_identity": spec["prepared_set_identity"],
+                },
+            )
+        )
+    return units
+
+
+def _documents_pages_transcribed() -> Capability:
+    return Capability(
+        "documents.pages_transcribed",
+        "document_transcription",
+        "Document page transcription",
+        "document_page_transcription",
+        documents_workflow.dependencies("documents.pages_transcribed"),
+        _pages_transcribed_ready,
+        _pages_transcribed_units,
+        context="documents.page_transcription",
+        barrier="all_settled_parallel",
+        invalidate_on=("documents",),
         produces=("document",),
         accepts_refs=("document",),
     )
@@ -885,20 +1133,39 @@ def evidence_read_text(workspace: Workspace, document_id: str) -> str:
     under Debit as under Credit. Layout spacing can roughly double a page, so a
     document the layout view alone pushes over the bound is read as plain text
     rather than reported — losing columns is better than not being read.
+
+    Pages carrying a persisted intake transcript rather than an extracted text
+    layer are read through :func:`document_service.page_effective_text` and
+    prefixed with ``[Page N — model transcription, not auditor-confirmed]`` so
+    the reader knows the provenance of what it is reading.
     """
 
     extracted = analyzable(workspace, document_id)
     if extracted is None:
         return ""
-    pages = sorted(
-        (page for page in (extracted.get("pages") or []) if page.get("text")),
-        key=lambda page: int(page.get("page") or 0),
-    )
-    plain = "\n\n".join(str(page.get("text") or "").strip() for page in pages).strip()
-    laid_out = "\n\n".join(
-        str(page.get("layout_text") or page.get("text") or "").strip()
-        for page in pages
-    ).strip()
+    plain_parts: list[str] = []
+    laid_out_parts: list[str] = []
+    for page in sorted(
+        extracted.get("pages") or [],
+        key=lambda item: int(item.get("page") or 0),
+    ):
+        effective, origin = document_service.page_effective_text(page)
+        effective_stripped = effective.strip()
+        if not effective_stripped:
+            continue
+        page_no = int(page.get("page") or 0)
+        if origin == "model_transcript":
+            header = f"[Page {page_no} — model transcription, not auditor-confirmed]\n"
+            rendered = header + effective_stripped
+            plain_parts.append(rendered)
+            laid_out_parts.append(rendered)
+        else:
+            plain_parts.append(effective_stripped)
+            laid_out_parts.append(
+                str(page.get("layout_text") or effective).strip()
+            )
+    plain = "\n\n".join(plain_parts).strip()
+    laid_out = "\n\n".join(laid_out_parts).strip()
     if (
         len(laid_out) > presets.EVIDENCE_READ_CHARACTERS
         and len(plain) <= presets.EVIDENCE_READ_CHARACTERS
@@ -914,8 +1181,26 @@ def evidence_read_pages(workspace: Workspace, document_id: str) -> list[int]:
     return sorted(
         int(page.get("page") or 0)
         for page in (extracted.get("pages") or [])
-        if page.get("text")
+        if document_service.page_effective_text(page)[0].strip()
     )
+
+
+def evidence_read_page_origins(
+    workspace: Workspace, document_id: str
+) -> dict[int, str]:
+    """Map each readable page number to ``extracted_text`` or ``model_transcript``."""
+    extracted = analyzable(workspace, document_id)
+    if extracted is None:
+        return {}
+    origins: dict[int, str] = {}
+    for page in extracted.get("pages") or []:
+        text, origin = document_service.page_effective_text(page)
+        if not text.strip():
+            continue
+        page_no = int(page.get("page") or 0)
+        if page_no >= 1:
+            origins[page_no] = origin
+    return origins
 
 
 def evidence_read_media(
@@ -926,10 +1211,9 @@ def evidence_read_media(
     Page routing is independent of the text profile: ``_visual_page`` sends a
     page to images when the source is a standalone image, when the page is
     ``image_only``, when a PDF page has ``no_usable_text_no_image``, or when the
-    auditor asked for full coverage — and ``chunk_specs`` then *excludes* those
-    pages from the text. So a scanned page contributes no text at all, and a
-    text-only read of a mostly-digital PDF misses exactly the page a stamp or a
-    countersignature is on.
+    auditor asked for full coverage. Passes ``keep_transcribed=True`` so
+    transcribed scanned vouchers keep their page images alongside the
+    transcript (stamps, signatures, and visual layout still count).
 
     The same specs ``analysis_unit_specs`` builds, so ``prepared_set_identity``
     travels with them: re-preparing a page moves the read's ``input_sha1`` and
@@ -939,7 +1223,9 @@ def evidence_read_media(
 
     return [
         spec
-        for spec in analysis_unit_specs(workspace, document_id, scope)
+        for spec in analysis_unit_specs(
+            workspace, document_id, scope, keep_transcribed=True
+        )
         if spec.get("kind") == "document_visual_page_analysis"
         and not spec.get("unsupported_reason")
     ]
@@ -1349,12 +1635,13 @@ def preparation_model_turns(workspace: Workspace, scope: dict) -> int:
     # document set to the targeted documents' whole types, which is the honesty
     # the split is for: re-reading eighteen payment instructions to fix one
     # document's vocabulary is expensive, and it is what the repair costs.
+    transcriptions = len(_pages_transcribed_units(workspace, scope)) * 2
     readings = len(_evidence_read_units(workspace, scope)) * (
         1 + READ_REPAIR_ATTEMPTS
     )
     # The stamp is deliberately absent. It reads the finished master, calls
     # ``save_schema``, and back-stamps — no model sees any of it.
-    return classifications + readings
+    return transcriptions + classifications + readings
 
 
 # --------------------------------------------------------------------------- #
@@ -1796,12 +2083,14 @@ def _documents_analysis_reviewed() -> Capability:
 DOCUMENT_SCOPE_CHECKPOINT = "document_scope"
 STAGE_CHECKPOINTS: dict[str, str] = {
     "documents.text_ready": DOCUMENT_SCOPE_CHECKPOINT,
+    "documents.pages_transcribed": DOCUMENT_SCOPE_CHECKPOINT,
     "documents.analysis_chunks_ready": DOCUMENT_SCOPE_CHECKPOINT,
 }
 
 
 _BUILDERS = {
     "documents.text_ready": _documents_text_ready,
+    "documents.pages_transcribed": _documents_pages_transcribed,
     "documents.categorized": _documents_categorized,
     "documents.types_classified": _documents_types_classified,
     "documents.evidence_read": _documents_evidence_read,
@@ -1833,7 +2122,9 @@ __all__ = [
     "capabilities",
     "VOCABULARY_MODES",
     "chunk_specs",
+    "corpus_scope",
     "evidence_read_media",
+    "evidence_read_page_origins",
     "evidence_read_pages",
     "evidence_read_text",
     "has_evidence_reading",
@@ -1842,6 +2133,9 @@ __all__ = [
     "preparation_model_turns",
     "page_limit",
     "read_over_window",
+    "transcribable_pages",
+    "transcription_plan",
+    "unsupported_visual_documents",
     "vocabulary_mode",
     "visual_page_limit",
     "resolve_document_scope",

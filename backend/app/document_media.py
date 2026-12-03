@@ -33,7 +33,11 @@ PREPARATION_POLICY = {
     "max_pixels": 12_000_000,
     "max_bytes": 12 * 1024 * 1024,
 }
-MAX_VISUAL_PAGES = 20
+DEFAULT_VISUAL_PAGE_LIMIT = 500
+# Retained as an alias for callers that imported the previous constant; it is no
+# longer a hard 20-page ceiling — visual page counts are bounded per run through
+# ``DOCUMENT_VISUAL_PAGE_LIMIT`` and sized dynamically by the workflow limits.
+MAX_VISUAL_PAGES = DEFAULT_VISUAL_PAGE_LIMIT
 
 
 def _canonical_hash(value: object) -> str:
@@ -951,6 +955,7 @@ def locate_analysis_highlights(workspace: Workspace, document_id: str) -> dict:
 
 
 __all__ = [
+    "DEFAULT_VISUAL_PAGE_LIMIT",
     "MAX_VISUAL_PAGES",
     "MediaPreparationError",
     "PREPARATION_IMPLEMENTATION",

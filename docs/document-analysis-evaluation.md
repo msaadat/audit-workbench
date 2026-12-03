@@ -317,10 +317,13 @@ do reliably.
   not a fresh call, is the evidence: a model can vary between runs and can
   invent text, where OCR fails visibly. Transcription validation rejects
   refusal boilerplate or summaries in place of verbatim text. Standalone image
-  files (`IMAGE_SUFFIXES`) and documents already categorized as `evidence`
-  bypass pre-categorization transcription and stay on `documents.evidence_read`'s
-  direct vision path so scanned vouchers do not incur duplicate vision calls or
-  lose visual cues such as stamps and signatures.
+  files (`IMAGE_SUFFIXES`) bypass pre-categorization transcription. Scanned
+  vouchers do **not**: an earlier version excluded documents categorized as
+  `evidence`, to keep them on `documents.evidence_read`'s vision path, but a
+  voucher with no text is never typed and so never reaches that path (measured 2
+  December; implementation plan, "Evidence documents", step V1). They are
+  transcribed like any other textless page, and `evidence_read` still receives
+  their page images, so stamps and signatures are not lost.
 - **The 20-page vision cap is lifted.** `document_media.MAX_VISUAL_PAGES = 20`
   is a hard ceiling that `DOCUMENT_VISUAL_PAGE_LIMIT` can only lower. Without
   local OCR, a 60-page scanned bundle would otherwise report 40 pages omitted.

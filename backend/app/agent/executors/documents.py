@@ -43,6 +43,7 @@ from .model import (
 )
 
 ANALYSIS_EXECUTOR_ID = "documents.analysis"
+TRANSCRIPT_EXECUTOR_ID = "documents.transcript"
 CATEGORY_EXECUTOR_ID = "documents.category"
 CLASSIFICATION_EXECUTOR_ID = "documents.classification"
 READ_EXECUTOR_ID = "documents.read"
@@ -816,6 +817,9 @@ class DocumentReadExecutorTarget:
     #: blind spot. Every other mode lets the master grow, which is the ordinary
     #: path and therefore the default.
     vocabulary_mode: str = "accumulate"
+    #: Page number -> origin ("extracted_text" or "model_transcript") so citations
+    #: landing on model-transcribed pages are stamped with provenance.
+    page_origins: Mapping[int, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
@@ -835,8 +839,24 @@ class DocumentReadExecutorTarget:
             raise ValueError("Document read target requires an extraction payload.")
 
 
+def _page_origins_from_extracted(extracted: Mapping[str, object]) -> dict[int, str]:
+    origins: dict[int, str] = {}
+    for page in extracted.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        page_no = int(page.get("page") or 0)
+        if page_no < 1:
+            continue
+        _text, origin = document_service.page_effective_text(page)
+        origins[page_no] = origin
+    return origins
+
+
 def _reading_payload(
-    proposal: Mapping[str, object], master: Mapping[str, object]
+    proposal: Mapping[str, object],
+    master: Mapping[str, object],
+    *,
+    page_origins: Mapping[int, str] | None = None,
 ) -> dict:
     """Fold ``new_fields`` back onto the records they were filled on.
 
@@ -885,6 +905,17 @@ def _reading_payload(
         name = str(stored.get("name"))
         if name in renames:
             stored["name"] = renames[name]
+    origin_map = {int(k): str(v) for k, v in (page_origins or {}).items()}
+    citations: list[dict] = []
+    used_transcript = False
+    for raw in proposal.get("citations") or []:
+        item = dict(raw)
+        page_no = int(item.get("page") or 0)
+        if origin_map.get(page_no) == "model_transcript":
+            item["evidence_kind"] = "model_generated_transcription"
+            item["auditor_confirmed"] = False
+            used_transcript = True
+        citations.append(item)
     return {
         "analysis_profile": "structured",
         # What the document states once, kept as read so the summary can show
@@ -899,8 +930,9 @@ def _reading_payload(
             for record in records
         ],
         "own_records": records,
-        "citations": [dict(item) for item in proposal.get("citations") or []],
+        "citations": citations,
         "audit_notes": [str(item) for item in proposal.get("audit_notes") or []],
+        **({"vision_used": True} if used_transcript else {}),
     }
 
 
@@ -1037,6 +1069,11 @@ def execute_document_read(
             renames=applied_renames,
             filled=stated,
         )
+        origins = (
+            dict(target.page_origins)
+            if target.page_origins
+            else _page_origins_from_extracted(target.extracted)
+        )
         payload = _reading_payload(
             {
                 **dict(proposal),
@@ -1044,6 +1081,7 @@ def execute_document_read(
                 "renames": applied_renames,
             },
             master,
+            page_origins=origins,
         )
         payload["master_ref"] = str(master.get("master_ref") or "")
         payload["master_type"] = target.document_type
@@ -1323,6 +1361,199 @@ STAMP_EXECUTOR = ExecutorDefinition(
 EXECUTORS.register(STAMP_EXECUTOR)
 
 
+# --------------------------------------------------------------------------- #
+# documents.pages_transcribed
+# --------------------------------------------------------------------------- #
+@dataclass
+class DocumentTranscriptExecutorTarget:
+    """Mutable target for one page's intake transcription commit."""
+
+    workspace: Workspace
+    run_id: str
+    document_id: str
+    page: int
+    model: str = ""
+    profile_hash: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workspace, Workspace):
+            raise ValueError("Document transcript target requires a Workspace.")
+        for field_name in ("run_id", "document_id"):
+            value = str(getattr(self, field_name) or "").strip()
+            if not value:
+                raise ValueError(f"Document transcript target requires a {field_name}.")
+            setattr(self, field_name, value)
+        self.page = int(self.page)
+        if self.page < 1:
+            raise ValueError("Document transcript target requires a positive page number.")
+
+
+def _validated_transcript(
+    request: ExecutorRequest, target: object
+) -> tuple[DocumentTranscriptExecutorTarget, dict]:
+    if not isinstance(target, DocumentTranscriptExecutorTarget):
+        raise WorkspaceError(
+            "Document transcript executor requires a DocumentTranscriptExecutorTarget."
+        )
+    parent_ref = document_ref(target.document_id)
+    if set(request.expected_parents) != {parent_ref}:
+        raise WorkspaceError(
+            "Document transcript executor requires exactly its document parent hash."
+        )
+    blank = bool(request.proposal.get("blank_page"))
+    markdown = str(request.proposal.get("transcription_markdown") or "").strip()
+    if not markdown and not blank:
+        raise WorkspaceError("The accepted page transcription is blank.")
+    page = int(request.proposal.get("page") or target.page)
+    if page != target.page:
+        raise WorkspaceError("The accepted page transcription targets a different page.")
+    return target, {
+        "markdown": "" if blank and not markdown else markdown,
+        **({"blank": True} if blank and not markdown else {}),
+        "model": str(target.model or ""),
+        "profile_hash": str(target.profile_hash or ""),
+        "prepared_media_set_hash": str(
+            request.proposal.get("prepared_media_set_hash") or ""
+        ),
+        "agent_run_id": target.run_id,
+        "unit_id": str(request.unit_id or ""),
+    }
+
+
+def _transcript_result(
+    request: ExecutorRequest,
+    workspace: Workspace,
+    *,
+    revision_before: int,
+    document_id: str,
+    page: int,
+    markdown: str,
+    blank: bool = False,
+) -> ExecutorResult:
+    ref = f"document_transcript:{document_id}:{page}"
+    digest_source = "blank" if blank and not markdown else markdown
+    sha1_digest = hashlib.sha1(digest_source.encode("utf-8")).hexdigest()
+    sha256_digest = _sha256_text(digest_source)
+    return ExecutorResult(
+        executor_id=request.executor_id,
+        capability_id=request.capability_id,
+        unit_id=request.unit_id,
+        workspace_revision_before=revision_before,
+        workspace_revision_after=workspace.revision,
+        artifact_refs=[ref],
+        applied_parents=dict(request.expected_parents),
+        postcondition_hashes={ref: sha1_digest},
+        output={
+            "status": "committed",
+            "document_id": document_id,
+            "page": page,
+            "blank": bool(blank and not markdown),
+            "characters": len(markdown),
+            "markdown_sha256": sha256_digest,
+        },
+    )
+
+
+def execute_document_transcript(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorResult:
+    """Persist one page transcript into ``Documents/.extracted/<id>.json``.
+
+    Commits through ``mutate`` under the document's material parent guard so a
+    concurrent replacement of the source file is rejected as a parent conflict
+    and each committed page publishes a fresh workspace revision for its
+    receipt. Parallel sibling pages mutate disjoint page entries inside
+    ``save_page_transcript`` under ``document_lock``.
+    """
+    target, record = _validated_transcript(request, raw_target)
+    state: dict[str, object] = {}
+
+    def commit(fresh: Workspace) -> dict:
+        state["revision_before"] = fresh.revision
+        document = next(
+            (
+                item
+                for item in fresh.documents
+                if str(item.get("id")) == target.document_id
+            ),
+            None,
+        )
+        if document is None:
+            raise WorkspaceError(f"Document '{target.document_id}' not found.")
+        document_service.save_page_transcript(
+            fresh, target.document_id, target.page, record
+        )
+        return record
+
+    committed = mutate(
+        target.workspace,
+        commit,
+        expected_parents=request.expected_parents,
+    )
+    target.workspace = committed.workspace
+    return _transcript_result(
+        request,
+        committed.workspace,
+        revision_before=int(state["revision_before"]),
+        document_id=target.document_id,
+        page=target.page,
+        markdown=record["markdown"],
+        blank=bool(record.get("blank")),
+    )
+
+
+def reconcile_document_transcript(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorReconciliation:
+    """Prove whether this page transcript already landed on disk."""
+    target, record = _validated_transcript(request, raw_target)
+    current = Workspace(target.workspace.root)
+    extracted = document_service.cached_extraction(current, target.document_id)
+    if extracted is None:
+        return ExecutorReconciliation("not_applied")
+    page_entry = next(
+        (
+            item
+            for item in extracted.get("pages") or []
+            if int(item.get("page") or 0) == target.page
+        ),
+        None,
+    )
+    stored = (page_entry or {}).get("transcript")
+    if (
+        isinstance(stored, Mapping)
+        and str(stored.get("agent_run_id") or "") == target.run_id
+        and str(stored.get("unit_id") or "") == str(request.unit_id or "")
+        and str(stored.get("markdown") or "").strip() == record["markdown"]
+        and bool(stored.get("blank")) == bool(record.get("blank"))
+    ):
+        target.workspace = current
+        return ExecutorReconciliation(
+            "already_applied",
+            result=_transcript_result(
+                request,
+                current,
+                revision_before=current.revision,
+                document_id=target.document_id,
+                page=target.page,
+                markdown=record["markdown"],
+                blank=bool(record.get("blank")),
+            ),
+            reason="This page's transcription already landed on disk.",
+        )
+    return ExecutorReconciliation("not_applied")
+
+
+TRANSCRIPT_EXECUTOR = ExecutorDefinition(
+    executor_id=TRANSCRIPT_EXECUTOR_ID,
+    concurrency=ExecutorConcurrency("parent_hashes"),
+    implementation=execute_document_transcript,
+    reconciler=reconcile_document_transcript,
+)
+
+EXECUTORS.register(TRANSCRIPT_EXECUTOR)
+
+
 ANALYSIS_EXECUTOR = ExecutorDefinition(
     executor_id=ANALYSIS_EXECUTOR_ID,
     concurrency=ExecutorConcurrency("parent_hashes"),
@@ -1336,6 +1567,9 @@ EXECUTORS.register(ANALYSIS_EXECUTOR)
 __all__ = [
     "ANALYSIS_EXECUTOR",
     "ANALYSIS_EXECUTOR_ID",
+    "TRANSCRIPT_EXECUTOR",
+    "TRANSCRIPT_EXECUTOR_ID",
+    "DocumentTranscriptExecutorTarget",
     "DOCUMENT_REVIEW_REQUIRED",
     "DOCUMENT_REQUIRES_VISION",
     "DOCUMENT_TEXT_UNAVAILABLE",

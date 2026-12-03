@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import os
 
-from .. import doc_tests, report
+from .. import doc_tests, document_media, report
 from ..workspaces import Workspace, WorkspaceError
 from . import capabilities as audit_capabilities
 from . import narration, store, workflow
@@ -178,7 +178,7 @@ TEMPLATE_RUN_CONTEXT_KEYS: dict[str, frozenset[str]] = {
     # expands from.
     "finding_draft": frozenset({"observation_id", "finding_id", "rcm_id", "rcm_ids"}),
     "document_analysis": frozenset(
-        {"document_ids", "action", "full_visual_document_ids"}
+        {"document_ids", "action", "full_visual_document_ids", "visual_page_limit"}
     ),
     "document_test_preparation": frozenset(),
     "document_test_execution": frozenset({"test_id", "test_ids"}),
@@ -539,15 +539,18 @@ def default_llm_concurrency() -> int:
 
 
 def document_visual_page_limit() -> int:
-    """Durable default bound for image-bearing document map units."""
+    """Durable default bound for image-bearing document units."""
 
     try:
         return max(
             1,
-            int(os.environ.get("DOCUMENT_VISUAL_PAGE_LIMIT") or 20),
+            int(
+                os.environ.get("DOCUMENT_VISUAL_PAGE_LIMIT")
+                or document_media.DEFAULT_VISUAL_PAGE_LIMIT
+            ),
         )
     except ValueError:
-        return 20
+        return document_media.DEFAULT_VISUAL_PAGE_LIMIT
 
 
 def _document_model_turns(workspace: Workspace, scope: dict) -> int:
@@ -701,7 +704,16 @@ def resolution_scope(
             else "frozen"
         )
         scope["page_limit"] = document_page_limit()
-        scope["visual_page_limit"] = document_visual_page_limit()
+        raw_visual_limit = (run.get("context") or {}).get("visual_page_limit")
+        try:
+            explicit_visual_limit = (
+                max(1, int(raw_visual_limit)) if raw_visual_limit is not None else 0
+            )
+        except (TypeError, ValueError):
+            explicit_visual_limit = 0
+        scope["visual_page_limit"] = (
+            explicit_visual_limit or document_visual_page_limit()
+        )
         scope["full_visual_document_ids"] = [
             str(value)
             for value in (
@@ -759,6 +771,7 @@ def install_resolution(workspace: Workspace, run: dict, resolution: dict) -> Non
     maximum_units = max(
         int(run.get("limits", {}).get("max_units_per_stage") or 250),
         _document_test_unit_ceiling(workspace, scope),
+        int(scope.get("visual_page_limit") or 0) if document_scope_route else 0,
     )
     oversized = next(
         (stage for stage in stages if len(stage.get("units") or []) > maximum_units),

@@ -17,7 +17,7 @@ import { TERMINAL_STATUSES, useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useSession } from '../composables/useSession'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
-import type { AIActivityEvent, AgentRun, AssistantProvider, AssistantStatus, AuditDocument, DocumentAnalysisCitation, DocumentAnalysisDetail, DocumentCategory, DocumentHighlightItem, DocumentHighlightsPayload, DocumentIndexingStatus, DocumentNoteMarker, DocumentPage, DocumentSearchResult, DocumentVocabulary, KnowledgePack, WorkspaceSummary } from '../types'
+import type { AIActivityEvent, AgentRun, AuditDocument, DocumentAnalysisCitation, DocumentAnalysisDetail, DocumentCategory, DocumentHighlightItem, DocumentHighlightsPayload, DocumentIndexingStatus, DocumentNoteMarker, DocumentPage, DocumentSearchResult, DocumentVocabulary, KnowledgePack, WorkspaceSummary } from '../types'
 import MarkdownEditor from './MarkdownEditor.vue'
 import MarkdownView from './MarkdownView.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
@@ -25,6 +25,7 @@ import UiOverflowMenu from './ui/UiOverflowMenu.vue'
 import DocumentTypeReview from './documents/DocumentTypeReview.vue'
 import PdfHighlightViewer from './documents/PdfHighlightViewer.vue'
 import StructuredEvidenceSheet from './documents/StructuredEvidenceSheet.vue'
+import VisionSettingsDrawer from './shell/VisionSettingsDrawer.vue'
 import { annotateDocxContainer, type DocxAnnotationResult, type DocxNoteInput } from './documents/docxAnnotations'
 import FileBadge from './documents/FileBadge.vue'
 import { documentStatus } from '../composables/documentStatus'
@@ -102,10 +103,6 @@ const canConfigureVision = computed(
   () => session.state.singleUser || session.state.user?.is_admin === true,
 )
 const visionSettingsOpen = ref(false)
-const settingsStatus = ref<AssistantStatus | null>(null)
-const visionProvider = ref('')
-const visionModel = ref('')
-const visionSettingsBusy = ref(false)
 const sourceSearch = ref('')
 const searchResults = ref<DocumentSearchResult[]>([])
 const sourceResults = ref<DocumentSearchResult[]>([])
@@ -124,20 +121,10 @@ const documentCategoryOptions = categories.map(value => ({ value, label: sentenc
 function documentTypeLabel(value: string): string {
   return value.replace(/^local\./, '').replace(/_/g, ' ')
 }
-const visualPageLimit = 20
 const visionAvailable = computed(() => agent.state.status?.vision_configured === true)
 const hasStructuredSummary = computed(() =>
   analysis.value?.effective?.summary_origin === 'structured_evidence',
 )
-const providerOptions = computed(() => settingsStatus.value?.providers || [])
-const selectedVisionProvider = computed<AssistantProvider | undefined>(() =>
-  providerOptions.value.find(provider => provider.id === visionProvider.value),
-)
-const visionModelOptions = computed(() => {
-  const provider = selectedVisionProvider.value
-  if (!provider) return []
-  return [...new Set([...(provider.models || []), provider.vision_model || ''].filter(Boolean))]
-})
 const selected = computed(() => documents.value.find(doc => doc.id === selectedId.value) || null)
 // Only transaction evidence has a type-level vocabulary to revise. Planning
 // material is read as prose and carries no fields for a rule to name.
@@ -535,7 +522,7 @@ const readingActions = computed<MenuItem[]>(() => {
     : { label: 'Analyse this document', icon: 'aw-icon aw-icon-sparkles', disabled: analysisBusy.value, command: () => void startAnalysis('analyze') })
   if (doc.text_state === 'extracted' || doc.text_state === 'partial') {
     items.push({
-      label: fullVisualCoverage.value ? `Full visual coverage is on (max ${visualPageLimit} pages)` : 'Read pages visually too',
+      label: fullVisualCoverage.value ? 'Full visual coverage is on' : 'Read pages visually too',
       icon: fullVisualCoverage.value ? 'aw-icon aw-icon-images' : 'aw-icon aw-icon-file',
       command: () => { fullVisualCoverage.value = !fullVisualCoverage.value },
     })
@@ -763,44 +750,9 @@ const documentActions = computed<MenuItem[]>(() => [
   { label: 'Delete document', icon: 'aw-icon aw-icon-trash-2', command: () => remove() },
 ])
 
-async function openVisionSettings() {
-  settingsStatus.value = await api.get<AssistantStatus>('/api/assistant/status')
-  const current = agent.state.status?.vision_profile
-  visionProvider.value = current?.provider || settingsStatus.value.provider || settingsStatus.value.backend
-  visionModel.value = current?.model
-    || selectedVisionProvider.value?.vision_model
-    || selectedVisionProvider.value?.default_model
-    || ''
+function openVisionSettings() {
   visionSettingsOpen.value = true
 }
-
-async function saveVisionSettings() {
-  if (!visionProvider.value || !visionModel.value.trim()) return
-  visionSettingsBusy.value = true
-  try {
-    await api.patch<AssistantStatus>('/api/assistant/settings', {
-      vision_profile: {
-        provider: visionProvider.value,
-        model: visionModel.value.trim(),
-        capabilities: ['vision'],
-      },
-    })
-    await agent.refreshStatus()
-    visionSettingsOpen.value = false
-    toast.add({ severity: 'success', summary: 'Vision profile saved', detail: `${visionProvider.value} / ${visionModel.value}`, life: 3000 })
-  } catch (error) {
-    toast.add({ severity: 'error', summary: 'Vision profile not saved', detail: String(error), life: 5000 })
-  } finally {
-    visionSettingsBusy.value = false
-  }
-}
-
-watch(visionProvider, () => {
-  const provider = selectedVisionProvider.value
-  if (provider && !visionModelOptions.value.includes(visionModel.value)) {
-    visionModel.value = provider.vision_model || provider.default_model
-  }
-})
 
 const prefsKey = `aw-doc-rail:${props.workspace.id}`
 
@@ -2063,18 +2015,10 @@ onUnmounted(() => {
       </div>
     </Drawer>
 
-    <Drawer v-model:visible="visionSettingsOpen" position="right" header="Vision profile" :style="{ width: 'min(34rem, 96vw)' }">
-      <div class="vision-settings">
-        <p>Document analysis uses this profile only for supported image and scanned-PDF pages. Later workflows reuse the persisted transcription without resending images.</p>
-        <label><span>Provider</span><Select v-model="visionProvider" :options="providerOptions" optionLabel="label" optionValue="id" /></label>
-        <label><span>Model</span><Select v-if="visionModelOptions.length" v-model="visionModel" :options="visionModelOptions" editable /><InputText v-else v-model="visionModel" placeholder="Vision-capable model name" /></label>
-        <p v-if="agent.state.status?.vision_unavailability_reason" class="settings-warning">{{ agent.state.status.vision_unavailability_reason }}</p>
-        <div class="drawer-foot">
-          <Button label="Cancel" size="small" severity="secondary" outlined @click="visionSettingsOpen = false" />
-          <Button label="Save vision profile" icon="aw-icon aw-icon-save" size="small" :loading="visionSettingsBusy" :disabled="!visionProvider || !visionModel.trim()" @click="saveVisionSettings" />
-        </div>
-      </div>
-    </Drawer>
+    <VisionSettingsDrawer
+      v-model:visible="visionSettingsOpen"
+      @saved="() => void agent.refreshStatus()"
+    />
 
     <DocumentTypeReview
       v-model="typeReviewOpen"
@@ -2554,10 +2498,4 @@ onUnmounted(() => {
 .pack-scope { float: right; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .search-results { margin-top: 1.2rem; display: grid; gap: .55rem; }
 .search-results p { margin: .4rem 0 0; color: var(--aw-muted); }
-.drawer-foot { display: flex; justify-content: flex-end; gap: .5rem; padding-top: .875rem; border-top: 1px solid var(--aw-border); }
-.vision-settings { display: grid; gap: 1rem; }
-.vision-settings > p { margin: 0; color: var(--aw-muted); line-height: 1.5; }
-.vision-settings label { display: grid; gap: .35rem; font-weight: 600; }
-.vision-settings label :deep(.p-select), .vision-settings label .p-inputtext { width: 100%; }
-.vision-settings .settings-warning { padding: .65rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
 </style>
