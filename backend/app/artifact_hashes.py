@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from . import artifact_kinds
 from .workspaces import Workspace, WorkspaceError
 
 
@@ -25,13 +26,23 @@ def canonical_sha1(value: object) -> str:
     return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
 
 
+#: Keys that say when or by whom, never what. ``provenance`` is the file
+#: model's stamp (who produced the artifact, from which inputs): stamping it is
+#: an annotation about the artifact, and hashing it would make re-stamping read
+#: as the artifact changing — the same reason ``review_status`` is left out of
+#: an RCM row's projection.
+_VOLATILE_KEYS = frozenset(
+    {"updated", "updated_at", "generated_at", "completed_at", "provenance"}
+)
+
+
 def material_projection(value: object) -> object:
-    """Remove volatile timestamps before artifact-parent hashing."""
+    """Remove volatile timestamps and provenance stamps before hashing."""
     if isinstance(value, dict):
         return {
             key: material_projection(item)
             for key, item in value.items()
-            if key not in {"updated", "updated_at", "generated_at", "completed_at"}
+            if key not in _VOLATILE_KEYS
         }
     if isinstance(value, list):
         return [material_projection(item) for item in value]
@@ -99,112 +110,290 @@ def datatest_material_projection(item: dict | None) -> dict | None:
     }
 
 
+def _unsupported(ref: str) -> WorkspaceError:
+    return WorkspaceError(f"Unsupported parent reference '{ref}'.")
+
+
+def _planning(workspace: Workspace, item_id: str, ref: str) -> object:
+    if item_id == "context":
+        return workspace.planning.get("context") or {}
+    if item_id == "apm":
+        return {
+            "markdown": workspace.planning.get("apm_markdown") or "",
+            "created_by": workspace.planning.get("created_by"),
+            "updated": workspace.planning.get("updated"),
+        }
+    if item_id == "cycle":
+        # The shape a matrix row's ``process`` and the ruleset's roles are
+        # chosen from — what the artifact asserts, without who wrote it or
+        # when. A cycle reshaped under an in-flight matrix must conflict
+        # that commit; an auditor re-saving the same steps must not.
+        cycle = workspace.planning.get("cycle") or {}
+        return material_projection(
+            {
+                key: cycle.get(key)
+                for key in ("name", "steps", "cross_cutting")
+            }
+            if cycle
+            else None
+        )
+    raise _unsupported(ref)
+
+
+# Data-workbench artifacts. The exploratory analysis workflow guards its
+# commits on the tables it read, the joins it materialized, and the analysis
+# definitions it executed, so those need material parent projections too.
+# A table's projection is its durable entry plus the loader signature, so a
+# replaced or re-imported source is a parent change rather than a silent
+# basis swap.
+def _table(workspace: Workspace, item_id: str, ref: str) -> object:
+    entry = next(
+        (item for item in workspace.tables if item.get("name") == item_id), None
+    )
+    if entry is None:
+        return None
+    try:
+        signature = list(workspace._table_signature(item_id))
+    except Exception as error:
+        signature = [type(error).__name__, str(error)]
+    return material_projection({"table": entry, "signature": signature})
+
+
+def _join(workspace: Workspace, item_id: str, ref: str) -> object:
+    return material_projection(
+        next((item for item in workspace.joins if item.get("name") == item_id), None)
+    )
+
+
+def _analysis(workspace: Workspace, item_id: str, ref: str) -> object:
+    return material_projection(
+        next((item for item in workspace.analyses if item.get("id") == item_id), None)
+    )
+
+
+def _rcm(workspace: Workspace, item_id: str, ref: str) -> object:
+    return rcm_material_projection(
+        next((item for item in workspace.rcm if item.get("id") == item_id), None)
+    )
+
+
+def _document(workspace: Workspace, item_id: str, ref: str) -> object:
+    # The document-analysis workflow guards its commits on the document
+    # entry, so a replaced source or a re-extraction is a parent change
+    # rather than a silent basis swap under a running analysis.
+    return material_projection(
+        next((item for item in workspace.documents if item.get("id") == item_id), None)
+    )
+
+
+def _document_analysis(workspace: Workspace, item_id: str, ref: str) -> object:
+    # A generated analysis lives in its own sidecar, so the postcondition a
+    # receipt proves is that sidecar's material content, not a workspace
+    # collection entry. The import is local because ``document_analysis``
+    # depends on ``workspaces`` rather than the other way round.
+    from .document_analysis import generated_projection
+
+    return material_projection(generated_projection(workspace, item_id))
+
+
+def _datatest(workspace: Workspace, item_id: str, ref: str) -> object:
+    return datatest_material_projection(
+        next((item for item in workspace.data_tests if item.get("id") == item_id), None)
+    )
+
+
+def _doctest(workspace: Workspace, item_id: str, ref: str) -> object:
+    # Document tests live in their own sidecars, so the projection is the
+    # summary the workspace itself indexes; the import is local because
+    # ``doc_tests`` depends on this module for its linked writes.
+    from .doc_tests import list_tests
+
+    return next(
+        (item for item in list_tests(workspace) if item.get("id") == item_id),
+        None,
+    )
+
+
+def _observation(workspace: Workspace, item_id: str, ref: str) -> object:
+    return next((item for item in workspace.observations if item.get("id") == item_id), None)
+
+
+def _finding(workspace: Workspace, item_id: str, ref: str) -> object:
+    return next((item for item in workspace.findings if item.get("id") == item_id), None)
+
+
+def _report(workspace: Workspace, item_id: str, ref: str) -> object:
+    if item_id not in artifact_kinds.get("report").fixed_ids:
+        raise _unsupported(ref)
+    return workspace.report
+
+
+def _analysis_summary(workspace: Workspace, item_id: str, ref: str) -> object:
+    # The EDA memo is a single derived artifact, so the only reference it
+    # takes is ``analysis_summary:current``. Its material projection
+    # deliberately excludes the generation stamp: what makes a memo the same
+    # memo is its prose and the result basis it was written against, not
+    # which run produced it.
+    if item_id != "current":
+        raise _unsupported(ref)
+    summary = workspace.analysis_summary or {}
+    return material_projection(
+        {
+            "markdown": summary.get("markdown") or "",
+            "basis_sha1": summary.get("basis_sha1") or "",
+        }
+    )
+
+
+def _procedure(workspace: Workspace, item_id: str, ref: str) -> object:
+    return material_projection(
+        next((item for item in workspace.work_program if item.get("id") == item_id), None)
+    )
+
+
+def _cycle_ruleset(workspace: Workspace, item_id: str, ref: str) -> object:
+    # The rules an auditor approves, not their measurement against the corpus
+    # nor the approval itself — the ruleset's own hash rule, reused.
+    from . import cycle_rulesets
+
+    record = cycle_rulesets.load(workspace, item_id)
+    return cycle_rulesets.definition_of(record) if record is not None else None
+
+
+def _doctest_item(workspace: Workspace, item_id: str, ref: str) -> object:
+    from . import doc_tests
+
+    test_id, _, child_id = item_id.partition(":")
+    if not child_id or not doc_tests.exists(workspace, test_id):
+        return None
+    test = doc_tests.load_test(workspace, test_id)
+    return material_projection(
+        next((item for item in test.get("items") or [] if item.get("id") == child_id), None)
+    )
+
+
+def _consolidation(workspace: Workspace, item_id: str, ref: str) -> object:
+    # A suggestion exists only against the exceptions it was made for, so an
+    # outgrown group projects as absent — which is what it is.
+    from . import finding_consolidation
+
+    return material_projection(
+        next(
+            (
+                item for item in finding_consolidation.current_groups(workspace)
+                if item.get("group_id") == item_id
+            ),
+            None,
+        )
+    )
+
+
+def _working_paper(workspace: Workspace, item_id: str, ref: str) -> object:
+    from . import working_papers
+
+    return material_projection(working_papers.stored_rcm_paper(workspace, item_id))
+
+
+def _ruleset(workspace: Workspace, item_id: str, ref: str) -> object:
+    return material_projection(
+        next((item for item in workspace.rulesets if item.get("id") == item_id), None)
+    )
+
+
+def _document_schema(workspace: Workspace, item_id: str, ref: str) -> object:
+    # The vocabulary a reading is stamped with: its fields and their hash,
+    # not when it was induced.
+    from . import document_schemas
+
+    return material_projection(document_schemas.load_schema(workspace, item_id))
+
+
+def _evidence_request(workspace: Workspace, item_id: str, ref: str) -> object:
+    return material_projection(
+        next(
+            (item for item in workspace.evidence_requests if item.get("id") == item_id),
+            None,
+        )
+    )
+
+
+def _template(workspace: Workspace, item_id: str, ref: str) -> object:
+    from . import templates_store
+
+    try:
+        return {"markdown": templates_store.get_template(workspace, item_id).get("markdown")}
+    except (WorkspaceError, KeyError, ValueError):
+        return None
+
+
+def _knowledge_pack(workspace: Workspace, item_id: str, ref: str) -> object:
+    # ``<scope>/<pack id>``, since a pack lives in the workspace or in its
+    # owner's home and the same id may name one in each.
+    from . import methodology
+
+    scope, _, pack_id = item_id.partition("/")
+    try:
+        pack = methodology.get_pack(workspace, scope, pack_id)
+    except (WorkspaceError, KeyError, ValueError):
+        return None
+    return material_projection(
+        {key: value for key, value in pack.items() if key not in {"created", "saved_at"}}
+    )
+
+
+#: The material projection of every registered kind, keyed by the kind's
+#: registered name. A test holds the two tables equal: a kind cannot be
+#: declared without saying what it hashes to.
+_PROJECTORS = {
+    "planning": _planning,
+    "table": _table,
+    "join": _join,
+    "analysis": _analysis,
+    "rcm": _rcm,
+    "document": _document,
+    "document_analysis": _document_analysis,
+    "datatest": _datatest,
+    "doctest": _doctest,
+    "observation": _observation,
+    "finding": _finding,
+    "report": _report,
+    "analysis_summary": _analysis_summary,
+    "procedure": _procedure,
+    "cycle_ruleset": _cycle_ruleset,
+    "doctest_item": _doctest_item,
+    "consolidation": _consolidation,
+    "working_paper": _working_paper,
+    "ruleset": _ruleset,
+    "document_schema": _document_schema,
+    "evidence_request": _evidence_request,
+    "template": _template,
+    "knowledge_pack": _knowledge_pack,
+}
+
+
+_unregistered = sorted(set(_PROJECTORS) - set(artifact_kinds.KIND_BY_NAME))
+if _unregistered:
+    raise RuntimeError(f"Projections name unregistered kinds: {', '.join(_unregistered)}.")
+
+
+def projectable_kinds() -> frozenset[str]:
+    """The kinds an artifact may be stamped against as a parent today."""
+
+    return frozenset(_PROJECTORS)
+
+
 def artifact_projection(workspace: Workspace, ref: str) -> object:
     kind, separator, item_id = str(ref).partition(":")
     if not separator:
         raise WorkspaceError(f"Invalid parent reference '{ref}'.")
-    if kind == "planning":
-        if item_id == "context":
-            return workspace.planning.get("context") or {}
-        if item_id == "apm":
-            return {
-                "markdown": workspace.planning.get("apm_markdown") or "",
-                "created_by": workspace.planning.get("created_by"),
-                "updated": workspace.planning.get("updated"),
-            }
-        if item_id == "cycle":
-            # The shape a matrix row's ``process`` and the ruleset's roles are
-            # chosen from — what the artifact asserts, without who wrote it or
-            # when. A cycle reshaped under an in-flight matrix must conflict
-            # that commit; an auditor re-saving the same steps must not.
-            cycle = workspace.planning.get("cycle") or {}
-            return material_projection(
-                {
-                    key: cycle.get(key)
-                    for key in ("name", "steps", "cross_cutting")
-                }
-                if cycle
-                else None
-            )
-    # Data-workbench artifacts. The exploratory analysis workflow guards its
-    # commits on the tables it read, the joins it materialized, and the analysis
-    # definitions it executed, so those need material parent projections too.
-    # A table's projection is its durable entry plus the loader signature, so a
-    # replaced or re-imported source is a parent change rather than a silent
-    # basis swap.
-    if kind == "table":
-        entry = next(
-            (item for item in workspace.tables if item.get("name") == item_id), None
+    if not artifact_kinds.is_registered(kind):
+        raise WorkspaceError(
+            f"Unsupported parent reference '{ref}': '{kind}' is not an artifact kind."
         )
-        if entry is None:
-            return None
-        try:
-            signature = list(workspace._table_signature(item_id))
-        except Exception as error:
-            signature = [type(error).__name__, str(error)]
-        return material_projection({"table": entry, "signature": signature})
-    if kind == "join":
-        return material_projection(
-            next((item for item in workspace.joins if item.get("name") == item_id), None)
-        )
-    if kind == "analysis":
-        return material_projection(
-            next((item for item in workspace.analyses if item.get("id") == item_id), None)
-        )
-    if kind == "rcm":
-        return rcm_material_projection(
-            next((item for item in workspace.rcm if item.get("id") == item_id), None)
-        )
-    if kind == "document":
-        # The document-analysis workflow guards its commits on the document
-        # entry, so a replaced source or a re-extraction is a parent change
-        # rather than a silent basis swap under a running analysis.
-        return material_projection(
-            next((item for item in workspace.documents if item.get("id") == item_id), None)
-        )
-    if kind == "document_analysis":
-        # A generated analysis lives in its own sidecar, so the postcondition a
-        # receipt proves is that sidecar's material content, not a workspace
-        # collection entry. The import is local because ``document_analysis``
-        # depends on ``workspaces`` rather than the other way round.
-        from .document_analysis import generated_projection
-
-        return material_projection(generated_projection(workspace, item_id))
-    if kind == "datatest":
-        return datatest_material_projection(
-            next((item for item in workspace.data_tests if item.get("id") == item_id), None)
-        )
-    if kind == "doctest":
-        # Document tests live in their own sidecars, so the projection is the
-        # summary the workspace itself indexes; the import is local because
-        # ``doc_tests`` depends on this module for its linked writes.
-        from .doc_tests import list_tests
-
-        return next(
-            (item for item in list_tests(workspace) if item.get("id") == item_id),
-            None,
-        )
-    if kind == "observation":
-        return next((item for item in workspace.observations if item.get("id") == item_id), None)
-    if kind == "finding":
-        return next((item for item in workspace.findings if item.get("id") == item_id), None)
-    if kind == "report":
-        return workspace.report
-    if kind == "analysis_summary":
-        # The EDA memo is a single derived artifact, so the only reference it
-        # takes is ``analysis_summary:current``. Its material projection
-        # deliberately excludes the generation stamp: what makes a memo the same
-        # memo is its prose and the result basis it was written against, not
-        # which run produced it.
-        if item_id == "current":
-            summary = workspace.analysis_summary or {}
-            return material_projection(
-                {
-                    "markdown": summary.get("markdown") or "",
-                    "basis_sha1": summary.get("basis_sha1") or "",
-                }
-            )
-    raise WorkspaceError(f"Unsupported parent reference '{ref}'.")
+    projector = _PROJECTORS.get(kind)
+    if projector is None:
+        raise _unsupported(ref)
+    return projector(workspace, item_id, ref)
 
 
 def parent_hashes(workspace: Workspace, refs: list[str] | tuple[str, ...]) -> dict[str, str]:

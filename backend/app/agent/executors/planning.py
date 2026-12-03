@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from ...workspace_transactions import ParentConflict, mutate, parent_hashes
 from ... import (
     apm_analytics,
+    artifact_provenance,
     cycle_rulesets,
     cycle_vouching,
     markdown_sections,
@@ -128,6 +129,7 @@ def execute_apm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
                 "apm_markdown": _with_analytics(fresh, markdown),
                 "created_by": "agent",
                 "agent_run_id": target.run_id,
+                "provenance": artifact_provenance.stamp(request, run_id=target.run_id),
                 "workflow_basis_sha1": audit_hashes.planning_basis_sha1(
                     fresh
                 ),
@@ -456,6 +458,7 @@ def execute_cycle(request: ExecutorRequest, raw_target: object) -> ExecutorResul
                     "agent_run_id": target.run_id,
                     "created_by": "agent",
                     "workflow_parents": dict(request.expected_parents),
+                    "provenance": artifact_provenance.stamp(request, run_id=target.run_id),
                     # The vocabulary the rules were written in. Stamped even
                     # where no rules were owed, so a cycle designed against
                     # these schemas is current against them either way.
@@ -474,6 +477,16 @@ def execute_cycle(request: ExecutorRequest, raw_target: object) -> ExecutorResul
             fresh,
             bound_to_the_cycle(rules, fresh.planning.get("cycle")),
             proposed_by="agent",
+            # Derived from the cycle it is bound to, as committed a moment
+            # ago in this transaction, besides the guard the design ran under.
+            provenance=artifact_provenance.stamp(
+                request,
+                run_id=target.run_id,
+                derived_from={
+                    **dict(request.expected_parents),
+                    **parent_hashes(fresh, ["planning:cycle"]),
+                },
+            ),
         )
         state.update(ruleset=record, action="proposed")
 
@@ -1160,6 +1173,9 @@ def execute_rcm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
                         },
                         "workflow_parent_sha1": parent_sha1,
                         "workflow_parents": stamps,
+                        "provenance": artifact_provenance.stamp(
+                            request, run_id=target.run_id, derived_from=stamps
+                        ),
                     },
                     agent=True,
                 )
@@ -1190,6 +1206,9 @@ def execute_rcm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
                     "agent_run_id": target.run_id,
                     "workflow_parent_sha1": parent_sha1,
                     "workflow_parents": stamps,
+                    "provenance": artifact_provenance.stamp(
+                        request, run_id=target.run_id, derived_from=stamps
+                    ),
                 }
             )
             created_now.add(str(item["id"]))
@@ -1671,6 +1690,12 @@ def execute_rcm_revision(request: ExecutorRequest, raw_target: object) -> Execut
         provenance = {
             "workflow_parent_sha1": stamps[RCM_PARENT_REF],
             "workflow_parents": stamps,
+            # Unlike the memorandum's, a matrix revision re-bases the rows it
+            # touches onto the parents as they stand, so they are stamped as
+            # this run's, from those parents.
+            "provenance": artifact_provenance.stamp(
+                request, run_id=target.run_id, derived_from=stamps
+            ),
         }
         outcomes: list[dict] = []
         flags: list[dict] = []
@@ -1885,7 +1910,14 @@ def execute_apm_revision(request: ExecutorRequest, raw_target: object) -> Execut
             raise WorkspaceError("The revision changed the memorandum's sections.")
         if revised != current:
             fresh.update_planning(
-                {"apm_markdown": revised, "agent_run_id": target.run_id}, agent=True
+                {
+                    "apm_markdown": revised,
+                    "agent_run_id": target.run_id,
+                    "provenance": artifact_provenance.revised_by_run(
+                        fresh.planning, request, run_id=target.run_id
+                    ),
+                },
+                agent=True,
             )
         return planning_revision.save(
             fresh,

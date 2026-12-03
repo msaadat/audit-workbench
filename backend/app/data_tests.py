@@ -18,7 +18,7 @@ from pathlib import Path
 
 import polars as pl
 
-from . import analytics, exception_profile, explore, sandbox, validation
+from . import analytics, artifact_provenance, exception_profile, explore, sandbox, validation
 from .text import counted, plural_word
 from .agent import joins as join_diagnostics
 from .workspaces import (
@@ -26,6 +26,7 @@ from .workspaces import (
     TEST_STATUSES,
     Workspace,
     WorkspaceError,
+    _editor_id,
     slugify,
     write_json_atomic,
 )
@@ -627,6 +628,17 @@ def _base_record(workspace: Workspace, payload: dict, *, title: str, now: str) -
         "source_analysis_id": str(payload.get("source_analysis_id") or "") or None,
         "created": now,
         "updated": now,
+        # A run's commit brings its own block; a test an auditor writes is
+        # theirs from the start.
+        **(
+            {"provenance": dict(payload["provenance"])}
+            if payload.get("provenance")
+            else (
+                {}
+                if payload.get("agent_run_id")
+                else {"provenance": artifact_provenance.authored_by_person(user_id=_editor_id())}
+            )
+        ),
     }
 
 
@@ -755,19 +767,36 @@ def update(
     changes: dict,
     *,
     agent: bool = False,
+    run_id: str | None = None,
 ) -> dict:
     item = _record(workspace, data_test_id)
     allowed = {
         "title", "objective", "engine", "table_refs", "spec", "rcm_id",
-        "workflow_parent_sha1", "criteria", "steps",
+        "workflow_parent_sha1", "provenance", "criteria", "steps",
         "methodology_refs", "conclusion", "control_conclusion",
         "scope_limitations", "next_action",
     }
     unknown = set(changes) - allowed
-    if "workflow_parent_sha1" in changes and not agent:
-        unknown.add("workflow_parent_sha1")
+    if not agent:
+        unknown |= {"workflow_parent_sha1", "provenance"} & set(changes)
     if unknown:
         raise WorkspaceError(f"Unknown Data Test field: {sorted(unknown)[0]}.")
+    # An edit of what the test is, as distinct from a conclusion about what it
+    # found.
+    substantive = bool(
+        set(changes) & {
+            "title", "objective", "engine", "table_refs", "spec", "rcm_id",
+            "criteria", "steps", "methodology_refs",
+        }
+    )
+    if "provenance" in changes:
+        edited = dict(changes["provenance"] or {})
+    elif not agent and substantive:
+        edited = artifact_provenance.edited_by_person(item, user_id=_editor_id())
+    elif agent and run_id and substantive:
+        edited = artifact_provenance.edited_by_run(item, run_id=run_id)
+    else:
+        edited = None
     title = str(changes.get("title", item["title"]) or "").strip()
     objective = str(changes.get("objective", item["objective"]) or "").strip()
     if not title or not objective:
@@ -815,6 +844,8 @@ def update(
         ) or None,
         updated=utcnow(),
     )
+    if edited is not None:
+        item["provenance"] = edited
     if not agent and item.get("created_by") == "agent":
         item["created_by"] = "user"
     source = "agent" if agent else "auditor"

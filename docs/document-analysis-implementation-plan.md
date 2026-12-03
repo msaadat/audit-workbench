@@ -1095,6 +1095,13 @@ Size is a soft target (warn, do not fail), per eval §5.4. Notes are reused
 across runs: re-analysing a new version of a policy maps only the units whose
 text changed.
 
+`requirements` has a second reader besides phase 5: the framework's document
+skills reduce section notes rather than re-reading documents, and the first of
+them turns a policy's requirements into checklist rows (see "Skills in chunks"
+in [agentic-audit-framework.md](agentic-audit-framework.md)). Check the schema
+against what a checklist row needs before building it, so it is widened once
+here rather than per skill.
+
 **Code.**
 - `app/agent/workers/documents.py`: a new response schema and validator.
 - `app/agent/executors/documents.py`: the note executor. The map units stop

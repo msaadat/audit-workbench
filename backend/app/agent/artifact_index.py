@@ -7,7 +7,16 @@ import json
 import re
 from difflib import SequenceMatcher
 
-from .. import doc_tests, finding_consolidation, report
+from .. import (
+    artifact_kinds,
+    artifact_provenance,
+    cycle_rulesets,
+    doc_tests,
+    document_schemas,
+    finding_consolidation,
+    report,
+    working_papers,
+)
 from ..workspaces import Workspace
 
 STRONG_SCORE = 0.86
@@ -27,7 +36,12 @@ def _tokens(value: object) -> set[str]:
 def _entry(
     kind: str, item_id: str, primary: str, item: dict, *, body: str = "", linked=None, status=None,
 ) -> dict:
+    # Every listed kind is a registered one: the registry is what says what a
+    # kind is, so an index entry of a kind it does not know is a kind nothing
+    # else — the folder, the hashes, the viewers — knows how to treat.
+    artifact_kinds.get(kind)
     ref = f"{kind}:{item_id}"
+    sha1 = canonical_sha1(item)
     return {
         "ref": ref, "kind": kind, "id": item_id,
         "title": str(primary or ""),
@@ -35,7 +49,10 @@ def _entry(
         "created_by": item.get("created_by"),
         "agent_run_id": item.get("agent_run_id"), "semantic_id": item.get("semantic_id"),
         "updated": item.get("updated") or item.get("created"),
-        "sha1": canonical_sha1(item), "linked_refs": list(linked or []),
+        "sha1": sha1, "linked_refs": list(linked or []),
+        # Read from the fields the record already carries (file model 1b);
+        # the compact listing leaves it out, get_artifact returns it whole.
+        "provenance": artifact_provenance.provenance(kind, item, revision=sha1),
         "search_primary": str(primary or "").casefold(),
         "search_body": str(body or "").casefold(),
     }
@@ -125,6 +142,58 @@ def build(workspace: Workspace) -> dict:
     for name in workspace.table_names():
         source = next((v for v in [*workspace.tables, *workspace.joins] if v.get("name") == name), {"name": name})
         entries.append(_entry("table", name, name, source))
+    # Kinds the index did not list before the kind registry (file model step
+    # 1a). They come last so an unfiltered listing cut by its limit loses them
+    # before it loses anything a reader already relied on; ``kind_counts``
+    # still totals them.
+    for record in cycle_rulesets.list_rulesets(workspace):
+        ruleset_id = str(record.get("ruleset_id") or "")
+        if not ruleset_id:
+            continue
+        entries.append(_entry(
+            "cycle_ruleset", ruleset_id,
+            f"Cycle ruleset — {record.get('cycle_label') or ruleset_id}", record,
+            linked=["planning:cycle"],
+        ))
+    for record in document_schemas.list_schemas(workspace):
+        document_type = str(record.get("document_type") or "")
+        if not document_type:
+            continue
+        entries.append(_entry(
+            "document_schema", document_type,
+            f"Document schema — {document_type}", record,
+            body=" ".join(
+                str(field.get("label") or field.get("name") or "")
+                for field in record.get("fields") or []
+                if isinstance(field, dict)
+            ),
+            status=f"version {record.get('schema_version')}" if record.get("schema_version") else None,
+        ))
+    for row in workspace.rcm:
+        rcm_id = str(row.get("id") or "")
+        paper = working_papers.stored_rcm_paper(workspace, rcm_id) if rcm_id else None
+        if paper is None:
+            continue
+        entries.append(_entry(
+            "working_paper", rcm_id, f"Working paper — {rcm_id}",
+            {**paper, "updated": paper.get("generated_at")}, linked=[f"rcm:{rcm_id}"],
+        ))
+    if workspace.analysis_summary:
+        entries.append(_entry(
+            "analysis_summary", "current", "EDA memo", workspace.analysis_summary,
+        ))
+    for item in workspace.evidence_requests:
+        entries.append(_entry(
+            "evidence_request", item["id"],
+            str(item.get("reason") or item.get("next_action") or item["id"]), item,
+            body=" ".join(
+                str(value) for value in item.get("missing_document_types") or []
+            ),
+            linked=[
+                *([f"rcm:{item['rcm_id']}"] if item.get("rcm_id") else []),
+                *([f"doctest:{item['document_test_id']}"] if item.get("document_test_id") else []),
+            ],
+        ))
     revision = canonical_sha1([{k: item.get(k) for k in ("ref", "sha1")} for item in entries])
     return {"revision": f"sha1:{revision}", "entries": entries}
 

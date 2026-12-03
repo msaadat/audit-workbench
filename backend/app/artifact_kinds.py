@@ -1,0 +1,362 @@
+"""The artifact kinds an engagement holds: one declaration per kind.
+
+A kind is what the ref grammar's prefix names — ``rcm`` in ``rcm:RCM-A52EC3``,
+``planning`` in ``planning:apm`` — and this module is the one place that says
+what each one is: where it lives in the workspace folder, whether the auditor
+sees it as one file or as one item among a bundle, which page shows it, and how
+a model may see it. The artifact index lists by these kinds, the material
+projection hashes by them, and an architecture test fails when the workspace
+grows a folder no kind and no runtime declaration claims.
+
+Declarations only. Nothing here reads a workspace, so the layers that may not
+touch storage — the capability declarations, the context presets — can still
+ask what a kind is.
+
+Step 1a of the framework's file model (docs/agentic-audit-framework.md). The
+``model_view`` rule is declared here and enforced where files first reach a
+model generically (step 3); until then each context preset keeps enforcing its
+own permissions, and nothing here widens them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+#: How an artifact appears to the auditor.
+#: ``single`` — one file (the memorandum, the report).
+#: ``bundle`` — many records shown together as one item (the matrix, the
+#: findings register); each record keeps its own identity and revision.
+#: ``member`` — part of another kind's file, addressable on its own (a document
+#: test's question item).
+SHAPES = frozenset({"single", "bundle", "member"})
+
+#: Where an artifact comes from.
+#: ``input`` — brought into the engagement (an imported table or document).
+#: ``work_product`` — what the engagement produces and a person signs off.
+#: ``derived`` — recomputable from other artifacts (a suggestion set, a
+#: generated analysis, a document's induced schema).
+ORIGINS = frozenset({"input", "work_product", "derived"})
+
+#: How a model may see an artifact of the kind.
+#: ``record`` — the bounded structured record.
+#: ``text`` — the prose, read whole within a bound.
+#: ``document_context`` — only through the bounded document context
+#: (pages, excerpts, extracted records), never the file.
+#: ``schema_only`` — schema, profile and computed results; never rows. The
+#: declared row-level doors in AGENTS.md are permissions of context presets,
+#: not of the kind.
+#: ``none`` — not shown to a model.
+MODEL_VIEWS = frozenset({"record", "text", "document_context", "schema_only", "none"})
+
+
+@dataclass(frozen=True)
+class ArtifactKind:
+    """One kind of artifact, as everything that lists, hashes or shows it reads it."""
+
+    name: str
+    #: What one artifact of the kind is called.
+    label: str
+    shape: str
+    origin: str
+    model_view: str
+    #: Workspace-relative paths (folders or files) this kind owns. A folder
+    #: claims everything beneath it unless another kind claims a deeper path.
+    storage: tuple[str, ...] = ()
+    #: What a bundle is called when it is shown as one item in the folder.
+    bundle_label: str = ""
+    #: The frontend destination that shows it (``useWorkspaceNavigation``).
+    viewer: str | None = None
+    #: For a ``member``: the kind whose file holds it.
+    parent: str | None = None
+    #: Kinds whose artifacts are a fixed set of named singletons rather than
+    #: records with generated ids (``planning:apm``, ``report:working``).
+    fixed_ids: tuple[str, ...] = ()
+    #: Whether the artifact index lists it. A kind can be registered — its
+    #: folder claimed, its refs resolvable — before it is worth listing.
+    indexed: bool = True
+    note: str = ""
+
+
+KINDS: tuple[ArtifactKind, ...] = (
+    ArtifactKind(
+        "planning", "Planning artifact", "single", "work_product", "text",
+        storage=("Planning/context.json", "Planning/APM.md", "Planning/.delta", "Planning/.revisions"),
+        viewer="apm",
+        fixed_ids=("context", "apm", "cycle"),
+        note=(
+            "The planning context, the memorandum and the cycle design. Change "
+            "assessments (.delta) and revision records (.revisions) are filed "
+            "beside them; the index lists the memorandum."
+        ),
+    ),
+    ArtifactKind(
+        "rcm", "RCM row", "bundle", "work_product", "record",
+        storage=("Planning/RCM", "Planning/.retired_rcm.json", "Planning/.considered_rcm.json"),
+        bundle_label="Risk and control matrix",
+        viewer="rcm",
+    ),
+    ArtifactKind(
+        "procedure", "Procedure", "bundle", "work_product", "record",
+        storage=("Planning/Procedures",),
+        bundle_label="Work program",
+        note="Legacy work program, kept for compatibility; the active model is RCM-first.",
+    ),
+    ArtifactKind(
+        "cycle_ruleset", "Cycle ruleset", "bundle", "work_product", "record",
+        storage=("CycleRulesets",),
+        bundle_label="Cycle rulesets",
+        viewer="cycle",
+    ),
+    ArtifactKind(
+        "datatest", "Data test", "bundle", "work_product", "record",
+        storage=("DataTests", "DataTestResults"),
+        bundle_label="Data tests",
+        viewer="data-tests",
+    ),
+    ArtifactKind(
+        "doctest", "Document test", "bundle", "work_product", "record",
+        storage=("DocTests",),
+        bundle_label="Document tests",
+        viewer="doc-tests",
+    ),
+    ArtifactKind(
+        "doctest_item", "Document test item", "member", "work_product", "record",
+        viewer="doc-tests",
+        parent="doctest",
+    ),
+    ArtifactKind(
+        "observation", "Observation", "bundle", "work_product", "record",
+        storage=("Observations",),
+        bundle_label="Observations",
+        viewer="rcm",
+    ),
+    ArtifactKind(
+        "consolidation", "Suggested consolidation", "bundle", "derived", "record",
+        storage=("Findings/.consolidation",),
+        bundle_label="Suggested consolidations",
+        viewer="findings",
+        note="Only the suggestion set made against today's exceptions is listed.",
+    ),
+    ArtifactKind(
+        "finding", "Finding", "bundle", "work_product", "record",
+        storage=("Findings",),
+        bundle_label="Findings register",
+        viewer="findings",
+    ),
+    ArtifactKind(
+        "report", "Report", "single", "work_product", "text",
+        storage=("Reports",),
+        viewer="report",
+        fixed_ids=("working", "draft"),
+    ),
+    ArtifactKind(
+        "working_paper", "Working paper", "bundle", "work_product", "text",
+        storage=("WorkingPapers",),
+        bundle_label="Working papers",
+        viewer="rcm",
+        note="One per RCM row, keyed by the row's id.",
+    ),
+    ArtifactKind(
+        "analysis", "Saved analysis", "bundle", "work_product", "record",
+        storage=("Analyses",),
+        bundle_label="Saved analyses",
+        viewer="analysis",
+        note="Flagged rows live in Analyses/.results, beside the definitions.",
+    ),
+    ArtifactKind(
+        "analysis_summary", "EDA memo", "single", "derived", "text",
+        storage=("Analyses/.summary.json",),
+        viewer="analysis",
+        fixed_ids=("current",),
+    ),
+    ArtifactKind(
+        "ruleset", "Validation ruleset", "bundle", "work_product", "record",
+        storage=("Validation",),
+        bundle_label="Validation rulesets",
+        viewer="data",
+    ),
+    ArtifactKind(
+        "document", "Document", "bundle", "input", "document_context",
+        storage=("Documents",),
+        bundle_label="Documents",
+        viewer="documents",
+        note=(
+            "The source files and every per-document sidecar: inventory, "
+            "extracted text, outline, search index, type and evidence reading."
+        ),
+    ),
+    ArtifactKind(
+        "document_analysis", "Document analysis", "member", "derived", "text",
+        storage=("Documents/.analysis",),
+        viewer="documents",
+        parent="document",
+        indexed=False,
+        note="Reached through its document rather than listed beside it.",
+    ),
+    ArtifactKind(
+        "document_schema", "Document schema", "bundle", "derived", "record",
+        storage=("DocumentSchemas", "DocumentMasters"),
+        bundle_label="Document schemas",
+        viewer="documents",
+        note="Keyed by document type; the accumulating masters are filed beside them.",
+    ),
+    ArtifactKind(
+        "evidence_request", "Evidence request", "bundle", "work_product", "record",
+        storage=("EvidenceRequests",),
+        bundle_label="Evidence requests",
+    ),
+    ArtifactKind(
+        "table", "Table", "bundle", "input", "schema_only",
+        storage=("Data",),
+        bundle_label="Data",
+        viewer="data",
+        note="Registered in workspace.json; joins are listed as tables too.",
+    ),
+    ArtifactKind(
+        "join", "Join", "member", "derived", "schema_only",
+        viewer="data",
+        parent="table",
+        indexed=False,
+        note="Declared in workspace.json and listed as a table.",
+    ),
+    ArtifactKind(
+        "template", "Template", "bundle", "work_product", "text",
+        storage=("Templates",),
+        bundle_label="Templates",
+        indexed=False,
+        note="Workspace overrides of the editable templates.",
+    ),
+    ArtifactKind(
+        "knowledge_pack", "Knowledge pack", "bundle", "work_product", "text",
+        storage=("KnowledgePacks",),
+        bundle_label="Knowledge packs",
+        indexed=False,
+        note="Workspace-scoped methodology packs; reusable packs live in the owner's home.",
+    ),
+)
+
+#: Workspace paths that hold no artifact: the engagement's machinery. Each is
+#: here for its own reason, so a new folder cannot hide among them unnoticed.
+RUNTIME_PATHS: dict[str, str] = {
+    "workspace.json": "the manifest: identity, revision, and table and join declarations",
+    "AgentRuns": "durable run records and their proposal, context and receipt sidecars",
+    "AssistantChats": "chat transcripts and their artifacts",
+    "Imports": "staged intake batches before they are applied",
+    ".Checkpoints": "content-addressed restore points",
+    ".Transactions": "the linked-write journal",
+    ".status": "the stored stage states",
+    "telemetry.db": "debug traces, activity and run events",
+    "Debug": "the retired telemetry folder",
+    "AIActivity": "the retired activity log",
+}
+
+KIND_BY_NAME: dict[str, ArtifactKind] = {kind.name: kind for kind in KINDS}
+
+#: Live documents: artifacts drafted from one record which one they were drafted
+#: from, but are never held stale against it. The memorandum is edited for the
+#: life of the engagement; an auditor tidying a paragraph used to mark the
+#: cycle, the matrix and everything tested against them out of date. Bringing
+#: the plan into line with an edited memorandum is a request
+#: (``planning.rcm_revised``), not a staleness. Readiness and the generic
+#: currency of every listed artifact both read this one set.
+LIVE_REFS: frozenset[str] = frozenset({"planning:apm"})
+
+
+def get(name: str) -> ArtifactKind:
+    """The declaration for a kind, or ``KeyError`` naming what is registered."""
+
+    try:
+        return KIND_BY_NAME[str(name)]
+    except KeyError:
+        raise KeyError(
+            f"Unregistered artifact kind '{name}'. Registered: {', '.join(KIND_BY_NAME)}."
+        ) from None
+
+
+def is_registered(name: str) -> bool:
+    return str(name) in KIND_BY_NAME
+
+
+def indexed_kinds() -> tuple[str, ...]:
+    return tuple(kind.name for kind in KINDS if kind.indexed)
+
+
+def owner_of(path: str) -> str | None:
+    """The kind, or ``runtime``, that claims a workspace-relative path.
+
+    The deepest declared path wins, so ``Findings/.consolidation`` belongs to
+    the suggestion sets rather than to the findings register around it.
+    """
+
+    target = str(path).strip("/")
+    best: tuple[int, str] | None = None
+    claims = [
+        *((declared, kind.name) for kind in KINDS for declared in kind.storage),
+        *((declared, "runtime") for declared in RUNTIME_PATHS),
+    ]
+    for declared, owner in claims:
+        if target == declared or target.startswith(declared + "/"):
+            if best is None or len(declared) > best[0]:
+                best = (len(declared), owner)
+    return best[1] if best else None
+
+
+def is_claimed(path: str) -> bool:
+    """Whether a path is owned, or is a folder holding only claimed paths.
+
+    ``Planning`` itself belongs to no one kind — the memorandum, the matrix and
+    the revision records share it — but nothing in it is unclaimed.
+    """
+
+    target = str(path).strip("/")
+    if owner_of(target) is not None:
+        return True
+    declared = [
+        *(item for kind in KINDS for item in kind.storage),
+        *RUNTIME_PATHS,
+    ]
+    return any(item.startswith(target + "/") for item in declared)
+
+
+def _validate() -> None:
+    names = [kind.name for kind in KINDS]
+    if len(names) != len(set(names)):
+        raise RuntimeError("Artifact kinds are declared twice.")
+    claimed: dict[str, str] = {}
+    for kind in KINDS:
+        if kind.shape not in SHAPES:
+            raise RuntimeError(f"Kind '{kind.name}' has unknown shape '{kind.shape}'.")
+        if kind.origin not in ORIGINS:
+            raise RuntimeError(f"Kind '{kind.name}' has unknown origin '{kind.origin}'.")
+        if kind.model_view not in MODEL_VIEWS:
+            raise RuntimeError(f"Kind '{kind.name}' has unknown model view '{kind.model_view}'.")
+        if (kind.shape == "member") != bool(kind.parent):
+            raise RuntimeError(f"Kind '{kind.name}': a member names its parent, and only a member does.")
+        if kind.parent and kind.parent not in names:
+            raise RuntimeError(f"Kind '{kind.name}' names unknown parent '{kind.parent}'.")
+        if kind.shape == "bundle" and not kind.bundle_label:
+            raise RuntimeError(f"Bundle kind '{kind.name}' has no bundle label.")
+        for path in kind.storage:
+            if path in claimed or path in RUNTIME_PATHS:
+                raise RuntimeError(f"Path '{path}' is claimed twice.")
+            claimed[path] = kind.name
+
+
+_validate()
+
+
+__all__ = [
+    "KINDS",
+    "KIND_BY_NAME",
+    "LIVE_REFS",
+    "MODEL_VIEWS",
+    "ORIGINS",
+    "RUNTIME_PATHS",
+    "SHAPES",
+    "ArtifactKind",
+    "get",
+    "indexed_kinds",
+    "is_claimed",
+    "is_registered",
+    "owner_of",
+]

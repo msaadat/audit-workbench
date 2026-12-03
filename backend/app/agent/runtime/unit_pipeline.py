@@ -506,6 +506,30 @@ class UnitPipeline:
         except ValueError:
             return None
 
+    def _producer_activity(
+        self, request: UnitPipelineRequest, *, deterministic: bool = False
+    ) -> dict[str, Any]:
+        """The unit's activity, with what produced its proposal added.
+
+        The executor stamps this on the artifact it commits (file model step
+        1c). It rides on the activity rather than as a field of the request
+        because a receipt's identity is the request's proposal, parents and
+        revision — a worker identity there would invalidate every receipt
+        written before it existed.
+        """
+
+        producer: dict[str, Any] = {"worker_id": request.worker_id}
+        if deterministic:
+            producer["deterministic"] = True
+        else:
+            try:
+                producer["worker_definition_hash"] = self.workers.get(
+                    request.worker_id
+                ).definition_hash
+            except Exception:
+                pass
+        return {**dict(request.activity or {}), "producer": producer}
+
     def commit_local(
         self,
         request: UnitPipelineRequest,
@@ -536,7 +560,7 @@ class UnitPipeline:
             proposal=payload,
             expected_revision=request.expected_revision,
             expected_parents=request.expected_parents,
-            activity=request.activity,
+            activity=self._producer_activity(request, deterministic=True),
         )
         proposal_reference = self.sidecars.persist_proposal(
             request.unit_id,
@@ -884,7 +908,7 @@ class UnitPipeline:
             proposal=proposal,
             expected_revision=request.expected_revision,
             expected_parents=request.expected_parents,
-            activity=request.activity,
+            activity=self._producer_activity(request),
         )
         executor_definition = self.executors.get(request.executor_id)
         try:

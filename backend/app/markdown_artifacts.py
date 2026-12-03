@@ -237,7 +237,13 @@ def edit(
     elif kind == "finding":
         from . import findings
 
-        findings.update(workspace, item_id, {"narrative": revised})
+        findings.update(
+            workspace,
+            item_id,
+            {"narrative": revised},
+            agent=bool(run_id),
+            run_id=run_id,
+        )
     else:
         from . import report
 

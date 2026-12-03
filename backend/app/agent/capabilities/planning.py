@@ -29,7 +29,13 @@ plan into line with an edited memorandum is a request (``planning.rcm_revised``,
 
 from __future__ import annotations
 
-from ... import cycle_rulesets, planning_delta, planning_revision
+from ... import (
+    artifact_kinds,
+    artifact_provenance,
+    cycle_rulesets,
+    planning_delta,
+    planning_revision,
+)
 from ...text import counted, verb
 from ...workspaces import Workspace
 from ..workflow import Capability, Readiness, UnitSpec
@@ -43,7 +49,7 @@ from ._shared import with_currency as _with_currency
 #: Parents an artifact records but is never held stale against at rest. The
 #: memorandum is a live document: editing it must not invalidate the audit
 #: drafted from it.
-LIVE_PARENTS: frozenset[str] = frozenset({"planning:apm"})
+LIVE_PARENTS: frozenset[str] = artifact_kinds.LIVE_REFS
 
 
 def _held_parents(stamp: dict | None) -> dict:
@@ -126,7 +132,7 @@ def _apm_ready(workspace: Workspace, _scope: dict) -> Readiness:
     # the memorandum declares. Not against its *sources*: a table or a document
     # arriving does not make a memorandum wrong, and the whole point of the
     # invalidation model is that only a declared parent moving does.
-    state = _currency(workspace, workspace.planning.get("workflow_parents"))
+    state = _currency(workspace, artifact_provenance.parents_of(workspace.planning))
     if state.stale:
         return Readiness(
             "stale",
@@ -196,7 +202,7 @@ def _cycle_ready(workspace: Workspace, _scope: dict) -> Readiness:
             ),
             details={"artifact_count": len(steps)},
         )
-    state = _currency(workspace, _held_parents(cycle.get("workflow_parents")))
+    state = _currency(workspace, _held_parents(artifact_provenance.parents_of(cycle)))
     if state.stale:
         return Readiness(
             "stale",
@@ -256,7 +262,7 @@ def _rcm_ready(workspace: Workspace, scope: dict) -> Readiness:
     # to call the matrix wrong. The cycle is — a reshaped cycle leaves rows
     # naming steps it no longer has.
     states = [
-        _currency(workspace, _held_parents(row.get("workflow_parents")))
+        _currency(workspace, _held_parents(artifact_provenance.parents_of(row)))
         for row in rows
     ]
     outdated = [row["id"] for row, state in zip(rows, states) if state.stale]

@@ -37,7 +37,7 @@ from pathlib import Path
 import polars as pl
 
 from . import config  # noqa: F401  # loads .env before any path is resolved
-from . import loader, profiler, stage_status
+from . import artifact_provenance, loader, profiler, stage_status
 from .field_names import resolve_columns
 from .text import counted, plural_word
 
@@ -296,6 +296,22 @@ RCM_IMPORT_FIELDS = (
 # Workspace *layout* now lives in :mod:`.registry`, which owns the
 # ``Users/<owner>/Workspaces/<dir_name>`` shape and the only path joins under
 # the data root.  Nothing here should reconstruct a root from an ID.
+
+
+def _editor_id() -> str | None:
+    """The person making the current request, for an edit's provenance.
+
+    ``None`` off a request — a background thread, a script — rather than a
+    guess: a person edit with no named person still says a person made it.
+    """
+
+    try:
+        from .auth import _principal
+
+        principal = _principal.get()
+    except Exception:
+        return None
+    return str(getattr(principal, "user_id", "") or "") or None
 
 
 def workspace_write_lock(root: Path) -> threading.RLock:
@@ -1662,6 +1678,12 @@ class Workspace:
             },
             payload,
         )
+        if payload.get("provenance"):
+            analysis["provenance"] = dict(payload["provenance"])
+        elif not payload.get("agent_run_id"):
+            analysis["provenance"] = artifact_provenance.authored_by_person(
+                user_id=_editor_id()
+            )
         self.analyses.append(analysis)
         self.save()
         return analysis
@@ -1672,9 +1694,21 @@ class Workspace:
             raise WorkspaceError("Analysis not found.")
         return analysis
 
-    def update_analysis(self, analysis_id: str, changes: dict) -> dict:
+    def update_analysis(
+        self,
+        analysis_id: str,
+        changes: dict,
+        *,
+        agent: bool = False,
+        run_id: str | None = None,
+    ) -> dict:
         analysis = self._analysis(analysis_id)
-        _user_touch(analysis)
+        if agent:
+            edited = artifact_provenance.edited_by_run(analysis, run_id=run_id)
+        else:
+            edited = artifact_provenance.edited_by_person(analysis, user_id=_editor_id())
+        if not agent:
+            _user_touch(analysis)
         if "title" in changes:
             title = str(changes["title"] or "").strip()
             if not title:
@@ -1715,6 +1749,7 @@ class Workspace:
                 analysis["outcome_policy"] = policy
                 analysis.pop("last_result", None)
                 self._drop_analysis_evidence(analysis_id)
+        analysis["provenance"] = edited
         self.save()
         return analysis
 
@@ -1871,7 +1906,7 @@ class Workspace:
     def update_planning(self, changes: dict, *, agent: bool = False) -> dict:
         allowed = {
             "context", "apm_markdown", "cycle", "agent_run_id", "created_by",
-            "workflow_basis_sha1", "workflow_parents",
+            "workflow_basis_sha1", "workflow_parents", "provenance",
         }
         unknown = set(changes) - allowed
         if unknown:
@@ -1881,10 +1916,11 @@ class Workspace:
         # commit was guarded on. It is provenance, so an auditor's own save
         # never touches it and never clears it.
         if not agent and (
-            {"agent_run_id", "created_by", "workflow_basis_sha1", "workflow_parents"}
+            {"agent_run_id", "created_by", "workflow_basis_sha1", "workflow_parents", "provenance"}
             & set(changes)
         ):
             raise WorkspaceError("Planning provenance is managed by the workbench.")
+        had_apm = bool(str(self.planning.get("apm_markdown") or "").strip())
         apm_changed = (
             "apm_markdown" in changes
             and changes["apm_markdown"] != self.planning.get("apm_markdown")
@@ -1906,6 +1942,33 @@ class Workspace:
                 str(ref): str(value)
                 for ref, value in dict(changes["workflow_parents"] or {}).items()
             }
+        # The memorandum's provenance block (file model 1c): the planning
+        # object's own provenance fields already belong to the APM.
+        if "provenance" in changes:
+            self.planning["provenance"] = dict(changes["provenance"] or {})
+        elif "workflow_parents" in changes:
+            synced = artifact_provenance.with_parents(
+                self.planning, self.planning["workflow_parents"]
+            )
+            if synced is not None:
+                self.planning["provenance"] = synced
+        elif agent and apm_changed and changes.get("agent_run_id"):
+            self.planning["provenance"] = artifact_provenance.edited_by_run(
+                self.planning, run_id=changes.get("agent_run_id")
+            )
+        elif not agent and apm_changed:
+            if (
+                not had_apm
+                and not self.planning.get("provenance")
+                and not self.planning.get("created_by")
+            ):
+                self.planning["provenance"] = artifact_provenance.authored_by_person(
+                    user_id=_editor_id()
+                )
+            else:
+                self.planning["provenance"] = artifact_provenance.edited_by_person(
+                    self.planning, user_id=_editor_id()
+                )
         if not agent and apm_changed and self.planning.get("created_by") == "agent":
             self.planning["created_by"] = "user"
         # ``updated`` is part of the ``planning:apm`` artifact projection, so
@@ -1960,6 +2023,18 @@ class Workspace:
         cycle["workflow_parents"] = {
             str(ref): str(value) for ref, value in dict(parents or {}).items()
         }
+        # The same rule for the file model's block: the agent's commit writes
+        # the one it was given, a person's edit keeps it and says who edited.
+        if agent:
+            block = supplied.get("provenance") or artifact_provenance.with_parents(
+                stored, cycle["workflow_parents"]
+            )
+            if block:
+                cycle["provenance"] = dict(block)
+        else:
+            cycle["provenance"] = artifact_provenance.edited_by_person(
+                stored, user_id=_editor_id()
+            )
         # The induced schemas the cycle's rules were proposed against. Written
         # by the design commit; an auditor's edit to the steps keeps it, since
         # editing the shape proposes no rules and changes no vocabulary.
@@ -2016,6 +2091,14 @@ class Workspace:
             },
             "updated": now,
         }
+        # The file model's block: a run's draft brings its own; a row an
+        # auditor adds is theirs.
+        if payload.get("provenance"):
+            item["provenance"] = dict(payload["provenance"])
+        elif not payload.get("agent_run_id"):
+            item["provenance"] = artifact_provenance.authored_by_person(
+                user_id=_editor_id()
+            )
         if item["risk_rating"] not in ("low", "medium", "high", "critical"):
             raise WorkspaceError("Risk rating must be low, medium, high, or critical.")
         item = _normalize_rcm_row(item, now=now)
@@ -2026,7 +2109,14 @@ class Workspace:
         self.save()
         return item
 
-    def update_rcm(self, item_id: str, changes: dict, *, agent: bool = False) -> dict:
+    def update_rcm(
+        self,
+        item_id: str,
+        changes: dict,
+        *,
+        agent: bool = False,
+        run_id: str | None = None,
+    ) -> dict:
         item = self._planning_record(self.rcm, item_id, "RCM row")
         allowed = {
             "process", "risk", "risk_rating", "business_cycle", "control_attributes",
@@ -2034,13 +2124,26 @@ class Workspace:
             "control", "control_type",
             "control_owner", "criteria", "criteria_refs", "test_refs",
             "evidence_refs", "prepared_by", "review_status",
-            "workflow_parent_sha1", "workflow_parents",
+            "workflow_parent_sha1", "workflow_parents", "provenance",
         }
         if set(changes) - allowed or (
-            {"workflow_parent_sha1", "workflow_parents"} & set(changes)
+            {"workflow_parent_sha1", "workflow_parents", "provenance"} & set(changes)
             and not agent
         ):
             raise WorkspaceError("Unknown RCM field.")
+        # Sign-off says who has read the row, not what it asserts, so marking a
+        # row reviewed is not an edit of it.
+        if not agent and set(changes) - {"review_status", "prepared_by"}:
+            edited = artifact_provenance.edited_by_person(item, user_id=_editor_id())
+        elif (
+            agent
+            and run_id
+            and "provenance" not in changes
+            and set(changes) - {"review_status", "prepared_by", "workflow_parent_sha1", "workflow_parents"}
+        ):
+            edited = artifact_provenance.edited_by_run(item, run_id=run_id)
+        else:
+            edited = None
         if "risk_rating" in changes and changes["risk_rating"] not in ("low", "medium", "high", "critical"):
             raise WorkspaceError("Risk rating must be low, medium, high, or critical.")
         if "test_refs" in changes:
@@ -2073,8 +2176,16 @@ class Workspace:
                     str(ref): str(parent)
                     for ref, parent in dict(value or {}).items()
                 }
+            elif key == "provenance":
+                item[key] = dict(value or {})
             else:
                 item[key] = str(value or "")
+        if edited is not None:
+            item["provenance"] = edited
+        elif "workflow_parents" in changes and "provenance" not in changes:
+            synced = artifact_provenance.with_parents(item, item["workflow_parents"])
+            if synced is not None:
+                item["provenance"] = synced
         if not agent:
             _user_touch(item)
         item["updated"] = self._updated_now()

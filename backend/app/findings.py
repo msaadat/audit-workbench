@@ -16,11 +16,11 @@ import hashlib
 import json
 import uuid
 
-from . import cycle_vouching, doc_tests, templates_store
+from . import artifact_provenance, cycle_vouching, doc_tests, templates_store
 from .agent import store as agent_store
 from .evidence import normalize_anchor, normalize_many
 from .workspace_transactions import material_projection, rcm_material_projection
-from .workspaces import Workspace, WorkspaceError, slugify
+from .workspaces import Workspace, WorkspaceError, _editor_id, slugify
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 SOURCES = ("agent", "manual", "promoted")
@@ -627,6 +627,12 @@ def add(workspace: Workspace, payload: dict, *, source: str = "manual") -> dict:
     consolidation = payload.get("consolidation")
     if source == "agent" and isinstance(consolidation, dict) and consolidation.get("role") == "lead":
         item["consolidation"] = dict(consolidation)
+    # A run's commit brings its own provenance block; a finding an auditor
+    # raises is theirs.
+    if payload.get("provenance"):
+        item["provenance"] = dict(payload["provenance"])
+    elif source != "agent":
+        item["provenance"] = artifact_provenance.authored_by_person(user_id=_editor_id())
     if any(row.get("id") == item["id"] for row in workspace.findings):
         raise WorkspaceError(f"Finding '{item['id']}' already exists.")
     if item["auditor_confirmed"]:
@@ -642,7 +648,14 @@ def add(workspace: Workspace, payload: dict, *, source: str = "manual") -> dict:
     return item
 
 
-def update(workspace: Workspace, finding_id: str, changes: dict) -> dict:
+def update(
+    workspace: Workspace,
+    finding_id: str,
+    changes: dict,
+    *,
+    agent: bool = False,
+    run_id: str | None = None,
+) -> dict:
     item = _record(workspace, finding_id)
     allowed = {
         "title", "severity", "narrative", "management_response", "rcm_refs",
@@ -706,6 +719,15 @@ def update(workspace: Workspace, finding_id: str, changes: dict) -> dict:
                 "A finding cannot be auditor-confirmed: " + "; ".join(issues) + "."
             )
     was_confirmed = bool(item.get("auditor_confirmed"))
+    # Confirming and the open-cause flag are the auditor's judgement about the
+    # finding (sign-off), not an edit of what it says.
+    if set(changes) - {"auditor_confirmed", "cause_pending"}:
+        if agent:
+            item["provenance"] = artifact_provenance.edited_by_run(item, run_id=run_id)
+        else:
+            item["provenance"] = artifact_provenance.edited_by_person(
+                item, user_id=_editor_id()
+            )
     for key, value in changes.items():
         if key in (
             "rcm_refs", "rcm_semantic_refs", "procedure_refs", "test_refs",

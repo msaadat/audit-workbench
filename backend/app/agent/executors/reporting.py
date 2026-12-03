@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .. import capabilities as audit_capabilities
-from ... import doc_tests, findings, rcm_execution, report, working_papers
+from ... import artifact_provenance, doc_tests, findings, rcm_execution, report, working_papers
 from ...workspace_transactions import ParentConflict, mutate, parent_hashes
 from ...workspaces import Workspace, WorkspaceError
 from .model import (
@@ -353,6 +353,8 @@ def _commit_lead_redraft(
     draft: dict,
     semantic: str,
     observation: dict,
+    *,
+    request: ExecutorRequest,
 ) -> dict:
     """Write a redrafted narrative onto a consolidated lead.
 
@@ -378,6 +380,12 @@ def _commit_lead_redraft(
         raise WorkspaceError(
             f"Observation '{target.observation_id}' is not the lead's own observation."
         )
+    known_obs = {str(row.get("id") or "") for row in fresh.observations}
+    members = [
+        f"observation:{value}"
+        for value in findings.consolidation_observation_ids(fresh, lead)
+        if value in known_obs
+    ]
     candidate = {
         **lead,
         **draft,
@@ -385,6 +393,14 @@ def _commit_lead_redraft(
         "agent_run_id": target.run_id,
         "auditor_confirmed": False,
         "consolidation": {**consolidation, "narrative_pending": False},
+        "provenance": artifact_provenance.stamp(
+            request,
+            run_id=target.run_id,
+            derived_from={
+                **dict(request.expected_parents),
+                **parent_hashes(fresh, members),
+            },
+        ),
     }
     issues = findings.support_issues(fresh, candidate)
     if issues:
@@ -419,10 +435,18 @@ def execute_finding(request: ExecutorRequest, raw_target: object) -> ExecutorRes
         state["revision_before"] = fresh.revision
         observation = _observation(fresh, target.observation_id)
         if target.lead_finding_id:
-            return _commit_lead_redraft(fresh, target, draft, semantic, observation)
+            return _commit_lead_redraft(
+                fresh, target, draft, semantic, observation, request=request
+            )
         references = findings.observation_references(
             fresh, observation, run_id=target.run_id
         )
+        known_obs = {str(row.get("id") or "") for row in fresh.observations}
+        group_members = [
+            f"observation:{value}"
+            for value in (target.group or {}).get("members") or []
+            if str(value) in known_obs
+        ]
         item = {
             **draft,
             "id": finding_stable_id(semantic),
@@ -435,6 +459,16 @@ def execute_finding(request: ExecutorRequest, raw_target: object) -> ExecutorRes
             # see `findings.covered_test_refs`.
             **references,
             "auditor_confirmed": False,
+            # Derived from the observation the commit was guarded on and, for a
+            # group, from every member observation it reports.
+            "provenance": artifact_provenance.stamp(
+                request,
+                run_id=target.run_id,
+                derived_from={
+                    **dict(request.expected_parents),
+                    **parent_hashes(fresh, group_members),
+                },
+            ),
         }
         if target.group is not None:
             # One finding for the whole group: every member's references join

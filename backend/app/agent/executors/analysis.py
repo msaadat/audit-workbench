@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from ... import analysis_promotion, analysis_results, data_tests, sandbox
+from ... import analysis_promotion, analysis_results, artifact_provenance, data_tests, sandbox
 from ...analysis_inputs import for_analysis, source_refs, validate_input, execution_frames
 from ...workspace_transactions import ParentConflict, mutate, parent_hashes
 from ...workspaces import Workspace, WorkspaceError, slugify
@@ -643,6 +643,7 @@ def execute_analysis_definitions(
             accepted,
             run_id=target.run_id,
             allow_auditor_overwrite=target.allow_auditor_overwrite,
+            provenance=artifact_provenance.stamp(request, run_id=target.run_id),
         )
         state["preserved"] = preserved
         state["covered"] = covered
@@ -671,6 +672,7 @@ def _write_definitions(
     *,
     run_id: str,
     allow_auditor_overwrite: bool,
+    provenance: Mapping[str, object] | None = None,
 ) -> tuple[list[dict], list[str], list[str]]:
     """Create or update each definition, honouring the auditor-edit boundary.
 
@@ -727,6 +729,7 @@ def _write_definitions(
                 "semantic_id": semantic,
                 "agent_run_id": run_id,
                 "created_by": "agent",
+                **({"provenance": dict(provenance)} if provenance else {}),
             }
         )
         existing.pop("last_result", None)
@@ -744,6 +747,7 @@ def _write_definitions(
                 "semantic_id": semantic,
                 "agent_run_id": run_id,
                 "source": "ai",
+                **({"provenance": dict(provenance)} if provenance else {}),
             }
         )
         written.append({**entry, "action": "created"})
@@ -859,6 +863,7 @@ def execute_analysis_register(
             accepted,
             run_id=target.run_id,
             allow_auditor_overwrite=target.allow_auditor_overwrite,
+            provenance=artifact_provenance.stamp(request, run_id=target.run_id),
         )
         state["preserved"] = preserved
         state["covered"] = covered
@@ -1237,6 +1242,13 @@ def execute_analysis_summary(
             "basis_sha1": analysis_results.summary_basis_digest(fresh),
             "generated_at": _utcnow(),
             "run_id": target.run_id,
+            # Its guard is the memo itself, which is not what it was written
+            # from; what it was written from is the result set ``basis_sha1``
+            # already digests, by a rule that ignores a rerun reaching the same
+            # conclusion. So the block names its producer and no parents.
+            "provenance": artifact_provenance.stamp(
+                request, run_id=target.run_id, derived_from={}
+            ),
         }
         fresh.analysis_summary.clear()
         fresh.analysis_summary.update(summary)

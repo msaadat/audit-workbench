@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ... import (
+    artifact_provenance,
     cycle_linking,
     cycle_vouching,
     data_tests,
@@ -360,7 +361,14 @@ def _document_items_from_steps(steps: list[Mapping[str, object]]) -> list[dict]:
     return items
 
 
-def _commit_data_test(fresh: Workspace, existing: dict | None, common: dict, semantic: str) -> dict:
+def _commit_data_test(
+    fresh: Workspace,
+    existing: dict | None,
+    common: dict,
+    semantic: str,
+    *,
+    provenance: dict,
+) -> dict:
     payload = {
         "title": common["title"],
         "objective": common["objective"],
@@ -370,6 +378,7 @@ def _commit_data_test(fresh: Workspace, existing: dict | None, common: dict, sem
         "workflow_parent_sha1": common["workflow_parent_sha1"],
         "engine": "polars",
         "spec": {"schema_version": 2, "steps": common["steps"]},
+        "provenance": dict(provenance),
     }
     if existing is None:
         return data_tests.create(
@@ -457,6 +466,18 @@ def _commit_document_test(
     # requested separately because they are repaired separately.
     _population_evidence_requests(fresh, test, target=target, unit_id=unit_id)
     return test
+
+
+def _stamp_document_test(fresh: Workspace, item: dict, block: dict) -> dict:
+    """Write the file model's provenance block onto a document test just committed.
+
+    The store's own save just advanced the revision for this test; the stamp
+    rides on it rather than costing a revision of its own.
+    """
+
+    test = doc_tests.load_test(fresh, item["id"])
+    test["provenance"] = dict(block)
+    return doc_tests.write_test(fresh, test)
 
 
 def _cancel_orphaned_requests(fresh: Workspace, test: dict) -> None:
@@ -788,6 +809,15 @@ def execute_test_generation(request: ExecutorRequest, raw_target: object) -> Exe
         # them back by.
         parent_sha1 = audit_hashes.rcm_row_sha1(row)
         state["contracted"] = _contract_row(fresh, target.rcm_id, specs, unsupported)
+        # The file model's stamp: derived from the row as this transaction
+        # leaves it, contract included, by the comparable parent hash — so a
+        # test's currency can be read against its row, which the single
+        # ``workflow_parent_sha1`` (kept for reconciliation) cannot say.
+        block = artifact_provenance.stamp(
+            request,
+            run_id=target.run_id,
+            derived_from=parent_hashes(fresh, [f"rcm:{target.rcm_id}"]),
+        )
         outcomes: list[dict] = []
         for spec in specs:
             kind = str(spec["kind"])
@@ -821,12 +851,15 @@ def execute_test_generation(request: ExecutorRequest, raw_target: object) -> Exe
                 "selection_confirmation": spec.get("selection_confirmation"),
             }
             if kind == "datatest":
-                item = _commit_data_test(fresh, existing, common, semantic)
+                item = _commit_data_test(
+                    fresh, existing, common, semantic, provenance=block
+                )
             else:
                 item = _commit_document_test(
                     fresh, existing, common, semantic,
                     unit_id=request.unit_id, target=target,
                 )
+                item = _stamp_document_test(fresh, item, block)
             outcomes.append(
                 {
                     "kind": kind,

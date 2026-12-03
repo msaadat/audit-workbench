@@ -136,6 +136,25 @@ backend/app/
 |                                helpers, audit entities
 |- workspace_transactions.py   - compare-and-swap mutation helper used by the
 |                                workflow engine for conflict-aware commits
+|- artifact_kinds.py           - the kind registry: one declaration per ref
+|                                kind (storage, bundle or single file, viewer,
+|                                model view) and the runtime paths. The index
+|                                and the material projection refuse a kind it
+|                                does not declare, and test_artifact_kinds
+|                                fails on a workspace folder nothing claims
+|- artifact_provenance.py      - the provenance block: ``stamp`` (an
+|                                executor's commit: run, capability, unit,
+|                                worker and its hash, proposal hash, and the
+|                                parents it was guarded on), the person and
+|                                run edit stamps, ``parents_of``, and the one
+|                                read shape carried on index entries. Not
+|                                app/provenance.py, which reads back a unit's
+|                                manifest, proposal and receipt
+|- artifact_currency.py        - current / stale / unstamped / unverifiable
+|                                for any artifact, by recomputing its stamped
+|                                parents; capability readiness uses the same
+|                                comparison. LIVE_REFS (the memorandum) never
+|                                holds anything stale
 |- loader.py                   - typed CSV/TSV/Excel loading and frame cache
 |- profiler.py                 - dataset and per-column profiling
 |- explore.py                  - declarative query engine and frame payloads

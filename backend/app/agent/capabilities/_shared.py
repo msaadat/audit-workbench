@@ -22,8 +22,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ... import methodology
-from ...artifact_hashes import parent_hashes
+from ... import artifact_currency, methodology
 from ...workspaces import Workspace
 from ..workflow import Readiness, UnitSpec, canonical_sha1
 
@@ -141,8 +140,8 @@ def currency(workspace: Workspace, stamp: Mapping[str, str] | None) -> Currency:
     }
     if not parents:
         return Currency("unstamped")
-    now = parent_hashes(workspace, list(parents))
-    moved = tuple(ref for ref, value in parents.items() if now.get(ref) != value)
+    # The same comparison the artifact index's currency makes (file model 1d).
+    moved = artifact_currency.moved_parents(workspace, parents)
     return Currency("stale", moved) if moved else Currency("current")
 
 

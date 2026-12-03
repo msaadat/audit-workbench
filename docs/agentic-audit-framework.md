@@ -221,8 +221,10 @@ write one, and one way to run them:
 - **Built-in capabilities** are written in code with strict validators — the
   APM, the cycle, the RCM, test generation, findings, the report. They keep
   their current worker/executor contracts.
-- **Skills** are declared by auditors and run in generic modes. Today's
-  document analysis becomes a built-in skill of the map-reduce mode.
+- **Skills** are declared by auditors and run in generic modes. Document
+  analysis is not one of them: it stays the shared built-in pipeline that reads
+  every document once into durable section notes, and skills that work on
+  documents read those notes.
 
 Both go through the same scheduler, budgets, context resolver, manifests,
 proposal sidecars, receipts and replay.
@@ -247,30 +249,50 @@ A folder, much as in coding agents:
 | Mode | Shape | Examples |
 |---|---|---|
 | `single` | one call over a bounded input | summarise a contract, draft an interview plan |
-| `map_reduce` | one call per chunk or per item, then a merge | checklist from a policy, gap analysis against a regulation, obligation extraction |
+| `over_notes` | one reduction per document (or per section group) over its section notes, filtered to the fields the skill names | checklist from a policy, obligation register, roles and responsibilities matrix |
 | `script` | sandboxed Polars / Python, no model | reshape an Excel extract, reconcile two files |
 | `agentic` | a tool loop | open-ended investigation — only once a model has shown it can do this reliably |
 
 The first three cover nearly everything an auditor would write, and none of
-them needs a long tool loop.
+them needs a long tool loop. There is deliberately no mode that lets a skill
+supply its own map prompt (next section).
 
-#### Document analysis, decoupled
+#### Document skills read section notes
 
-The document pipeline is already the right engine; it is just hard-wired to
-one output. With the prompts and the output schema supplied by the skill:
+The first draft of this section had each document skill supply its own map
+prompt to the document pipeline. That would read every section once per skill,
+pay for it each time, and give each skill its own list of obligations with its
+own citations. Step 3.3 of
+[document-analysis-implementation-plan.md](document-analysis-implementation-plan.md)
+(stage F, `documents.sections_noted`) removes the need: the map step writes one
+durable, typed note per section, keyed by the section's text hash and reused
+across runs. Each note holds `requirements` (actor, action, timing or
+frequency, threshold, citation ID), `purpose`, defined terms, roles,
+cross-references, exceptions and governance.
 
-- **Checklist from a document** — the chunk map extracts obligations with
-  citations, the group merge de-duplicates them, and the reduction writes
-  checklist rows. Same pipeline, different prompts and schema.
-- **Gap analysis against a regulation** — the unit becomes a regulation
-  clause. For each clause, the relevant policy passages are retrieved locally
-  (lexically or by local embeddings), and one call judges covered, partial or
-  missing, with citations. The output states its coverage — "142 of 150
-  clauses assessed, 8 not reached" — for the same reason `rows_withheld`
-  exists: a partial gap analysis that reads as complete is worse than none.
+So the map is shared and typed, and skills are reductions over it:
 
-Extraction, page transcription, chunking, citation binding, budgeting and
-coverage reporting become the shared document layer every skill reuses.
+- **Checklist from a policy** reads the policy's `requirements` and writes
+  checklist rows (`item | requirement | evidence expected | citation`). The
+  rows' citations are the notes' citation IDs, which already resolve against
+  the stored page Markdown; "evidence expected" is the reduction's judgement.
+  A policy that has not changed costs one reduction call, not a re-read.
+- **Gap analysis against a regulation** is phase 5 of the same plan (stage I,
+  `documents.requirements_mapped`): one bounded call per requirement over
+  retrieved policy and procedure clauses, judging covered, partly covered or
+  not found, with citations to both sides. It is built there as a capability.
+  A "gap analysis" skill reuses its result rather than re-deriving it. Its
+  output states its coverage — "142 of 150 requirements assessed, 8 not
+  reached" — for the same reason `rows_withheld` exists: a partial gap
+  analysis that reads as complete is worse than none.
+
+What a note does not carry, a skill cannot invent from it: if checklist rows
+need a field stage F's note schema lacks, the schema is widened there, once, for
+every reader.
+
+Extraction, transcription, outlines, section units, citation binding,
+budgeting and coverage reporting stay the shared document layer under all of
+it.
 
 #### Writing a skill with the agent
 
@@ -611,7 +633,7 @@ far as that path needs before it is widened.
 | 0 | **Steering-loop spike**, in parallel with everything — *first run done 3 December 2026, see [Step 0 result](#step-0-result-3-december-2026)* | Cheap, and it settles the largest unknown: how much the agent layer can rely on multi-turn tool use. Steps 1–5 do not wait for it; step 6 does | — |
 | 1 | **File model and provenance** | Everything stands on it: agent-written files, skill outputs, generic staleness, sign-off, the folder view. Mostly a generalisation of what exists — RCM rows already carry `apm_sha1` and `workflow_parents`, artifacts carry `created_by`. One metadata contract (`kind`, `produced_by`, `derived_from`, `revision`, sign-off) and a file index over the existing sidecars, with bundles such as the RCM shown as one file and exported as one workbook | — |
 | 2 | **Criteria and procedures separated from the RCM** | The hardest change, and it grows more expensive the longer RCM-specific code keeps growing. Data and document tests become procedures; findings, results, the roll-up and the report reference a procedure and its result, with an RCM row as one optional criterion; `execution_rollup` becomes a roll-up per criterion | 1's ref grammar only (light) |
-| 3 | **One capability contract, output as files** | Built-in capabilities and declared skills share the scheduler, budgets, manifests and replay, and both write files. The document map-reduce is parameterised (prompts and output schema), so document analysis becomes its first instance | 1 |
+| 3 | **One capability contract, output as files** | Built-in capabilities and declared skills share the scheduler, budgets, manifests and replay, and both write files. Document skills reduce the shared section notes of the document-analysis plan's stage F rather than parameterising its map (see [Skills in chunks](#skills-in-chunks)) | 1; stage F for document skills |
 | 4 | **Methodologies as data** | The audit graph moves from code into a methodology declaration (kinds, playbook, templates, phases), and the engagement record is driven by it. The controls audit becomes the first methodology and behaves exactly as today | 2, 3 |
 | 5 | **The checklist methodology** | Proves 2–4: a branch-visit checklist audit runs end to end with no RCM code | 2, 3, 4 |
 | 6 | **The agent over the layers** | Tools for files, running a capability or skill, starting a playbook, asking the auditor — shaped by what the spike found | 1, 3, 4, spike |
@@ -667,6 +689,96 @@ What is missing:
 - **Agent tools to write and revise files are left to step 6.** 1f gives a
   skill's output somewhere to land, which is all step 3 needs.
 
+**1a and 1b done (3 December 2026).**
+
+- **1a.** `app/artifact_kinds.py` declares 23 kinds plus the runtime paths.
+  Five kinds were added to the index: `cycle_ruleset`, `document_schema`,
+  `working_paper`, `analysis_summary` (the EDA memo) and `evidence_request`.
+  `get_artifact` reads all five.
+  - Templates, knowledge packs, document analyses and joins are registered but
+    not listed.
+  - `artifact_projection` now dispatches through a table keyed by registered
+    kind, and the index refuses an entry whose kind is not declared.
+  - `test_artifact_kinds.py` scans the code for every path joined onto a
+    workspace root (36 today) and checks that each one is claimed.
+  - Every path in the four local workspaces is claimed.
+- **1b.** `app/artifact_provenance.py` reads one shape from the stored fields:
+  `produced_by`, `derived_from` (only stamps `parent_hashes` can recompute),
+  other `stamps`, and `revision`.
+  - The block is carried on index entries and returned by `get_artifact`. The
+    compact listing is unchanged.
+  - The module is not `app/provenance.py`, which reads back a unit's sidecars.
+
+What 1b measured across the four local workspaces is what 1c has to close:
+
+| Coverage | Kinds |
+|---|---|
+| Comparable parents | the memorandum, the RCM rows |
+| Producer only (who, no inputs) | data and document tests, findings, saved analyses, documents, cycle rulesets, the EDA memo |
+| Nothing | observations, document-test items, document schemas, evidence requests, the report, tables |
+
+Two details matter for 1c:
+
+- **Tests record `workflow_parent_sha1`.** It is a single hash taken by its own
+  rule, so it is kept as a stamp, but it cannot say which parent moved.
+- **A finding confirmed by the auditor reads `created_by: user`** even when a run
+  drafted it, so the person who signed it and the run that wrote it need
+  separate fields. That is 1e's sign-off, not provenance.
+
+**1c and 1d done (3 December 2026).**
+
+- **1c — the block on write.** The block is stored under `provenance`.
+  `artifact_provenance.stamp` builds it from the executor request: run,
+  capability, unit, executor, proposal hash, and the worker with its
+  definition hash. The unit pipeline adds the worker to the request's
+  activity, which leaves receipt identity unchanged.
+  - `derived_from` is the commit guard, or a narrower set where the guard is
+    not what the artifact was made from.
+  - The legacy fields are still written beside the block, and `parents_of`
+    reads the block first.
+  - `provenance` is excluded from `material_projection`, so stamping never
+    reads as a change.
+- **Executors that stamp:**
+  - **The memorandum.** A memorandum revision is stamped as an edit by the run;
+    it keeps its parents, as before.
+  - **The cycle**, and **the cycle ruleset**, derived from the cycle.
+  - **RCM rows**, drafted or revised.
+  - **Generated data and document tests**, derived from `rcm:<row>`. Tests are
+    now assessable against their row, which the single `workflow_parent_sha1`
+    could not show.
+  - **Drafted findings**, derived from their observation and, for a group,
+    every member's.
+  - **Saved analyses**, derived from the frames they read.
+  - **The EDA memo.** It names only its producer: its guard is itself, and its
+    currency stays its result-basis digest.
+- **Person edits.** An edit through the stores keeps `produced_by` and
+  `derived_from` and records `edited_by`. This covers the memorandum, the
+  cycle, RCM rows, data and document tests, and findings. Something a person
+  writes from nothing is stamped as theirs. Sign-off is not an edit: a review
+  status, a confirmation, a conclusion.
+- **1d — currency for every kind.** Every registered kind now has a material
+  projection; a test holds the projection table equal to the registry.
+  - `artifact_currency.assess` returns `current`, `stale` (with the parents
+    that moved), `unstamped` or `unverifiable`, and capability readiness uses
+    the same comparison.
+  - `LIVE_REFS` moved into the kind registry. `planning.LIVE_PARENTS` reads it,
+    so a memorandum edit still holds nothing stale.
+  - `get_artifact` returns the verdict, and `list_artifacts` marks only the
+    stale entries, to keep a capped listing short.
+
+**Not yet stamped.** These are converted a few at a time, as planned:
+
+- the planning-context and change-assessment executors;
+- the document executors (categories, types, readings, schemas, transcripts,
+  analyses);
+- the analysis join, profile, execution and promotion executors;
+- the fieldwork executors;
+- the deterministic computations: observations from the roll-up, the report,
+  working papers and evidence requests.
+
+Everything already on disk keeps reading through its legacy fields until it is
+next committed.
+
 ### The vertical slice
 
 Building each layer to completion before the next risks months with nothing
@@ -687,8 +799,9 @@ Each layer is built only as far as this path needs:
   checklist items and responses implement them; findings and the report accept
   a procedure reference. The RCM path keeps working through its existing
   references for now.
-- **Capabilities** — the document map-reduce with a checklist prompt and output
-  schema, as a built-in capability.
+- **Capabilities** — the checklist skill: a reduction of the policy's section
+  notes (`requirements`) into checklist rows. It waits for stage F of the
+  document-analysis plan.
 - **Methodology** — a minimal checklist methodology declaration: its kinds, a
   three-step playbook, and its engagement-record phases.
 
@@ -697,6 +810,27 @@ start and produces something demonstrable early. Then each layer is widened:
 the controls audit moves fully onto the procedure model, the audit graph moves
 into its methodology declaration, more file kinds and the folder UI follow, and
 skill authoring comes last.
+
+### Skills in chunks
+
+Skills are step 3's auditor-facing half. Most of the work does not wait for the
+rest of the file model: only a skill's output needs somewhere to land, and the
+minimal part of 1f (a free-files area) is built with the first slice.
+
+| # | Slice | What it does | Needs |
+|---|---|---|---|
+| S1 | **Skill definition and store** | `Skills/<name>/` holds `SKILL.md` (frontmatter with name, description, declared inputs, output kind and run mode, then the instructions), an output schema and an optional example. Validation; a content-hash version; workspace or reusable scope, with the scoping `methodology.py` already implements for knowledge packs. A `skill` kind in the registry; list and read routes | — |
+| S2 | **`single` mode** | One generic registered worker and executor: the skill's instructions and schema are the prompt and the validator, and its version hash is part of the worker's identity, so manifests, proposal sidecars, receipts and replay work unchanged. Inputs arrive only through declared context sources, so a skill cannot widen its own access. Output is validated against the schema and written as a free file (minimal 1f), stamped with the skill version | S1, minimal 1f |
+| S3 | **`script` mode** | The skill's Python runs through `sandbox.run`, with no model call: reshaping and reconciling tables | S1, S2's output path |
+| S4 | **`over_notes` mode** | A skill names the documents it reads and the note fields it wants; it receives their section notes and supplies only the reduction (prompt, output schema, validator). Nothing is re-read for a document that has not changed | S2, stage F |
+| S5 | **The checklist skill** | "Checklist from a policy" as the first built-in skill and the vertical slice's first step | S4 |
+| S6 | **Writing a skill with the agent** | Draft `SKILL.md`, run it on a sample, adjust, save | step 6 |
+
+**Order, alongside the document-analysis plan.** S1 → S2 → S3 can start now.
+On the document side, stage F (3.3) and then stage G (3.4, 3.5) come next; S4
+and S5 follow stage F. Gap analysis is the plan's stage I, built there as a
+capability. Before stage F is built, its `requirements` schema is checked
+against what a checklist row needs, so it is not widened afterwards.
 
 ### Alongside
 

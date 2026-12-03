@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import (
     analytics,
+    artifact_provenance,
     cycle_vouching,
     document_population,
     document_schemas,
@@ -37,6 +38,7 @@ from .workspaces import (
     Workspace,
     WorkspaceConflict,
     WorkspaceError,
+    _editor_id,
     slugify,
     sync_workspace,
     workspace_write_lock,
@@ -110,7 +112,8 @@ def test_sha1(test: dict) -> str:
     return _sha1({
         key: value
         for key, value in test.items()
-        if key not in ("sha1", cycle_vouching.ITEMS_INPUTS_KEY)
+        # ``provenance`` says who produced the test, not what it asserts.
+        if key not in ("sha1", cycle_vouching.ITEMS_INPUTS_KEY, "provenance")
     })
 
 
@@ -1041,6 +1044,15 @@ def _base_test(workspace: Workspace, payload: dict, kind: str | None) -> dict:
         "workflow_parent_sha1": str(payload.get("workflow_parent_sha1") or "") or None,
         "created": now,
         "updated": now,
+        **(
+            {"provenance": dict(payload["provenance"])}
+            if payload.get("provenance")
+            else (
+                {}
+                if payload.get("agent_run_id")
+                else {"provenance": artifact_provenance.authored_by_person(user_id=_editor_id())}
+            )
+        ),
     }
 
 
@@ -1749,7 +1761,14 @@ def resolve_item_population(workspace: Workspace, test_id: str, item_id: str) ->
     return population_summary(test, _item(load_test(workspace, test_id), item_id))
 
 
-def update_test(workspace: Workspace, test_id: str, changes: dict) -> dict:
+def update_test(
+    workspace: Workspace,
+    test_id: str,
+    changes: dict,
+    *,
+    agent: bool = False,
+    run_id: str | None = None,
+) -> dict:
     test = load_test(workspace, test_id)
     allowed = {
         "title", "status", "rcm_refs", "procedure_refs", "rcm_id", "spec",
@@ -1758,6 +1777,15 @@ def update_test(workspace: Workspace, test_id: str, changes: dict) -> dict:
     }
     if set(changes) - allowed:
         raise WorkspaceError("Unknown document-test field.")
+    # An edit of what the test is — not a conclusion about what it found, which
+    # is the auditor's judgement and is recorded as such.
+    if set(changes) & {"title", "rcm_refs", "procedure_refs", "rcm_id", "spec", "objective", "criteria", "steps"}:
+        if agent:
+            test["provenance"] = artifact_provenance.edited_by_run(test, run_id=run_id)
+        else:
+            test["provenance"] = artifact_provenance.edited_by_person(
+                test, user_id=_editor_id()
+            )
     rcm_id = _validate_rcm_id(workspace, changes.get("rcm_id", test.get("rcm_id")))
     rcm_refs = [str(ref) for ref in changes.get("rcm_refs", test["rcm_refs"])]
     procedure_refs = [str(ref) for ref in changes.get("procedure_refs", test["procedure_refs"])]

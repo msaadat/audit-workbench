@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from .. import analytics, cycle_vouching, tooling, validation
+from .. import analytics, artifact_currency, cycle_vouching, tooling, validation
 from ..workspaces import Workspace, WorkspaceError
 from . import actions, artifact_index, operations
 
@@ -260,7 +260,8 @@ class ActionToolSession:
             limit = max(1, min(MAX_ARTIFACTS, int(args.get("limit") or MAX_ARTIFACTS)))
         except (TypeError, ValueError):
             limit = MAX_ARTIFACTS
-        index = artifact_index.compact(artifact_index.build(self.workspace))
+        built = artifact_index.build(self.workspace)
+        index = artifact_index.compact(built)
         statuses = [
             str(value).strip().casefold()
             for value in (args.get("statuses") or [])
@@ -274,7 +275,7 @@ class ActionToolSession:
                 or str(item.get("status") or "").casefold().startswith(tuple(statuses))
             )
         ]
-        kept = artifacts[:limit]
+        kept = _mark_stale(self.workspace, built["entries"], artifacts[:limit])
         result = {
             "revision": index["revision"],
             "artifacts": kept,
@@ -329,6 +330,15 @@ class ActionToolSession:
             },
             "record": bounded,
             "record_truncated": truncated,
+            # Who or what produced it, from which inputs, at which revision —
+            # read from the record's own fields, with ``unknown`` where the
+            # record does not say.
+            "provenance": entry.get("provenance"),
+            # Whether those inputs still hash to what they did (file model 1d).
+            "currency": artifact_currency.assess_parents(
+                self.workspace,
+                (entry.get("provenance") or {}).get("derived_from") or {},
+            ),
         }
         if self.include_operations:
             # What may be done to this artifact, from the action catalog and
@@ -399,6 +409,36 @@ def describe_action_definitions(
 def prompts_checks() -> list[dict]:
     """Avoid importing prompt builders into this transport-neutral tool module."""
     return validation.registry_payload()
+
+
+def _mark_stale(workspace, entries: list[dict], kept: list[dict]) -> list[dict]:
+    """Mark the listed artifacts whose stamped inputs have moved.
+
+    Assessed for what is returned, not the whole index, and only the stale
+    ones are marked: a listing is paged under a character cap, and
+    ``"unstamped"`` beside every row would spend it saying nothing. A reader
+    wanting the verdict for one artifact asks ``get_artifact``.
+    """
+
+    wanted = {str(item.get("ref") or "") for item in kept}
+    memo: dict[str, str] = {}
+    moved: dict[str, list[str]] = {}
+    for entry in entries:
+        if entry["ref"] not in wanted:
+            continue
+        state = artifact_currency.assess_parents(
+            workspace,
+            (entry.get("provenance") or {}).get("derived_from") or {},
+            memo=memo,
+        )
+        if state["state"] == "stale":
+            moved[entry["ref"]] = state["moved"]
+    return [
+        {**item, "currency": "stale", "moved": moved[item["ref"]]}
+        if item.get("ref") in moved
+        else item
+        for item in kept
+    ]
 
 
 def consolidation_status(workspace, entries: list[dict]) -> dict | None:

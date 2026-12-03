@@ -37,9 +37,11 @@ from typing import Callable
 
 from .. import (
     analytics,
+    cycle_rulesets,
     cycle_vouching,
     data_tests,
     doc_tests,
+    document_schemas,
     explore,
     finding_consolidation,
     findings,
@@ -415,6 +417,16 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
         return artifact_index.consolidation_record(group) if group is not None else None
     if kind == "table":
         return copy.deepcopy(next((item for item in [*workspace.tables, *workspace.joins] if item.get("name") == item_id), None))
+    if kind == "evidence_request":
+        return copy.deepcopy(next((item for item in workspace.evidence_requests if str(item.get("id")) == item_id), None))
+    if kind == "cycle_ruleset":
+        return cycle_rulesets.load(workspace, item_id)
+    if kind == "document_schema":
+        return document_schemas.load_schema(workspace, item_id)
+    if kind == "working_paper":
+        return working_papers.stored_rcm_paper(workspace, item_id)
+    if kind == "analysis_summary" and item_id == "current":
+        return copy.deepcopy(workspace.analysis_summary) or None
     return None
 
 
@@ -647,7 +659,7 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
         item = workspace.add_rcm({**args, "agent_run_id": run["id"]})
         return _receipt(action, item, refs=[f"rcm:{item['id']}"])
     if type_ == "edit_rcm_row":
-        item = workspace.update_rcm(target_id, args["changes"], agent=True)
+        item = workspace.update_rcm(target_id, args["changes"], agent=True, run_id=run["id"])
         return _receipt(action, item, refs=[f"rcm:{target_id}"])
     if type_ == "delete_rcm_row":
         workspace.remove_rcm(target_id, reason=str(args.get("reason") or ""), run_id=run["id"])
@@ -715,7 +727,7 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
             },
         )
     if type_ == "edit_finding":
-        item = findings.update(workspace, target_id, args["changes"])
+        item = findings.update(workspace, target_id, args["changes"], agent=True, run_id=run["id"])
         return _receipt(action, item, refs=[f"finding:{target_id}"])
     if type_ == "delete_finding":
         findings.remove(workspace, target_id); return _receipt(action, refs=[f"finding:{target_id}"])
@@ -753,7 +765,7 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
         item = data_tests.create(workspace, {**args, "agent_run_id": run["id"]})
         return _receipt(action, item, refs=[f"datatest:{item['id']}"])
     if type_ == "edit_data_test":
-        item = data_tests.update(workspace, target_id, args["changes"])
+        item = data_tests.update(workspace, target_id, args["changes"], agent=True, run_id=run["id"])
         return _receipt(action, item, refs=[f"datatest:{target_id}"])
     if type_ == "delete_data_test":
         data_tests.remove(workspace, target_id)
@@ -777,10 +789,10 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
     if type_ == "link_test_to_rcm_row":
         rcm_id = str(args.get("rcm_id") or "") or None
         if (action.get("target") or {}).get("kind") == "datatest":
-            item = data_tests.update(workspace, target_id, {"rcm_id": rcm_id})
+            item = data_tests.update(workspace, target_id, {"rcm_id": rcm_id}, agent=True, run_id=run["id"])
             ref = f"datatest:{target_id}"
         else:
-            item = doc_tests.update_test(workspace, target_id, {"rcm_id": rcm_id})
+            item = doc_tests.update_test(workspace, target_id, {"rcm_id": rcm_id}, agent=True, run_id=run["id"])
             ref = f"doctest:{target_id}"
         return _receipt(
             action, item, refs=[ref, *( [f"rcm:{rcm_id}"] if rcm_id else [] )]
@@ -796,7 +808,7 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
         changes = args["changes"]
         if "spec" in changes:
             sandbox.run(str((changes["spec"] or {}).get("code") or ""), {name: workspace.get_frame(name) for name in workspace.table_names()})
-        item = workspace.update_analysis(target_id, changes)
+        item = workspace.update_analysis(target_id, changes, agent=True, run_id=run["id"])
         return _receipt(action, item, refs=[f"analysis:{target_id}"])
     if type_ == "run_custom_analysis":
         item = artifact_snapshot(workspace, "analysis", target_id)
@@ -817,7 +829,7 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
         item = builder(workspace, args)
         return _receipt(action, item, refs=[f"doctest:{item['id']}"])
     if type_ == "edit_document_test":
-        item = doc_tests.update_test(workspace, target_id, args["changes"])
+        item = doc_tests.update_test(workspace, target_id, args["changes"], agent=True, run_id=run["id"])
         return _receipt(action, item, refs=[f"doctest:{target_id}"])
     if type_ == "append_cycle_assertions":
         outcome = doc_tests.append_cycle_assertions(

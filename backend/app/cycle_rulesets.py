@@ -27,8 +27,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
-from . import document_schemas, document_types
-from .workspaces import Workspace, WorkspaceError, write_json_atomic
+from . import artifact_provenance, document_schemas, document_types
+from .workspaces import Workspace, WorkspaceError, _editor_id, write_json_atomic
 
 _DIRNAME = "CycleRulesets"
 _INDEX_NAME = ".index.json"
@@ -579,8 +579,12 @@ def save(
     *,
     ruleset_id: str | None = None,
     proposed_by: str = "agent",
+    provenance: Mapping[str, object] | None = None,
 ) -> dict:
     """Store a proposal, or replace an existing one that is not yet approved.
+
+    ``provenance`` is the file model's block for a run's proposal; a person's
+    proposal is stamped as theirs here.
 
     An approved ruleset is immutable. Editing one means proposing a successor and
     approving that, so the rules a stored result was produced under can always be
@@ -607,6 +611,15 @@ def save(
         # approval existed, which `approver_kind` reads as an auditor's.
         "approved_by_kind": None,
         "approved_at": None,
+        **(
+            {"provenance": dict(provenance)}
+            if provenance
+            else (
+                {"provenance": artifact_provenance.edited_by_person(prior, user_id=_editor_id())}
+                if str(proposed_by or "agent").strip().casefold() != "agent"
+                else {}
+            )
+        ),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json_atomic(path, record)
