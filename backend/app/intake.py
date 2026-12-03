@@ -108,6 +108,43 @@ def save_index(workspace: Workspace, index: dict) -> None:
     write_json_atomic(_index_path(workspace), index)
 
 
+def target_exists(workspace: Workspace, entry: dict) -> bool:
+    """Whether the table or document a ledger entry points at is still held.
+
+    The ledger remembers what was imported; the workspace decides whether it is
+    still there. A file whose target was deleted is not "unchanged" — there is
+    nothing left for it to be unchanged *as* — so it must be offered again.
+    """
+
+    target_id = entry.get("target_id")
+    if not target_id:
+        return False
+    if entry.get("route") == "table":
+        return workspace._table_entry(target_id) is not None
+    return any(doc.get("id") == target_id for doc in workspace.documents)
+
+
+def forget_target(workspace: Workspace, route: str, target_id: str) -> None:
+    """Drop the ledger entries for a table or document that was just deleted.
+
+    ``compare_manifest`` also checks ``target_exists``, which repairs ledgers
+    already orphaned; this keeps new ones from forming.
+    """
+
+    path = _index_path(workspace)
+    if not path.exists():
+        return
+    index = load_index(workspace)
+    kept = [
+        entry
+        for entry in index["files"]
+        if not (entry.get("route") == route and entry.get("target_id") == target_id)
+    ]
+    if len(kept) != len(index["files"]):
+        index["files"] = kept
+        save_index(workspace, index)
+
+
 def list_sources(workspace: Workspace) -> list[dict]:
     return load_index(workspace)["sources"]
 
@@ -286,6 +323,7 @@ def compare_manifest(
             old
             and int(old.get("size") or 0) == size
             and int(old.get("last_modified") or 0) == last_modified
+            and target_exists(workspace, old)
         )
         state = "excluded" if reason else "unchanged" if same and not force else "new" if old is None else "changed"
         needs_upload = state in ("new", "changed") and suffix in SUPPORTED_SUFFIXES
@@ -425,7 +463,13 @@ def complete_upload(workspace: Workspace, batch_id: str) -> dict:
     if missing:
         raise WorkspaceError(f"Upload is incomplete; {counted(len(missing), 'requested file')} {verb(len(missing), 'is', 'are')} missing.")
     index = load_index(workspace)
-    hashes = {item.get("sha1"): item for item in index["files"] if item.get("sha1")}
+    # A ledger entry whose document or table was deleted is not a duplicate of
+    # anything: the content is no longer held, so it must be importable again.
+    hashes = {
+        item.get("sha1"): item
+        for item in index["files"]
+        if item.get("sha1") and target_exists(workspace, item)
+    }
     for item in batch["items"]:
         if not item.get("uploaded"):
             continue
@@ -583,7 +627,11 @@ def apply_batch(workspace: Workspace, batch_id: str, decisions: list[dict] | Non
             item["error"] = "The file did not pass local parser validation."
             continue
         existing = indexed_by_path.get(item["relative_path"])
-        if existing and existing.get("sha1") == item.get("sha1") and existing.get("target_id"):
+        if (
+            existing
+            and existing.get("sha1") == item.get("sha1")
+            and target_exists(workspace, existing)
+        ):
             item["target_ref"] = f"{existing.get('route')}:{existing['target_id']}"
             item["action"] = "unchanged"
             continue

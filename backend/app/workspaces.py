@@ -1516,6 +1516,10 @@ class Workspace:
             self.joins.remove(join)
         self._clear_profile_cache(name)
         self.save()
+        if entry is not None:
+            from . import intake
+
+            intake.forget_target(self, "table", name)
 
     # ------------------------------------------------------------------- joins
     def add_join(self, spec: dict) -> dict:

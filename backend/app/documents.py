@@ -730,6 +730,11 @@ def remove_document(workspace: Workspace, doc_id: str) -> None:
     document_search.remove_sidecars(workspace, doc_id)
     workspace.documents.remove(doc)
     workspace.save()
+    # The import ledger would otherwise keep calling this file "unchanged" and
+    # never offer it again.
+    from . import intake
+
+    intake.forget_target(workspace, "document", doc_id)
 
 
 def _layout_text(page) -> str:

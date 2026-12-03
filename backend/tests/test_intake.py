@@ -105,6 +105,7 @@ def test_manifest_compare_is_incremental_and_reports_exclusions():
     assert first["excluded_count"] == 1
     assert first["unsupported_count"] == 1
 
+    table = ws.add_table("ledger.csv", b"id\n1\n")
     index = intake.load_index(ws)
     index["files"].append(
         {
@@ -113,6 +114,8 @@ def test_manifest_compare_is_incremental_and_reports_exclusions():
             "size": 8,
             "last_modified": 10,
             "sha1": "old",
+            "route": "table",
+            "target_id": table["name"],
         }
     )
     intake.save_index(ws, index)
