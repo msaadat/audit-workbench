@@ -555,8 +555,10 @@ export interface DocumentSearchResult {
   vector_score: number
   citation_id: string
   citation: EvidenceRef
-  origin?: 'extracted_text' | 'vision_transcript'
+  origin?: 'extracted_text' | 'structured_markdown' | 'model_transcript' | 'vision_transcript'
   analysis_id?: string | null
+  heading_path?: string[]
+  section_id?: string | null
 }
 
 export interface DocumentPage {

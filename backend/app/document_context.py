@@ -159,7 +159,14 @@ def get_document_context(workspace: Workspace, document_id: str, mode: str, *,
             pages=pages,
             max_characters=min(max_chars, MAX_EXCERPT_CHARACTERS),
         )
-        content = "\n\n".join(f"[Page {item['page']}]\n{item['excerpt']}" for item in found["results"])
+        content = "\n\n".join(
+            (
+                f"[Page {item['page']}] {' > '.join(item['heading_path'])}\n{item['excerpt']}"
+                if item.get("heading_path")
+                else f"[Page {item['page']}]\n{item['excerpt']}"
+            )
+            for item in found["results"]
+        )
         result.update(content=content, characters=len(content), outcome="trimmed" if found["trimmed"] else ("supplied" if content else "unavailable"),
                       trimmed=found["trimmed"], pages=sorted({item["page"] for item in found["results"]}),
                       citations=[item["citation"] for item in found["results"]])

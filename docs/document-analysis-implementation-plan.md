@@ -34,7 +34,7 @@ phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
 **Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1) and E (3.2) are done** and passed acceptance:
+D (3.1), E (3.2) and 4.1 (first part of H) are done** and passed acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -50,6 +50,11 @@ D (3.1) and E (3.2) are done** and passed acceptance:
 - **Stage E (3.2)** packs whole outline sections into analysis units of at most
   24k characters on the Test workspace, splitting oversize sections at
   sub-headings, with no page dropped.
+- **Step 4.1 (Stage H)** builds search chunks from outline sections
+  (`SEARCH_CHUNKER_VERSION = "outline-section-v1"`), prepending `heading_path`
+  for matching only while keeping stored excerpts and offsets unchanged, and
+  exposes `heading_path` in search results, `assistant.search_documents`, and
+  `document_context`.
 
 The rest of the plan is built in the small stages below, one at a time, each
 shippable on its own and each with its own "done when".
@@ -60,7 +65,7 @@ shippable on its own and each with its own "done when".
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2 done (stages D, E)**; 3.3–3.5 planned (F, G) |
-| 4 | Retrieval over sections and notes | 4–5 | Planned |
+| 4 | Retrieval over sections and notes | 4–5 | **4.1 done**; 4.2–4.4 planned (H, K) |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
 
@@ -91,7 +96,7 @@ decision (4.4), come after it.
 | **E (Done)** | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
 | F | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 reads |
 | G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
-| H | 4.1–4.3 | 3 | F | Search over sections and section notes, with rank fusion |
+| H (**4.1 done**; 4.2, 4.3 remaining) | 4.1–4.3 | 3 | F | Search over sections (**4.1 done**) and section notes, with rank fusion |
 | I | 5 | 6–8 | F, H | Regulation → policy → procedure mapping |
 | J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
 | K | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
@@ -1147,10 +1152,37 @@ full summaries until phase 4.2.
 
 Design: eval §5.8, §7.4.
 
-### 4.1 Search chunks from the outline (1 day) — stage H
+### 4.1 Search chunks from the outline (1 day) — stage H — **Done**
 Chunks follow section boundaries, and the heading path is prepended to the text
 used for matching only. The stored excerpt and offsets are unchanged.
 `document_search.search_chunks` takes the outline.
+
+**Status: done.**
+- **Implementation:** `document_search.search_chunks(extracted, ..., outline=outline)`
+  (`SEARCH_CHUNKER_VERSION = "outline-section-v1"`) splits each page's canonical
+  text (`structured_markdown` when available, else `extracted_text` /
+  `model_transcript`) along outline section spans so chunks never cross section
+  boundaries, coalesces bare parent heading-only spans onto their immediate
+  contiguous child section on the same page, fills any uncovered text gaps so no
+  text is silently omitted, and ignores synthetic fallback/front-matter labels.
+  `_matching_text(excerpt, heading_path)` prepends `heading_path` (`" > "`) for
+  BM25 tokenization, vector embedding, and exact/identifier boosts only; stored
+  `start_character`, `end_character`, `text_sha1`, and `_resolve` excerpts stay
+  strictly the unmodified page slice. The indexed layer per page is the one the
+  outline was built from (Markdown, else extracted text, else the transcript
+  when the text is under `MIN_TEXT_CHARACTERS`), so section offsets always
+  address the layer they were measured on. A hit on `structured_markdown` is
+  returned, and anchored, as `markdown_plain_text` of its stored span (stage
+  C's rule); its offsets still address the Markdown. `outline_identity` and
+  `search_chunker_version` are included in both `document_search.manifest_state`
+  and `document_analysis._authoritative_status`. `heading_path` is returned on
+  search results, `assistant._Session.search_documents`,
+  `document_context.get_document_context(..., "search_excerpts")`, and
+  `DocumentsTab.vue`.
+- **Tests:** `tests/test_document_analysis_search.py` covers section boundaries,
+  bare-parent coalescing, cross-page heading-path matching without mutating
+  stored excerpts/offsets, fallback outlines, uncovered gaps, `search_documents`
+  and `document_context` output, and `layout_version` staleness parity.
 
 ### 4.2 Index section notes (1.5 days) — stage H
 Each requirement and note in a section note is indexed as a second layer

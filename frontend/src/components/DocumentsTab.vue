@@ -1471,7 +1471,7 @@ onUnmounted(() => {
             </p>
             <button v-for="result in searchResults" :key="result.citation_id" class="rail-result" @click="openSearchResult(result)">
               <span class="doc-name">{{ result.title }}</span>
-              <span class="doc-meta">Page {{ result.page }}</span>
+              <span class="doc-meta">Page {{ result.page }}<template v-if="result.heading_path?.length"> · {{ result.heading_path.join(' › ') }}</template></span>
               <span class="excerpt">{{ result.excerpt }}</span>
             </button>
           </div>
@@ -1541,7 +1541,7 @@ onUnmounted(() => {
               <Button label="Search" icon="aw-icon aw-icon-search" severity="secondary" outlined :loading="searchBusy" @click="runContentSearch(selected ? [selected.id] : [])" />
             </div>
             <div v-if="sourceResults.length && sourceSearch" class="inline-search-results">
-              <button v-for="result in sourceResults" :key="result.citation_id" @click="openSearchResult(result)"><strong>Page {{ result.page }}</strong><span>{{ result.excerpt }}</span></button>
+              <button v-for="result in sourceResults" :key="result.citation_id" @click="openSearchResult(result)"><strong>Page {{ result.page }}<template v-if="result.heading_path?.length"> · {{ result.heading_path.join(' › ') }}</template></strong><span>{{ result.excerpt }}</span></button>
             </div>
             <div v-if="current?.image_only && showTextView" class="scan-notice">
               <i class="aw-icon aw-icon-image" />

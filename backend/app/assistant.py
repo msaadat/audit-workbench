@@ -958,7 +958,11 @@ class _Session:
             context_outcome="trimmed" if result["trimmed"] else ("supplied" if result["results"] else "unavailable"),
         )
         return {"results": [
-            {key: item[key] for key in ("document_id", "title", "page", "excerpt", "citation_id")}
+            {
+                key: item[key]
+                for key in ("document_id", "title", "page", "heading_path", "excerpt", "citation_id")
+                if key in item
+            }
             for item in result["results"]
         ], "trimmed": result["trimmed"]}, None
 

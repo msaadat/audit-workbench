@@ -727,3 +727,270 @@ def test_markdown_plain_text_strips_syntax_but_keeps_words():
     assert plain("snake_case_name and 5*3 and *emphasis*") == (
         "snake_case_name and 5*3 and emphasis"
     )
+
+
+def test_search_chunks_follow_outline_sections_and_prepend_heading_path_for_matching_only():
+    """Stage H (4.1): chunks follow section boundaries; heading path is matching-only."""
+    from app import document_outline
+
+    p1 = (
+        "## 4. Procedures\n\n"
+        "### 4.1 Cloud Due Diligence\n\n"
+        "Initial assessment of vendor resilience.\n\n"
+        "## 5. Termination\n\n"
+        "Exit plans must define data return within 30 days."
+    )
+    p2 = (
+        "Escrow copies are destroyed after written confirmation.\n\n"
+        "## 6. Monitoring\n\n"
+        + ("Quarterly KPI review tracks service availability and latency. " * 6)
+    )
+    extracted = {
+        "source_sha1": "src-41",
+        "extracted_text_sha1": "txt-41",
+        "layout_version": 2,
+        "pages": [
+            {"page": 1, "text": "raw page 1", "markdown": p1},
+            {"page": 2, "text": "raw page 2", "markdown": p2},
+        ],
+    }
+    outline = document_outline.build_outline(extracted, document_id="doc-41")
+    chunks = document_search.search_chunks(
+        extracted, max_characters=200, overlap=40, outline=outline
+    )
+
+    # Bare parent heading "4. Procedures" is coalesced into its child "4.1 Cloud Due Diligence"
+    # rather than becoming a tiny standalone chunk, and section 5 stays strictly separate.
+    p1_chunks = [c for c in chunks if c["page"] == 1]
+    assert len(p1_chunks) == 2
+    assert p1_chunks[0]["heading_path"] == ["4. Procedures", "4.1 Cloud Due Diligence"]
+    assert p1_chunks[1]["heading_path"] == ["5. Termination"]
+
+    # Stored offsets and text_sha1 resolve to the exact stored Markdown without any heading prefix.
+    for chunk in chunks:
+        resolved = document_search._resolve(extracted, chunk)
+        assert resolved is not None
+        page_md = p1 if chunk["page"] == 1 else p2
+        assert resolved == page_md[chunk["start_character"] : chunk["end_character"]]
+        assert " > " not in resolved
+
+    # Page 2 starts as a continuation of "5. Termination" without repeating the heading in text;
+    # the heading path is prepended for matching so "termination" appears in term_frequencies.
+    p2_chunks = [c for c in chunks if c["page"] == 2]
+    assert p2_chunks[0]["heading_path"] == ["5. Termination"]
+    assert "termination" not in document_search._resolve(extracted, p2_chunks[0]).casefold()
+    assert p2_chunks[0]["term_frequencies"].get("termination", 0) >= 1
+
+    # Section 6 exceeds max_characters=200 so it splits with overlap strictly inside section 6.
+    sec6_chunks = [c for c in p2_chunks if c["heading_path"] == ["6. Monitoring"]]
+    assert len(sec6_chunks) >= 2
+    sec6_start = p2.index("## 6. Monitoring")
+    assert all(c["start_character"] >= sec6_start for c in sec6_chunks)
+    assert sec6_chunks[1]["start_character"] < sec6_chunks[0]["end_character"]
+
+    # Fallback outlines (no headings) do not inject synthetic "Page 1" titles into matching.
+    plain_extracted = {
+        "source_sha1": "src-plain",
+        "extracted_text_sha1": "txt-plain",
+        "layout_version": 0,
+        "pages": [{"page": 1, "text": "Plain prose without any headings at all."}],
+    }
+    fallback_outline = document_outline.build_outline(plain_extracted, document_id="doc-plain")
+    assert fallback_outline["fallback"] is True
+    fallback_chunks = document_search.search_chunks(plain_extracted, outline=fallback_outline)
+    assert len(fallback_chunks) == 1
+    assert fallback_chunks[0]["heading_path"] == []
+    assert "page" not in fallback_chunks[0]["term_frequencies"]
+
+    # Uncovered text outside outline sections is still indexed with empty heading_path.
+    partial_outline = {
+        "fallback": False,
+        "sections": [
+            {
+                "id": "S-0001",
+                "title": "5. Termination",
+                "level": 2,
+                "heading_path": ["5. Termination"],
+                "start_page": 1,
+                "end_page": 1,
+                "start_offset": p1.index("## 5. Termination"),
+                "end_offset": len(p1),
+            }
+        ],
+    }
+    gap_chunks = document_search.search_chunks(extracted, outline=partial_outline)
+    assert any(
+        c["page"] == 1
+        and c["heading_path"] == []
+        and "Initial assessment" in (document_search._resolve(extracted, c) or "")
+        for c in gap_chunks
+    )
+    assert any(c["page"] == 2 and c["heading_path"] == [] for c in gap_chunks)
+
+
+def test_outline_search_matches_via_heading_path_and_exposes_path_in_assistant_and_context():
+    """Stage H (4.1): heading path aids matching, stays out of excerpts, and appears in search_documents."""
+    from app import assistant, document_outline
+
+    ws = workspaces.create_workspace("Outline search integration")
+    doc = documents.add_document(
+        ws,
+        "outsourcing-policy.txt",
+        b"placeholder",
+        category="policy",
+    )
+    p1_md = (
+        "# Outsourcing Policy\n\n"
+        "## 7. Approvals\n\n"
+        "### 7.1 Material Outsourcing\n\n"
+        "All material arrangements require prior governance review."
+    )
+    p2_md = (
+        "Written concurrence from the Risk Committee must be obtained within 15 business days "
+        "before signing any contract."
+    )
+    extracted = documents.extract_document(ws, doc["id"])
+    extracted["layout_version"] = 2
+    extracted["pages"] = [
+        {"page": 1, "text": "raw p1", "markdown": p1_md, "characters": len("raw p1")},
+        {"page": 2, "text": "raw p2", "markdown": p2_md, "characters": len("raw p2")},
+    ]
+    workspaces.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
+    document_outline.ensure_outline(ws, doc["id"], force=True)
+
+    manifest = document_search.build_index(ws, doc["id"])
+    assert manifest["state"] == "ready"
+    assert manifest["search_chunker_version"] == document_search.SEARCH_CHUNKER_VERSION
+    assert manifest["outline_identity"] == document_outline.outline_identity(extracted)
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+    assert document_analysis.load_analysis(ws, doc["id"])["status"]["search_index_state"] == "ready"
+
+    # Page 2 does not contain "material", "outsourcing", or "approvals", only its heading path does.
+    found = document_search.search(
+        ws, "material outsourcing risk committee 15 business days", document_ids=[doc["id"]]
+    )
+    assert found["results"]
+    top = found["results"][0]
+    assert top["page"] == 2
+    assert top["origin"] == "structured_markdown"
+    assert top["heading_path"] == [
+        "Outsourcing Policy",
+        "7. Approvals",
+        "7.1 Material Outsourcing",
+    ]
+    # Excerpt and offsets remain strictly the stored page text without the heading prefix.
+    assert top["excerpt"] == p2_md
+    assert p2_md[top["start_character"] : top["end_character"]] == top["excerpt"]
+    assert "7.1 Material Outsourcing" not in top["excerpt"]
+
+    # Assistant's search_documents exposes heading_path on each result.
+    tool_payload, _ = assistant._Session(ws).search_documents(
+        {"query": "material outsourcing risk committee", "document_ids": [doc["id"]]}
+    )
+    assert tool_payload["results"][0]["heading_path"] == [
+        "Outsourcing Policy",
+        "7. Approvals",
+        "7.1 Material Outsourcing",
+    ]
+    assert tool_payload["results"][0]["excerpt"] == p2_md
+
+    # document_context search_excerpts preserves [Page N] and includes the heading path.
+    ctx = document_context.get_document_context(
+        ws,
+        doc["id"],
+        "search_excerpts",
+        query="material outsourcing risk committee",
+        record_activity=False,
+    )
+    assert "[Page 2] Outsourcing Policy > 7. Approvals > 7.1 Material Outsourcing" in ctx["content"]
+
+    # Upgrading layout_version invalidates both manifest_state and authoritative status consistently.
+    extracted["layout_version"] = 3
+    workspaces.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "stale"
+    assert (
+        document_analysis.rebuild_status_catalog(ws)["entries"][doc["id"]]["search_index_state"]
+        == "stale"
+    )
+    document_search.build_index(ws, doc["id"])
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+    assert (
+        document_analysis.rebuild_status_catalog(ws)["entries"][doc["id"]]["search_index_state"]
+        == "ready"
+    )
+
+
+def test_outline_chunks_use_the_transcript_layer_the_outline_was_built_from():
+    """A page whose extracted text is a stray page number reads as its transcript.
+
+    The outline takes such a page's text from its transcript
+    (``documents.page_effective_text``), so its section offsets address the
+    transcript; search must apply them to that layer, not to the stray text.
+    """
+    from app import document_outline
+
+    transcript = (
+        "## 11. Sign offs\n\n"
+        "Approved by the Head of Operations and the Chief Risk Officer."
+    )
+    extracted = {
+        "source_sha1": "src-scan",
+        "extracted_text_sha1": "txt-scan",
+        "layout_version": 0,
+        "pages": [
+            {"page": 1, "text": "51", "transcript": {"markdown": transcript}},
+        ],
+    }
+    outline = document_outline.build_outline(extracted, document_id="doc-scan")
+    assert outline["fallback"] is False
+    payload = document_search._index_payload(extracted, None)
+    chunks = document_search.search_chunks(payload, outline=outline)
+
+    signoff = [c for c in chunks if c["heading_path"] == ["11. Sign offs"]]
+    assert len(signoff) == 1
+    assert signoff[0]["origin"] == "model_transcript"
+    assert "Chief Risk Officer" in document_search._resolve(payload, signoff[0])
+    # The stray page number stays indexed, outside any section.
+    stray = [c for c in chunks if c["origin"] == "extracted_text"]
+    assert [document_search._resolve(payload, c) for c in stray] == ["51"]
+    assert stray[0]["heading_path"] == []
+
+
+def test_search_excerpt_of_a_markdown_table_reads_as_text_and_offsets_address_the_markdown():
+    """Stage C's rule holds for search: the excerpt reads as the document does."""
+    from app import document_outline
+
+    ws = workspaces.create_workspace("Outline search markdown excerpt")
+    doc = documents.add_document(ws, "limits.txt", b"placeholder", category="policy")
+    page_md = (
+        "## 3. Approval limits\n\n"
+        "|Role|Limit|\n|---|---|\n|**CFO**|50,000<br>per contract|\n"
+    )
+    extracted = documents.extract_document(ws, doc["id"])
+    extracted["layout_version"] = 2
+    extracted["pages"] = [
+        {"page": 1, "text": "Role Limit CFO 50,000 per contract", "markdown": page_md},
+    ]
+    workspaces.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
+    document_outline.ensure_outline(ws, doc["id"], force=True)
+    assert document_search.build_index(ws, doc["id"])["state"] == "ready"
+
+    found = document_search.search(ws, "CFO 50,000 per contract", document_ids=[doc["id"]])
+    top = found["results"][0]
+    assert top["origin"] == "structured_markdown"
+    for syntax in ("|", "**", "<br>", "---"):
+        assert syntax not in top["excerpt"]
+    assert "CFO 50,000 per contract" in top["excerpt"]
+    assert top["citation"]["excerpt"] == top["excerpt"]
+    stored = page_md[top["start_character"] : top["end_character"]]
+    assert document_analysis.markdown_plain_text(stored) == top["excerpt"]
+
+    # A character budget truncates the stored span, keeping offsets on it.
+    small = document_search.search(
+        ws, "CFO 50,000 per contract", document_ids=[doc["id"]], max_characters=30
+    )["results"][0]
+    assert len(small["excerpt"]) <= 30
+    assert small["end_character"] - small["start_character"] <= 30
+    assert document_analysis.markdown_plain_text(
+        page_md[small["start_character"] : small["end_character"]]
+    ) == small["excerpt"]

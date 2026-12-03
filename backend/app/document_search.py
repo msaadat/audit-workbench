@@ -13,16 +13,20 @@ import time
 import uuid
 from array import array
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from . import embedding, stage_status
 from .evidence import document_anchor
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
 
-SEARCH_CHUNKER_VERSION = "page-paragraph-v1"
+SEARCH_CHUNKER_VERSION = "outline-section-v1"
 SEARCH_CHUNK_CHARACTERS = 1_600
 SEARCH_OVERLAP_CHARACTERS = 200
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*", re.I)
+_HEADING_PREFIX_RE = re.compile(r"^(?:#{1,6}\s+|[-*+]\s+)+")
+_INLINE_MD_RE = re.compile(r"(\*\*|__|\*|_|`)")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _env_float(name: str, default: float) -> float:
@@ -101,6 +105,7 @@ def _manifest_identity(
     text_sha1: str,
     analysis_content_sha1: str = "",
     transcript_sha1: str = "",
+    outline_identity: str = "",
 ) -> dict:
     backend = embedding.get_backend()
     identity = {
@@ -114,6 +119,8 @@ def _manifest_identity(
     }
     if transcript_sha1:
         identity["transcript_sha1"] = transcript_sha1
+    if outline_identity:
+        identity["outline_identity"] = outline_identity
     return identity
 
 
@@ -121,63 +128,391 @@ def index_identity(
     text_sha1: str,
     analysis_content_sha1: str = "",
     transcript_sha1: str = "",
+    outline_identity: str = "",
 ) -> str:
     return hashlib.sha1(
         json.dumps(
-            _manifest_identity(text_sha1, analysis_content_sha1, transcript_sha1),
+            _manifest_identity(
+                text_sha1, analysis_content_sha1, transcript_sha1, outline_identity
+            ),
             sort_keys=True,
         ).encode()
     ).hexdigest()
 
 
-def search_chunks(extracted: dict, max_characters: int = SEARCH_CHUNK_CHARACTERS,
-                  overlap: int = SEARCH_OVERLAP_CHARACTERS) -> list[dict]:
-    """Create page-contained chunks whose offsets resolve to exact cache text."""
-    output: list[dict] = []
-    size = max(128, int(max_characters)); overlap = min(size // 3, max(0, int(overlap)))
+def _matching_text(excerpt: str, heading_path: Sequence[str] | None) -> str:
+    """Return text used for lexical/vector matching with heading path prepended.
+
+    The heading path is used for matching only and is never stored as part of
+    the chunk's excerpt or offsets.
+    """
+    parts = [str(part).strip() for part in (heading_path or []) if str(part).strip()]
+    if not parts:
+        return excerpt
+    prefix = " > ".join(parts)
+    return f"{prefix}\n{excerpt}" if excerpt else prefix
+
+
+def _clean_heading_line(text: str) -> str:
+    cleaned = _HTML_TAG_RE.sub("", str(text or ""))
+    cleaned = _HEADING_PREFIX_RE.sub("", cleaned.strip())
+    cleaned = cleaned.rstrip("#").strip()
+    cleaned = _INLINE_MD_RE.sub("", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _is_bare_heading(slice_text: str, title: str) -> bool:
+    lines = [line.strip() for line in str(slice_text or "").splitlines() if line.strip()]
+    if not lines or len(lines) > 1:
+        return False
+    cleaned_line = _clean_heading_line(lines[0])
+    cleaned_title = _clean_heading_line(title)
+    return bool(cleaned_line and cleaned_title and cleaned_line.casefold() == cleaned_title.casefold())
+
+
+def _chunk_span(
+    page_no: int,
+    page_text: str,
+    lo: int,
+    hi: int,
+    *,
+    origin: str,
+    analysis_id: str | None,
+    heading_path: list[str],
+    section_id: str | None,
+    size: int,
+    overlap: int,
+    output: list[dict],
+) -> None:
+    if hi <= lo or not page_text[lo:hi].strip():
+        return
+    start = lo
+    while start < hi:
+        hard_end = min(hi, start + size)
+        end = hard_end
+        if hard_end < hi:
+            para = page_text.rfind("\n\n", start, hard_end)
+            sent = page_text.rfind(". ", start, hard_end)
+            boundary = max(para, sent)
+            if boundary > start + size // 2:
+                end = boundary + (
+                    2 if page_text[boundary : boundary + 2] in {"\n\n", ". "} else 1
+                )
+            else:
+                newline = page_text.rfind("\n", start, hard_end)
+                if newline > start + size // 2:
+                    end = newline + 1
+        exact = page_text[start:end]
+        if exact.strip():
+            terms = _tokens(_matching_text(exact, heading_path))
+            chunk: dict[str, object] = {
+                "chunk_id": f"DC-{len(output) + 1:06d}",
+                "page": page_no,
+                "start_character": start,
+                "end_character": end,
+                "text_sha1": hashlib.sha1(exact.encode()).hexdigest(),
+                "token_count": len(terms),
+                "term_frequencies": dict(Counter(terms)),
+                "origin": origin,
+                "analysis_id": analysis_id,
+                "heading_path": list(heading_path),
+            }
+            if section_id:
+                chunk["section_id"] = section_id
+            output.append(chunk)
+        if end >= hi:
+            break
+        start = max(start + 1, end - overlap)
+
+
+def _normalized_index_pages(extracted: Mapping[str, object]) -> list[tuple[int, str, str, str | None]]:
+    """Return ``(page_no, text, origin, analysis_id)`` entries from an indexed or raw extraction."""
+    from . import documents
+
+    entries: list[tuple[int, str, str, str | None]] = []
     for page in extracted.get("pages") or []:
-        text = str(page.get("text") or "")
-        if not text:
+        if not isinstance(page, Mapping):
             continue
-        start, page_no = 0, int(page["page"])
-        while start < len(text):
-            hard_end = min(len(text), start + size)
-            end = hard_end
-            if hard_end < len(text):
-                boundaries = [text.rfind("\n\n", start, hard_end), text.rfind(". ", start, hard_end)]
-                boundary = max(boundaries)
-                if boundary > start + size // 2:
-                    end = boundary + (2 if text[boundary:boundary + 2] in {"\n\n", ". "} else 1)
-            exact = text[start:end]
-            terms = _tokens(exact)
-            output.append({"chunk_id": f"DC-{len(output)+1:06d}", "page": page_no,
-                           "start_character": start, "end_character": end,
-                           "text_sha1": hashlib.sha1(exact.encode()).hexdigest(),
-                           "token_count": len(terms), "term_frequencies": dict(Counter(terms)),
-                           "origin": str(page.get("origin") or "extracted_text"),
-                           "analysis_id": page.get("analysis_id")})
-            if end >= len(text):
-                break
-            start = max(start + 1, end - overlap)
+        page_no = int(page.get("page") or 0)
+        if page_no < 1:
+            continue
+        if "origin" in page and page.get("origin"):
+            text = str(page.get("text") or "")
+            if text:
+                entries.append((page_no, text, str(page["origin"]), page.get("analysis_id")))
+            continue
+        markdown = str(page.get("markdown") or "")
+        text = str(page.get("text") or "")
+        transcript_md = documents.page_transcript_markdown(page)
+        if markdown.strip():
+            entries.append((page_no, markdown, "structured_markdown", None))
+        elif text:
+            entries.append((page_no, text, "extracted_text", None))
+        if transcript_md:
+            entries.append((page_no, transcript_md, "model_transcript", None))
+    return entries
+
+
+_CANONICAL_ORIGINS = frozenset({"structured_markdown", "extracted_text", "model_transcript"})
+
+
+def search_chunks(
+    extracted: Mapping[str, object],
+    max_characters: int = SEARCH_CHUNK_CHARACTERS,
+    overlap: int = SEARCH_OVERLAP_CHARACTERS,
+    outline: Mapping[str, object] | None = None,
+) -> list[dict]:
+    """Create page-contained chunks following outline section boundaries.
+
+    When ``outline`` supplies sections, chunks never cross section boundaries
+    and each chunk's ``heading_path`` is prepended to its text for matching
+    (``token_count`` / ``term_frequencies``) only. Stored ``start_character``,
+    ``end_character``, and ``text_sha1`` always resolve against the exact page
+    text without the heading prefix.
+    """
+    output: list[dict] = []
+    size = max(128, int(max_characters))
+    overlap = min(size // 3, max(0, int(overlap)))
+    entries = _normalized_index_pages(extracted)
+    if not entries:
+        return output
+
+    raw_sections = (
+        list(outline.get("sections") or [])
+        if isinstance(outline, Mapping) and not outline.get("fallback")
+        else []
+    )
+    if not raw_sections:
+        for page_no, text, origin, analysis_id in entries:
+            _chunk_span(
+                page_no,
+                text,
+                0,
+                len(text),
+                origin=origin,
+                analysis_id=analysis_id,
+                heading_path=[],
+                section_id=None,
+                size=size,
+                overlap=overlap,
+                output=output,
+            )
+        return output
+
+    # Pick the single canonical layer per page that document_outline indexed
+    # against (``document_outline._canonical_page_text``): stored Markdown when
+    # present, else the extracted text unless it is too short to be the page's
+    # text and a transcript exists (``documents.page_effective_text``). Keep any
+    # additional layers on the same page (e.g. a transcript beside text or a
+    # legacy vision_transcript blob) separate so outline offsets are never
+    # applied to a different text layer.
+    from . import documents
+
+    layers_by_page: dict[int, dict[str, int]] = {}
+    for idx, (page_no, _text, origin, _analysis_id) in enumerate(entries):
+        if origin in _CANONICAL_ORIGINS:
+            layers_by_page.setdefault(page_no, {}).setdefault(origin, idx)
+    canonical_index_by_page: dict[int, int] = {}
+    for page_no, layers in layers_by_page.items():
+        if "structured_markdown" in layers:
+            chosen = layers["structured_markdown"]
+        elif "extracted_text" in layers and (
+            "model_transcript" not in layers
+            or len(entries[layers["extracted_text"]][1].strip())
+            >= documents.MIN_TEXT_CHARACTERS
+        ):
+            chosen = layers["extracted_text"]
+        else:
+            chosen = layers.get("model_transcript", layers.get("extracted_text"))
+        canonical_index_by_page[page_no] = chosen
+
+    canonical_by_page: dict[int, tuple[str, str, str | None]] = {
+        page_no: (entries[idx][1], entries[idx][2], entries[idx][3])
+        for page_no, idx in canonical_index_by_page.items()
+    }
+    canonical_indices = set(canonical_index_by_page.values())
+    extra_entries = [
+        entry for idx, entry in enumerate(entries) if idx not in canonical_indices
+    ]
+
+    # Map outline sections to per-page spans on the canonical layer.
+    spans_by_page: dict[int, list[dict]] = {}
+    for index, raw_sec in enumerate(raw_sections, start=1):
+        if not isinstance(raw_sec, Mapping):
+            continue
+        start_page = int(raw_sec.get("start_page") or 0)
+        end_page = int(raw_sec.get("end_page") or start_page)
+        if start_page < 1 or end_page < start_page:
+            continue
+        start_off = raw_sec.get("start_offset")
+        end_off = raw_sec.get("end_offset")
+        is_synthetic = bool(raw_sec.get("fallback") or raw_sec.get("front_matter"))
+        title = str(raw_sec.get("title") or "").strip()
+        heading_path = (
+            []
+            if is_synthetic
+            else [
+                str(part).strip()
+                for part in (raw_sec.get("heading_path") or ([title] if title else []))
+                if str(part).strip()
+            ]
+        )
+        section_id = (
+            None
+            if is_synthetic
+            else (str(raw_sec.get("id") or f"S-{index:04d}").strip() or None)
+        )
+        for pno in range(start_page, end_page + 1):
+            if pno not in canonical_by_page:
+                continue
+            page_text, origin, analysis_id = canonical_by_page[pno]
+            lo = (
+                max(0, min(len(page_text), int(start_off)))
+                if pno == start_page and start_off is not None
+                else 0
+            )
+            hi = (
+                max(lo, min(len(page_text), int(end_off)))
+                if pno == end_page and end_off is not None
+                else len(page_text)
+            )
+            if hi <= lo:
+                continue
+            spans_by_page.setdefault(pno, []).append(
+                {
+                    "lo": lo,
+                    "own_lo": lo,
+                    "hi": hi,
+                    "heading_path": heading_path,
+                    "section_id": section_id,
+                    "title": title,
+                    "origin": origin,
+                    "analysis_id": analysis_id,
+                }
+            )
+
+    for pno in sorted(canonical_by_page):
+        page_text, origin, analysis_id = canonical_by_page[pno]
+        raw_page_spans = sorted(
+            spans_by_page.get(pno) or [], key=lambda item: (item["lo"], item["hi"])
+        )
+
+        # Coalesce bare parent heading-only spans onto their immediate contiguous
+        # child section on the same page so a heading with no body prose never
+        # becomes a tiny high-BM25 chunk ahead of its actual sub-sections.
+        merged_spans: list[dict] = []
+        i = 0
+        while i < len(raw_page_spans):
+            cur = dict(raw_page_spans[i])
+            if (
+                i + 1 < len(raw_page_spans)
+                and cur["heading_path"]
+                and cur["hi"] == raw_page_spans[i + 1]["lo"]
+                and len(raw_page_spans[i + 1]["heading_path"]) > len(cur["heading_path"])
+                and raw_page_spans[i + 1]["heading_path"][: len(cur["heading_path"])]
+                == cur["heading_path"]
+                and _is_bare_heading(page_text[cur["own_lo"] : cur["hi"]], cur["title"])
+            ):
+                nxt = dict(raw_page_spans[i + 1])
+                nxt["lo"] = cur["lo"]
+                raw_page_spans[i + 1] = nxt
+                i += 1
+                continue
+            merged_spans.append(cur)
+            i += 1
+
+        # Emit every span plus any uncovered non-whitespace gaps in page order
+        # so zero text on any page can be silently omitted.
+        cursor = 0
+        for span in merged_spans:
+            lo = max(cursor, int(span["lo"]))
+            hi = int(span["hi"])
+            if lo > cursor and page_text[cursor:lo].strip():
+                _chunk_span(
+                    pno,
+                    page_text,
+                    cursor,
+                    lo,
+                    origin=origin,
+                    analysis_id=analysis_id,
+                    heading_path=[],
+                    section_id=None,
+                    size=size,
+                    overlap=overlap,
+                    output=output,
+                )
+            if hi > lo:
+                _chunk_span(
+                    pno,
+                    page_text,
+                    lo,
+                    hi,
+                    origin=str(span["origin"]),
+                    analysis_id=span["analysis_id"],
+                    heading_path=list(span["heading_path"]),
+                    section_id=span["section_id"],
+                    size=size,
+                    overlap=overlap,
+                    output=output,
+                )
+                cursor = hi
+        if cursor < len(page_text) and page_text[cursor:].strip():
+            _chunk_span(
+                pno,
+                page_text,
+                cursor,
+                len(page_text),
+                origin=origin,
+                analysis_id=analysis_id,
+                heading_path=[],
+                section_id=None,
+                size=size,
+                overlap=overlap,
+                output=output,
+            )
+
+    for page_no, text, origin, analysis_id in extra_entries:
+        _chunk_span(
+            page_no,
+            text,
+            0,
+            len(text),
+            origin=origin,
+            analysis_id=analysis_id,
+            heading_path=[],
+            section_id=None,
+            size=size,
+            overlap=overlap,
+            output=output,
+        )
+
     return output
 
 
-def _resolve(extracted: dict, chunk: dict) -> str | None:
-    page = next(
-        (
-            value
-            for value in extracted.get("pages") or []
-            if int(value.get("page") or 0) == int(chunk["page"])
-            and str(value.get("origin") or "extracted_text")
-            == str(chunk.get("origin") or "extracted_text")
-        ),
-        None,
-    )
-    if page is None:
-        return None
-    text = str(page.get("text") or "")
-    excerpt = text[int(chunk["start_character"]):int(chunk["end_character"])]
-    return excerpt if hashlib.sha1(excerpt.encode()).hexdigest() == chunk.get("text_sha1") else None
+def _resolve(extracted: Mapping[str, object], chunk: Mapping[str, object]) -> str | None:
+    from . import documents
+
+    target_page = int(chunk["page"])
+    target_origin = str(chunk.get("origin") or "extracted_text")
+    for value in extracted.get("pages") or []:
+        if not isinstance(value, Mapping) or int(value.get("page") or 0) != target_page:
+            continue
+        if "origin" in value and value.get("origin"):
+            if str(value.get("origin")) != target_origin:
+                continue
+            text = str(value.get("text") or "")
+        elif target_origin == "structured_markdown":
+            text = str(value.get("markdown") or "")
+        elif target_origin == "model_transcript":
+            text = documents.page_transcript_markdown(value)
+        elif target_origin == "extracted_text":
+            text = str(value.get("text") or "")
+        else:
+            continue
+        excerpt = text[int(chunk["start_character"]) : int(chunk["end_character"])]
+        if hashlib.sha1(excerpt.encode()).hexdigest() == chunk.get("text_sha1"):
+            return excerpt
+    return None
 
 
 def _index_payload(extracted: dict, analysis: dict | None) -> dict:
@@ -186,15 +521,37 @@ def _index_payload(extracted: dict, analysis: dict | None) -> dict:
     pages: list[dict] = []
     has_page_transcripts = False
     for page in extracted.get("pages") or []:
+        page_no = int(page.get("page") or 1)
+        markdown = str(page.get("markdown") or "")
         text = str(page.get("text") or "")
         transcript_md = documents.page_transcript_markdown(page)
-        if text:
-            pages.append({**dict(page), "origin": "extracted_text", "analysis_id": None})
+        if markdown.strip():
+            pages.append(
+                {
+                    **dict(page),
+                    "page": page_no,
+                    "text": markdown,
+                    "characters": len(markdown),
+                    "origin": "structured_markdown",
+                    "analysis_id": None,
+                }
+            )
+        elif text:
+            pages.append(
+                {
+                    **dict(page),
+                    "page": page_no,
+                    "text": text,
+                    "characters": len(text),
+                    "origin": "extracted_text",
+                    "analysis_id": None,
+                }
+            )
         if transcript_md:
             has_page_transcripts = True
             pages.append(
                 {
-                    "page": int(page.get("page") or 1),
+                    "page": page_no,
                     "text": transcript_md,
                     "characters": len(transcript_md),
                     "origin": "model_transcript",
@@ -221,6 +578,17 @@ def _index_payload(extracted: dict, analysis: dict | None) -> dict:
             }
         )
     return {**dict(extracted), "pages": pages}
+
+
+def _resolve_outline(workspace: Workspace, document_id: str, extracted: dict) -> dict:
+    """Return the persisted outline when current, else compute it deterministically in memory."""
+    from . import document_outline
+
+    if document_outline.is_current(workspace, document_id, extracted):
+        loaded = document_outline.load_outline(workspace, document_id)
+        if loaded is not None:
+            return loaded
+    return document_outline.build_outline(extracted, document_id=document_id)
 
 
 def _current_analysis(
@@ -255,7 +623,7 @@ def _read_chunks(path: Path) -> list[dict]:
 
 def build_index(workspace: Workspace, document_id: str) -> dict:
     """Build one index locally. This function never invokes the chat model."""
-    from . import document_analysis, documents
+    from . import document_analysis, document_outline, documents
     document = next((item for item in workspace.documents if item.get("id") == document_id), None)
     if document is None:
         raise WorkspaceError(f"Document '{document_id}' not found.")
@@ -284,19 +652,24 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
         text_sha = document_analysis.extracted_text_sha(extracted)
         analysis_content_sha1 = document_analysis.derived_text_index_sha(analysis)
         t_sha1 = documents.transcript_sha1(extracted)
+        outline = _resolve_outline(workspace, document_id, extracted)
+        outline_id = document_outline.outline_identity(extracted)
         indexed_payload = _index_payload(extracted, analysis)
-        chunks = search_chunks(indexed_payload)
+        chunks = search_chunks(indexed_payload, outline=outline)
         if not chunks:
             manifest = {"schema_version": 1, "document_id": document_id,
                         "source_sha1": document.get("sha1"),
-                        **_manifest_identity(text_sha, analysis_content_sha1, t_sha1),
-                        "identity": index_identity(text_sha, analysis_content_sha1, t_sha1),
+                        **_manifest_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
+                        "identity": index_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
                         "state": "unsupported",
                         "chunk_count": 0, "error": "The document contains no searchable text."}
             write_json_atomic(_manifest_path(workspace, document_id), manifest)
             document_analysis.update_status(workspace, document_id, search_index_state="unsupported")
             return manifest
-        texts = [_resolve(indexed_payload, chunk) or "" for chunk in chunks]
+        texts = [
+            _matching_text(_resolve(indexed_payload, chunk) or "", chunk.get("heading_path"))
+            for chunk in chunks
+        ]
         backend = embedding.get_backend()
         try:
             vectors = []
@@ -320,8 +693,8 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
         vector_tmp.replace(_vectors_path(workspace, document_id))
         manifest = {"schema_version": 1, "document_id": document_id,
                     "source_sha1": document.get("sha1"),
-                    **_manifest_identity(text_sha, analysis_content_sha1, t_sha1),
-                    "identity": index_identity(text_sha, analysis_content_sha1, t_sha1),
+                    **_manifest_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
+                    "identity": index_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
                     "state": "ready",
                     "chunk_count": len(chunks), "vector_count": len(vectors),
                     "created_at": documents.utcnow(), "error": vector_error,
@@ -332,7 +705,7 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
 
 
 def manifest_state(workspace: Workspace, document_id: str) -> dict:
-    from . import document_analysis, documents
+    from . import document_analysis, document_outline, documents
     document = next((item for item in workspace.documents if item.get("id") == document_id), None)
     if document is None:
         raise WorkspaceError(f"Document '{document_id}' not found.")
@@ -354,12 +727,25 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
         }
     extracted = documents.extract_document(workspace, document_id)
     analysis = _current_analysis(workspace, document)
+    derived_sha = document_analysis.derived_text_index_sha(analysis)
+    t_sha1 = documents.transcript_sha1(extracted)
+    state = manifest.get("state") or "pending"
+    if state == "unsupported" and not manifest.get("identity"):
+        if (
+            manifest.get("source_sha1") != document.get("sha1")
+            or document.get("text_state") != "image_only"
+            or bool(derived_sha)
+            or bool(t_sha1)
+        ):
+            state = "stale"
+        return {**manifest, "state": state}
+    outline_id = document_outline.outline_identity(extracted)
     expected = index_identity(
         document_analysis.extracted_text_sha(extracted),
-        document_analysis.derived_text_index_sha(analysis),
-        documents.transcript_sha1(extracted),
+        derived_sha,
+        t_sha1,
+        outline_id,
     )
-    state = manifest.get("state") or "pending"
     if manifest.get("identity") != expected or manifest.get("source_sha1") != document.get("sha1"):
         state = "stale"
     return {**manifest, "state": state}
@@ -433,23 +819,41 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
         for index, chunk in enumerate(chunks):
             if allowed_pages is not None and int(chunk["page"]) not in allowed_pages:
                 continue
-            excerpt = _resolve(indexed_payload, chunk)
-            if excerpt is None:
+            stored = _resolve(indexed_payload, chunk)
+            if stored is None:
                 continue
+            origin = str(chunk.get("origin") or "extracted_text")
+            # Offsets address the stored layer; the excerpt is shown to the
+            # auditor and carried into anchors, so a Markdown span is given as
+            # the text it reads as (stage C), not as ``|**CFO**|<br>``.
+            excerpt = (
+                document_analysis.markdown_plain_text(stored)
+                if origin == "structured_markdown"
+                else stored
+            )
+            if not excerpt.strip():
+                continue
+            heading_path = list(chunk.get("heading_path") or [])
             lexical = _bm25(query_terms, chunk.get("term_frequencies") or {}, int(chunk.get("token_count") or 0),
                             document_frequencies, len(all_chunks), average_length)
             vector_score = sum(a * b for a, b in zip(query_vector, vectors[index])) if query_vector and index < len(vectors) else 0.0
-            folded = excerpt.casefold(); exact = 1.5 if query.casefold() in folded else 0.0
+            folded = _matching_text(excerpt, heading_path).casefold()
+            exact = 1.5 if query.casefold() in folded else 0.0
             identifiers = [term for term in query_terms if any(char.isdigit() for char in term) or len(term) >= 8]
             identifier_boost = .35 * sum(term in folded for term in identifiers)
             score = lexical + max(0.0, vector_score) * .75 + exact + identifier_boost
             if score > 0:
-                candidates.append({"document_id": document_id, "page": int(chunk["page"]),
-                                   "start_character": int(chunk["start_character"]), "end_character": int(chunk["end_character"]),
-                                   "excerpt": excerpt, "score": score, "lexical_score": lexical,
-                                   "vector_score": vector_score,
-                                   "origin": str(chunk.get("origin") or "extracted_text"),
-                                   "analysis_id": chunk.get("analysis_id")})
+                candidate = {"document_id": document_id, "page": int(chunk["page"]),
+                             "start_character": int(chunk["start_character"]), "end_character": int(chunk["end_character"]),
+                             "excerpt": excerpt, "score": score, "lexical_score": lexical,
+                             "vector_score": vector_score,
+                             "origin": origin,
+                             "analysis_id": chunk.get("analysis_id"),
+                             "heading_path": heading_path,
+                             "_stored": stored}
+                if chunk.get("section_id"):
+                    candidate["section_id"] = chunk["section_id"]
+                candidates.append(candidate)
     candidates.sort(key=lambda value: (-value["score"], value["document_id"], value["page"], value["start_character"]))
     selected, used, total = [], set(), 0
     for result in candidates:
@@ -473,9 +877,17 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
         remaining = max_characters - total
         if remaining <= 0 or len(selected) >= min(20, max(1, int(top_k))):
             break
+        stored = result.pop("_stored")
         if len(result["excerpt"]) > remaining:
-            result["excerpt"] = result["excerpt"][:remaining]
-            result["end_character"] = result["start_character"] + remaining
+            # Truncate the stored span so the offsets keep addressing it; a
+            # Markdown span's readable text is never longer than the span.
+            stored = stored[:remaining]
+            result["end_character"] = result["start_character"] + len(stored)
+            result["excerpt"] = (
+                document_analysis.markdown_plain_text(stored)
+                if result["origin"] == "structured_markdown"
+                else stored
+            )
         document = known[result["document_id"]]
         anchor = document_anchor(document, result["page"], result["excerpt"], generated_by="document-search")
         if result["origin"] in {"vision_transcript", "model_transcript"}:

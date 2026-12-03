@@ -620,6 +620,53 @@ far as that path needs before it is widened.
 Steps 1 and 2 can run in parallel: they touch different code and meet only at
 the ref grammar. After that the order is sequential.
 
+### Step 1 in chunks: the file model
+
+Much of step 1 already exists in some form. The ref grammar and an index of
+artifacts are in `agent/artifact_index.py`. Hashing by ref is in
+`artifact_hashes.artifact_projection`, covering planning, RCM rows, documents,
+tests, findings, the report and a few more. A generic staleness rule exists:
+`currency()` in `agent/capabilities/_shared.py` compares the `workflow_parents`
+an executor stamped against the hashes now, and treats an unstamped artifact as
+current. Checkpoints are content-addressed, writes are revisioned, and the RCM
+and the APM already export and import.
+
+What is missing:
+
+- **Provenance is scattered** across `created_by`, `agent_run_id`,
+  `workflow_parents`, `apm_sha1`, `schema_basis`, `source_sha1` and
+  `generated_by`, and few kinds carry all of them.
+- **Sign-off takes four shapes:** `auditor_confirmed` and `confirmed_*` on
+  findings, `review_status` and `prepared_by` on RCM rows, a reviewed document
+  analysis, and document-test dispositions.
+- **Some artifacts are not indexed at all:** cycle rulesets, document schemas,
+  working papers and the EDA memo.
+- **A file of no known kind has nowhere to go.**
+
+| # | Chunk | What it does | Depends on |
+|---|---|---|---|
+| 1a | **Kind registry and one index** | One declaration per kind: its name, where it is stored, whether it is a bundle or a single file, its viewer, and the rule for how a model may see it (declared here, enforced in step 3). `artifact_index` and `artifact_projection` both read from it, and the missing kinds are added. An architecture test, in the manner of `test_tenancy.py`, fails when a workspace folder is claimed by no kind. No behaviour change | — |
+| 1b | **Provenance, read side** | One `provenance` projection (`produced_by`, `derived_from {ref: sha}`, `revision`), assembled from the scattered fields and shown in the index and `get_artifact`. It writes nothing new, and it shows which kinds carry no stamp at all | 1a |
+| 1c | **Provenance on write** | Unit-pipeline executors stamp the standard block: run, unit, capability, worker and prompt hash, and inputs with their hashes. Route edits stamp the person. The old fields stay for the readers that use them, and `currency()` reads `derived_from` first. Nothing needs migrating, because "unstamped means current" is already the rule | 1b |
+| 1d | **Staleness for every kind** | `artifact_projection` is extended to every registered kind, and listings show `current`, `stale` or `unstamped` with the inputs that moved. Capability readiness keeps its own logic; this is the shared layer the folder view and the agent read. `LIVE_PARENTS` still applies: the memorandum never makes anything stale | 1a, 1c |
+| 1e | **Sign-off, unified** | A sign-off projection per file: prepared by, reviewed by, when, and the content hash at review, so "changed since review" comes for free. Adapters over the four existing shapes come first, then one write route. No storage migration yet | 1b |
+| 1f | **Free files** | A `Files/` area holding content (Markdown, xlsx, docx, PDF) with a metadata sidecar that carries the contract. Writes are revisioned through `workspace_transactions`, and the files are indexed and checkpointed. Ships the `generic` kind, and the `checklist` kind with its schema | 1a, 1c |
+| 1g | **Folder view** | A `GET /files` tree: inputs, each bundle as one item, and free files. The existing pages become viewers by kind, with a generic viewer for an unknown kind. Bundles export as one workbook: the RCM already does, and findings and tests follow | 1a; badges from 1d, 1e |
+
+**Order and size.**
+
+- **The vertical slice** needs only 1a → 1b → 1c → 1f and the bare listing from
+  1g. The rest of 1d, 1e and the folder UI can follow while steps 2 and 3
+  start.
+- **1c is the largest chunk**, because every executor changes. The shared
+  stamping helper lands first, then a few executors at a time.
+- **1a and 1b are the smallest**: mostly declarations and a projection.
+- **1e carries the most risk.** The four sign-off shapes mean different things —
+  a confirmed finding is not a reviewed RCM row — and the adapter layer must not
+  flatten that difference.
+- **Agent tools to write and revise files are left to step 6.** 1f gives a
+  skill's output somewhere to land, which is all step 3 needs.
+
 ### The vertical slice
 
 Building each layer to completion before the next risks months with nothing

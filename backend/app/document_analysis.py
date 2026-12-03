@@ -460,27 +460,55 @@ def _authoritative_status(workspace: Workspace, document: dict) -> dict:
         )
     search_manifest = _read_json(workspace.root / "Documents" / ".search" / document["id"] / "manifest.json", {})
     if search_manifest:
-        runtime = embedding.status()
-        runtime_mismatch = (
-            search_manifest.get("embedding_model_sha256") != runtime.get("model_sha256")
-            or int(search_manifest.get("embedding_dimension") or 0) != int(runtime.get("dimension") or 0)
-            or search_manifest.get("tokenizer_version") != runtime.get("tokenizer_version")
-        )
-        analysis_mismatch = search_manifest.get(
-            "analysis_content_sha1", ""
-        ) != derived_text_index_sha(active)
-        transcript_mismatch = (
-            str(search_manifest.get("transcript_sha1") or "") != current_transcript_sha
-        )
-        if (
-            search_manifest.get("source_sha1") != document.get("sha1")
-            or runtime_mismatch
-            or analysis_mismatch
-            or transcript_mismatch
-        ):
-            result["search_index_state"] = "stale"
+        from . import document_outline, document_search
+
+        manifest_state = search_manifest.get("state") or "pending"
+        derived_sha = derived_text_index_sha(active)
+        if manifest_state == "unsupported" and not search_manifest.get("identity"):
+            if (
+                search_manifest.get("source_sha1") != document.get("sha1")
+                or document.get("text_state") != "image_only"
+                or bool(derived_sha)
+                or bool(current_transcript_sha)
+            ):
+                result["search_index_state"] = "stale"
+            else:
+                result["search_index_state"] = "unsupported"
         else:
-            result["search_index_state"] = search_manifest.get("state") or "pending"
+            runtime = embedding.status()
+            runtime_mismatch = (
+                search_manifest.get("embedding_model_sha256") != runtime.get("model_sha256")
+                or int(search_manifest.get("embedding_dimension") or 0) != int(runtime.get("dimension") or 0)
+                or search_manifest.get("tokenizer_version") != runtime.get("tokenizer_version")
+            )
+            chunker_mismatch = (
+                search_manifest.get("search_chunker_version")
+                != document_search.SEARCH_CHUNKER_VERSION
+            )
+            analysis_mismatch = search_manifest.get(
+                "analysis_content_sha1", ""
+            ) != derived_sha
+            transcript_mismatch = (
+                str(search_manifest.get("transcript_sha1") or "") != current_transcript_sha
+            )
+            expected_outline = (
+                document_outline.outline_identity(extraction) if extraction else ""
+            )
+            outline_mismatch = (
+                bool(expected_outline)
+                and str(search_manifest.get("outline_identity") or "") != expected_outline
+            )
+            if (
+                search_manifest.get("source_sha1") != document.get("sha1")
+                or runtime_mismatch
+                or chunker_mismatch
+                or analysis_mismatch
+                or transcript_mismatch
+                or outline_mismatch
+            ):
+                result["search_index_state"] = "stale"
+            else:
+                result["search_index_state"] = manifest_state
     elif (
         document.get("text_state") == "image_only"
         and not bool((active or {}).get("derived_text_markdown"))
