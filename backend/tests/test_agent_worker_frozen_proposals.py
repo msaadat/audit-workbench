@@ -200,6 +200,7 @@ def _classification(getfixture):
 @builds("skills.single")
 def _skill(getfixture):
     class _Request:
+        context = type("Bundle", (), {"items": ()})()
         unit_input = {
             "skill": {
                 "name": "policy-checklist",

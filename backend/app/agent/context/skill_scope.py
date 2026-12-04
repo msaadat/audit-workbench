@@ -22,6 +22,7 @@ from .adapters import (
     instruction_candidates,
 )
 from .resolver import ContextCandidate, ContextScope
+from .skill_coverage import document_coverage, page_ranges, supplied_page
 
 SKILL_DOCUMENT_SOURCE_ID = "documents"
 SKILL_TABLE_METADATA_SOURCE_ID = "table_metadata"
@@ -29,18 +30,16 @@ SKILL_TABLE_PROFILE_SOURCE_ID = "table_profile"
 SKILL_ARTIFACT_SOURCE_ID = "artifacts"
 SKILL_INSTRUCTION_SOURCE_ID = "instruction"
 
-#: Per document, before the preset's own budget: a skill over a long policy
-#: reads its pages in order until the budget runs out, and the manifest says
-#: which pages were left out.
-SKILL_DOCUMENT_CHARACTERS = 80_000
+#: How much of one document becomes candidates. Far above the preset's own
+#: budget on purpose: the preset decides what is supplied, and every page it
+#: could not fit is then an omission the run can state. A page past this
+#: bound is still counted as held (:func:`skill_documents`), so a document
+#: longer than it never reads as complete.
+SKILL_DOCUMENT_CHARACTERS = 1_000_000
 
 
-def skill_document_candidates(
-    workspace: Workspace, document_id: str
-) -> tuple[ContextCandidate, ...]:
-    """Every page of one document, in page order, as ``raw_pages``."""
-
-    context = document_context.get_document_context(
+def _pages_context(workspace: Workspace, document_id: str) -> dict:
+    return document_context.get_document_context(
         workspace,
         str(document_id),
         "pages",
@@ -50,6 +49,22 @@ def skill_document_candidates(
         stage="skill",
         record_activity=False,
     )
+
+
+def _text_pages(context: dict) -> list[int]:
+    return [
+        int(page["page"])
+        for page in context.get("page_items") or []
+        if str(page.get("text") or "").strip()
+    ]
+
+
+def skill_document_candidates(
+    workspace: Workspace, document_id: str
+) -> tuple[ContextCandidate, ...]:
+    """Every page of one document, in page order, as ``raw_pages``."""
+
+    context = _pages_context(workspace, document_id)
     return tuple(
         ContextCandidate(
             source_ref=f"document:{document_id}:page:{int(page['page']):05d}",
@@ -71,6 +86,40 @@ def skill_document_candidates(
         for page in context.get("page_items") or []
         if str(page.get("text") or "").strip()
     )
+
+
+def skill_documents(workspace: Workspace, input_refs: Iterable[str]) -> list[dict]:
+    """The pages each named document holds, before any budget is applied.
+
+    This is the denominator a run's coverage is stated against. It is taken
+    from the same page items the candidates are built from, so a page counts as
+    held exactly when it could have been supplied; blank pages are neither.
+    Pages beyond :data:`SKILL_DOCUMENT_CHARACTERS` are added from the
+    document's page count, so a very long document is held in full.
+    """
+
+    held: list[dict] = []
+    for ref in input_refs:
+        kind, _, document_id = str(ref).partition(":")
+        if kind != "document":
+            continue
+        context = _pages_context(workspace, document_id)
+        pages = _text_pages(context)
+        if context.get("trimmed"):
+            document = next(
+                (item for item in workspace.documents if item.get("id") == document_id),
+                {},
+            )
+            total = int(document.get("pages") or 0)
+            pages.extend(range(max(pages, default=0) + 1, total + 1))
+        held.append(
+            {
+                "id": document_id,
+                "title": str(context.get("title") or document_id),
+                "pages": sorted(set(pages)),
+            }
+        )
+    return held
 
 
 def skill_artifact_candidates(
@@ -149,5 +198,9 @@ __all__ = [
     "SKILL_INSTRUCTION_SOURCE_ID",
     "SKILL_TABLE_METADATA_SOURCE_ID",
     "SKILL_TABLE_PROFILE_SOURCE_ID",
+    "document_coverage",
+    "page_ranges",
+    "skill_documents",
     "skill_scope",
+    "supplied_page",
 ]

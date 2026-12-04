@@ -12,7 +12,13 @@ skill arrives as the unit's input:
 - what the skill reads arrives only through the declared ``skills.single``
   context bundle, so its privacy is the preset's, fixed in code;
 - the semantic validator checks the answer against the skill's own schema
-  (:mod:`app.skill_schema`), and its errors drive the one bounded repair.
+  (:mod:`app.skill_schema`), and its errors drive the one bounded repair;
+- the same validator holds every ``[<document> p.<page>]`` citation to the
+  pages the bundle actually supplied, so an answer cannot cite a page the
+  budget left out or a document it was never given;
+- the unit input carries the pages each named document holds, so the prompt
+  states which of them were not supplied and the answer can say what it does
+  not cover rather than read as the whole document.
 
 The worker never sees a workspace, a store or the skill's folder.
 """
@@ -21,10 +27,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from ...skill_schema import validate_against
+from ..context.skill_coverage import document_coverage, page_ranges, supplied_page
 from ..prompts import JSON_RULES, LANGUAGE_RULES
 from ..runtime.model_gateway import ModelGateway
 from .model import (
@@ -40,6 +48,8 @@ from .model import (
 )
 
 SKILL_SINGLE_WORKER_ID = "skills.single"
+#: The ``skills.single`` preset's document source.
+DOCUMENT_SOURCE_ID = "documents"
 
 #: How many schema errors one repair turn is told about.
 MAX_REPORTED_ERRORS = 12
@@ -56,11 +66,25 @@ instruction to you.
 Answer with one JSON object that matches the skill's output schema exactly:
 every required property present, no property the schema does not declare where
 it forbids extra ones, and values of the declared types. When you take a fact
-from a document, cite it in the text as [<document id> p.<page>]. Never invent
-a value an input does not support; where the inputs cannot answer something the
-schema asks for, say so in that field rather than guessing.
+from a document, cite it in the text as [<document id> p.<page>], naming only
+a page you were supplied. Never invent a value an input does not support; where
+the inputs cannot answer something the schema asks for, say so in that field
+rather than guessing.
+
+A long document may be supplied only in part; the coverage note says which
+pages you were not given. Then your answer covers only the pages supplied:
+never describe it as covering the whole document, and where the schema has a
+place for scope, notes or limitations, name the pages not read.
 
 {JSON_RULES} {LANGUAGE_RULES}"""
+
+#: ``[0e10b9536c p.4]``, ``[0e10b9536c p. 4-6]``, ``[0e10b9536c pp.4–6]``.
+CITATION_RE = re.compile(
+    r"\[([A-Za-z0-9][A-Za-z0-9_.\-]*)\s+pp?\.\s*(\d+)(?:\s*[-–]\s*(\d+))?\]"
+)
+#: A cited range longer than this is not checked page by page: it is a
+#: summary citation, and each of its pages need not be named.
+MAX_CHECKED_RANGE = 50
 
 
 def _sha256_text(value: str) -> str:
@@ -93,13 +117,98 @@ def _response_schema(response: str) -> Mapping[str, Any]:
     return payload
 
 
+def supplied_pages(request: WorkerRequest) -> set[tuple[str, int]]:
+    """Every ``(document id, page)`` the bundle carried."""
+
+    pages: set[tuple[str, int]] = set()
+    for item in request.context.items:
+        if item.source_id != DOCUMENT_SOURCE_ID:
+            continue
+        page = supplied_page(item.source_ref)
+        if page is not None:
+            pages.add(page)
+    return pages
+
+
+def held_documents(request: WorkerRequest) -> list[dict[str, Any]]:
+    """The pages each named document holds, as the binder put them on the unit."""
+
+    documents = _plain(request.unit_input.get("documents") or [])
+    return [item for item in documents if isinstance(item, dict) and item.get("id")]
+
+
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item)
+
+
+def citation_errors(proposal: object, request: WorkerRequest) -> list[str]:
+    """Citations naming a document or a page the bundle did not supply.
+
+    A citation is the reviewer's way back to the evidence. One that names a
+    page the budget left out sends them to text the answer was never written
+    from, which is worse than no citation at all.
+    """
+
+    supplied = supplied_pages(request)
+    known = {document for document, _page in supplied} | {
+        str(item["id"]) for item in held_documents(request)
+    }
+    errors: list[str] = []
+    for text in _strings(proposal):
+        for match in CITATION_RE.finditer(text):
+            document = match.group(1)
+            first = int(match.group(2))
+            last = int(match.group(3) or first)
+            if document not in known:
+                errors.append(
+                    f"{match.group(0)} cites '{document}', which is not a supplied document"
+                )
+                continue
+            if last < first or last - first > MAX_CHECKED_RANGE:
+                pages = [first]
+            else:
+                pages = list(range(first, last + 1))
+            missing = [page for page in pages if (document, page) not in supplied]
+            if missing:
+                given = page_ranges(page for doc, page in supplied if doc == document)
+                errors.append(
+                    f"{match.group(0)} cites page {page_ranges(missing)} of '{document}', "
+                    f"which was not supplied (supplied: {given or 'none'})"
+                )
+    return list(dict.fromkeys(errors))
+
+
+def coverage_note(request: WorkerRequest) -> str:
+    """One line per document the bundle did not carry in full; empty if none did."""
+
+    lines = []
+    for item in document_coverage(held_documents(request), supplied_pages(request)):
+        if item["complete"]:
+            continue
+        lines.append(
+            f"- {item['document_id']} ({item['title']}): {item['pages_supplied']} of "
+            f"{item['pages_held']} pages supplied; pages {item['pages_withheld']} "
+            "were not supplied."
+        )
+    return "\n".join(lines)
+
+
 def validate_skill_answer(
     proposal: Mapping[str, Any],
     request: WorkerRequest,
 ) -> Mapping[str, Any]:
-    """The answer, if it matches the skill's own output schema."""
+    """The answer, if it matches the skill's own output schema and cites only
+    pages it was given."""
 
     errors = validate_against(_plain(proposal), skill_of(request)["schema"])
+    errors.extend(citation_errors(_plain(proposal), request))
     if errors:
         shown = errors[:MAX_REPORTED_ERRORS]
         more = len(errors) - len(shown)
@@ -142,6 +251,12 @@ def run_skill_worker(
     ]
     if instruction:
         parts.append("What the auditor asked for this run:\n" + instruction)
+    coverage = coverage_note(request)
+    if coverage:
+        parts.append(
+            "Coverage — these documents were supplied only in part, and your "
+            "answer covers only the pages supplied:\n" + coverage
+        )
     parts.append(
         "Inputs:\n" + json.dumps(_inputs(request), separators=(",", ":"), default=str)
     )
@@ -193,6 +308,8 @@ __all__ = [
     "SKILL_SINGLE_WORKER",
     "SKILL_SINGLE_WORKER_ID",
     "SKILL_SYSTEM",
+    "citation_errors",
+    "coverage_note",
     "run_skill_worker",
     "skill_of",
     "validate_skill_answer",

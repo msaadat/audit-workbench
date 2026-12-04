@@ -31,7 +31,8 @@ from .base import BaseRunner
 from .capabilities import SKILLS_REGISTRY
 from .capabilities.skills import SkillRunRequest, resolve_run
 from .context import ContextResolver
-from .context.skill_scope import skill_scope
+from .context.skill_coverage import document_coverage, supplied_page
+from .context.skill_scope import skill_documents, skill_scope
 from .executors import EXECUTORS
 from .executors.skills import SKILL_OUTPUT_EXECUTOR_ID, SkillOutputExecutorTarget
 from .execution_support import refresh_workspace, resolve_context, workflow_scope
@@ -144,15 +145,38 @@ class SkillWorkflowExecution(BaseRunner):
         )
         target = self._target(request)
         self.task_status(task, "running")
+        # The pages each named document holds, before any budget: the worker
+        # states against it which pages were not supplied, and the filed
+        # output records the same coverage.
+        documents = skill_documents(self.ws, request.input_refs)
 
         def context_provider():
-            return resolve_context(
+            manifest, bundle = resolve_context(
                 self,
                 self.context_resolver,
                 capability,
                 unit,
                 skill_scope(self.ws, request.input_refs, instruction=request.instruction),
             )
+            supplied = [
+                page
+                for page in (
+                    supplied_page(selection.source_ref)
+                    for selection in manifest.selections
+                    if selection.source_id == "documents"
+                )
+                if page is not None
+            ]
+            target.coverage = document_coverage(documents, supplied)
+            for item in target.coverage:
+                if not item["complete"]:
+                    self.warn(
+                        f"Skill '{definition['name']}': {item['pages_supplied']} of "
+                        f"{item['pages_held']} pages of '{item['title']}' fitted the "
+                        f"run's budget; pages {item['pages_withheld']} were not read, "
+                        "and the output records this."
+                    )
+            return manifest, bundle
 
         def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
             self.ws = target.workspace
@@ -170,6 +194,7 @@ class SkillWorkflowExecution(BaseRunner):
                 unit_input={
                     "kind": unit.get("kind"),
                     "run_key": request.run_key,
+                    "documents": documents,
                     "skill": {
                         "name": definition["name"],
                         "version": definition["version"],

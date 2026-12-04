@@ -863,6 +863,34 @@ minimal part of 1f (a free-files area) is built with the first slice.
 - **Live check.** On `gpt-6.1-sol-2`, the checklist skill over the
   procurement SOP wrote 29 cited items in one call, taking 38 seconds.
 
+**Coverage and citations (4 December 2026).** A review of S2 found that a
+`single` run over a long document could read as complete when it was not. The
+preset's 60,000-character document budget dropped pages, and nothing told the
+model or the output. Because the document source was not contiguous, it could
+even drop a page from the middle of a document. The model's
+`[<document> p.<page>]` citations were also never checked. Both are fixed:
+
+- **Pages are read in order.** The document source is `contiguous`, so a run
+  reads a prefix of each document and stops at the first page that does not
+  fit.
+- **The model is told what it did not get.** The binder records the pages each
+  named document holds before the budget applies
+  (`skill_scope.skill_documents`). The worker compares them with the pages the
+  bundle carried and adds a coverage note naming the missing pages. The prompt
+  says the answer covers only the supplied pages.
+- **The file says so too.** The output carries `coverage` per document (pages
+  held, supplied and withheld) and `complete`, and so does its model view. The
+  run warns.
+- **Citations must name supplied pages.** The worker's validator refuses a
+  citation to a document that was not supplied, or to a page the budget left
+  out, and the one repair corrects it.
+
+The helpers are in `agent/context/skill_coverage.py`, a pure module the worker
+can import. Two things remain open. With two documents named, the first can use
+the whole budget and the second be withheld entirely; the output now says so,
+but the budget is not shared out between documents. And a document longer than
+the budget still needs S4, which reads the section notes rather than the pages.
+
 **Order, alongside the document-analysis plan.** S1 → S2 → S3 are done.
 On the document side, stage F (3.3) and then stage G (3.4, 3.5) come next; S4
 and S5 follow stage F. Gap analysis is the plan's stage I, built there as a

@@ -52,6 +52,10 @@ class SkillOutputExecutorTarget:
     #: ``name``, ``scope``, ``version``, ``output_kind`` and ``title``.
     skill: Mapping[str, object]
     input_refs: tuple[str, ...] = field(default_factory=tuple)
+    #: Per named document, how many of its pages the run was given; set when
+    #: the context is resolved, before the commit. Empty for a run that named
+    #: no document.
+    coverage: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
@@ -129,6 +133,7 @@ def execute_skill_output(request: ExecutorRequest, raw_target: object) -> Execut
                 for key in ("name", "scope", "version", "mode")
             },
             input_refs=list(target.input_refs),
+            coverage=list(target.coverage),
             provenance=artifact_provenance.stamp(request, run_id=target.run_id),
             file_id=file_id,
         )

@@ -53,16 +53,17 @@ CHECKLIST_SCHEMA = {
     },
 }
 
-ANSWER = {
-    "items": [
-        {
-            "item": "1",
-            "requirement": "Payments above 50,000 carry two signatures",
-            "evidence_expected": "Signed payment vouchers",
-            "citation": "[doc p.1]",
-        }
-    ]
-}
+def _answer(document_id: str, page: int = 1) -> dict:
+    return {
+        "items": [
+            {
+                "item": "1",
+                "requirement": "Payments above 50,000 carry two signatures",
+                "evidence_expected": "Signed payment vouchers",
+                "citation": f"[{document_id} p.{page}]",
+            }
+        ]
+    }
 
 SCRIPT_MD = """---
 name: customer-count
@@ -222,7 +223,8 @@ def test_a_single_skill_runs_through_the_pipeline_and_files_its_answer(
 ):
     ws, document_id = _with_policy(workspace_with_data)
     skills.save_skill(ws, skill_md=CHECKLIST_MD, schema=CHECKLIST_SCHEMA)
-    fake = _configured(monkeypatch, {"agent:skill": ANSWER})
+    answer = _answer(document_id)
+    fake = _configured(monkeypatch, {"agent:skill": answer})
 
     run = _run(ws, "policy-checklist", [f"document:{document_id}"])
 
@@ -233,7 +235,14 @@ def test_a_single_skill_runs_through_the_pipeline_and_files_its_answer(
     assert "Payments above 50,000" in calls[0]["user"]
     ws = ws.reload()
     (filed,) = ws.files
-    assert filed["content"] == ANSWER
+    assert filed["content"] == answer
+    # A one-page policy read whole says so.
+    assert filed["complete"] is True
+    (coverage,) = filed["coverage"]
+    assert {key: value for key, value in coverage.items() if key != "title"} == {
+        "document_id": document_id, "pages_held": 1, "pages_supplied": 1,
+        "pages_withheld": "", "complete": True,
+    }
     assert filed["output_kind"] == "checklist"
     assert filed["skill"]["name"] == "policy-checklist"
     block = filed["provenance"]
@@ -259,7 +268,7 @@ def test_a_single_skill_runs_through_the_pipeline_and_files_its_answer(
 def test_an_edited_skill_stales_what_it_produced(monkeypatch, workspace_with_data):
     ws, document_id = _with_policy(workspace_with_data)
     skills.save_skill(ws, skill_md=CHECKLIST_MD, schema=CHECKLIST_SCHEMA)
-    _configured(monkeypatch, {"agent:skill": ANSWER})
+    _configured(monkeypatch, {"agent:skill": _answer(document_id)})
     _run(ws, "policy-checklist", [f"document:{document_id}"])
 
     skills.save_skill(
@@ -289,7 +298,7 @@ def test_an_answer_off_the_schema_is_repaired_once_then_fails(monkeypatch, works
 def test_inputs_the_skill_does_not_declare_are_refused(monkeypatch, workspace_with_data):
     ws = workspace_with_data
     skills.save_skill(ws, skill_md=CHECKLIST_MD, schema=CHECKLIST_SCHEMA)
-    fake = _configured(monkeypatch, {"agent:skill": ANSWER})
+    fake = _configured(monkeypatch, {"agent:skill": _answer("doc")})
 
     run = _run(ws, "policy-checklist", ["table:transactions"])
 
@@ -528,3 +537,98 @@ def test_wide_table_content_caps_within_max_json_characters(monkeypatch):
     # And free_files.build accepts it cleanly.
     record = free_files.build(title="Wide", content=content, content_type="table")
     assert record["content"]["rows_withheld"] == content["rows_withheld"]
+
+
+# --------------------------------------------------------------------------- #
+# Coverage and citations
+# --------------------------------------------------------------------------- #
+def _long_policy(ws, pages: int = 10, characters: int = 9_000):
+    """A PDF whose text is longer than the ``skills.single`` document budget."""
+
+    pymupdf = pytest.importorskip("pymupdf")
+    pdf = pymupdf.open()
+    try:
+        for number in range(1, pages + 1):
+            page = pdf.new_page(width=595, height=842)
+            sentence = f"Clause {number} requires approval before payment. "
+            page.insert_textbox(
+                page.rect + (20, 20, -20, -20),
+                (sentence * (characters // len(sentence) + 1))[:characters],
+                fontsize=3,
+            )
+        payload = pdf.tobytes()
+    finally:
+        pdf.close()
+    document = documents.add_document(ws, "long-policy.pdf", payload)
+    return ws.reload(), str(document["id"])
+
+
+def test_coverage_helpers_name_the_pages_left_out():
+    from app.agent.context.skill_coverage import document_coverage, page_ranges, supplied_page
+
+    assert page_ranges([9, 1, 2, 3, 7, 10]) == "1-3, 7, 9-10"
+    assert page_ranges([]) == ""
+    assert supplied_page("document:abc:page:00012") == ("abc", 12)
+    assert supplied_page("table:customers") is None
+    held = [{"id": "a", "title": "A", "pages": [1, 2, 3, 4]}, {"id": "b", "title": "B", "pages": [1, 2]}]
+    coverage = document_coverage(held, [("a", 1), ("a", 2)])
+    assert coverage == [
+        {"document_id": "a", "title": "A", "pages_held": 4, "pages_supplied": 2,
+         "pages_withheld": "3-4", "complete": False},
+        # A document the budget never reached is not silently dropped.
+        {"document_id": "b", "title": "B", "pages_held": 2, "pages_supplied": 0,
+         "pages_withheld": "1-2", "complete": False},
+    ]
+
+
+def test_a_document_read_in_part_says_so_and_cites_only_pages_it_was_given(
+    monkeypatch, workspace_with_data
+):
+    ws, document_id = _long_policy(workspace_with_data)
+    skills.save_skill(ws, skill_md=CHECKLIST_MD, schema=CHECKLIST_SCHEMA)
+
+    def reply(user: str) -> dict:
+        # First answer cites the last page, which the budget left out; the
+        # repair cites the first.
+        return _answer(document_id, 1 if "was not supplied" in user else 10)
+
+    fake = _configured(monkeypatch, {"agent:skill": reply})
+
+    run = _run(ws, "policy-checklist", [f"document:{document_id}"])
+
+    assert run["status"] == "completed", run.get("error")
+    first, repair = _skill_calls(fake)
+    # The model was told which pages it did not get.
+    assert "supplied only in part" in first["user"]
+    assert "of 10 pages supplied" in first["user"]
+    assert "Clause 1 requires" in first["user"]
+    assert "Clause 10 requires" not in first["user"]
+    # A citation to a page it was not given is repaired, not filed.
+    assert f"[{document_id} p.10] cites page 10" in repair["user"]
+
+    (filed,) = ws.reload().files
+    assert filed["content"] == _answer(document_id, 1)
+    assert filed["complete"] is False
+    (coverage,) = filed["coverage"]
+    assert coverage["pages_held"] == 10
+    assert 0 < coverage["pages_supplied"] < 10
+    # Contiguous: what was read is a run of pages from the start.
+    assert coverage["pages_withheld"] == f"{coverage['pages_supplied'] + 1}-10"
+    # The run says so too, where an auditor reads it.
+    assert "were not read" in json.dumps(run.get("warnings") or [])
+    # And so does what a model reading the file later is shown.
+    assert free_files.model_view(filed)["complete"] is False
+
+
+def test_a_citation_to_a_document_never_supplied_is_repaired(monkeypatch, workspace_with_data):
+    ws, document_id = _with_policy(workspace_with_data)
+    skills.save_skill(ws, skill_md=CHECKLIST_MD, schema=CHECKLIST_SCHEMA)
+    fake = _configured(monkeypatch, {"agent:skill": _answer("someotherdoc")})
+
+    run = _run(ws, "policy-checklist", [f"document:{document_id}"])
+
+    calls = _skill_calls(fake)
+    assert len(calls) == 2
+    assert "'someotherdoc', which is not a supplied document" in calls[1]["user"]
+    assert run["status"] != "completed"
+    assert ws.reload().files == []

@@ -108,6 +108,7 @@ def build(
     output_kind: str = "generic",
     skill: Mapping | None = None,
     input_refs: list[str] | None = None,
+    coverage: list[Mapping] | None = None,
     provenance: Mapping | None = None,
     file_id: str | None = None,
 ) -> dict:
@@ -133,6 +134,15 @@ def build(
         "content": json.loads(encoded),
         **({"skill": dict(skill)} if skill else {}),
         "input_refs": [str(ref) for ref in input_refs or []],
+        # What of each named document the output was written from. A file
+        # made from part of a document must say so wherever it is read: here,
+        # in the model view, and on the page.
+        **({"coverage": [dict(item) for item in coverage]} if coverage else {}),
+        **(
+            {"complete": all(bool(item.get("complete")) for item in coverage)}
+            if coverage
+            else {}
+        ),
         "provenance": dict(provenance)
         if provenance
         else artifact_provenance.authored_by_person(user_id=_editor_id()),

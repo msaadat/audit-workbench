@@ -2557,6 +2557,10 @@ PRESETS.register(
                     selector=ContextSelector(selector_id="documents.all"),
                     representations=(ContextRepresentation("raw_pages"),),
                     budget=ContextBudget(max_items=400, max_characters=60_000),
+                    # Pages are read in order and stop at the first that does
+                    # not fit, so what a run covers is a run of pages it can
+                    # state, never a document with a hole in its middle.
+                    contiguous=True,
                 ),
                 ContextSource(
                     id="table_metadata",

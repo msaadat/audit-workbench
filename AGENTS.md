@@ -242,7 +242,11 @@ backend/app/
 |                                may use; pure, so the worker can validate
 |- free_files.py               - free files (file model 1f, minimal): the
 |                                ``Files`` collection where skill outputs land,
-|                                JSON answers or capped result tables
+|                                JSON answers or capped result tables; a skill
+|                                output carries ``coverage`` (pages held,
+|                                supplied and withheld per document) and
+|                                ``complete``, so part of a document never
+|                                reads as the whole
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- findings.py                 - evidence-linked findings CRUD, promotion, and
 |                                template-derived narrative completeness
@@ -351,7 +355,11 @@ backend/app/
    |                             worker, ``skills.single`` preset,
    |                             ``skills.output`` executor), a ``script``
    |                             unit through the sandbox and
-   |                             ``commit_local``
+   |                             ``commit_local``. Documents are read in page
+   |                             order and stop at the budget; the worker is
+   |                             told which pages it did not get, its citations
+   |                             must name supplied pages, and the run warns
+   |                             (``context/skill_coverage.py``)
    |- context_bundles.py       - bounded command-router context bundle
    |- actions.py               - registered action catalog and executors
    |- ledger.py                - domain-neutral action graph validation
