@@ -364,7 +364,12 @@ def _routed_pdf_pages(workspace: Workspace, document_id: str) -> list[dict]:
     source_sha1 = str(document.get("sha1") or "")
     specs: list[dict] = []
     for page in extracted.get("pages") or []:
-        if len(str(page.get("text") or "").strip()) >= document_service.MIN_TEXT_CHARACTERS:
+        is_textless = (
+            len(str(page.get("text") or "").strip())
+            < document_service.MIN_TEXT_CHARACTERS
+        )
+        is_visual_layout = document_service.is_visual_layout_page(page)
+        if not is_textless and not is_visual_layout:
             continue
         page_no = int(page.get("page") or 0)
         if page_no < 1:
@@ -379,6 +384,7 @@ def _routed_pdf_pages(workspace: Workspace, document_id: str) -> list[dict]:
                 "frame": page_no,
                 "prepared_set_identity": prepared_set_identity,
                 "has_transcript": document_service.page_transcription_settled(page),
+                "visual_layout": is_visual_layout and not is_textless,
             }
         )
     return specs
@@ -473,7 +479,22 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
         is_textless = bool(page.get("image_only")) or bool(
             page.get("no_usable_text_no_image")
         )
-        if not is_textless and markdown.strip():
+        is_visual_layout = document_service.is_visual_layout_page(page)
+        if (
+            (is_textless or is_visual_layout)
+            and not full_visual
+            and document_service.page_has_transcript(page)
+        ):
+            transcript_md = document_service.page_transcript_markdown(page)
+            eligible_pages.append(
+                {
+                    **dict(page),
+                    "text": transcript_md,
+                    "characters": len(transcript_md),
+                    "origin": "model_transcript",
+                }
+            )
+        elif not is_textless and markdown.strip():
             eligible_pages.append(
                 {
                     **dict(page),
@@ -484,16 +505,6 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
             )
         elif not is_textless and text:
             eligible_pages.append({**dict(page), "origin": "extracted_text"})
-        elif not full_visual and document_service.page_has_transcript(page):
-            transcript_md = document_service.page_transcript_markdown(page)
-            eligible_pages.append(
-                {
-                    **dict(page),
-                    "text": transcript_md,
-                    "characters": len(transcript_md),
-                    "origin": "model_transcript",
-                }
-            )
     limit = page_limit(scope)
     if limit:
         eligible_pages = eligible_pages[:limit]

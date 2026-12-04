@@ -159,6 +159,9 @@ def _validated_analysis(
             or request.proposal.get("transcription_markdown")
             or ""
         ).strip(),
+        "abstract_markdown": str(
+            request.proposal.get("abstract_markdown") or ""
+        ).strip(),
         "summary_markdown": summary,
         "summary_origin": str(
             request.proposal.get("summary_origin") or "model"
@@ -350,6 +353,20 @@ def execute_document_analysis(
         expected_parents=request.expected_parents,
     )
     target.workspace = committed.workspace
+    try:
+        from ... import document_search
+
+        if (
+            document_search.manifest_state(
+                committed.workspace, target.document_id
+            ).get("state")
+            == "stale"
+        ):
+            document_search.enqueue_indexing(
+                committed.workspace, [target.document_id], reason="analysis"
+            )
+    except Exception:
+        pass
     return _analysis_result(
         request,
         committed.workspace,

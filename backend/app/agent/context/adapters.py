@@ -856,7 +856,11 @@ def planning_context_document_candidates(
     candidates = []
     for document_id in _normalized_document_ids(workspace, document_ids):
         document = documents_by_id[document_id]
-        analysis = document_context.apm_document_context(workspace, document_id)
+        analysis = document_context.apm_document_context(
+            workspace,
+            document_id,
+            prefer_abstract=True,
+        )
         if analysis.get("outcome") == "supplied" and analysis.get("content"):
             representations: dict[str, object] = {"summary": analysis["content"]}
         else:

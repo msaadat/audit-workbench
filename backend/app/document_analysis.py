@@ -250,7 +250,9 @@ def analysis_content_sha1(payload: dict) -> str:
     prove that the artifact on disk is the one its accepted proposal describes
     without comparing volatile identifiers or timestamps.
     """
+    abstract = str(payload.get("abstract_markdown") or "").strip()
     material = {
+        **({"abstract_markdown": abstract} if abstract else {}),
         "summary_markdown": str(payload.get("summary_markdown") or "").strip(),
         "summary_origin": str(payload.get("summary_origin") or "model"),
         "audit_notes_markdown": str(payload.get("audit_notes_markdown") or "").strip(),
@@ -1548,6 +1550,7 @@ def validate_citations(
 
 def validate_analysis_text(payload: dict) -> dict:
     """Normalize the required human-facing fields or reject an incomplete model response."""
+    abstract = str(payload.get("abstract_markdown") or "").strip()
     summary = str(payload.get("summary_markdown") or "").strip()
     audit_notes = str(payload.get("audit_notes_markdown") or "").strip()
     missing = []
@@ -1557,7 +1560,10 @@ def validate_analysis_text(payload: dict) -> dict:
         missing.append("audit_notes_markdown")
     if missing:
         raise ValueError(f"Required analysis {plural_word(len(missing), 'field')} were blank: {', '.join(missing)}")
-    for label, value in (("summary_markdown", summary), ("audit_notes_markdown", audit_notes)):
+    fields_to_check = [("summary_markdown", summary), ("audit_notes_markdown", audit_notes)]
+    if abstract:
+        fields_to_check.append(("abstract_markdown", abstract))
+    for label, value in fields_to_check:
         ratio = non_latin_letter_ratio(value)
         if ratio > NARRATIVE_NON_LATIN_LIMIT:
             raise ValueError(
@@ -1566,7 +1572,10 @@ def validate_analysis_text(payload: dict) -> dict:
                 "English regardless of the language of the source, and keep "
                 "quoted source text in citation excerpts rather than the narrative."
             )
-    return {"summary_markdown": summary, "audit_notes_markdown": audit_notes}
+    result = {"summary_markdown": summary, "audit_notes_markdown": audit_notes}
+    if abstract:
+        result["abstract_markdown"] = abstract
+    return result
 
 
 def validate_analysis_map(payload: dict, chunks: list[dict], source_sha1: str) -> dict:
@@ -1620,6 +1629,7 @@ def persist_analysis(workspace: Workspace, document: dict, extracted: dict, outp
             # this artifact, so an interrupted commit is proven applied rather
             # than repeated into a second artifact.
             "agent_run_id": agent_run_id, "unit_id": unit_id,
+            "abstract_markdown": str(output.get("abstract_markdown") or "").strip(),
             "summary_markdown": str(output.get("summary_markdown") or "").strip(),
             "summary_origin": str(output.get("summary_origin") or "model"),
             "audit_notes_markdown": str(output.get("audit_notes_markdown") or "").strip(),
@@ -2305,6 +2315,7 @@ def compact_artifact(workspace: Workspace, document_id: str) -> dict | None:
     return {"document_id": document_id, "title": document.get("title"),
             "source_sha1": document.get("sha1"), "analysis_id": effective["id"],
             "review_state": analysis["review"].get("review_state"),
+            "abstract_markdown": effective.get("abstract_markdown", ""),
             "summary_markdown": effective.get("summary_markdown", ""),
             "audit_notes_markdown": effective.get("audit_notes_markdown", ""),
             "derived_text_markdown": effective.get(

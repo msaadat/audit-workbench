@@ -3374,3 +3374,192 @@ def test_workflow_section_units_pass_heading_path_and_stable_unit_keys(monkeypat
     assert specs[0]["unit_key"] in chunk_stage["units"][0]["id"]
 
 
+def test_reduction_and_group_merge_ignore_model_invented_derived_text():
+    """Merge/reduce never accept model-invented derived_text_markdown on text chunks."""
+    from types import SimpleNamespace
+    from app.agent.workers import documents as doc_workers
+
+    def _req(chunk_derived: str):
+        item = SimpleNamespace(
+            source_id=doc_workers.CHUNK_ANALYSES_SOURCE_ID,
+            content={
+                "chunk_id": "AC-0001",
+                "pages": [1],
+                "modality": "text",
+                "summary_markdown": "Policy requires Board approval. [ac01-c1]",
+                "audit_notes_markdown": "Verify Board minutes. [ac01-c1]",
+                "derived_text_markdown": chunk_derived,
+                "citations": [{"id": "ac01-c1", "page": 1, "excerpt": "Board approval"}],
+            },
+        )
+        return SimpleNamespace(
+            context=SimpleNamespace(items=[item]),
+            unit_input={"group_id": "G-0001"},
+        )
+
+    # Text-only chunk: even if the model hallucinates derived_text_markdown, it is stripped to "".
+    validated = doc_workers.validate_reduction_proposal(
+        {
+            "derived_text_markdown": "Bloated duplicate prose " * 500,
+            "abstract_markdown": "Concise executive abstract. [ac01-c1]",
+            "summary_markdown": "Full summary. [ac01-c1]",
+            "audit_notes_markdown": "Audit notes. [ac01-c1]",
+        },
+        _req(""),
+    )
+    assert validated["derived_text_markdown"] == ""
+    assert validated["abstract_markdown"] == "Concise executive abstract. [ac01-c1]"
+
+    # Visual chunk carrying real derived_text_markdown: preserved deterministically.
+    validated_visual = doc_workers.validate_reduction_proposal(
+        {
+            "derived_text_markdown": "Model-invented prose that must be ignored",
+            "summary_markdown": "Full summary. [ac01-c1]",
+            "audit_notes_markdown": "Audit notes. [ac01-c1]",
+        },
+        _req("Verbatim visual transcript from page 1."),
+    )
+    assert validated_visual["derived_text_markdown"] == "Verbatim visual transcript from page 1."
+
+
+def test_abstract_markdown_persisted_and_preferred_by_planning_context():
+    """abstract_markdown is persisted on analyses and preferred by planning.context."""
+    from app import document_context
+    from app.agent.context import adapters
+
+    ws = workspaces.create_workspace("Abstract planning context")
+    doc = documents.add_document(ws, "policy.txt", b"Outsourcing policy requires annual Board review.", category="policy")
+    extracted = documents.extract_document(ws, doc["id"])
+    document_analysis.persist_analysis(
+        ws,
+        doc,
+        extracted,
+        {
+            "abstract_markdown": "Short ~2k executive abstract for planning.",
+            "summary_markdown": "Very long full summary " + ("detail " * 200),
+            "audit_notes_markdown": "Audit notes for full view.",
+            "citations": [],
+        },
+        provider="local",
+        model="test",
+        coverage={"state": "complete", "analyzed_pages": [1], "omitted_pages": [], "omissions": []},
+    )
+    loaded = workspaces.load_workspace(ws.id)
+    abs_ctx = document_context.get_document_context(loaded, doc["id"], "abstract", record_activity=False)
+    assert abs_ctx["content"] == "Short ~2k executive abstract for planning."
+
+    candidates = adapters.planning_context_document_candidates(loaded, document_ids=[doc["id"]])
+    assert len(candidates) == 1
+    assert "Short ~2k executive abstract for planning." in candidates[0].representations["summary"]
+    assert "Very long full summary" not in candidates[0].representations["summary"]
+
+
+def test_visual_layout_page_routes_for_transcription_and_prefers_transcript():
+    """Pages with picture_share >= DOCUMENT_VISUAL_PICTURE_SHARE route to transcription and prefer transcript in chunks."""
+    ws = workspaces.create_workspace("Visual layout routing")
+    doc = documents.add_document(ws, "flowchart.pdf", b"%PDF-1.4\n%%EOF", category="policy")
+    extracted = {
+        "document_id": doc["id"],
+        "source_sha1": doc["sha1"],
+        "source_suffix": ".pdf",
+        "state": "extracted",
+        "layout_version": documents.LAYOUT_VERSION,
+        "extracted_text_sha1": "abc123",
+        "pages": [
+            {
+                "page": 1,
+                "text": "Normal text page with plenty of prose and only a small logo.",
+                "markdown": "# Section 1\n\nNormal text page with plenty of prose and only a small logo.",
+                "characters": 60,
+                "image_only": False,
+                "no_usable_text_no_image": False,
+                "picture_share": 0.06,
+                "headings": [],
+            },
+            {
+                "page": 2,
+                "text": "D\nE\nF\nE\nR\nR\nE\nD\n" * 20,
+                "markdown": "<!-- Start of picture text -->\nD E F E R R E D",
+                "characters": 320,
+                "image_only": False,
+                "no_usable_text_no_image": False,
+                "picture_share": 0.65,
+                "headings": [],
+            },
+        ],
+    }
+    documents.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
+    loaded = workspaces.load_workspace(ws.id)
+
+    routed = document_capabilities.transcribable_pages(loaded, doc["id"], {"document_ids": [doc["id"]]})
+    assert [item["page"] for item in routed] == [2]
+    assert routed[0]["visual_layout"] is True
+
+    # Before transcription: page 2 still stays in text chunks (fallback when no vision model).
+    chunks_before = document_capabilities.chunk_specs(loaded, doc["id"], {"document_ids": [doc["id"]]})
+    assert any(2 in c["pages"] for c in chunks_before)
+
+    # After transcription: page 2 enters chunks with its vision transcript, not scrambled picture text.
+    extracted["pages"][1]["transcript"] = {
+        "markdown": "## 9.6 IT Outsourcing Flowchart\n\nBusiness Unit -> BITC -> APPROVED or DEFERRED.",
+        "blank_page": False,
+        "model": "test-vision",
+    }
+    documents.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
+    loaded2 = workspaces.load_workspace(ws.id)
+    chunks_after = document_capabilities.chunk_specs(loaded2, doc["id"], {"document_ids": [doc["id"]]})
+    combined_text = "\n".join(c["text"] for c in chunks_after)
+    assert "BITC -> APPROVED or DEFERRED" in combined_text
+    assert "<!-- Start of picture text -->" not in combined_text
+
+
+def test_execute_document_analysis_enqueues_reindex_when_search_index_stale(monkeypatch):
+    """Committing a document analysis enqueues background search reindex if manifest_state is stale."""
+    from app import document_search
+    from app.agent.executors import documents as doc_executors
+    from app.agent.executors.model import ExecutorRequest
+
+    document_ref = doc_executors.document_ref
+    parent_hashes = doc_executors.parent_hashes
+
+    ws = workspaces.create_workspace("Post-analysis reindex")
+    doc = documents.add_document(ws, "policy.txt", b"Board approves outsourcing policy annually.", category="policy")
+    extracted = documents.extract_document(ws, doc["id"])
+    loaded = workspaces.load_workspace(ws.id)
+
+    enqueued: list[tuple[list[str], str]] = []
+    monkeypatch.setattr(document_search, "manifest_state", lambda _ws, _doc_id: {"state": "stale"})
+    monkeypatch.setattr(
+        document_search,
+        "enqueue_indexing",
+        lambda _ws, doc_ids, *, reason="upload": enqueued.append((list(doc_ids), reason)) or {},
+    )
+
+    ref = document_ref(doc["id"])
+    req = ExecutorRequest(
+        executor_id="documents.analysis",
+        capability_id="documents.analysis_generated",
+        unit_id=f"document_analysis:{doc['id']}",
+        proposal={
+            "abstract_markdown": "Short abstract.",
+            "summary_markdown": "Board approves outsourcing policy annually.",
+            "audit_notes_markdown": "Verify annual board minutes.",
+            "derived_text_markdown": "",
+            "citations": [],
+            "coverage": {"state": "complete", "analyzed_pages": [1], "omitted_pages": [], "omissions": []},
+        },
+        expected_parents=parent_hashes(loaded, [ref]),
+        expected_revision=loaded.revision,
+    )
+    target = doc_executors.DocumentAnalysisExecutorTarget(
+        workspace=loaded,
+        document_id=doc["id"],
+        extracted=extracted,
+        action="analyze",
+        run_id="test-run",
+    )
+    doc_executors.execute_document_analysis(req, target)
+    assert enqueued == [([doc["id"]], "analysis")]
+
+
+

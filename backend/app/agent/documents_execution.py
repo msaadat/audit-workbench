@@ -2599,6 +2599,14 @@ class DocumentWorkflowExecution(BaseRunner):
         omitted_pages = sorted(
             {item["page"] for item in omissions} - analyzed_set
         )
+        visual_layout_text_only_pages = sorted(
+            int(page.get("page") or 0)
+            for page in extracted.get("pages") or []
+            if document_service.is_visual_layout_page(page)
+            and not document_service.page_has_transcript(page)
+            and int(page.get("page") or 0) in analyzed_set
+            and int(page.get("page") or 0) not in set(vision_analyzed_pages)
+        )
         return {
             "state": "partial" if omitted_pages else "complete",
             "analyzed_pages": analyzed_pages,
@@ -2612,6 +2620,11 @@ class DocumentWorkflowExecution(BaseRunner):
                 if str(item.get("chunk_id") or "")
             ),
             "reason": "partial_coverage" if omitted_pages else None,
+            **(
+                {"visual_layout_text_only_pages": visual_layout_text_only_pages}
+                if visual_layout_text_only_pages
+                else {}
+            ),
         }
 
     def _unit_error(self, unit_id: str) -> str:

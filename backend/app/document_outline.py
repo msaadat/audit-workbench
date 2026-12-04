@@ -143,6 +143,8 @@ def _clause_depth(text: str) -> int | None:
 
 
 def _canonical_page_text(page: Mapping[str, object]) -> str:
+    if documents.is_visual_layout_page(page) and documents.page_has_transcript(page):
+        return documents.page_transcript_markdown(page)
     markdown = str(page.get("markdown") or "")
     if markdown.strip():
         return markdown

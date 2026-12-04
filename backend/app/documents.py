@@ -51,6 +51,19 @@ def display_name(document: object, fallback: str = "") -> str:
 
 
 MIN_TEXT_CHARACTERS = 40
+#: Fraction of a PDF page covered by picture/diagram regions above which the
+#: page is treated as visual-layout (e.g. swimlane flowcharts) and routed to
+#: vision transcription when a vision model is configured.
+DOCUMENT_VISUAL_PICTURE_SHARE = 0.25
+
+
+def is_visual_layout_page(page: Mapping[str, Any]) -> bool:
+    """Return True when a PDF page's layout is dominated by pictures or diagrams."""
+    try:
+        share = float(page.get("picture_share") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return share >= DOCUMENT_VISUAL_PICTURE_SHARE
 #: Bumped when the structured/layout view's rendering changes.
 #: - v1 added ``layout_text`` for PDFs.
 #: - v2 adds structured ``markdown``, ``regions``, ``picture_share``, and

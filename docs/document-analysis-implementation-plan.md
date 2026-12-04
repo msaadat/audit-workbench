@@ -34,8 +34,8 @@ phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
 **Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1), E (3.2), F (3.3), H (4.1–4.3), and I (5) are done** (with live
-acceptance remaining for Stage I):
+D (3.1), E (3.2), F (3.3), H (4.1–4.3), and I (5) are done** and passed
+acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -79,8 +79,14 @@ acceptance remaining for Stage I):
   resume, bounded per-requirement retrieval (`documents.requirement_mapping`
   preset/worker/executor), RCM criteria feed (`planning.rcm`'s optional
   `requirement_mappings` source), REST endpoints, and the Documents-tab
-  Requirement Mapping panel (live SBP C6-Annex-II auditor acceptance run
-  pending).
+  Requirement Mapping panel. Live acceptance on the Test workspace (run
+  `20261204-103828-1b0929`): all 115 C6-Annex-II requirements mapped against
+  the Policy for Outsourcing Arrangements in 115 calls with no repairs (60
+  covered, 55 partly covered, 0 not found); every verdict carries a regulation
+  citation and all 248 policy citations resolve to their quoted span. The
+  auditor's review passed it, noting that the gap test is strict — which is
+  what drives the high share of partly covered verdicts — and that strictness
+  is acceptable for now.
 
 The rest of the plan is built in the small stages below, one at a time, each
 shippable on its own and each with its own "done when".
@@ -92,7 +98,7 @@ shippable on its own and each with its own "done when".
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2, 3.3 done (stages D, E, F)**; 3.4–3.5 planned (G) |
 | 4 | Retrieval over sections and notes | 4–5 | **4.1–4.3 done (stage H)**; 4.4 model chosen and wired (bge-small via fastembed), query set to build (K) |
-| 5 | Regulation → policy → procedure mapping | 6–8 | **Done (stage I)**; live SBP C6-Annex-II auditor sample pending |
+| 5 | Regulation → policy → procedure mapping | 6–8 | **Done (stage I)**; live acceptance passed |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
 
 ## Build order
@@ -1492,9 +1498,19 @@ covers `documents.requirement_mapping`; `test_artifact_kinds.py`,
 
 **Done when.** On SBP Circular 06 of 2019 (C6-Annex-II) against the Test
 workspace's policy and SOP, every requirement has a verdict with citations, and
-a sample of 20 verdicts checked by an auditor is at least 80% right. *(Code,
-tests, RCM feed, and UI are complete; live SBP C6-Annex-II acceptance run
-ready to execute.)*
+a sample of 20 verdicts checked by an auditor is at least 80% right.
+
+**Acceptance: passed.** Run `20261204-103828-1b0929` mapped all 115
+requirements of C6-Annex-II against the Test workspace's Policy for Outsourcing
+Arrangements: 60 covered, 55 partly covered, 0 not found, 115 model calls with
+no repairs (about 211k prompt and 27k completion tokens). Every verdict cites
+the regulation, every covered or partly covered verdict cites the policy, and
+all 248 policy citations resolve to the span they quote. The auditor's review
+accepted the verdicts. The gap test is strict: a clause that addresses a
+requirement but omits one detail (a date, a frequency) is judged partly
+covered, which is why partial verdicts are so common. That strictness is
+accepted for now; loosening it is a prompt change if it proves noisy. The SOP
+was not a target in this run.
 
 ---
 

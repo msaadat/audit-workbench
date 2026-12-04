@@ -30,6 +30,7 @@ def apm_document_context(
     *,
     max_characters: int = SMALL_DOCUMENT_CHARACTERS,
     include_audit_notes: bool = True,
+    prefer_abstract: bool = False,
 ) -> dict:
     """Adapt a document analysis to one bounded APM representation.
 
@@ -49,7 +50,7 @@ def apm_document_context(
     summary = get_document_context(
         workspace,
         document_id,
-        "summary",
+        "abstract" if prefer_abstract else "summary",
         max_characters=max_chars,
         purpose="apm_context",
         record_activity=False,
@@ -128,17 +129,24 @@ def get_document_context(workspace: Workspace, document_id: str, mode: str, *,
               "source_sha1": document.get("sha1"), "mode": mode, "content": "",
               "pages": [], "citations": [], "characters": 0, "outcome": "unavailable",
               "analysis_id": None, "analysis_validity_state": None, "trimmed": False}
-    if mode in {"summary", "audit_notes", "derived_text", "vision_transcript"}:
+    if mode in {"abstract", "summary", "audit_notes", "derived_text", "vision_transcript"}:
         analysis = document_analysis.load_analysis(workspace, document_id, document=document)
         if analysis["effective"]:
-            key = (
-                "summary_markdown"
-                if mode == "summary"
-                else "audit_notes_markdown"
-                if mode == "audit_notes"
-                else "derived_text_markdown"
-            )
-            content = str(analysis["effective"].get(key) or "")
+            if mode == "abstract":
+                content = str(
+                    analysis["effective"].get("abstract_markdown")
+                    or analysis["effective"].get("summary_markdown")
+                    or ""
+                )
+            else:
+                key = (
+                    "summary_markdown"
+                    if mode == "summary"
+                    else "audit_notes_markdown"
+                    if mode == "audit_notes"
+                    else "derived_text_markdown"
+                )
+                content = str(analysis["effective"].get(key) or "")
             coverage = analysis["effective"].get("coverage") or {}
             coverage_state = str(coverage.get("state") or "") or None
             omitted_pages = [int(p) for p in coverage.get("omitted_pages") or []]

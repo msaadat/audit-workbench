@@ -178,23 +178,26 @@ introduce new document facts. Retain concrete audit observations, why they
 matter, and follow-up evidence in audit_notes_markdown; it cannot be blank.
 Every marker you keep must be an id one of the supplied chunk analyses declares:
 never renumber a marker or write a new one, and drop the marker rather than cite
-an id no chunk carries. Return exactly derived_text_markdown, summary_markdown,
-and audit_notes_markdown.
+an id no chunk carries. Return exactly summary_markdown and audit_notes_markdown.
 {JSON_RULES} {LANGUAGE_RULES}"""
 
 
 REDUCTION_SYSTEM = f"""[agent:document_analysis_reduce]
-Consolidate generated chunk analyses into one document-centric summary and one
-set of useful audit notes. You receive no raw source. Preserve citation markers,
-document type, governance metadata, process order, responsibilities, approvals,
-key requirements, and explicit `not stated` qualifications. Remove duplication
-and do not introduce new document facts. Do not convert the result into audit
+Consolidate generated chunk analyses into one document-centric summary, one
+concise abstract for downstream planning context, and one set of useful audit
+notes. You receive no raw source. Preserve citation markers, document type,
+governance metadata, process order, responsibilities, approvals, key
+requirements, and explicit `not stated` qualifications. Remove duplication and
+do not introduce new document facts. Do not convert the result into audit
 objective/scope, engagement background, an audit plan, or a control-operation
-claim. Audit notes must retain concrete observations, why they matter, and
-follow-up evidence; they cannot be blank. Every marker you keep must be an id
-one of the supplied chunk analyses declares: never renumber a marker or write a
-new one, and drop the marker rather than cite an id no chunk carries. Return
-exactly derived_text_markdown, summary_markdown, and audit_notes_markdown.
+claim. Write abstract_markdown as a concise ~1,500-2,000 character overview of
+the document's identity, scope, governance, and core obligations so multiple
+documents fit within downstream planning budgets. Audit notes must retain
+concrete observations, why they matter, and follow-up evidence; they cannot be
+blank. Every marker you keep must be an id one of the supplied chunk analyses
+declares: never renumber a marker or write a new one, and drop the marker
+rather than cite an id no chunk carries. Return exactly abstract_markdown,
+summary_markdown, and audit_notes_markdown.
 {JSON_RULES} {LANGUAGE_RULES}"""
 
 
@@ -682,6 +685,9 @@ def _narrative_bound_to_citations(
 
     bound = _supplied_citation_ids({"citations": result.get("citations") or []})
     canonical = _citation_case_map(bound)
+    abstract = _normalize_citation_markers(
+        str(result.get("abstract_markdown") or ""), canonical
+    )
     summary = _normalize_citation_markers(
         str(result.get("summary_markdown") or ""), canonical
     )
@@ -692,9 +698,14 @@ def _narrative_bound_to_citations(
         **result,
         "summary_markdown": summary,
         "audit_notes_markdown": audit_notes,
+        **({"abstract_markdown": abstract} if abstract else {}),
     }
     unbound = sorted(
-        (_citation_marker_ids(summary) | _citation_marker_ids(audit_notes))
+        (
+            _citation_marker_ids(abstract)
+            | _citation_marker_ids(summary)
+            | _citation_marker_ids(audit_notes)
+        )
         - set(bound)
     )
     if not unbound:
@@ -722,6 +733,11 @@ def _narrative_bound_to_citations(
         errors,
         partial={
             **normalized,
+            **(
+                {"abstract_markdown": _strip_unbound_markers(abstract, set(bound))}
+                if abstract
+                else {}
+            ),
             "summary_markdown": _strip_unbound_markers(summary, set(bound)),
             "audit_notes_markdown": _strip_unbound_markers(audit_notes, set(bound)),
         },
@@ -1820,10 +1836,18 @@ def run_visual_worker(
 # --------------------------------------------------------------------------- #
 # documents.analysis_reduction (P9.6)
 # --------------------------------------------------------------------------- #
+def _group_merge_response_schema(response: str) -> Mapping[str, Any]:
+    payload = _json_object(response)
+    return {
+        "summary_markdown": payload.get("summary_markdown"),
+        "audit_notes_markdown": payload.get("audit_notes_markdown"),
+    }
+
+
 def _reduction_response_schema(response: str) -> Mapping[str, Any]:
     payload = _json_object(response)
     return {
-        "derived_text_markdown": payload.get("derived_text_markdown"),
+        "abstract_markdown": payload.get("abstract_markdown"),
         "summary_markdown": payload.get("summary_markdown"),
         "audit_notes_markdown": payload.get("audit_notes_markdown"),
     }
@@ -1879,28 +1903,34 @@ def validate_reduction_proposal(
             if cid:
                 seen_citation_ids.add(cid)
             citations.append(item)
-    derived = str(proposal.get("derived_text_markdown") or "").strip()
-    if not derived:
-        derived = "\n\n".join(
-            str(analysis.get("derived_text_markdown") or "").strip()
-            for analysis in analyses
-            if str(analysis.get("derived_text_markdown") or "").strip()
-        )
+    # Always derive ``derived_text_markdown`` deterministically from the
+    # supplied chunks rather than accepting model-authored prose. Merge and
+    # reduction turns see no raw images, so any text they wrote here would
+    # duplicate ``summary_markdown``/``audit_notes_markdown``, double level-1
+    # group digest sizes against the 60k level-2 budget, and falsely trigger
+    # ``derived_text_index_sha`` search staleness on text-only documents.
+    derived = "\n\n".join(
+        str(analysis.get("derived_text_markdown") or "").strip()
+        for analysis in analyses
+        if str(analysis.get("derived_text_markdown") or "").strip()
+    )
+    abstract = str(validated.get("abstract_markdown") or "").strip()
     # The reduction is asked to preserve the markers it was given, and a
     # consolidation that renumbers or carries over one the chunks never bound
     # writes exactly the same broken promise the map worker is held to. Every
     # id it may use is in the citations above, so nothing is declared here.
-    return _narrative_bound_to_citations(
-        {
-            "derived_text_markdown": derived,
-            "summary_markdown": validated["summary_markdown"],
-            "audit_notes_markdown": validated["audit_notes_markdown"],
-            "citations": citations,
-            "chunk_ids": [
-                str(analysis.get("chunk_id") or "") for analysis in analyses
-            ],
-        }
-    )
+    result: dict[str, Any] = {
+        "derived_text_markdown": derived,
+        "summary_markdown": validated["summary_markdown"],
+        "audit_notes_markdown": validated["audit_notes_markdown"],
+        "citations": citations,
+        "chunk_ids": [
+            str(analysis.get("chunk_id") or "") for analysis in analyses
+        ],
+    }
+    if abstract:
+        result["abstract_markdown"] = abstract
+    return _narrative_bound_to_citations(result)
 
 
 def validate_group_merge_proposal(
@@ -2087,7 +2117,7 @@ GROUP_MERGE_RESPONSE_SCHEMA = WorkerResponseSchema(
     schema_hash=_sha256_text(
         "document-group-merge-response:json-object-with-summary-notes"
     ),
-    validator=_reduction_response_schema,
+    validator=_group_merge_response_schema,
 )
 GROUP_MERGE_WORKER = WorkerDefinition(
     worker_id=GROUP_MERGE_WORKER_ID,

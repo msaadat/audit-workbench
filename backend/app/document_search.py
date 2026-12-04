@@ -281,6 +281,9 @@ def _normalized_index_pages(extracted: Mapping[str, object]) -> list[tuple[int, 
         markdown = str(page.get("markdown") or "")
         text = str(page.get("text") or "")
         transcript_md = documents.page_transcript_markdown(page)
+        if documents.is_visual_layout_page(page) and transcript_md:
+            entries.append((page_no, transcript_md, "model_transcript", None))
+            continue
         if markdown.strip():
             entries.append((page_no, markdown, "structured_markdown", None))
         elif text:
