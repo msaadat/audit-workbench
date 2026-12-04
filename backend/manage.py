@@ -10,6 +10,7 @@ for.  Run from the repository root:
     uv run --no-project python backend/manage.py set-password --email a@b.com
     uv run --no-project python backend/manage.py disable-user --email c@d.com
     uv run --no-project python backend/manage.py reconcile
+    uv run --no-project python backend/manage.py fetch-embedding-model
 
 ``reconcile`` is the same pass the app runs at startup: it registers any
 workspace folder that is sitting in a user's home without a registry row, and
@@ -136,6 +137,74 @@ def show_paths(_args) -> None:
         print("             (this is where existing workspaces must be moved)")
 
 
+def _cached_fastembed_snapshot() -> Path | None:
+    """A complete bge-small snapshot already in fastembed's local cache, if any."""
+
+    import os
+    import tempfile
+
+    from app import embedding
+
+    roots = [os.environ.get("FASTEMBED_CACHE_PATH", ""),
+             str(Path(tempfile.gettempdir()) / "fastembed_cache")]
+    for root in filter(None, roots):
+        snapshots = Path(root) / "models--Qdrant--bge-small-en-v1.5-onnx-Q" / "snapshots"
+        for snapshot in sorted(snapshots.glob("*")) if snapshots.is_dir() else []:
+            if all((snapshot / name).is_file() for name in embedding.FASTEMBED_MODEL_FILES):
+                return snapshot
+    return None
+
+
+def fetch_embedding_model(args) -> None:
+    """Install bge-small-en-v1.5 where search loads it from.
+
+    Copies it from fastembed's local cache when it is there. Otherwise it
+    downloads only with ``--download``: the quantised build from the Hugging
+    Face repository ``Qdrant/bge-small-en-v1.5-onnx-Q``, about 67 MB. The app
+    itself never downloads a model.
+    """
+
+    import hashlib
+    import shutil
+    import tempfile
+
+    from app import embedding
+
+    target = embedding.fastembed_model_dir()
+    names = embedding.FASTEMBED_MODEL_FILES
+    if all((target / name).is_file() for name in names) and not args.force:
+        print(f"Already installed at {target}.")
+    else:
+        source = _cached_fastembed_snapshot()
+        scratch = None
+        if source is None:
+            if not args.download:
+                raise SystemExit(
+                    "bge-small-en-v1.5 is not in fastembed's local cache. Re-run with "
+                    "--download to fetch it (about 67 MB) from the Hugging Face "
+                    "repository Qdrant/bge-small-en-v1.5-onnx-Q."
+                )
+            from fastembed import TextEmbedding
+
+            scratch = Path(tempfile.mkdtemp(prefix="fastembed-fetch-"))
+            print("Downloading Qdrant/bge-small-en-v1.5-onnx-Q (about 67 MB)...")
+            TextEmbedding(model_name=embedding.FASTEMBED_MODEL_NAME, cache_dir=str(scratch))
+            source = next(
+                (scratch / "models--Qdrant--bge-small-en-v1.5-onnx-Q" / "snapshots").glob("*")
+            )
+        target.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            shutil.copyfile(source / name, target / name)
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+        print(f"Installed from {source} to {target}.")
+    model = target / "model_optimized.onnx"
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    print(f"model_optimized.onnx: {model.stat().st_size:,} bytes, sha256 {digest}")
+    backend, error = embedding._load_bundled()
+    print(f"Search backend: {backend.model_id}" + (f" ({error})" if error else ""))
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="manage.py", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -165,6 +234,10 @@ def main(argv: list[str] | None = None) -> None:
     add("list-users", list_users)
     add("reconcile", reconcile)
     add("paths", show_paths)
+    fetch = add("fetch-embedding-model", fetch_embedding_model)
+    fetch.add_argument("--download", action="store_true",
+                       help="Download the model (about 67 MB) when it is not cached locally.")
+    fetch.add_argument("--force", action="store_true", help="Reinstall over an existing copy.")
 
     args = parser.parse_args(argv)
     try:

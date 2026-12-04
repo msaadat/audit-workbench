@@ -76,7 +76,7 @@ shippable on its own and each with its own "done when".
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2, 3.3 done (stages D, E, F)**; 3.4–3.5 planned (G) |
-| 4 | Retrieval over sections and notes | 4–5 | **4.1, 4.3 done**; 4.2 planned (H), 4.4 (K) |
+| 4 | Retrieval over sections and notes | 4–5 | **4.1, 4.3 done**; 4.4 model chosen and wired (bge-small via fastembed), query set to build (K); 4.2 planned (H) |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
 
@@ -110,7 +110,7 @@ decision (4.4), come after it.
 | H (**4.1, 4.3 done**; 4.2 remaining) | 4.1–4.3 | 3 | F | Search over sections (**4.1 done**) and section notes, with rank fusion (**4.3 done**) |
 | I | 5 | 6–8 | F, H | Regulation → policy → procedure mapping |
 | J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
-| K | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
+| K (**model wired**; query set remaining) | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
 
 Two steps may move earlier if a measurement calls for it:
 
@@ -1319,6 +1319,55 @@ reworded, with target pages. Measure:
 Bundle the model only if reworded-query recall@6 improves by a clear margin with
 no loss on literal queries. The nine-query spike (eval §7.4) did not justify it
 on its own.
+
+**Status (4 December 2026): the model is chosen and wired; the query set is
+still to build.** The decision was taken ahead of the 50-query measurement:
+`bge-small-en-v1.5` through **fastembed** rather than through the hand-written
+`OnnxSentenceEmbeddingBackend`.
+- **Backend.** `embedding.FastEmbedBackend` loads the quantised ONNX build
+  (`Qdrant/bge-small-en-v1.5-onnx-Q`, 66 MB, 384 dimensions) from
+  `backend/app/assets/embedding/bge-small-en-v1.5/`, with no network call
+  (`specific_model_path`, `local_files_only`). It is git-ignored. `manage.py
+  fetch-embedding-model` installs it, copying from fastembed's local cache, or
+  downloading only with `--download`. The app loads the backend on first use,
+  not at import. The selection order is: `WORKBENCH_EMBEDDING_BACKEND=hashing`
+  (the test suite's default), then bge, then a generic ONNX model, then hashing.
+  `status()["error"]` says why a better backend was not used.
+  `rank_fusion_weight = 1.0`, so its ranking counts fully in 4.3's fusion.
+- **Query encoding.** Queries go through `query_embed`. bge's retrieval
+  instruction is supported (`QUERY_INSTRUCTION`) but off: it found one target
+  fewer on the queries below.
+- **Changing the model doesn't block search.** A new model stales every index,
+  and re-embedding costs about 0.11 s per chunk: 89 s for the Test workspace's
+  four documents, against 1.2 s with hashing. `manifest_state` now tells
+  `stale_reason: "embedding_model"` apart from `"content"`. Search matches the
+  current chunks by keyword at once, leaves the old vectors out, and queues the
+  re-embedding in the background (`vectors_pending` in the result). The first
+  search after the switch took 1.3 s. A content change still rebuilds inline.
+- **Measured** on a copy of the Test workspace (four documents). Rank of the
+  target page in the top six:
+
+  | Query | Hashing | bge-small |
+  |---|---|---|
+  | due diligence of cloud service provider | 2 | 1 |
+  | BPRD Circular No. 01 of 2023 | 1 | 1 |
+  | IT outsourcing approval flow BITC | 1 | 2 |
+  | data centre operations | 1 | 1 |
+  | risk assessment … at onboarding … | – | 5 |
+  | roles and responsibilities of contracting parties … | 4 | 2 |
+  | SWIFT messages authorization | 2 | 3 |
+  | storage of account opening forms | 3 | 3 |
+  | what checks before hiring a cloud vendor (reworded) | – | – |
+
+  The reciprocal-rank sum rises from 4.58 to 4.87 over the eight literal
+  queries; two of them move down a place. Open questions read better: "how
+  often is the vendor relationship reviewed" now returns Policy 8.4, *Ongoing
+  monitoring*, second, where hashing returned unrelated pages. The reworded
+  query still misses. The model puts SOP 4.7.1 (p26) sixth in its own ranking,
+  but the chunk shares no keyword with the query, so fusion leaves it 24th.
+  That is the gap section notes (4.2) are meant to close.
+- **Still owed for the Phase 4 acceptance:** the 50-question set, half of it
+  reworded, scored the same way.
 
 ### Phase 4 acceptance
 On the query set, recall@6 on reworded queries improves over today, with no

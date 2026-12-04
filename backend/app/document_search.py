@@ -111,19 +111,35 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
+_EMBEDDING_FIELDS = (
+    "embedding_model_sha256", "embedding_model", "embedding_dimension", "tokenizer_version",
+)
+
+
+def _embedding_identity() -> dict:
+    backend = embedding.get_backend()
+    return {
+        "embedding_model_sha256": getattr(backend, "model_sha256", None),
+        "embedding_model": getattr(backend, "model_id", None),
+        "embedding_dimension": getattr(backend, "dimension", 0) if backend else 0,
+        "tokenizer_version": getattr(backend, "tokenizer_version", "audit-tokenizer-v1"),
+    }
+
+
 def _manifest_identity(
     text_sha1: str,
     analysis_content_sha1: str = "",
     transcript_sha1: str = "",
     outline_identity: str = "",
+    *,
+    embedding_fields: Mapping[str, object] | None = None,
 ) -> dict:
-    backend = embedding.get_backend()
+    fields = _embedding_identity() if embedding_fields is None else {
+        key: embedding_fields.get(key) for key in _EMBEDDING_FIELDS
+    }
     identity = {
         "extracted_text_sha1": text_sha1,
-        "embedding_model_sha256": getattr(backend, "model_sha256", None),
-        "embedding_model": getattr(backend, "model_id", None),
-        "embedding_dimension": getattr(backend, "dimension", 0) if backend else 0,
-        "tokenizer_version": getattr(backend, "tokenizer_version", "audit-tokenizer-v1"),
+        **fields,
         "search_chunker_version": SEARCH_CHUNKER_VERSION,
         "analysis_content_sha1": analysis_content_sha1,
     }
@@ -139,11 +155,14 @@ def index_identity(
     analysis_content_sha1: str = "",
     transcript_sha1: str = "",
     outline_identity: str = "",
+    *,
+    embedding_fields: Mapping[str, object] | None = None,
 ) -> str:
     return hashlib.sha1(
         json.dumps(
             _manifest_identity(
-                text_sha1, analysis_content_sha1, transcript_sha1, outline_identity
+                text_sha1, analysis_content_sha1, transcript_sha1, outline_identity,
+                embedding_fields=embedding_fields,
             ),
             sort_keys=True,
         ).encode()
@@ -756,8 +775,21 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
         t_sha1,
         outline_id,
     )
-    if manifest.get("identity") != expected or manifest.get("source_sha1") != document.get("sha1"):
-        state = "stale"
+    if manifest.get("source_sha1") != document.get("sha1"):
+        return {**manifest, "state": "stale"}
+    if manifest.get("identity") != expected:
+        # Stale only because the embedding model changed: the chunks still
+        # address today's text, and only the vectors are from another model.
+        # Said apart so search can keep matching keywords while it re-embeds.
+        built_with = index_identity(
+            document_analysis.extracted_text_sha(extracted),
+            derived_sha,
+            t_sha1,
+            outline_id,
+            embedding_fields=manifest,
+        )
+        reason = "embedding_model" if manifest.get("identity") == built_with else "content"
+        return {**manifest, "state": "stale", "stale_reason": reason}
     return {**manifest, "state": state}
 
 
@@ -860,8 +892,22 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
     if missing:
         raise WorkspaceError(f"Document '{missing[0]}' not found.")
     indexes = []
+    vectors_pending: list[str] = []
     for document_id in scope:
         state = manifest_state(workspace, document_id)
+        if state["state"] == "stale" and state.get("stale_reason") == "embedding_model":
+            # A new embedding model re-embeds every chunk, about a tenth of a
+            # second each — minutes for a workspace, too long to hold a search
+            # for. The chunks are current, so they are searched by keyword now
+            # and re-embedded in the background; their old vectors are from
+            # another model and are not compared with this query's.
+            if not is_indexing(workspace, document_id):
+                enqueue_indexing(workspace, [document_id], reason="embedding_model_changed")
+            chunks = _read_chunks(_chunks_path(workspace, document_id))
+            if chunks:
+                indexes.append((document_id, {**state, "vector_count": 0}, chunks))
+                vectors_pending.append(document_id)
+            continue
         if (build_missing and state["state"] in {"pending", "stale", "failed"}
                 and not is_indexing(workspace, document_id)):
             try:
@@ -877,7 +923,8 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
     query_terms = _tokens(query)
     document_frequencies = Counter(term for chunk in all_chunks for term in set((chunk.get("term_frequencies") or {}).keys()))
     average_length = sum(int(chunk.get("token_count") or 0) for chunk in all_chunks) / max(1, len(all_chunks))
-    backend = embedding.get_backend(); query_vector = _normalized(backend.encode([query])[0]) if backend else None
+    backend = embedding.get_backend()
+    query_vector = _normalized(embedding.encode_query(backend, query)) if backend else None
     candidates = []
     from . import document_analysis, documents
     for document_id, manifest, chunks in indexes:
@@ -982,6 +1029,7 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
         selected.append(result); total += len(result["excerpt"]); used.add(result["document_id"])
     return {"results": selected, "trimmed": len(selected) < len(candidates),
             "query_scope": scope, "indexed_documents": len(indexes),
+            "vectors_pending": vectors_pending,
             "characters": total, "duration_ms": round((time.monotonic() - started) * 1000, 2),
             "embedding": embedding.status()}
 

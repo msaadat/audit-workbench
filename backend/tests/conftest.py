@@ -1,6 +1,12 @@
+import os
 import sys
 import time
 from pathlib import Path
+
+# Search in tests uses the hashing backend, never a bundled model: results stay
+# the same on every machine, and no test pays a model load. A test that needs a
+# sentence model installs a stand-in with ``embedding.set_backend``.
+os.environ.setdefault("WORKBENCH_EMBEDDING_BACKEND", "hashing")
 
 import polars as pl
 import pytest

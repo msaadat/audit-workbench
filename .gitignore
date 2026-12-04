@@ -11,6 +11,9 @@ backend/.env
 node_modules/
 frontend/dist/
 
+# Embedding model weights (fetched by `manage.py fetch-embedding-model`)
+backend/app/assets/embedding/
+
 # App data (per-user, never shared)
 Workspaces/
 

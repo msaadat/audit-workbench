@@ -1,16 +1,27 @@
 """Local sentence embeddings with a dependency-free lexical fallback.
 
-Deployments may bundle an ONNX backend and install it with
-``set_backend``.  The built-in hashing backend deliberately performs no
-network access and keeps search available when the optional runtime/model is
-missing.
+The search backend is chosen once, on first use, in this order:
+
+1. ``WORKBENCH_EMBEDDING_BACKEND=hashing`` forces the hashing fallback (the
+   test suite sets it, so tests neither load a model nor depend on one).
+2. ``bge-small-en-v1.5`` through fastembed, from ``FASTEMBED_MODEL_DIR``
+   (``WORKBENCH_EMBEDDING_MODEL_DIR`` overrides it). ``manage.py
+   fetch-embedding-model`` puts it there; nothing here ever downloads.
+3. A generic ONNX sentence encoder in ``assets/embedding`` (``model.onnx``
+   plus ``tokenizer.json``).
+4. The hashing backend, with ``status()["error"]`` saying why.
+
+No backend makes a network call. A missing or broken model degrades search to
+the fallback rather than failing it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
+import threading
 from array import array
 from pathlib import Path
 from typing import Protocol, Sequence
@@ -84,6 +95,76 @@ class HashingEmbeddingBackend:
         return output
 
 
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets" / "embedding"
+FASTEMBED_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+#: The files fastembed's quantised build (``Qdrant/bge-small-en-v1.5-onnx-Q``)
+#: is loaded from, all of them required.
+FASTEMBED_MODEL_FILES = (
+    "model_optimized.onnx",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "config.json",
+)
+FASTEMBED_MODEL_DIR = _ASSETS_DIR / "bge-small-en-v1.5"
+
+
+def fastembed_model_dir() -> Path:
+    override = os.environ.get("WORKBENCH_EMBEDDING_MODEL_DIR", "").strip()
+    return Path(override) if override else FASTEMBED_MODEL_DIR
+
+
+class FastEmbedBackend:
+    """``bge-small-en-v1.5`` (quantised ONNX, 384 dimensions) through fastembed.
+
+    Loaded only from a local folder (``specific_model_path``), so it never
+    reaches the Hugging Face hub; fastembed truncates input at the model's 512
+    tokens. Queries go through ``query_embed`` and passages through
+    ``passage_embed``, so a model that encodes the two differently is served.
+    """
+
+    model_id = FASTEMBED_MODEL_NAME
+    dimension = 384
+    tokenizer_version = "fastembed-bge-small-en-v1.5-q"
+    rank_fusion_weight = 1.0
+    #: bge's retrieval instruction ("Represent this sentence for searching
+    #: relevant passages: "), prefixed to a query when set. Off: on the Test
+    #: workspace's queries (4 December 2026) it found one literal target fewer
+    #: than the bare query, and fastembed calls it "not so necessary" for v1.5.
+    QUERY_INSTRUCTION = ""
+
+    def __init__(self, model_dir: Path):
+        from fastembed import TextEmbedding  # type: ignore
+
+        model_dir = Path(model_dir)
+        missing = [name for name in FASTEMBED_MODEL_FILES if not (model_dir / name).is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Embedding model files missing from {model_dir}: {', '.join(missing)}."
+            )
+        digest = hashlib.sha256()
+        with (model_dir / "model_optimized.onnx").open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        self.model_sha256 = digest.hexdigest()
+        self.model_dir = model_dir
+        self._model = TextEmbedding(
+            model_name=FASTEMBED_MODEL_NAME,
+            specific_model_path=str(model_dir),
+            local_files_only=True,
+        )
+
+    def encode(self, texts: Sequence[str]) -> list[list[float]]:
+        return [
+            [float(value) for value in vector]
+            for vector in self._model.passage_embed([str(text or "") for text in texts])
+        ]
+
+    def encode_query(self, text: str) -> list[float]:
+        vector = next(iter(self._model.query_embed([self.QUERY_INSTRUCTION + str(text or "")])))
+        return [float(value) for value in vector]
+
+
 class OnnxSentenceEmbeddingBackend:
     """CPU-only bundled ONNX sentence encoder; never downloads model files.
 
@@ -136,34 +217,65 @@ class OnnxSentenceEmbeddingBackend:
         return (pooled / self._np.maximum(norms, 1e-12)).astype(self._np.float32).tolist()
 
 
-_backend: EmbeddingBackend | None = HashingEmbeddingBackend()
+_backend: EmbeddingBackend | None = None
 _backend_error: str | None = None
+_loaded = False
+_load_lock = threading.Lock()
 
 
-def _load_bundled() -> None:
-    global _backend, _backend_error
-    model_dir = Path(__file__).resolve().parent / "assets" / "embedding"
-    if not model_dir.exists():
-        return
-    try:
-        _backend = OnnxSentenceEmbeddingBackend(model_dir)
-        _backend_error = None
-    except Exception as error:
-        _backend = HashingEmbeddingBackend()
-        _backend_error = f"Bundled ONNX encoder unavailable; using local fallback: {error}"
+def _load_bundled() -> tuple[EmbeddingBackend, str | None]:
+    """The best backend this install has, and why it is not a better one."""
 
-
-_load_bundled()
+    if os.environ.get("WORKBENCH_EMBEDDING_BACKEND", "").strip().lower() == "hashing":
+        return HashingEmbeddingBackend(), None
+    reasons: list[str] = []
+    model_dir = fastembed_model_dir()
+    if model_dir.exists():
+        try:
+            return FastEmbedBackend(model_dir), None
+        except Exception as error:
+            reasons.append(f"bge-small-en-v1.5 unavailable: {error}")
+    else:
+        reasons.append(
+            f"bge-small-en-v1.5 not installed at {model_dir} "
+            "(run `manage.py fetch-embedding-model`)"
+        )
+    if (_ASSETS_DIR / "model.onnx").is_file():
+        try:
+            return OnnxSentenceEmbeddingBackend(_ASSETS_DIR), None
+        except Exception as error:
+            reasons.append(f"bundled ONNX encoder unavailable: {error}")
+    return HashingEmbeddingBackend(), "; ".join(reasons) + "; using the local hashing fallback."
 
 
 def set_backend(backend: EmbeddingBackend | None, error: str | None = None) -> None:
     """Install a bundled/test backend. ``None`` explicitly enables lexical-only search."""
-    global _backend, _backend_error
-    _backend, _backend_error = backend, error
+    global _backend, _backend_error, _loaded
+    with _load_lock:
+        _backend, _backend_error, _loaded = backend, error, True
 
 
 def get_backend() -> EmbeddingBackend | None:
+    """The process's backend, loaded on first use rather than at import.
+
+    Loading the model costs about a second and imports onnxruntime; the
+    sandbox child and every script that never searches should pay neither.
+    """
+
+    global _backend, _backend_error, _loaded
+    if not _loaded:
+        with _load_lock:
+            if not _loaded:
+                _backend, _backend_error = _load_bundled()
+                _loaded = True
     return _backend
+
+
+def encode_query(backend: EmbeddingBackend, query: str) -> list[float]:
+    """A query's vector: the backend's query encoding where it has one."""
+
+    encode = getattr(backend, "encode_query", None)
+    return list(encode(query)) if callable(encode) else backend.encode([query])[0]
 
 
 def runtime_identity() -> str:

@@ -276,7 +276,11 @@ backend/app/
 |                                step, and the exact restore the Debug console
 |                                rolls a completed step back with
 |- model_context.py            - shared model-context helpers
-|- embedding.py                - local embedding utilities
+|- embedding.py                - search embeddings: bge-small-en-v1.5 through
+|                                fastembed from a local folder (never
+|                                downloaded at runtime), else a hashing
+|                                fallback; each backend sets its weight in
+|                                document_search's rank fusion
 |- field_names.py              - shared field name normalization helpers
 |- routes/
 |  |- workspace_routes.py      - workspace/table/join CRUD
@@ -1309,6 +1313,8 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
 # Backend deps (Python 3.12)
 uv venv .venv
 uv pip install -r backend/requirements-dev.txt
+# Search's embedding model (66 MB; copies from fastembed's cache, or add --download)
+uv run --no-project python backend/manage.py fetch-embedding-model
 
 # Backend tests -- the whole suite, in parallel (about 4 min; 11.5 serial).
 # 8 workers measured faster than -n auto's 12 on this suite's disk-bound tests.

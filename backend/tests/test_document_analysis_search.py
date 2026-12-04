@@ -1101,6 +1101,77 @@ def test_fusion_ties_break_by_position_so_results_repeat():
 def test_the_backends_declare_their_fusion_weight():
     assert embedding.HashingEmbeddingBackend.rank_fusion_weight == 0.0
     assert embedding.OnnxSentenceEmbeddingBackend.rank_fusion_weight == 1.0
+    assert embedding.FastEmbedBackend.rank_fusion_weight == 1.0
+
+
+# --------------------------------------------------------------------------- #
+# choosing the backend
+# --------------------------------------------------------------------------- #
+@pytest.mark.unit
+def test_the_suite_searches_with_the_hashing_backend(monkeypatch):
+    monkeypatch.setenv("WORKBENCH_EMBEDDING_BACKEND", "hashing")
+    backend, error = embedding._load_bundled()
+    assert isinstance(backend, embedding.HashingEmbeddingBackend)
+    assert error is None
+
+
+@pytest.mark.unit
+def test_a_missing_model_falls_back_and_says_how_to_install_it(monkeypatch, tmp_path):
+    monkeypatch.delenv("WORKBENCH_EMBEDDING_BACKEND", raising=False)
+    monkeypatch.setenv("WORKBENCH_EMBEDDING_MODEL_DIR", str(tmp_path / "absent"))
+    monkeypatch.setattr(embedding, "_ASSETS_DIR", tmp_path / "no-assets")
+    backend, error = embedding._load_bundled()
+    assert isinstance(backend, embedding.HashingEmbeddingBackend)
+    assert "fetch-embedding-model" in error
+
+
+@pytest.mark.unit
+def test_an_incomplete_model_folder_falls_back_rather_than_failing(monkeypatch, tmp_path):
+    folder = tmp_path / "bge"
+    folder.mkdir()
+    (folder / "model_optimized.onnx").write_bytes(b"not a model")
+    monkeypatch.delenv("WORKBENCH_EMBEDDING_BACKEND", raising=False)
+    monkeypatch.setenv("WORKBENCH_EMBEDDING_MODEL_DIR", str(folder))
+    monkeypatch.setattr(embedding, "_ASSETS_DIR", tmp_path / "no-assets")
+    backend, error = embedding._load_bundled()
+    assert isinstance(backend, embedding.HashingEmbeddingBackend)
+    assert "tokenizer.json" in error
+
+
+@pytest.mark.unit
+def test_a_query_uses_the_backends_query_encoding_where_it_has_one():
+    class _Both:
+        def encode(self, texts):
+            return [[1.0, 0.0] for _ in texts]
+
+        def encode_query(self, text):
+            return [0.0, 1.0]
+
+    assert embedding.encode_query(_Both(), "q") == [0.0, 1.0]
+    assert embedding.encode_query(embedding.HashingEmbeddingBackend(), "q") == (
+        embedding.HashingEmbeddingBackend().encode(["q"])[0]
+    )
+
+
+_INSTALLED_MODEL = embedding.FASTEMBED_MODEL_DIR
+
+
+@pytest.mark.skipif(
+    not all((_INSTALLED_MODEL / name).is_file() for name in embedding.FASTEMBED_MODEL_FILES),
+    reason="bge-small-en-v1.5 not installed (manage.py fetch-embedding-model)",
+)
+def test_the_installed_bge_model_encodes_offline():
+    backend = embedding.FastEmbedBackend(_INSTALLED_MODEL)
+    passages = backend.encode([
+        "Due diligence of each cloud service provider is completed before onboarding.",
+        "The canteen menu changes every Friday.",
+    ])
+    query = embedding.encode_query(backend, "checks before hiring a cloud vendor")
+
+    assert backend.dimension == len(query) == len(passages[0]) == 384
+    cosine = [sum(a * b for a, b in zip(query, passage)) for passage in passages]
+    assert cosine[0] > cosine[1]
+    assert len(backend.model_sha256) == 64
 
 
 class _ConceptBackend:
@@ -1162,3 +1233,56 @@ def test_a_sentence_model_lifts_a_reworded_match_into_the_results():
     assert by_document[diligence["id"]]["keyword_rank"] is None
     # Without the model the due-diligence policy is not reached at all.
     assert [item["document_id"] for item in lexical["results"]] == [hiring["id"]]
+
+
+def test_a_new_embedding_model_reembeds_in_the_background_not_in_the_search(monkeypatch):
+    """Changing model stales every index; a search must not wait minutes for it.
+
+    The chunks still address today's text, so the search matches keywords at
+    once and queues the re-embedding; only a content change rebuilds inline.
+    """
+
+    ws = workspaces.create_workspace("Model change")
+    doc = documents.add_document(
+        ws, "policy.txt", b"Due diligence of each service provider is documented.", category="policy",
+    )
+    queued: list[tuple[list[str], str]] = []
+    monkeypatch.setattr(
+        document_search, "enqueue_indexing",
+        lambda workspace, ids, reason="": queued.append((list(ids), reason)) or {},
+    )
+    original = embedding.get_backend()
+    try:
+        embedding.set_backend(embedding.HashingEmbeddingBackend())
+        document_search.build_index(ws, doc["id"])
+        embedding.set_backend(_ConceptBackend())
+
+        state = document_search.manifest_state(ws, doc["id"])
+        found = document_search.search(ws, "service provider due diligence")
+
+        assert (state["state"], state["stale_reason"]) == ("stale", "embedding_model")
+        assert queued == [([doc["id"]], "embedding_model_changed")]
+        assert found["vectors_pending"] == [doc["id"]]
+        assert found["results"][0]["document_id"] == doc["id"]
+        # The old model's vectors are not compared with the new model's query.
+        assert found["results"][0]["vector_rank"] is None
+
+        document_search.build_index(ws, doc["id"])
+        assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+        assert document_search.search(ws, "vendor checks")["vectors_pending"] == []
+    finally:
+        embedding.set_backend(original)
+
+
+def test_a_content_change_is_not_mistaken_for_a_model_change(monkeypatch):
+    ws = workspaces.create_workspace("Content change")
+    doc = documents.add_document(ws, "policy.txt", b"Version one of the policy.", category="policy")
+    document_search.build_index(ws, doc["id"])
+    manifest_path = document_search._manifest_path(ws, doc["id"])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["extracted_text_sha1"] = "0" * 40
+    manifest["identity"] = "f" * 40
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    state = document_search.manifest_state(ws, doc["id"])
+    assert (state["state"], state["stale_reason"]) == ("stale", "content")
