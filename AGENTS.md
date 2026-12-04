@@ -216,7 +216,9 @@ backend/app/
 |- document_outline.py         - deterministic document outlines (headings,
 |                                sections, embedded documents, bookmark
 |                                cross-check) persisted under Documents/.outline/
-|- document_analysis.py        - document-analysis jobs and conflict model
+|- document_analysis.py        - document-analysis jobs, durable typed section
+|                                notes (Documents/.analysis/<id>/sections/),
+|                                and conflict model
 |- doc_tests.py                - durable document test definitions and runs
 |- document_population.py      - a document step's typed record population: the
 |                                type and schema fields it is written against,

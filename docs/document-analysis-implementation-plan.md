@@ -34,7 +34,7 @@ phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
 **Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1), E (3.2), 4.1 and 4.3 (of H) are done** and passed acceptance:
+D (3.1), E (3.2), F (3.3), 4.1 and 4.3 (of H) are done** and passed acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -50,6 +50,13 @@ D (3.1), E (3.2), 4.1 and 4.3 (of H) are done** and passed acceptance:
 - **Stage E (3.2)** packs whole outline sections into analysis units of at most
   24k characters on the Test workspace, splitting oversize sections at
   sub-headings, with no page dropped.
+- **Stage F (3.3)** commits durable, typed section notes under
+  `Documents/.analysis/<id>/sections/<unit_text_sha>.json` via the
+  `documents.section_note` executor, keyed by `(unit_text_sha, worker_id,
+  worker_hash, prompt_hash, model_profile_hash, schema_version)`, with
+  `requirements[*].evidence_expected` ready for checklist skills (S4/S5),
+  cross-run reuse, soft size warnings (`12,000` chars), and lifecycle pruning
+  on `replace_document` / `remove_document`.
 - **Step 4.1 (Stage H)** builds search chunks from outline sections
   (`SEARCH_CHUNKER_VERSION = "outline-section-v1"`), prepending `heading_path`
   for matching only while keeping stored excerpts and offsets unchanged, and
@@ -68,7 +75,7 @@ shippable on its own and each with its own "done when".
 | 0 | A report that measures a run the same way every time | 0.5 | **Done** |
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
-| 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2 done (stages D, E)**; 3.3–3.5 planned (F, G) |
+| 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2, 3.3 done (stages D, E, F)**; 3.4–3.5 planned (G) |
 | 4 | Retrieval over sections and notes | 4–5 | **4.1, 4.3 done**; 4.2 planned (H), 4.4 (K) |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
@@ -98,7 +105,7 @@ decision (4.4), come after it.
 | **C (Done)** | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
 | **D (Done)** | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
 | **E (Done)** | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
-| F | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 reads |
+| **F (Done)** | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 and checklist skills read |
 | G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
 | H (**4.1, 4.3 done**; 4.2 remaining) | 4.1–4.3 | 3 | F | Search over sections (**4.1 done**) and section notes, with rank fusion (**4.3 done**) |
 | I | 5 | 6–8 | F, H | Regulation → policy → procedure mapping |
@@ -1085,7 +1092,7 @@ detection change shifts no text.
   sub-headings `4.1–4.4`, `4.5–4.7`, `4.8+`), every unit stays `<= 24k` chars
   with byte-identical segment slices and zero dropped pages.
 
-### 3.3 `documents.sections_noted`: durable, typed notes (3 days) — stage F
+### 3.3 `documents.sections_noted`: durable, typed notes (3 days) — stage F — **Done**
 **Change.** The map step writes one note per unit to
 `Documents/.analysis/<id>/sections/<unit_text_sha>.json`, keyed by unit text
 hash, worker and prompt hash, and model-profile hash. A note holds:
@@ -1116,6 +1123,55 @@ here rather than per skill.
 
 **Tests.** Note round-trip; reuse with no call on an unchanged re-run; a changed
 unit re-maps only itself; replacing a document drops its notes.
+
+**Status: done.**
+- **Storage & cache key:** `app/document_analysis.py` persists durable typed
+  section notes under `Documents/.analysis/<id>/sections/<unit_text_sha>.json`
+  (`SECTION_NOTE_SCHEMA_VERSION = 1`, `SECTION_NOTE_SOFT_CHARACTER_TARGET =
+  12_000`) keyed by `(unit_text_sha, worker_id, worker_hash, prompt_hash,
+  model_profile_hash, schema_version)`, with deterministic Markdown projection
+  (`render_section_note_markdown`) for merge/reduction compatibility.
+- **Typed schema & worker:** `app/agent/workers/documents.py` (`CHUNK_SYSTEM`,
+  `_chunk_response_schema`, `validate_chunk_proposal`, `reprefix_section_note`)
+  validates `purpose`, `requirements` (including `actor`, `action`,
+  `timing_or_frequency`, `threshold`, `evidence_expected` for S4/S5 checklist
+  skills, `citation_ids` + primary `citation_id`), `defined_terms`, `roles`,
+  `cross_references`, `exceptions`, `governance`, `notes`, and `citations`,
+  enforces citation binding with bounded repair, emits a non-blocking
+  `soft_size_warning` when non-excerpt note size exceeds `12,000` chars, and
+  re-prefixes citation IDs cleanly when a reused note shifts chunk ordinals.
+- **Executor & cross-run reuse:** `app/agent/executors/documents.py` adds
+  `SECTION_NOTE_EXECUTOR` (`documents.section_note`,
+  `ExecutorConcurrency("parent_hashes")`) committing notes under
+  `document_lock` + `mutate(expected_parents={document:<id>})`. The capability
+  ID stays `documents.analysis_chunks_ready` (matching §3.4's stability rule).
+  `documents_execution._bind_chunk` reuses matching durable notes with zero
+  model calls on unchanged runs (unless `force_section_notes` is set), and
+  `_chunk_analyses` loads durable notes first (re-prefixing if chunk IDs moved)
+  with fallback to run-local proposal sidecars for visual/structured chunks.
+- **Lifecycle (eval §5.10):** `documents.replace_document` keeps `sections/`.
+  Notes are content-addressed, so an unchanged unit in the new version reuses
+  its note and a changed one has none; which units survive cannot be decided
+  at replacement, because the upload-time extraction has neither the
+  structured Markdown nor the transcripts units are built from. The reduction
+  commit prunes the notes of units the document no longer has (skipped when a
+  page limit or full visual coverage narrowed the run).
+  `documents.remove_document` removes `Documents/.analysis/<id>/` including
+  `sections/`.
+- **Reuse re-resolves citations:** a note is keyed by its unit's text, not its
+  place, so the same section repeated in one file, or moved to another page in
+  a replacement, shares one note. Every reuse re-resolves the note's
+  citations against the unit as it stands (`_relocated_note`); a note with a
+  citation that no longer resolves is not reused and the unit is mapped again.
+- **Budget:** a typed note is a much larger response than the old map output
+  (12.5k–15.3k completion tokens per note on C6-Annex-II), so both the document
+  and audit compositions add `section_note_completion_allowance` (one note and
+  one repair per text unit at 16k) to the flat per-turn allowance.
+- **Tests:** `tests/test_document_section_notes.py` (storage round-trip & cache
+  isolation, typed schema validation/repair/soft-size warning/reprefix, end-to-end
+  zero-call reuse, 1-section edit selective remap, unrelated replacement
+  pruning, and removal cleanup) plus updated assertions in
+  `tests/test_workflow_documents.py`.
 
 ### 3.4 Two fixed merge levels by section (2 days) — stage G
 **Change.** 1.9's grouping is upgraded from chunk order to outline parent,

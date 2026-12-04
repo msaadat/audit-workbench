@@ -98,66 +98,73 @@ provider preserving newlines inside one long string:
 
 
 CHUNK_SYSTEM = f"""[agent:document_analysis_map]
-Analyze the supplied source chunk as part of the document itself. Do not turn
-its content into an audit objective, audit scope, audit plan, engagement
-background, risk assessment, or claim that a control operated.
+Produce one durable, typed section note for the supplied source unit as part of
+the document itself. Do not turn its content into an audit objective, audit
+scope, audit plan, engagement background, risk assessment, or claim that a
+control operated.
 
 Infer the document type primarily from source text; metadata is a fallible
-classification hint. Use a document-appropriate summary:
-- policy/procedure/regulation: identity and governance status; purpose and
-  applicability; process sequence; roles and approvals; requirements,
-  thresholds, records, exceptions, escalation, monitoring, and review;
-- contract: parties, status and dates, term, scope, deliverables, commercial
-  terms, obligations, service levels, changes, renewal, and termination;
-- minutes/correspondence: date, participants or sender/recipient, matters
-  discussed, decisions, actions, owners, deadlines, and open items;
-- voucher/evidence: record type, date, parties, amounts or references,
-  approvals, and recorded status;
-- prior report: subject and period, conclusion, findings, recommendations,
-  management actions, owners, deadlines, and status;
-- other/background: identity, purpose, principal facts, responsibilities,
-  decisions, obligations, dates, and dependencies that the text supports.
+classification hint. For policy/procedure/regulation units, use `Purpose` and
+`Applicability` framing rather than recasting them as audit `Objective` and
+`Scope`.
 
-For policy-like documents, use `Purpose` and `Applicability`; do not recast
-them as audit `Objective` and `Scope`. In an opening chunk, report important
-governance metadata such as issuer, version, owner, approval/effective/review
-dates, and draft/final status. If an important field is absent, say `Not stated
-in the supplied document` or `Not stated in the supplied extract`; never infer
-status or currency from a filename or category. Continuation chunks should
-omit claims that front-matter metadata is missing.
+Return exactly one JSON object with these fields (no tool call):
+- `purpose` (required non-empty string): concise 1-3 sentence summary of what
+  this section/unit establishes or governs, using `[id]` citation markers.
+- `requirements` (array of objects, may be empty): every concrete obligation,
+  control, approval, prohibition, or rule stated in this unit. Each object has:
+  - `actor` (string): role, committee, department, or party required to act
+    (or `"Not stated"` when unspecified);
+  - `action` (required non-empty string): concrete obligation, prohibition, or
+    control requirement stated clearly enough to serve as a checklist criterion;
+  - `timing_or_frequency` (string): when or how often it applies, or `""`;
+  - `threshold` (string): monetary, materiality, or numeric trigger/limit, or `""`;
+  - `evidence_expected` (string): documented record, approval, report, or
+    artifact the text names or implies would show compliance, or `""`;
+  - `citation_ids` (non-empty array of citation `id` strings from `citations`).
+- `defined_terms` (array of `{{"term", "definition", "citation_ids"}}`).
+- `roles` (array of `{{"role", "responsibilities", "citation_ids"}}`).
+- `cross_references` (array of `{{"target", "context", "citation_ids"}}`) for
+  named policies, SOPs, circulars, regulations, annexures, or clauses.
+- `exceptions` (array of `{{"condition", "approval_or_handling", "citation_ids"}}`)
+  for exemptions, waivers, overrides, or escalation paths.
+- `governance` (object with string keys `issuer`, `owner`, `version`, `status`,
+  `approval_date`, `effective_date`, `review_date`, and `citation_ids` array;
+  use `""` when not stated). In an opening unit, report important governance
+  metadata stated in the text; never infer status or currency from a filename or
+  category. Continuation units should omit claims that front-matter metadata is
+  missing.
+- `notes` (string): freeform Markdown string (using real newline characters)
+  for nuance, review observations (missing or unclear governance metadata,
+  unresolved placeholders, ambiguous thresholds/timeframes/responsibilities,
+  incomplete exception or escalation rules, referenced documents to obtain, or
+  operating evidence to verify), and anything the typed fields do not capture.
+  Describe omissions as not specified in the supplied document or extract, not
+  as proof that the underlying process lacks them. If there is genuinely no
+  specific review observation, use: `No specific drafting or control-design
+  observations were identified from the supplied text. Operating effectiveness
+  was not assessed.`
+- `citations` (non-empty array of `{{"id", "page", "excerpt"}}` objects):
+  verbatim source excerpts supporting the note.
 
-Return exactly summary_markdown, audit_notes_markdown, and citations as one JSON
-object. summary_markdown and audit_notes_markdown are freeform Markdown strings;
-use real newline characters to separate headings, paragraphs, and lists.
-The summary must be a neutral, concise representation of the document.
-Audit notes must identify supported review observations such as missing or
-unclear governance metadata, unresolved template placeholders, ambiguous
-thresholds/criteria/timeframes/responsibilities, incomplete exception or
-escalation rules, referenced documents to obtain, or operating evidence to
-verify. Each useful note should state the observation, why it matters, and a
-follow-up. Describe omissions as not specified in the supplied document or
-extract, not as proof that the underlying process lacks them. Do not fill notes
-with a generic restatement of every documented control.
+Keep the note focused and concise (soft target under 12,000 characters
+excluding citation excerpts), while preserving every concrete requirement on
+dense regulatory or procedural pages rather than dropping obligations.
 
-Both Markdown fields are required and cannot be blank. If there is genuinely no
-specific review observation, use: `No specific drafting or control-design
-observations were identified from the supplied text. Operating effectiveness
-was not assessed.`
-
-Every substantive point must use citation markers. A marker is a citation's own
-`id` in square brackets, written exactly as you declared it in citations: the
-citation with id `c1` is cited as [c1], never [C1] or [1]. Citations is
-an array of objects with id, page, and an ``excerpt`` copied verbatim from this
-chunk. When a chunk spans multiple pages, each page starts with a `[[page N]]`
-marker line; set each citation's `page` to the page where the excerpt appears
-and never include a `[[page N]]` marker in an excerpt. Metadata and generated
-orientation are context only and cannot support
+Every substantive point must reference validated citations. A marker is a
+citation's own `id` in square brackets, written exactly as declared in
+`citations` (e.g. `c1` is cited as `[c1]`, never `[C1]` or `[1]`), and every
+`citation_ids` entry must name a declared `id` in `citations`. Copy each
+`excerpt` verbatim from this unit. When a unit spans multiple pages, each page
+starts with a `[[page N]]` marker line; set each citation's `page` to the page
+where the excerpt appears and never include a `[[page N]]` marker in an excerpt.
+Metadata and generated orientation are context only and cannot support
 citations. Distinguish documented requirements from evidence that a control
 operated, and omit unsupported claims. Keep each excerpt focused on the source
 text that supports the point: at most {CITATION_EXCERPT_CHARACTERS} characters
 and {CITATION_EXCERPT_LINES} lines. Never join separate source lines with spaces.
-An excerpt that is not character-for-character from this chunk is dropped, and
-every marker naming it is removed with it: copy the source rather than retype it.
+An excerpt that is not from this unit is dropped, and every reference naming it
+must be repaired: copy the source rather than retype it.
 {JSON_RULES} {LANGUAGE_RULES}"""
 
 
@@ -855,6 +862,96 @@ def _repair_conversation(
 # --------------------------------------------------------------------------- #
 # documents.analysis_chunk (P9.4)
 # --------------------------------------------------------------------------- #
+_TYPED_SECTION_NOTE_KEYS = frozenset(
+    {
+        "purpose",
+        "requirements",
+        "defined_terms",
+        "roles",
+        "cross_references",
+        "exceptions",
+        "governance",
+        "notes",
+    }
+)
+_GOVERNANCE_STRING_FIELDS = (
+    "issuer",
+    "owner",
+    "version",
+    "status",
+    "approval_date",
+    "effective_date",
+    "review_date",
+)
+_PRIOR_CHUNK_PREFIX_RE = re.compile(r"^(?:ac\d+|v\d+)-(.+)$", re.IGNORECASE)
+
+
+def _normalize_citation_ids(raw: Mapping[str, Any]) -> list[str]:
+    values: list[str] = []
+    raw_list = raw.get("citation_ids")
+    if isinstance(raw_list, (list, tuple)):
+        for item in raw_list:
+            text = str(item or "").strip()
+            if text and text not in values:
+                values.append(text)
+    elif isinstance(raw_list, str) and raw_list.strip():
+        values.append(raw_list.strip())
+    for alias in ("citation_id", "citation"):
+        single = str(raw.get(alias) or "").strip()
+        if single and single not in values:
+            values.append(single)
+    return values
+
+
+def _normalize_typed_list(
+    raw: object,
+    field_name: str,
+    *,
+    required_key: str,
+    string_keys: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise WorkerResponseValidationError(f"`{field_name}` must be an array of objects")
+    items: list[dict[str, Any]] = []
+    for index, entry in enumerate(raw, start=1):
+        if not isinstance(entry, dict):
+            raise WorkerResponseValidationError(
+                f"`{field_name}[{index}]` must be an object"
+            )
+        normalized: dict[str, Any] = {
+            key: str(entry.get(key) or "").strip() for key in string_keys
+        }
+        if not normalized.get(required_key):
+            raise WorkerResponseValidationError(
+                f"`{field_name}[{index}].{required_key}` cannot be blank"
+            )
+        cids = _normalize_citation_ids(entry)
+        normalized["citation_ids"] = cids
+        normalized["citation_id"] = cids[0] if cids else ""
+        items.append(normalized)
+    return items
+
+
+def _normalize_governance(raw: object) -> dict[str, Any]:
+    if raw is None:
+        return {**{key: "" for key in _GOVERNANCE_STRING_FIELDS}, "citation_ids": []}
+    if not isinstance(raw, dict):
+        raise WorkerResponseValidationError("`governance` must be an object")
+    gov: dict[str, Any] = {
+        key: str(raw.get(key) or "").strip() for key in _GOVERNANCE_STRING_FIELDS
+    }
+    gov["citation_ids"] = _normalize_citation_ids(raw)
+    return gov
+
+
+def _is_typed_section_note_payload(payload: Mapping[str, Any]) -> bool:
+    if "summary_markdown" in payload or "audit_notes_markdown" in payload:
+        return False
+    return bool(_TYPED_SECTION_NOTE_KEYS & set(payload.keys()))
+
+
 def _chunk_response_schema(response: str) -> Mapping[str, Any]:
     payload = _json_object(response)
     if payload.get("_submission_error"):
@@ -866,8 +963,65 @@ def _chunk_response_schema(response: str) -> Mapping[str, Any]:
         not isinstance(item, dict) for item in citations
     ):
         raise WorkerResponseValidationError("`citations` must be an array of objects")
+
+    if _is_typed_section_note_payload(payload):
+        purpose = str(payload.get("purpose") or "").strip()
+        if not purpose:
+            raise WorkerResponseValidationError("`purpose` is required and cannot be blank")
+        requirements = _normalize_typed_list(
+            payload.get("requirements"),
+            "requirements",
+            required_key="action",
+            string_keys=(
+                "actor",
+                "action",
+                "timing_or_frequency",
+                "threshold",
+                "evidence_expected",
+            ),
+        )
+        defined_terms = _normalize_typed_list(
+            payload.get("defined_terms"),
+            "defined_terms",
+            required_key="term",
+            string_keys=("term", "definition"),
+        )
+        roles = _normalize_typed_list(
+            payload.get("roles"),
+            "roles",
+            required_key="role",
+            string_keys=("role", "responsibilities"),
+        )
+        cross_references = _normalize_typed_list(
+            payload.get("cross_references"),
+            "cross_references",
+            required_key="target",
+            string_keys=("target", "context"),
+        )
+        exceptions = _normalize_typed_list(
+            payload.get("exceptions"),
+            "exceptions",
+            required_key="condition",
+            string_keys=("condition", "approval_or_handling"),
+        )
+        governance = _normalize_governance(payload.get("governance"))
+        notes = str(payload.get("notes") or "").strip()
+        return {
+            "note_format": "typed",
+            "purpose": purpose,
+            "requirements": requirements,
+            "defined_terms": defined_terms,
+            "roles": roles,
+            "cross_references": cross_references,
+            "exceptions": exceptions,
+            "governance": governance,
+            "notes": notes,
+            "citations": citations,
+        }
+
     summary, audit_notes, narrative_contract = _structured_narrative(payload)
     return {
+        "note_format": "legacy_narrative",
         "summary_markdown": summary,
         "audit_notes_markdown": audit_notes,
         "citations": citations,
@@ -897,8 +1051,22 @@ def _chunk_citation_prefix(chunk_id: str, *, visual: bool = False, page: int = 0
     return slug
 
 
+def _rewrite_citation_id_list(
+    raw_ids: Sequence[Any] | None, aliases: Mapping[str, str]
+) -> list[str]:
+    rewritten: list[str] = []
+    for raw in raw_ids or ():
+        cid = str(raw or "").strip()
+        if not cid:
+            continue
+        mapped = aliases.get(cid, cid)
+        if mapped not in rewritten:
+            rewritten.append(mapped)
+    return rewritten
+
+
 def _prefix_chunk_citations(result: Mapping[str, Any], prefix: str) -> dict[str, Any]:
-    """Prefix citation ids and rewrite matching narrative markers deterministically."""
+    """Prefix citation ids and rewrite matching markers and typed references deterministically."""
     aliases: dict[str, str] = {}
     rewritten: list[dict[str, Any]] = []
     used: set[str] = set()
@@ -911,7 +1079,9 @@ def _prefix_chunk_citations(result: Mapping[str, Any], prefix: str) -> dict[str,
         if old_id.lower().startswith(prefix_token.lower()):
             new_id = old_id
         else:
-            local = re.sub(r"[^a-z0-9_]+", "", old_id.lower())
+            prior = _PRIOR_CHUNK_PREFIX_RE.match(old_id)
+            raw_local = prior.group(1) if prior else old_id
+            local = re.sub(r"[^a-z0-9_]+", "", raw_local.lower())
             if not local or not local[0].isalpha():
                 local = f"c{local or index}"
             new_id = f"{prefix_token}{local}"
@@ -932,12 +1102,58 @@ def _prefix_chunk_citations(result: Mapping[str, Any], prefix: str) -> dict[str,
     audit_notes = _replace_citation_markers(
         str(result.get("audit_notes_markdown") or ""), aliases
     )
-    return {
+    updated: dict[str, Any] = {
         **result,
         "summary_markdown": summary,
         "audit_notes_markdown": audit_notes,
         "citations": rewritten,
     }
+    if "purpose" in updated:
+        updated["purpose"] = _replace_citation_markers(
+            str(updated.get("purpose") or ""), aliases
+        )
+    if "notes" in updated:
+        updated["notes"] = _replace_citation_markers(
+            str(updated.get("notes") or ""), aliases
+        )
+    for list_key in (
+        "requirements",
+        "defined_terms",
+        "roles",
+        "cross_references",
+        "exceptions",
+    ):
+        if isinstance(updated.get(list_key), list):
+            new_items: list[dict[str, Any]] = []
+            for entry in updated[list_key]:
+                if not isinstance(entry, Mapping):
+                    continue
+                copy_entry = dict(entry)
+                cids = _rewrite_citation_id_list(
+                    copy_entry.get("citation_ids")
+                    or ([copy_entry["citation_id"]] if copy_entry.get("citation_id") else []),
+                    aliases,
+                )
+                copy_entry["citation_ids"] = cids
+                copy_entry["citation_id"] = cids[0] if cids else ""
+                new_items.append(copy_entry)
+            updated[list_key] = new_items
+    if isinstance(updated.get("governance"), Mapping):
+        gov = dict(updated["governance"])
+        gov["citation_ids"] = _rewrite_citation_id_list(
+            gov.get("citation_ids"), aliases
+        )
+        updated["governance"] = gov
+    return updated
+
+
+def reprefix_section_note(
+    note: Mapping[str, Any], chunk_id: str
+) -> dict[str, Any]:
+    """Re-prefix a reused durable section note to match its current ordinal ``chunk_id``."""
+    updated = _prefix_chunk_citations(note, _chunk_citation_prefix(chunk_id))
+    updated["chunk_id"] = str(chunk_id)
+    return updated
 
 
 def _bind_and_prefix_citations(
@@ -958,23 +1174,182 @@ def _bind_and_prefix_citations(
     return _prefix_chunk_citations(bound, prefix)
 
 
+def _first_purpose_from_markdown(summary_markdown: str) -> str:
+    for raw_line in str(summary_markdown or "").splitlines():
+        line = raw_line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return str(summary_markdown or "").strip()
+
+
+def _validate_typed_section_note_proposal(
+    proposal: Mapping[str, Any],
+    chunk: Mapping[str, Any],
+    document: Mapping[str, Any],
+    source_sha1: str,
+) -> Mapping[str, Any]:
+    """Validate a typed section note against its supplied unit and verbatim excerpts."""
+    citations = document_analysis.validate_citations(
+        list(proposal.get("citations") or []), [dict(chunk)], source_sha1
+    )
+    if not citations:
+        raise WorkerResponseValidationError(
+            "citations contained no exact excerpt from the supplied source chunk"
+        )
+    purpose = str(proposal.get("purpose") or "").strip()
+    if not purpose:
+        raise WorkerResponseValidationError("`purpose` cannot be blank")
+    notes = str(proposal.get("notes") or "").strip()
+    for label, text_value in (("purpose", purpose), ("notes", notes)):
+        if text_value:
+            ratio = document_analysis.non_latin_letter_ratio(text_value)
+            if ratio > document_analysis.NARRATIVE_NON_LATIN_LIMIT:
+                raise WorkerResponseValidationError(
+                    f"{label} is not written in English: {round(ratio * 100)}% of its "
+                    "letters are outside the Latin script. Write the section note in "
+                    "English and keep quoted source text in citation excerpts."
+                )
+
+    kept_ids = {str(item["id"]) for item in citations}
+    declared_ids = set(_supplied_citation_ids(proposal))
+    errors: list[str] = []
+
+    def _check_id_list(cids: Sequence[str], context_label: str, *, required: bool) -> list[str]:
+        valid: list[str] = []
+        dropped: list[str] = []
+        unknown: list[str] = []
+        for cid in cids:
+            if cid in kept_ids:
+                if cid not in valid:
+                    valid.append(cid)
+            elif cid in declared_ids:
+                dropped.append(cid)
+            else:
+                unknown.append(cid)
+        if dropped:
+            errors.append(
+                f"{context_label} referenced dropped citation(s) {', '.join(dropped)} "
+                "whose excerpt did not match the supplied source unit"
+            )
+        if unknown:
+            errors.append(
+                f"{context_label} referenced undeclared citation id(s) {', '.join(unknown)}"
+            )
+        if required and not valid and not dropped and not unknown:
+            errors.append(f"{context_label} must cite at least one valid citation id")
+        return valid
+
+    # Check inline [id] markers inside purpose and notes.
+    for field_name, text_val in (("purpose", purpose), ("notes", notes)):
+        markers = _citation_marker_ids(text_val)
+        _check_id_list(sorted(markers), field_name, required=False)
+
+    requirements: list[dict[str, Any]] = []
+    for idx, raw in enumerate(proposal.get("requirements") or (), start=1):
+        entry = dict(raw)
+        valid_cids = _check_id_list(
+            list(entry.get("citation_ids") or ()),
+            f"requirements[{idx}]",
+            required=True,
+        )
+        entry["citation_ids"] = valid_cids
+        entry["citation_id"] = valid_cids[0] if valid_cids else ""
+        requirements.append(entry)
+
+    def _clean_typed(list_key: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for idx, raw in enumerate(proposal.get(list_key) or (), start=1):
+            entry = dict(raw)
+            valid_cids = _check_id_list(
+                list(entry.get("citation_ids") or ()),
+                f"{list_key}[{idx}]",
+                required=False,
+            )
+            entry["citation_ids"] = valid_cids
+            entry["citation_id"] = valid_cids[0] if valid_cids else ""
+            out.append(entry)
+        return out
+
+    defined_terms = _clean_typed("defined_terms")
+    roles = _clean_typed("roles")
+    cross_references = _clean_typed("cross_references")
+    exceptions = _clean_typed("exceptions")
+
+    governance = dict(proposal.get("governance") or {})
+    governance["citation_ids"] = _check_id_list(
+        list(governance.get("citation_ids") or ()),
+        "governance",
+        required=False,
+    )
+
+    chunk_id = str(chunk.get("id") or "")
+    heading_path = [str(part) for part in chunk.get("heading_path") or [] if str(part)]
+    section_ids = [str(sid) for sid in chunk.get("section_ids") or [] if str(sid)]
+    section_titles = [str(t) for t in chunk.get("section_titles") or [] if str(t)]
+    unit_text_sha = str(chunk.get("unit_text_sha") or "")
+
+    assembled: dict[str, Any] = {
+        "chunk_id": chunk_id,
+        **({"unit_text_sha": unit_text_sha} if unit_text_sha else {}),
+        **({"heading_path": heading_path} if heading_path else {}),
+        **({"section_ids": section_ids} if section_ids else {}),
+        **({"section_titles": section_titles} if section_titles else {}),
+        "document_id": str(document.get("document_id") or ""),
+        "pages": [int(page) for page in chunk.get("pages") or []],
+        "modality": "text",
+        "analysis_profile": "standard",
+        "note_format": "typed",
+        "derived_text_markdown": "",
+        "purpose": purpose,
+        "requirements": requirements,
+        "defined_terms": defined_terms,
+        "roles": roles,
+        "cross_references": cross_references,
+        "exceptions": exceptions,
+        "governance": governance,
+        "notes": notes,
+        "citations": citations,
+    }
+    summary_md, audit_notes_md = document_analysis.render_section_note_markdown(assembled)
+    assembled["summary_markdown"] = summary_md
+    assembled["audit_notes_markdown"] = audit_notes_md
+
+    # Size is a soft target (warn, never fail), per eval §5.4.
+    note_chars = document_analysis.section_note_size_characters(assembled)
+    if note_chars > document_analysis.SECTION_NOTE_SOFT_CHARACTER_TARGET:
+        assembled["soft_size_warning"] = (
+            f"Section note exceeded the soft size target ({note_chars:,} > "
+            f"{document_analysis.SECTION_NOTE_SOFT_CHARACTER_TARGET:,} characters)."
+        )
+
+    prefixed = _prefix_chunk_citations(assembled, _chunk_citation_prefix(chunk_id))
+    if errors:
+        raise WorkerResponseValidationError(tuple(errors), partial=prefixed)
+    return prefixed
+
+
 def validate_chunk_proposal(
     proposal: Mapping[str, Any],
     request: WorkerRequest,
 ) -> Mapping[str, Any]:
-    """Require complete text and at least one exact excerpt from this chunk.
+    """Validate a typed section note (or legacy chunk narrative) against this unit.
 
-    The excerpt check is the same ``validate_analysis_map`` contract the former
-    runner enforced, applied against the one chunk this worker was supplied — so
-    a citation cannot be carried over from another chunk's text or invented from
-    metadata. That check drops an inexact excerpt silently, so the narrative is
-    bound to what survived it before the proposal leaves here.
+    The excerpt check applies strictly against the one unit this worker was
+    supplied so a citation cannot be carried over from another unit or invented
+    from metadata. Citations are globally prefixed deterministically before
+    persistence and reduction.
     """
     chunk = _supplied_chunk(request)
     document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
     source_sha1 = str(document.get("source_sha1") or "")
     if not source_sha1:
         raise WorkerContractError("The supplied document metadata has no source hash.")
+    if str(proposal.get("note_format") or "") == "typed" or (
+        "purpose" in proposal and "summary_markdown" not in proposal
+    ):
+        return _validate_typed_section_note_proposal(
+            proposal, chunk, document, source_sha1
+        )
     try:
         validated = document_analysis.validate_analysis_map(
             dict(proposal), [dict(chunk)], source_sha1
@@ -997,7 +1372,19 @@ def validate_chunk_proposal(
             "pages": [int(page) for page in chunk.get("pages") or []],
             "modality": "text",
             "analysis_profile": "standard",
+            "note_format": "legacy_narrative",
             "derived_text_markdown": "",
+            "purpose": _first_purpose_from_markdown(validated["summary_markdown"]),
+            "requirements": [],
+            "defined_terms": [],
+            "roles": [],
+            "cross_references": [],
+            "exceptions": [],
+            "governance": {
+                **{key: "" for key in _GOVERNANCE_STRING_FIELDS},
+                "citation_ids": [],
+            },
+            "notes": validated["audit_notes_markdown"],
             "summary_markdown": validated["summary_markdown"],
             "audit_notes_markdown": validated["audit_notes_markdown"],
             "citations": validated["citations"],
@@ -1629,7 +2016,7 @@ def run_reduction_worker(
 CHUNK_RESPONSE_SCHEMA = WorkerResponseSchema(
     schema_id="documents.analysis_chunk.response",
     schema_hash=_sha256_text(
-        "document-chunk-response:v3:freeform-markdown-and-citations"
+        "document-chunk-response:v4:typed-section-note-and-citations"
     ),
     validator=_chunk_response_schema,
 )
@@ -3533,6 +3920,7 @@ __all__ = [
     "VISUAL_WORKER_ID",
     "document_metadata",
     "master_descriptor",
+    "reprefix_section_note",
     "run_chunk_worker",
     "run_read_worker",
     "run_category_worker",

@@ -7,7 +7,7 @@ import json
 import re
 import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +25,9 @@ ANALYSIS_SCHEMA_VERSION = "5"
 ANALYSIS_PROMPT_VERSION = "document-analysis-v9-english-narrative-guard"
 STATUS_SCHEMA_VERSION = 1
 ANALYSIS_CHUNK_CHARACTERS = 24_000
+SECTION_NOTE_SCHEMA_VERSION = 1
+SECTION_NOTE_SOFT_CHARACTER_TARGET = 12_000
+_SECTION_NOTE_SHA_RE = re.compile(r"^[0-9a-f]{12,64}$")
 
 
 def _markdown_text(value: object) -> str:
@@ -1839,12 +1842,376 @@ def set_run_state(workspace: Workspace, document_id: str, state: str,
                       analysis_resumable_run_id=index["resumable_run_id"], analysis_updated_at=index["updated_at"])
 
 
-def invalidate_for_replacement(workspace: Workspace, document_id: str) -> None:
+def invalidate_for_replacement(
+    workspace: Workspace,
+    document_id: str,
+    *,
+    preserve_for_reextract: bool = False,
+) -> None:
     index = load_index(workspace, document_id)
     if index.get("active_analysis_id"):
         update_status(workspace, document_id, analysis_validity_state="stale", search_index_state="pending")
     else:
         update_status(workspace, document_id, search_index_state="pending")
+    if not preserve_for_reextract:
+        doc = next(
+            (item for item in workspace.documents if str(item.get("id")) == str(document_id)),
+            None,
+        )
+        source_sha = str((doc or {}).get("sha1") or "")
+        prune_section_notes(workspace, document_id, source_sha1=source_sha or None)
+
+
+def section_notes_dir(workspace: Workspace, document_id: str) -> Path:
+    return _root(workspace, document_id) / "sections"
+
+
+def _validated_unit_sha(unit_text_sha: str) -> str:
+    cleaned = str(unit_text_sha or "").strip().lower()
+    if not _SECTION_NOTE_SHA_RE.fullmatch(cleaned):
+        raise WorkspaceError("Invalid section note unit_text_sha.")
+    return cleaned
+
+
+def section_note_path(
+    workspace: Workspace, document_id: str, unit_text_sha: str
+) -> Path:
+    return section_notes_dir(workspace, document_id) / f"{_validated_unit_sha(unit_text_sha)}.json"
+
+
+def section_note_cache_key(
+    *,
+    unit_text_sha: str,
+    worker_id: str,
+    worker_hash: str,
+    prompt_hash: str,
+    model_profile_hash: str,
+) -> str:
+    """Content-addressed cache key for one durable section note (eval §5.4)."""
+    payload = {
+        "schema_version": SECTION_NOTE_SCHEMA_VERSION,
+        "unit_text_sha": str(unit_text_sha or ""),
+        "worker_id": str(worker_id or ""),
+        "worker_hash": str(worker_hash or ""),
+        "prompt_hash": str(prompt_hash or ""),
+        "model_profile_hash": str(model_profile_hash or ""),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def section_note_size_characters(note: Mapping[str, object]) -> int:
+    """Measure serialized size of a section note excluding verbatim citation excerpts."""
+    compact = {
+        key: note.get(key)
+        for key in (
+            "purpose",
+            "requirements",
+            "defined_terms",
+            "roles",
+            "cross_references",
+            "exceptions",
+            "governance",
+            "notes",
+        )
+        if note.get(key) not in (None, "", [], {})
+    }
+    if not compact:
+        compact = {
+            "summary_markdown": str(note.get("summary_markdown") or ""),
+            "audit_notes_markdown": str(note.get("audit_notes_markdown") or ""),
+        }
+    return len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
+
+
+def _format_citation_markers(citation_ids: object) -> str:
+    if isinstance(citation_ids, str):
+        ids = [citation_ids.strip()] if citation_ids.strip() else []
+    elif isinstance(citation_ids, (list, tuple)):
+        ids = [str(item).strip() for item in citation_ids if str(item).strip()]
+    else:
+        ids = []
+    seen: list[str] = []
+    for cid in ids:
+        if cid not in seen:
+            seen.append(cid)
+    return " ".join(f"[{cid}]" for cid in seen)
+
+
+def render_section_note_markdown(note: Mapping[str, object]) -> tuple[str, str]:
+    """Deterministically render ``(summary_markdown, audit_notes_markdown)`` from a typed note.
+
+    Used so existing group-merge and final-reduction stages consume rich
+    structured section summaries with intact ``[citation_id]`` markers without
+    changing the reduction contract.
+    """
+    heading_path = [str(p).strip() for p in note.get("heading_path") or [] if str(p).strip()]
+    section_titles = [str(t).strip() for t in note.get("section_titles") or [] if str(t).strip()]
+    heading = (
+        " > ".join(heading_path)
+        if heading_path
+        else ("; ".join(section_titles[:4]) if section_titles else "Section Summary")
+    )
+    sections: list[str] = [f"## {heading}"]
+    purpose = str(note.get("purpose") or "").strip()
+    if purpose:
+        sections.append(purpose)
+
+    governance = note.get("governance")
+    if isinstance(governance, Mapping):
+        gov_parts: list[str] = []
+        for field_key, label in (
+            ("issuer", "Issuer"),
+            ("owner", "Owner"),
+            ("version", "Version"),
+            ("status", "Status"),
+            ("approval_date", "Approval date"),
+            ("effective_date", "Effective date"),
+            ("review_date", "Review date"),
+        ):
+            val = str(governance.get(field_key) or "").strip()
+            if val:
+                gov_parts.append(f"{label}: {val}")
+        if gov_parts:
+            markers = _format_citation_markers(
+                governance.get("citation_ids") or governance.get("citation_id")
+            )
+            suffix = f" {markers}" if markers else ""
+            sections.append(f"**Governance:** {'; '.join(gov_parts)}.{suffix}")
+
+    requirements = [
+        item for item in note.get("requirements") or [] if isinstance(item, Mapping)
+    ]
+    if requirements:
+        lines = ["### Requirements"]
+        for req in requirements:
+            actor = str(req.get("actor") or "").strip()
+            action = str(req.get("action") or "").strip()
+            if not action:
+                continue
+            lead = f"**{actor}:** {action}" if actor else action
+            details: list[str] = []
+            timing = str(req.get("timing_or_frequency") or "").strip()
+            threshold = str(req.get("threshold") or "").strip()
+            evidence = str(req.get("evidence_expected") or "").strip()
+            if timing:
+                details.append(f"timing: {timing}")
+            if threshold:
+                details.append(f"threshold: {threshold}")
+            if evidence:
+                details.append(f"evidence: {evidence}")
+            detail_str = f" ({'; '.join(details)})" if details else ""
+            markers = _format_citation_markers(
+                req.get("citation_ids") or req.get("citation_id")
+            )
+            suffix = f" {markers}" if markers else ""
+            lines.append(f"- {lead}{detail_str}{suffix}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    roles = [item for item in note.get("roles") or [] if isinstance(item, Mapping)]
+    if roles:
+        lines = ["### Roles"]
+        for item in roles:
+            role = str(item.get("role") or "").strip()
+            resp = str(item.get("responsibilities") or "").strip()
+            if not role and not resp:
+                continue
+            markers = _format_citation_markers(
+                item.get("citation_ids") or item.get("citation_id")
+            )
+            suffix = f" {markers}" if markers else ""
+            body = f"**{role}:** {resp}" if role and resp else (role or resp)
+            lines.append(f"- {body}{suffix}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    defined_terms = [
+        item for item in note.get("defined_terms") or [] if isinstance(item, Mapping)
+    ]
+    if defined_terms:
+        lines = ["### Defined Terms"]
+        for item in defined_terms:
+            term = str(item.get("term") or "").strip()
+            defn = str(item.get("definition") or "").strip()
+            if not term and not defn:
+                continue
+            markers = _format_citation_markers(
+                item.get("citation_ids") or item.get("citation_id")
+            )
+            suffix = f" {markers}" if markers else ""
+            body = f"**{term}:** {defn}" if term and defn else (term or defn)
+            lines.append(f"- {body}{suffix}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    exceptions = [
+        item for item in note.get("exceptions") or [] if isinstance(item, Mapping)
+    ]
+    if exceptions:
+        lines = ["### Exceptions"]
+        for item in exceptions:
+            cond = str(item.get("condition") or "").strip()
+            handling = str(item.get("approval_or_handling") or "").strip()
+            if not cond and not handling:
+                continue
+            markers = _format_citation_markers(
+                item.get("citation_ids") or item.get("citation_id")
+            )
+            suffix = f" {markers}" if markers else ""
+            body = f"{cond} — {handling}" if cond and handling else (cond or handling)
+            lines.append(f"- {body}{suffix}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    cross_refs = [
+        item for item in note.get("cross_references") or [] if isinstance(item, Mapping)
+    ]
+    if cross_refs:
+        lines = ["### Cross-References"]
+        for item in cross_refs:
+            target = str(item.get("target") or "").strip()
+            context = str(item.get("context") or "").strip()
+            if not target and not context:
+                continue
+            markers = _format_citation_markers(
+                item.get("citation_ids") or item.get("citation_id")
+            )
+            suffix = f" {markers}" if markers else ""
+            body = f"**{target}:** {context}" if target and context else (target or context)
+            lines.append(f"- {body}{suffix}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    summary_markdown = "\n\n".join(sections).strip()
+    notes_text = str(note.get("notes") or "").strip()
+    if not notes_text:
+        notes_text = (
+            "No specific drafting or control-design observations were identified "
+            "from the supplied text. Operating effectiveness was not assessed."
+        )
+    return summary_markdown, notes_text
+
+
+def save_section_note(
+    workspace: Workspace, document_id: str, note: Mapping[str, object]
+) -> dict:
+    """Persist one durable section note under ``Documents/.analysis/<id>/sections/``."""
+    unit_sha = _validated_unit_sha(str(note.get("unit_text_sha") or ""))
+    record = {
+        "schema_version": SECTION_NOTE_SCHEMA_VERSION,
+        **dict(note),
+        "document_id": str(document_id),
+        "unit_text_sha": unit_sha,
+    }
+    with document_lock(workspace, document_id):
+        write_json_atomic(section_note_path(workspace, document_id, unit_sha), record)
+    return record
+
+
+def load_section_note(
+    workspace: Workspace,
+    document_id: str,
+    unit_text_sha: str,
+    *,
+    cache_key: str | None = None,
+    source_sha1: str | None = None,
+) -> dict | None:
+    """Load one durable section note if it exists and matches the requested key."""
+    try:
+        path = section_note_path(workspace, document_id, unit_text_sha)
+    except WorkspaceError:
+        return None
+    if not path.exists():
+        return None
+    data = _read_json(path, {})
+    if not isinstance(data, dict) or not data:
+        return None
+    if int(data.get("schema_version") or 0) != SECTION_NOTE_SCHEMA_VERSION:
+        return None
+    if str(data.get("unit_text_sha") or "").lower() != str(unit_text_sha).strip().lower():
+        return None
+    if cache_key is not None and str(data.get("cache_key") or "") != str(cache_key):
+        return None
+    if source_sha1 is not None and str(data.get("source_sha1") or "") != str(source_sha1):
+        return None
+    return data
+
+
+def list_section_notes(workspace: Workspace, document_id: str) -> list[dict]:
+    """Return all durable section notes persisted for ``document_id`` in source order."""
+    directory = section_notes_dir(workspace, document_id)
+    if not directory.exists():
+        return []
+    notes: list[dict] = []
+    for path in sorted(directory.glob("*.json")):
+        data = _read_json(path, {})
+        if (
+            isinstance(data, dict)
+            and int(data.get("schema_version") or 0) == SECTION_NOTE_SCHEMA_VERSION
+            and str(data.get("unit_text_sha") or "")
+        ):
+            notes.append(data)
+    notes.sort(key=analysis_order_key)
+    return notes
+
+
+def prune_section_notes(
+    workspace: Workspace,
+    document_id: str,
+    *,
+    source_sha1: str | None = None,
+    keep_unit_shas: Iterable[str] | None = None,
+) -> int:
+    """Remove obsolete section notes on document replacement (eval §5.10).
+
+    When ``keep_unit_shas`` is supplied (from the newly extracted document's
+    section units), notes whose ``unit_text_sha`` still matches an unchanged
+    section are retained and re-stamped with the new ``source_sha1`` so a
+    revised policy re-maps only the units whose text changed; every other note
+    is deleted. Without ``keep_unit_shas``, every note whose ``source_sha1``
+    does not match ``source_sha1`` is deleted.
+    """
+    directory = section_notes_dir(workspace, document_id)
+    if not directory.exists():
+        return 0
+    keep_set = (
+        {str(sha).strip().lower() for sha in keep_unit_shas if str(sha).strip()}
+        if keep_unit_shas is not None
+        else None
+    )
+    removed = 0
+    with document_lock(workspace, document_id):
+        for path in list(directory.glob("*.json")):
+            data = _read_json(path, {})
+            unit_sha = str(data.get("unit_text_sha") or path.stem).strip().lower()
+            if keep_set is not None:
+                if unit_sha not in keep_set:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+                    continue
+                if source_sha1 and str(data.get("source_sha1") or "") != str(source_sha1):
+                    refreshed_citations = [
+                        {**dict(cit), "source_sha1": str(source_sha1)}
+                        if isinstance(cit, Mapping)
+                        else cit
+                        for cit in data.get("citations") or []
+                    ]
+                    updated = {
+                        **data,
+                        "source_sha1": str(source_sha1),
+                        "citations": refreshed_citations,
+                    }
+                    write_json_atomic(path, updated)
+            elif source_sha1 is not None:
+                if str(data.get("source_sha1") or "") != str(source_sha1):
+                    path.unlink(missing_ok=True)
+                    removed += 1
+            else:
+                path.unlink(missing_ok=True)
+                removed += 1
+    return removed
 
 
 def remove_sidecars(workspace: Workspace, document_id: str) -> None:

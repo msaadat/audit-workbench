@@ -692,9 +692,20 @@ def replace_document(workspace: Workspace, doc_id: str, filename: str, content: 
         doc.pop("version", None)
         doc.pop("supersedes", None)
         workspace.save()
-        document_analysis.invalidate_for_replacement(workspace, doc_id)
+        document_analysis.invalidate_for_replacement(
+            workspace, doc_id, preserve_for_reextract=True
+        )
         document_search.invalidate(workspace, doc_id)
-        extract_document(workspace, doc_id, force=True)
+        extracted = extract_document(workspace, doc_id, force=True)
+        # Durable section notes are kept. They are keyed by their unit's text,
+        # so a unit whose text the new version leaves unchanged reuses its note
+        # (citations re-resolved where the text now sits) and a changed unit
+        # simply has no note. Which units survive cannot be decided here: the
+        # upload-time extraction has neither the structured Markdown nor the
+        # transcripts the units are built from. The next analysis prunes the
+        # notes of units the document no longer has (eval §5.10).
+        if str((extracted or {}).get("state") or "") == "failed":
+            document_analysis.prune_section_notes(workspace, doc_id)
         return _document(workspace, doc_id)
 
 

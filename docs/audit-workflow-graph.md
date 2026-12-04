@@ -910,15 +910,22 @@ rebuilds it.
 | --- | --- |
 | Depends on | `documents.text_ready`, `documents.pages_transcribed`, `documents.outline_ready`, `documents.categorized` |
 | Units | one per bounded section-packed unit (`document_chunk:<doc>:<unit_key>`), built via `document_analysis.analysis_units(outline, extracted)` packing consecutive outline sections (preferring stored canonical `markdown` with `origin="structured_markdown"`, falling back to raw `text` or `model_transcript`) up to `ANALYSIS_CHUNK_CHARACTERS` (24k) without splitting sections unless a single section exceeds the limit (splitting at sub-headings, then paragraphs); keyed by content hash `unit_text_sha`, carrying `heading_path` and per-page `segments`, plus per-page visual units when routed (`document_visual_page_analysis`) |
-| Binding | pipeline, **proposal-only** (`executor_id=None`) — a chunk analysis is run-local; its durable home is the unit's proposal sidecar, not a workspace collection |
+| Binding | pipeline — text section units commit durable typed section notes through executor `documents.section_note` (`Documents/.analysis/<id>/sections/<unit_text_sha>.json`, keyed by unit text hash, worker/prompt hashes, model-profile hash, and schema version) and reuse matching notes across runs with zero model calls; visual/structured units remain proposal-only (`executor_id=None`) in run-local proposal sidecars |
 | Context | one preset per unit kind: `documents.analysis_chunk` / `documents.analysis_visual_page` / `documents.analysis_structured` |
-| Output | `{summary_markdown, audit_notes_markdown, citations[]}` with globally unique chunk/page-prefixed citation IDs (`ac03-c1`, `v045-c1`); citations resolve against the stored `markdown` span (with `origin="structured_markdown"`, exact offsets/hash, and unambiguous raw `text` back-mapping attached at reduction commit) |
-| Barrier | **parallel** — independent, and they commit nothing |
+| Output | typed section note `{purpose, requirements[{actor, action, timing_or_frequency, threshold, evidence_expected, citation_ids, citation_id}], defined_terms[], roles[], cross_references[], exceptions[], governance{}, notes, citations[]}` plus deterministic `{summary_markdown, audit_notes_markdown}` projection for merge/reduction, with globally unique chunk/page-prefixed citation IDs (`ac03-c1`, `v045-c1`) and a non-blocking soft size warning at `12,000` non-excerpt characters; citations resolve against the stored `markdown` span (with `origin="structured_markdown"`, exact offsets/hash, and unambiguous raw `text` back-mapping attached at reduction commit) |
+| Barrier | **parallel** — text section units use `ExecutorConcurrency("parent_hashes")` under per-document locking and optimistic parent guards (`document:<id>`) |
 
 The category edge is not optional here. This pass excludes transaction
 evidence *by category*, so a document whose category has not been read yet
 would be chunked as prose and then read again as evidence — one document
-analysed twice under two vocabularies.
+analysed twice under two vocabularies. Re-analysing a document reuses any
+unchanged section note whose `unit_text_sha` and worker/prompt/profile hashes
+match (re-prefixing citation IDs if its chunk ordinal shifted, and re-resolving its
+citations' pages and offsets against the unit as it stands now — a note whose
+citation no longer resolves is not reused). `replace_document` keeps the notes,
+since the upload-time extraction cannot say which units survive; the next
+reduction commit prunes the notes of units the document no longer has, and
+`remove_document` removes the entire `Documents/.analysis/<id>/` folder.
 
 ### `documents.analysis_groups_merged` — Document group consolidation
 

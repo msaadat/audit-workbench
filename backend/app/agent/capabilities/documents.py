@@ -653,6 +653,20 @@ def analysis_unit_specs(
     return values
 
 
+# A typed section note (3.3) is a far larger response than the free-text map
+# output the per-turn allowance was sized for: measured on C6-Annex-II, 12.5k
+# to 15.3k completion tokens per note. Each text unit is allowed one note plus
+# one repair at that size, on top of the per-turn allowance every turn gets.
+SECTION_NOTE_COMPLETION_TOKENS = 16_000
+_PER_TURN_COMPLETION_TOKENS = 4_000
+
+
+def section_note_completion_allowance(text_units: int) -> int:
+    """Completion tokens text map units need beyond the per-turn allowance."""
+    extra = SECTION_NOTE_COMPLETION_TOKENS - _PER_TURN_COMPLETION_TOKENS
+    return max(0, int(text_units)) * (extra + SECTION_NOTE_COMPLETION_TOKENS)
+
+
 def page_limit(scope: dict) -> int:
     """The configured per-analysis page bound, or 0 when unbounded."""
 
@@ -2252,6 +2266,7 @@ __all__ = [
     "has_usable_analysis",
     "preparation_model_turns",
     "page_limit",
+    "section_note_completion_allowance",
     "read_over_window",
     "transcribable_pages",
     "transcription_plan",

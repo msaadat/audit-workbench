@@ -43,6 +43,7 @@ from .model import (
 )
 
 ANALYSIS_EXECUTOR_ID = "documents.analysis"
+SECTION_NOTE_EXECUTOR_ID = "documents.section_note"
 TRANSCRIPT_EXECUTOR_ID = "documents.transcript"
 CATEGORY_EXECUTOR_ID = "documents.category"
 CLASSIFICATION_EXECUTOR_ID = "documents.classification"
@@ -1554,6 +1555,254 @@ TRANSCRIPT_EXECUTOR = ExecutorDefinition(
 EXECUTORS.register(TRANSCRIPT_EXECUTOR)
 
 
+# --------------------------------------------------------------------------- #
+# documents.section_note (Stage F / 3.3)
+# --------------------------------------------------------------------------- #
+@dataclass
+class DocumentSectionNoteExecutorTarget:
+    """Mutable target for one durable section note persisted under Documents/.analysis/<id>/sections/."""
+
+    workspace: Workspace
+    run_id: str
+    document_id: str
+    unit_text_sha: str
+    chunk_id: str
+    cache_key: str
+    source_sha1: str
+    worker_id: str
+    worker_hash: str
+    prompt_hash: str
+    model_profile_hash: str
+    model: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workspace, Workspace):
+            raise ValueError("Document section-note target requires a Workspace.")
+        for field_name in (
+            "run_id",
+            "document_id",
+            "unit_text_sha",
+            "chunk_id",
+            "cache_key",
+            "source_sha1",
+            "worker_id",
+        ):
+            value = str(getattr(self, field_name) or "").strip()
+            if not value:
+                raise ValueError(
+                    f"Document section-note target requires a {field_name}."
+                )
+            setattr(self, field_name, value)
+
+
+def _validated_section_note(
+    request: ExecutorRequest, target: object
+) -> tuple[DocumentSectionNoteExecutorTarget, dict]:
+    if not isinstance(target, DocumentSectionNoteExecutorTarget):
+        raise WorkspaceError(
+            "Document section-note executor requires a DocumentSectionNoteExecutorTarget."
+        )
+    parent_ref = document_ref(target.document_id)
+    if set(request.expected_parents) != {parent_ref}:
+        raise WorkspaceError(
+            "Document section-note executor requires exactly its document parent hash."
+        )
+    summary = str(request.proposal.get("summary_markdown") or "").strip()
+    audit_notes = str(request.proposal.get("audit_notes_markdown") or "").strip()
+    if not summary or not audit_notes:
+        raise WorkspaceError("The accepted section note is incomplete.")
+    citations = [
+        _plain_json(citation)
+        for citation in request.proposal.get("citations") or []
+        if isinstance(citation, Mapping)
+    ]
+    has_transcript_citation = any(
+        str(cit.get("evidence_kind") or "") == "model_generated_transcription"
+        for cit in citations
+        if isinstance(cit, Mapping)
+    )
+    record: dict[str, object] = {
+        "schema_version": document_analysis.SECTION_NOTE_SCHEMA_VERSION,
+        "document_id": target.document_id,
+        "source_sha1": target.source_sha1,
+        "chunk_id": target.chunk_id,
+        "unit_text_sha": target.unit_text_sha,
+        "cache_key": target.cache_key,
+        "worker_id": target.worker_id,
+        "worker_hash": target.worker_hash,
+        "prompt_hash": target.prompt_hash,
+        "model_profile_hash": target.model_profile_hash,
+        "model": str(target.model or ""),
+        "agent_run_id": target.run_id,
+        "unit_id": str(request.unit_id or ""),
+        "generated_at": document_service.utcnow(),
+        "pages": [int(p) for p in request.proposal.get("pages") or []],
+        "heading_path": [
+            str(part)
+            for part in request.proposal.get("heading_path") or []
+            if str(part)
+        ],
+        "section_ids": [
+            str(sid)
+            for sid in request.proposal.get("section_ids") or []
+            if str(sid)
+        ],
+        "section_titles": [
+            str(t)
+            for t in request.proposal.get("section_titles") or []
+            if str(t)
+        ],
+        "modality": str(request.proposal.get("modality") or "text"),
+        "analysis_profile": str(request.proposal.get("analysis_profile") or "standard"),
+        "note_format": str(request.proposal.get("note_format") or "typed"),
+        "purpose": str(request.proposal.get("purpose") or "").strip(),
+        "requirements": _plain_json(request.proposal.get("requirements") or []),
+        "defined_terms": _plain_json(request.proposal.get("defined_terms") or []),
+        "roles": _plain_json(request.proposal.get("roles") or []),
+        "cross_references": _plain_json(
+            request.proposal.get("cross_references") or []
+        ),
+        "exceptions": _plain_json(request.proposal.get("exceptions") or []),
+        "governance": _plain_json(request.proposal.get("governance") or {}),
+        "notes": str(request.proposal.get("notes") or "").strip(),
+        "summary_markdown": summary,
+        "audit_notes_markdown": audit_notes,
+        "derived_text_markdown": str(
+            request.proposal.get("derived_text_markdown") or ""
+        ).strip(),
+        "citations": citations,
+        **(
+            {"auditor_confirmed": False}
+            if has_transcript_citation
+            else {}
+        ),
+        **(
+            {"soft_size_warning": str(request.proposal["soft_size_warning"])}
+            if request.proposal.get("soft_size_warning")
+            else {}
+        ),
+    }
+    return target, record
+
+
+def _section_note_result(
+    request: ExecutorRequest,
+    workspace: Workspace,
+    *,
+    revision_before: int,
+    document_id: str,
+    unit_text_sha: str,
+    cache_key: str,
+    requirements_count: int,
+    citations_count: int,
+) -> ExecutorResult:
+    ref = f"document_section_note:{document_id}:{unit_text_sha[:12]}"
+    postcondition_sha1 = hashlib.sha1(cache_key.encode("utf-8")).hexdigest()
+    return ExecutorResult(
+        executor_id=request.executor_id,
+        capability_id=request.capability_id,
+        unit_id=request.unit_id,
+        workspace_revision_before=revision_before,
+        workspace_revision_after=workspace.revision,
+        artifact_refs=[ref],
+        applied_parents=dict(request.expected_parents),
+        postcondition_hashes={ref: postcondition_sha1},
+        output={
+            "status": "committed",
+            "document_id": document_id,
+            "unit_text_sha": unit_text_sha,
+            "cache_key": cache_key,
+            "requirements": requirements_count,
+            "citations": citations_count,
+        },
+    )
+
+
+def execute_document_section_note(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorResult:
+    """Persist one durable section note under ``Documents/.analysis/<id>/sections/``."""
+    target, record = _validated_section_note(request, raw_target)
+    state: dict[str, object] = {}
+
+    def commit(fresh: Workspace) -> dict:
+        state["revision_before"] = fresh.revision
+        document = next(
+            (
+                item
+                for item in fresh.documents
+                if str(item.get("id")) == target.document_id
+            ),
+            None,
+        )
+        if document is None:
+            raise WorkspaceError(f"Document '{target.document_id}' not found.")
+        return document_analysis.save_section_note(fresh, target.document_id, record)
+
+    committed = mutate(
+        target.workspace,
+        commit,
+        expected_parents=request.expected_parents,
+    )
+    target.workspace = committed.workspace
+    return _section_note_result(
+        request,
+        committed.workspace,
+        revision_before=int(state["revision_before"]),
+        document_id=target.document_id,
+        unit_text_sha=target.unit_text_sha,
+        cache_key=target.cache_key,
+        requirements_count=len(record.get("requirements") or []),
+        citations_count=len(record.get("citations") or []),
+    )
+
+
+def reconcile_document_section_note(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorReconciliation:
+    """Prove whether this section note already landed on disk for this run."""
+    target, record = _validated_section_note(request, raw_target)
+    current = Workspace(target.workspace.root)
+    stored = document_analysis.load_section_note(
+        current,
+        target.document_id,
+        target.unit_text_sha,
+        cache_key=target.cache_key,
+        source_sha1=target.source_sha1,
+    )
+    if (
+        isinstance(stored, Mapping)
+        and str(stored.get("agent_run_id") or "") == target.run_id
+        and str(stored.get("unit_id") or "") == str(request.unit_id or "")
+    ):
+        target.workspace = current
+        return ExecutorReconciliation(
+            "already_applied",
+            result=_section_note_result(
+                request,
+                current,
+                revision_before=current.revision,
+                document_id=target.document_id,
+                unit_text_sha=target.unit_text_sha,
+                cache_key=target.cache_key,
+                requirements_count=len(stored.get("requirements") or []),
+                citations_count=len(stored.get("citations") or []),
+            ),
+            reason="This section note already landed on disk.",
+        )
+    return ExecutorReconciliation("not_applied")
+
+
+SECTION_NOTE_EXECUTOR = ExecutorDefinition(
+    executor_id=SECTION_NOTE_EXECUTOR_ID,
+    concurrency=ExecutorConcurrency("parent_hashes"),
+    implementation=execute_document_section_note,
+    reconciler=reconcile_document_section_note,
+)
+
+EXECUTORS.register(SECTION_NOTE_EXECUTOR)
+
+
 ANALYSIS_EXECUTOR = ExecutorDefinition(
     executor_id=ANALYSIS_EXECUTOR_ID,
     concurrency=ExecutorConcurrency("parent_hashes"),
@@ -1567,6 +1816,9 @@ EXECUTORS.register(ANALYSIS_EXECUTOR)
 __all__ = [
     "ANALYSIS_EXECUTOR",
     "ANALYSIS_EXECUTOR_ID",
+    "SECTION_NOTE_EXECUTOR",
+    "SECTION_NOTE_EXECUTOR_ID",
+    "DocumentSectionNoteExecutorTarget",
     "TRANSCRIPT_EXECUTOR",
     "TRANSCRIPT_EXECUTOR_ID",
     "DocumentTranscriptExecutorTarget",
@@ -1582,6 +1834,8 @@ __all__ = [
     "analysis_ref",
     "document_ref",
     "execute_document_analysis",
+    "execute_document_section_note",
     "extract_text",
     "reconcile_document_analysis",
+    "reconcile_document_section_note",
 ]

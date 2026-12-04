@@ -56,6 +56,7 @@ from .capabilities.documents import (
     DOCUMENT_SCOPE_CHECKPOINT,
     STAGE_CHECKPOINTS as DOCUMENT_STAGE_CHECKPOINTS,
     analysis_unit_specs,
+    section_note_completion_allowance,
     corpus_scope,
     resolve_document_scope,
     transcription_plan,
@@ -570,7 +571,8 @@ class AuditWorkflowExecution(ActionExecution):
             {
                 "max_model_turns": calculated,
                 "max_estimated_prompt_tokens": prompt_allowance,
-                "max_completion_tokens": calculated * 4_000,
+                "max_completion_tokens": calculated * 4_000
+                + section_note_completion_allowance(text_units),
                 "max_image_parts": max(4, image_units * 4),
                 "max_prepared_image_bytes": max(
                     12 * 1024 * 1024,

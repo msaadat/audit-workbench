@@ -55,6 +55,7 @@ from .capabilities.documents import (
     evidence_read_text,
     has_generated_analysis,
     page_limit,
+    section_note_completion_allowance,
     preparation_model_turns,
     read_over_window,
     resolve_document_scope,
@@ -80,8 +81,10 @@ from .executors.documents import (
     DocumentCategoryExecutorTarget,
     DocumentClassificationExecutorTarget,
     DocumentReadExecutorTarget,
+    DocumentSectionNoteExecutorTarget,
     DocumentStampExecutorTarget,
     DocumentTranscriptExecutorTarget,
+    SECTION_NOTE_EXECUTOR_ID,
     TRANSCRIPT_EXECUTOR_ID,
     DOCUMENT_REVIEW_REQUIRED,
     DOCUMENT_REQUIRES_VISION,
@@ -125,11 +128,13 @@ from .workers.documents import (
     master_descriptor,
     STRUCTURED_WORKER_ID,
     schema_descriptor,
+    CHUNK_WORKER,
     CHUNK_WORKER_ID,
     GROUP_MERGE_WORKER_ID,
     REDUCTION_WORKER_ID,
     TRANSCRIBE_WORKER_ID,
     VISUAL_WORKER_ID,
+    reprefix_section_note,
 )
 
 # Text-modality map profiles, by unit kind. A chunk reads exactly what a
@@ -222,7 +227,8 @@ class DocumentWorkflowExecution(BaseRunner):
             {
                 "max_model_turns": calculated,
                 "max_estimated_prompt_tokens": prompt_allowance,
-                "max_completion_tokens": calculated * 4_000,
+                "max_completion_tokens": calculated * 4_000
+                + section_note_completion_allowance(text_units),
                 "max_units_per_stage": max(
                     250,
                     len(specs),
@@ -736,6 +742,96 @@ class DocumentWorkflowExecution(BaseRunner):
         )
 
     # -------------------------------------- documents.analysis_chunks_ready
+    def _document_source_sha1(self, document_id: str) -> str:
+        document = next(
+            (
+                item
+                for item in self.ws.documents
+                if str(item.get("id")) == str(document_id)
+            ),
+            None,
+        )
+        return str((document or {}).get("sha1") or "")
+
+    def _section_note_identity(
+        self, chunk: Mapping[str, object]
+    ) -> tuple[str, str, str, str, str]:
+        """Compute ``(cache_key, worker_hash, prompt_hash, model_profile_hash, model)`` for a text unit."""
+        unit_text_sha = str(chunk.get("unit_text_sha") or "")
+        text_profile = dict(
+            (self.run.get("model_profiles") or {}).get("text") or {}
+        )
+        model_profile_hash = str(text_profile.get("profile_hash") or "")
+        model_name = str(text_profile.get("model") or "")
+        worker_hash = CHUNK_WORKER.definition_hash
+        prompt_hash = CHUNK_WORKER.prompt_hash
+        cache_key = document_analysis.section_note_cache_key(
+            unit_text_sha=unit_text_sha,
+            worker_id=CHUNK_WORKER_ID,
+            worker_hash=worker_hash,
+            prompt_hash=prompt_hash,
+            model_profile_hash=model_profile_hash,
+        )
+        return cache_key, worker_hash, prompt_hash, model_profile_hash, model_name
+
+    @staticmethod
+    def _relocated_note(
+        note: Mapping[str, object], chunk: Mapping[str, object], source_sha1: str
+    ) -> dict | None:
+        """A note with its citations resolved against ``chunk`` as it stands now.
+
+        A note is keyed by its unit's text, which says nothing about where that
+        text sits: the same section repeated in one file, or moved to another
+        page in a replacement version, shares one note. Its citations' pages and
+        offsets are therefore re-derived here from their excerpts. ``None`` when
+        any citation no longer resolves, so the unit is mapped again rather than
+        carrying a citation that points nowhere.
+        """
+        citations = [
+            dict(item) for item in note.get("citations") or [] if isinstance(item, Mapping)
+        ]
+        resolved = document_analysis.validate_citations(
+            citations, [dict(chunk)], source_sha1
+        )
+        if len(resolved) != len(citations):
+            return None
+        by_id = {str(item.get("id") or ""): item for item in resolved}
+        relocated = []
+        for item in citations:
+            fresh = by_id.get(str(item.get("id") or ""))
+            if fresh is None:
+                return None
+            relocated.append({**item, **fresh})
+        return {
+            **dict(note),
+            "citations": relocated,
+            "pages": [int(page) for page in chunk.get("pages") or [chunk.get("page")]],
+        }
+
+    def _prune_section_notes(
+        self, document_id: str, chunks: list[dict], scope: Mapping[str, object]
+    ) -> None:
+        """Drop the notes of units this document no longer has.
+
+        Notes are kept across a replacement so unchanged units are not mapped
+        again; the ones whose text changed are removed here, once an analysis
+        over the whole document has committed. A run whose units were narrowed
+        (a page limit, or full visual coverage replacing transcripts) has not
+        seen the whole document and prunes nothing.
+        """
+        if page_limit(dict(scope)) or document_id in {
+            str(value) for value in scope.get("full_visual_document_ids") or []
+        }:
+            return
+        keep = {
+            str(chunk.get("unit_text_sha") or "")
+            for chunk in chunks
+            if str(chunk.get("unit_text_sha") or "")
+        }
+        document_analysis.prune_section_notes(
+            self.ws, document_id, keep_unit_shas=keep
+        )
+
     def _bind_chunk(
         self,
         subject: Workspace,
@@ -744,13 +840,13 @@ class DocumentWorkflowExecution(BaseRunner):
         stage: dict,
         unit: dict,
     ) -> BoundUnitPipeline | DeterministicUnitResult:
-        """Bind one source chunk to the shared pipeline as a proposal-only unit.
+        """Bind one source unit to the shared pipeline.
 
-        A chunk analysis is an input to the reduced artifact, never a durable
-        engagement record, so the unit declares no executor: its persisted
-        proposal *is* the outcome. The pipeline still resolves and persists the
-        content-free manifest before the provider call and still reuses a
-        compatible proposal after a restart without re-billing.
+        Standard text section units persist durable typed notes to
+        ``Documents/.analysis/<id>/sections/<unit_text_sha>.json`` through
+        ``documents.section_note`` and reuse matching notes across runs with
+        zero model calls. Visual-page and legacy structured map units remain
+        proposal-only.
         """
         self.ws = subject
         document_id = self._parent(unit, "document")
@@ -770,6 +866,66 @@ class DocumentWorkflowExecution(BaseRunner):
         )
         visual = chunk["kind"] == "document_visual_page_analysis"
         structured = chunk["kind"] == "document_structured_analysis"
+        chunk_pages = [int(p) for p in (chunk.get("pages") or [chunk["page"]])]
+        page_label = (
+            f"pages {chunk_pages[0]}–{chunk_pages[-1]}"
+            if len(chunk_pages) > 1
+            else f"page {chunk_pages[0]}"
+        )
+        unit_text_sha = str(chunk.get("unit_text_sha") or "")
+        note_target: DocumentSectionNoteExecutorTarget | None = None
+        note_expected_parents: dict[str, str] = {}
+        if not visual and not structured and unit_text_sha:
+            scope = workflow_scope(self.run)
+            source_sha1 = self._document_source_sha1(document_id)
+            (
+                cache_key,
+                worker_hash,
+                prompt_hash,
+                model_profile_hash,
+                model_name,
+            ) = self._section_note_identity(chunk)
+            if not scope.get("force_section_notes") and source_sha1:
+                # Content-addressed: a note made for the same unit text under the
+                # same worker and model is this unit's note, whichever version of
+                # the file it was written against. It is reused only if every
+                # citation it holds resolves in this unit as it stands now.
+                cached_note = document_analysis.load_section_note(
+                    self.ws,
+                    document_id,
+                    unit_text_sha,
+                    cache_key=cache_key,
+                )
+                if cached_note is not None and self._relocated_note(
+                    cached_note, chunk, source_sha1
+                ) is not None:
+                    self.task_detail(
+                        task,
+                        f"{self._title(document_id)}: reused section note for {page_label}.",
+                    )
+                    self.task_status(task, "completed")
+                    return DeterministicUnitResult(
+                        "succeeded",
+                        (f"document_section_note:{document_id}:{unit_text_sha[:12]}",),
+                    )
+            if source_sha1:
+                note_target = DocumentSectionNoteExecutorTarget(
+                    workspace=self.ws,
+                    run_id=self.run["id"],
+                    document_id=document_id,
+                    unit_text_sha=unit_text_sha,
+                    chunk_id=chunk_id,
+                    cache_key=cache_key,
+                    source_sha1=source_sha1,
+                    worker_id=CHUNK_WORKER_ID,
+                    worker_hash=worker_hash,
+                    prompt_hash=prompt_hash,
+                    model_profile_hash=model_profile_hash,
+                    model=model_name,
+                )
+                note_expected_parents = parent_hashes(
+                    self.ws, [document_ref(document_id)]
+                )
         structured_input: dict = {}
         if structured:
             document_type = document_classification.document_type(self.ws, document_id)
@@ -872,14 +1028,29 @@ class DocumentWorkflowExecution(BaseRunner):
                 ),
             )
 
-        chunk_pages = [int(p) for p in (chunk.get("pages") or [chunk["page"]])]
-        page_label = (
-            f"pages {chunk_pages[0]}–{chunk_pages[-1]}"
-            if len(chunk_pages) > 1
-            else f"page {chunk_pages[0]}"
-        )
-
-        def on_committed(_stage, _unit, _outcome) -> DeterministicUnitResult:
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            if note_target is not None:
+                self.ws = note_target.workspace
+                warning = str(
+                    (
+                        (getattr(outcome, "proposal", None) or {}).get("soft_size_warning")
+                        if outcome is not None
+                        else ""
+                    )
+                    or ""
+                ).strip()
+                if not warning:
+                    stored_note = document_analysis.load_section_note(
+                        self.ws,
+                        document_id,
+                        unit_text_sha,
+                        cache_key=note_target.cache_key,
+                    )
+                    warning = str((stored_note or {}).get("soft_size_warning") or "").strip()
+                if warning:
+                    self._warn_once(
+                        f"'{self._title(document_id)}' ({page_label}): {warning}"
+                    )
             self.task_detail(
                 task,
                 f"{self._title(document_id)}: analyzed {page_label}.",
@@ -891,6 +1062,8 @@ class DocumentWorkflowExecution(BaseRunner):
                     (
                         f"document_visual_page:{document_id}:{chunk['page']}"
                         if visual
+                        else f"document_section_note:{document_id}:{unit_text_sha[:12]}"
+                        if note_target is not None
                         else f"document_chunk:{document_id}:{chunk_id}"
                     ),
                 ),
@@ -905,12 +1078,15 @@ class DocumentWorkflowExecution(BaseRunner):
                     if visual
                     else _TEXT_MAP_WORKERS[str(chunk["kind"])]
                 ),
-                executor_id=None,
+                executor_id=(
+                    SECTION_NOTE_EXECUTOR_ID if note_target is not None else None
+                ),
                 unit_input={
                     "kind": unit.get("kind"),
                     "input_sha1": unit.get("input_sha1"),
                     "parent_refs": list(unit.get("parent_refs") or []),
                     "chunk_id": chunk_id,
+                    "unit_text_sha": unit_text_sha,
                     "page": int(chunk["page"]),
                     "pages": chunk_pages,
                     "modality": "image" if visual else "text",
@@ -924,14 +1100,16 @@ class DocumentWorkflowExecution(BaseRunner):
                     "page_ranges": chunk_pages,
                 },
                 expected_revision=self.ws.revision,
-                expected_parents={},
+                expected_parents=note_expected_parents,
                 capability_definition_hash=workflow.capability_definition_hash(capability),
-                # A chunk analysis is intermediate generated text, never an
-                # artifact an auditor approves; the reduced analysis is what the
-                # auditor reviews.
+                # A section note is intermediate durable analysis state, never an
+                # artifact an auditor approves individually; the reduced analysis
+                # is what the auditor reviews.
                 approval_kind=None,
                 proposal_reference=unit.get("proposal_sidecar"),
-                receipt_reference=None,
+                receipt_reference=(
+                    unit.get("receipt_sidecar") if note_target is not None else None
+                ),
                 model_profile_hash=(
                     str(
                         (
@@ -961,7 +1139,7 @@ class DocumentWorkflowExecution(BaseRunner):
             context_identity_provider=lambda manifest: self.context_resolver.execution_identity(
                 capability, manifest
             ),
-            target=None,
+            target=note_target,
             approval_provider=None,
             readiness_provider=None,
             on_committed=on_committed,
@@ -1968,6 +2146,7 @@ class DocumentWorkflowExecution(BaseRunner):
         def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
             self.ws = target.workspace
             document_analysis.set_run_state(self.ws, document_id, "idle")
+            self._prune_section_notes(document_id, chunks, scope)
             self.emit(
                 "workspace_changed",
                 {"kind": "document_analysis", "id": document_id},
@@ -2129,15 +2308,42 @@ class DocumentWorkflowExecution(BaseRunner):
     def _chunk_analyses(
         self, document_id: str, chunks: list[dict]
     ) -> tuple[list[dict], list[dict]]:
-        """Read this run's persisted chunk proposals in stable chunk order.
+        """Read settled section notes (from durable storage) and run-local proposals in source order.
 
-        A chunk with no compatible proposal is reported as missing rather than
-        silently dropped, so the artifact's coverage records exactly which pages
-        the analysis is grounded in.
+        Standard text units resolve first from durable section notes persisted
+        under ``Documents/.analysis/<id>/sections/<unit_text_sha>.json`` so
+        unchanged units reused across runs supply their validated notes and
+        citations without a run-local proposal sidecar; if a reused note moved
+        to a new ordinal ``chunk_id``, its citations are re-prefixed cleanly to
+        guarantee global uniqueness. Visual-page and structured units continue
+        reading from run-local proposal sidecars.
         """
         analyses: list[dict] = []
         missing: list[dict] = []
+        source_sha1 = self._document_source_sha1(document_id)
         for chunk in chunks:
+            if (
+                str(chunk.get("kind") or "") == "document_chunk_analysis"
+                and str(chunk.get("unit_text_sha") or "")
+            ):
+                unit_text_sha = str(chunk["unit_text_sha"])
+                cache_key, *_ = self._section_note_identity(chunk)
+                durable = document_analysis.load_section_note(
+                    self.ws,
+                    document_id,
+                    unit_text_sha,
+                    cache_key=cache_key,
+                )
+                if isinstance(durable, dict) and durable.get("summary_markdown"):
+                    current_chunk_id = str(chunk.get("id") or "")
+                    if current_chunk_id and str(durable.get("chunk_id") or "") != current_chunk_id:
+                        durable = reprefix_section_note(durable, current_chunk_id)
+                    else:
+                        durable = dict(durable)
+                    relocated = self._relocated_note(durable, chunk, source_sha1)
+                    if relocated is not None:
+                        analyses.append(relocated)
+                        continue
             try:
                 payload = self.sidecars.load_proposal(
                     self._map_unit_id(document_id, chunk)
@@ -2632,7 +2838,7 @@ _PIPELINE_BINDERS = {
                 **_TEXT_MAP_WORKERS,
                 "document_visual_page_analysis": VISUAL_WORKER_ID,
             },
-            "executor": None,
+            "executor": SECTION_NOTE_EXECUTOR_ID,
         },
     ),
     "documents.analysis_groups_merged": (

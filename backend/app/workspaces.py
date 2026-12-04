@@ -103,6 +103,23 @@ def replace_with_retry(source: Path, target: Path) -> None:
             time.sleep(delay)
 
 
+def read_text_with_retry(path: Path, *, encoding: str = "utf-8") -> str:
+    """``Path.read_text``, waiting out a brief Windows atomic-replace lock.
+
+    On Windows, a concurrent ``os.replace`` on ``workspace.json`` can transiently
+    deny an unlocked reader with ``PermissionError`` (WinError 5 / 32). Retrying
+    symmetrically with ``replace_with_retry`` keeps parallel workflow commits
+    free of spurious read errors.
+    """
+    for delay in (*REPLACE_RETRY_DELAYS, None):
+        try:
+            return path.read_text(encoding=encoding)
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
 def _debug_artifact_meta(path: Path, payload: object, raw: bytes | None = None) -> dict:
     """Metadata-only projection: never duplicate document text or binaries."""
     encoded = raw if raw is not None else json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -1027,7 +1044,7 @@ class Workspace:
         self.root = Path(root)
         self.definition_path = self.root / "workspace.json"
         definition = _migrate_artifacts(
-            self.root, json.loads(self.definition_path.read_text(encoding="utf-8"))
+            self.root, json.loads(read_text_with_retry(self.definition_path))
         )
         # Set before anything else can miss an attribute: ``__getattr__``
         # consults these, so they must exist before the first lazy name.

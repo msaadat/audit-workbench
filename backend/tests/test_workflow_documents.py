@@ -612,12 +612,17 @@ def test_multi_chunk_fan_out_is_bounded_and_stably_ordered(monkeypatch):
     assert len([call for call in fake.calls if call["tag"] == MAP_TAG]) == len(
         stage["units"]
     )
-    # Every chunk persisted its own run-local proposal; none committed.
+    # Every text section unit persisted its proposal AND committed a durable
+    # section note under Documents/.analysis/<id>/sections/.
     for unit in stage["units"]:
         payload = scheduler.execution_adapter.sidecars.load_proposal(unit["id"])
         assert payload["proposal"]["chunk_id"]
         assert payload["proposal"]["citations"]
-        assert unit["receipt_sidecar"] is None
+        assert unit["receipt_sidecar"] is not None
+        unit_sha = payload["proposal"]["unit_text_sha"]
+        assert document_analysis.section_note_path(
+            workspaces.load_workspace(ws.id), document["id"], unit_sha
+        ).exists()
 
 
 def test_text_chunk_worker_returns_freeform_markdown_without_a_tool_call(monkeypatch):
@@ -631,7 +636,7 @@ def test_text_chunk_worker_returns_freeform_markdown_without_a_tool_call(monkeyp
     call = next(item for item in fake.calls if item["tag"] == MAP_TAG)
     assert call["tool_choice"] is None
     assert call["tools"] is None
-    assert "freeform Markdown strings" in call["messages"][0]["content"]
+    assert "freeform Markdown string" in call["messages"][0]["content"]
 
 
 def test_text_chunk_accepts_the_legacy_exact_excerpt_alias_after_exact_validation(monkeypatch):
@@ -1193,6 +1198,7 @@ def test_standalone_and_planning_use_the_same_workers_and_executor():
     assert len({name for name in workers if name.startswith("documents.")}) == 9
     assert {name for name in executors if name.startswith("documents.")} == {
         "documents.transcript",
+        "documents.section_note",
         "documents.analysis",
         "documents.category",
         "documents.classification",
