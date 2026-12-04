@@ -69,7 +69,7 @@ def test_sidecar_mutations_reload_without_embedded_workspace_records():
 def test_failed_manifest_write_rolls_back_all_new_sidecars(monkeypatch):
     ws = workspaces.create_workspace("Sidecar rollback")
 
-    def fail_manifest(root, payload):
+    def fail_manifest(root, payload, **_):
         raise OSError("simulated manifest failure")
 
     monkeypatch.setattr(workspace_manifest, "write", fail_manifest)

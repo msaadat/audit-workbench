@@ -131,7 +131,9 @@ def rollback_artifact_writes(root: Path, write: ArtifactWrite) -> None:
                 continue
             if entry.get("before_exists"):
                 if entry.get("kind") == "json":
-                    write_json_atomic(target, entry.get("before") or {})
+                    # Exactly what was there: a native file's content may be
+                    # any JSON value, an empty list or ``null`` included.
+                    write_json_atomic(target, entry.get("before"))
                 else:
                     _write_text_atomic(target, str(entry.get("before") or ""))
             else:

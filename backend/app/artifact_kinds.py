@@ -247,7 +247,9 @@ KINDS: tuple[ArtifactKind, ...] = (
         note=(
             "Free files: work products of no built-in kind, such as a skill's "
             "output. Each carries its own output kind (``generic`` unless the "
-            "producer names one) and its provenance."
+            "producer names one) and its provenance. Each is a row in the "
+            "workspace database's ``files`` table and its content a real file, "
+            "``Files/<id>/content.json``."
         ),
     ),
     ArtifactKind(

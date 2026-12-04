@@ -357,10 +357,17 @@ _ARTIFACT_COLLECTIONS: dict[str, tuple[str, str]] = {
     "observations": ("Observations", "id"),
     "evidence_requests": ("EvidenceRequests", "id"),
     "findings": ("Findings", "id"),
-    # Free files (file model step 1f, minimal): work products of no built-in
-    # kind, written first by skills.
-    "files": ("Files", "id"),
 }
+# Native files (framework 4a′): one row each in the workspace database's
+# ``files`` table, with the content as a real file under ``Files/<id>/``. The
+# row and the revision commit together; the content is written first, through
+# the same journal as every sidecar, so a crash between them rolls it back.
+# Hydrated as ``workspace.files`` in the shape the free-file records always had.
+# ``Files/*.json`` — the collection they used to be — is migrated on first read.
+_FILES_DIRNAME = "Files"
+_FILE_CONTENT_NAME = "content.json"
+#: Record fields stored as the row's own columns; the rest go to ``meta``.
+_FILE_ROW_FIELDS = ("id", "title", "content_type", "created", "updated")
 _ARTIFACT_OBJECTS: dict[str, str] = {
     "report": "Reports/current.json",
     # The exploratory-analysis memo. A single derived artifact, read-only to
@@ -431,6 +438,10 @@ def analysis_evidence_path(root: Path, analysis_id: str) -> Path:
 
 def _load_artifact_collection(root: Path, collection: str) -> list[dict]:
     directory, identity_key = _ARTIFACT_COLLECTIONS[collection]
+    return _load_artifact_directory(root, directory, identity_key)
+
+
+def _load_artifact_directory(root: Path, directory: str, identity_key: str) -> list[dict]:
     path = root / directory
     if not path.exists():
         return []
@@ -447,7 +458,7 @@ def _load_artifact_collection(root: Path, collection: str) -> list[dict]:
         if not isinstance(item, dict) or str(item.get(identity_key) or "") != item_path.stem:
             raise WorkspaceError(f"Artifact '{item_path.relative_to(root)}' has an invalid identity.")
         by_id[item_path.stem] = item
-    index_path = _artifact_index_path(root, collection)
+    index_path = path / ".index.json"
     if not index_path.exists():
         return list(by_id.values())
     try:
@@ -460,6 +471,101 @@ def _load_artifact_collection(root: Path, collection: str) -> list[dict]:
     ):
         raise WorkspaceError(f"Artifact index '{index_path.relative_to(root)}' is invalid.")
     return [by_id.pop(item_id) for item_id in ordered_ids] + list(by_id.values())
+
+
+def _file_content_path(root: Path, file_id: str) -> Path:
+    file_id = str(file_id or "")
+    if not _ARTIFACT_ID_RE.fullmatch(file_id):
+        raise WorkspaceError("Invalid files artifact ID.")
+    return root / _FILES_DIRNAME / file_id / _FILE_CONTENT_NAME
+
+
+def _file_row(root: Path, record: dict) -> dict:
+    """A free-file record as its ``files`` row. The content is not in it."""
+
+    encoded = json.dumps(record.get("content"), sort_keys=True, default=str).encode("utf-8")
+    path = _file_content_path(root, record.get("id"))
+    return {
+        **{key: record.get(key) for key in _FILE_ROW_FIELDS},
+        "id": str(record["id"]),
+        "kind": "free",
+        "title": str(record.get("title") or ""),
+        "content_type": str(record.get("content_type") or "json"),
+        "content_path": path.relative_to(root).as_posix(),
+        "content_sha1": hashlib.sha1(encoded).hexdigest(),
+        "size": len(encoded),
+        "meta": {
+            key: value
+            for key, value in record.items()
+            if key not in _FILE_ROW_FIELDS and key != "content"
+        },
+    }
+
+
+def _file_record(root: Path, row: dict) -> dict:
+    """A ``files`` row and its content file, as the record callers know."""
+
+    path = _file_content_path(root, row.get("id"))
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise WorkspaceError(
+            f"The content of file '{row.get('id')}' ({path.relative_to(root).as_posix()}) is unreadable."
+        ) from error
+    record = dict(row.get("meta") or {})
+    for key in _FILE_ROW_FIELDS:
+        if row.get(key) is not None or key in ("id", "title", "content_type"):
+            record[key] = row.get(key)
+    record["content"] = content
+    return record
+
+
+def _legacy_file_records(root: Path) -> list[Path]:
+    folder = root / _FILES_DIRNAME
+    if not folder.is_dir():
+        return []
+    return [path for path in folder.glob("*.json") if not path.name.startswith(".")]
+
+
+def _migrate_files(root: Path) -> None:
+    """Move the ``Files/*.json`` collection onto rows and content files, once.
+
+    Content files first, then the rows in one transaction, then the old records
+    removed — so an interruption at any point leaves the old records to migrate
+    again, never neither. No revision moves: the files hold what they held.
+    """
+
+    if not _legacy_file_records(root):
+        return
+    with workspace_write_lock(root):
+        legacy = _legacy_file_records(root)
+        if not legacy:
+            return
+        records = _load_artifact_directory(root, _FILES_DIRNAME, "id")
+        moved = {str(record["id"]) for record in records}
+        rows = [row for row in workspace_manifest.read_files(root) if row["id"] not in moved]
+        for record in records:
+            write_json_atomic(_file_content_path(root, record["id"]), record.get("content"))
+            rows.append(_file_row(root, record))
+        workspace_manifest.write_files(root, rows)
+        for path in legacy:
+            path.unlink(missing_ok=True)
+        (root / _FILES_DIRNAME / ".index.json").unlink(missing_ok=True)
+    clear_artifact_cache(root)
+
+
+def _prune_file_folders(root: Path, kept: set[str]) -> None:
+    """Remove the emptied folder a deleted file leaves; best effort."""
+
+    folder = root / _FILES_DIRNAME
+    if not folder.is_dir():
+        return
+    for entry in folder.iterdir():
+        if entry.is_dir() and entry.name not in kept:
+            try:
+                entry.rmdir()
+            except OSError:
+                pass
 
 
 def _load_artifact_object(root: Path, name: str) -> dict:
@@ -501,7 +607,7 @@ def _write_planning_artifact(root: Path, planning: dict) -> None:
 
 # Every artifact hydrated on first access rather than at construction.  See
 # ``Workspace.__getattr__``.
-_LAZY_ARTIFACTS = frozenset({"planning", *_ARTIFACT_COLLECTIONS, *_ARTIFACT_OBJECTS})
+_LAZY_ARTIFACTS = frozenset({"planning", "files", *_ARTIFACT_COLLECTIONS, *_ARTIFACT_OBJECTS})
 
 # Parsed artifacts keyed by ``(root, revision, name)``.  Artifacts cannot change
 # without the manifest revision changing with them: ``_save_locked`` writes the
@@ -549,6 +655,13 @@ def _read_artifact(root: Path, name: str) -> tuple[object, object]:
         value = _canonical_artifact(planning)
         status = value.pop("status", None)
         return value, (value if status is None else {**copy.deepcopy(value), "status": status})
+
+    if name == "files":
+        _migrate_files(root)
+        value = _canonical_artifact([
+            _file_record(root, row) for row in workspace_manifest.read_files(root)
+        ])
+        return value, value
 
     if name in _ARTIFACT_OBJECTS:
         value = _canonical_artifact(_load_artifact_object(root, name))
@@ -723,6 +836,7 @@ def sync_workspace(target: "Workspace", source: "Workspace") -> "Workspace":
     list_keys = {
         "tables": "name", "joins": "name",
         **{name: key for name, (_, key) in _ARTIFACT_COLLECTIONS.items()},
+        "files": "id",
     }
     object_keys = ("planning", *_ARTIFACT_OBJECTS)
     # Only artifacts the target actually hydrated are merged.  Anything it never
@@ -1212,6 +1326,11 @@ class Workspace:
         before_artifacts = self._artifact_snapshot
         after_artifacts = self._artifact_state()
         writes = self._changed_artifact_writes(before_artifacts, after_artifacts)
+        file_rows = (
+            [_file_row(self.root, item) for item in after_artifacts.get("files") or []]
+            if "files" in self._loaded and before_artifacts.get("files") != after_artifacts.get("files")
+            else None
+        )
         transaction = None
         try:
             if writes:
@@ -1219,7 +1338,7 @@ class Workspace:
 
                 transaction = prepare_artifact_writes(self, writes)
                 apply_artifact_writes(writes)
-            workspace_manifest.write(self.root, definition)
+            workspace_manifest.write(self.root, definition, files=file_rows)
         except Exception:
             if transaction is not None:
                 from .workspace_transactions import rollback_artifact_writes
@@ -1230,6 +1349,8 @@ class Workspace:
             from .workspace_transactions import complete_artifact_writes
 
             complete_artifact_writes(transaction)
+        if file_rows is not None:
+            _prune_file_folders(self.root, {row["id"] for row in file_rows})
         self.revision = current + 1
         self.schema_version = SCHEMA_VERSION
         self._artifact_snapshot = after_artifacts
@@ -1279,6 +1400,14 @@ class Workspace:
                 writes.append((_artifact_index_path(self.root, collection), "json", {
                     "ids": [str(item[identity_key]) for item in after.get(collection, [])],
                 }))
+        if "files" in self._loaded and before.get("files") != after.get("files"):
+            prior = {str(item["id"]): item for item in before.get("files") or []}
+            current = {str(item["id"]): item for item in after.get("files") or []}
+            for item_id in prior.keys() - current.keys():
+                writes.append((_file_content_path(self.root, item_id), "delete", None))
+            for item_id, item in current.items():
+                if item_id not in prior or prior[item_id].get("content") != item.get("content"):
+                    writes.append((_file_content_path(self.root, item_id), "json", item.get("content")))
         for name in _ARTIFACT_OBJECTS:
             if name in self._loaded and before.get(name) != after.get(name):
                 writes.append((_artifact_object_path(self.root, name), "json", getattr(self, name)))

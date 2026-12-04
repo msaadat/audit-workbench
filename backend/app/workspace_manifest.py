@@ -28,6 +28,15 @@ untouched until a later checkpoint.
 ``workspace.json`` held, sorted and stable. Checkpoints capture it under that
 name, so checkpoints taken before the migration still restore, and it keeps
 "readable without the app" true.
+
+**Files.** The ``files`` table lists the engagement's native files, one row
+each: its id, kind, title, content type, where its content lives under
+``Files/`` and that content's sha1, and every other field of its record in
+``meta``. The content itself is a real file, never a row. :func:`write`
+replaces the rows in the same transaction as the manifest, so a file's row and
+the revision that publishes it commit together. :func:`read` leaves them out —
+the manifest's shape is unchanged — and :func:`read_files` reads them. The
+export carries them under ``files``, so a checkpoint restores them too.
 """
 
 from __future__ import annotations
@@ -42,8 +51,9 @@ from pathlib import Path
 MANIFEST_DB_FILENAME = "workspace.sqlite"
 LEGACY_JSON_FILENAME = "workspace.json"
 LEGACY_BACKUP_FILENAME = "workspace.legacy.json"
-#: The database schema's own version, in ``PRAGMA user_version``.
-DB_SCHEMA_VERSION = 1
+#: The database schema's own version, in ``PRAGMA user_version``. 2 added the
+#: ``files`` table; a version-1 database is upgraded on first connect.
+DB_SCHEMA_VERSION = 2
 
 #: Manifest keys stored as columns. Anything else the manifest carries is kept
 #: verbatim in ``extra``, so a key this module does not know is never lost.
@@ -52,6 +62,14 @@ _COLUMNS = (
     "name", "description", "created",
 )
 _LIST_KEYS = ("tables", "joins")
+#: A file row's columns, in order, after ``position``. ``meta`` is a JSON
+#: object holding the rest of the file's record.
+FILE_COLUMNS = (
+    "id", "kind", "title", "content_type", "content_path", "content_sha1",
+    "size", "created", "updated", "meta",
+)
+#: The key the export carries the file rows under.
+EXPORT_FILES_KEY = "files"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspace (
@@ -77,10 +95,25 @@ CREATE TABLE IF NOT EXISTS joins (
     name TEXT NOT NULL,
     body TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    content_path TEXT NOT NULL,
+    content_sha1 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created TEXT,
+    updated TEXT,
+    meta TEXT NOT NULL DEFAULT '{}'
+);
 """
 
-_migration_locks: dict[str, threading.RLock] = {}
-_migration_guard = threading.Lock()
+#: Databases already brought to :data:`DB_SCHEMA_VERSION` by this process, so
+#: the version is read once per database rather than on every connect.
+_current_schema: set[str] = set()
+_schema_guard = threading.Lock()
 
 
 class ManifestError(ValueError):
@@ -112,6 +145,28 @@ def _connect(path: Path):
 def _initialise(connection: sqlite3.Connection) -> None:
     connection.executescript(_SCHEMA)
     connection.execute(f"PRAGMA user_version={DB_SCHEMA_VERSION}")
+
+
+def _upgrade(path: Path) -> None:
+    """Bring an older database's schema up to date, once per process.
+
+    Every table is ``CREATE ... IF NOT EXISTS``, so the upgrade from any earlier
+    version is the schema script itself; no existing row is touched.
+    """
+
+    key = str(path.resolve())
+    if key in _current_schema:
+        return
+    with _schema_guard:
+        if key in _current_schema:
+            return
+        with _connect(path) as connection:
+            (version,) = connection.execute("PRAGMA user_version").fetchone()
+            if int(version or 0) < DB_SCHEMA_VERSION:
+                # ``executescript`` commits as it goes; every statement is
+                # idempotent, so an interrupted upgrade simply runs again.
+                _initialise(connection)
+        _current_schema.add(key)
 
 
 def _store(connection: sqlite3.Connection, manifest: dict) -> None:
@@ -171,6 +226,41 @@ def _load(connection: sqlite3.Connection) -> dict:
     return manifest
 
 
+def _store_files(connection: sqlite3.Connection, rows: list[dict]) -> None:
+    """Replace every file row inside the caller's transaction."""
+
+    connection.execute("DELETE FROM files")
+    connection.executemany(
+        f"INSERT INTO files(position, {', '.join(FILE_COLUMNS)})"
+        f" VALUES(?, {', '.join('?' for _ in FILE_COLUMNS)})",
+        [
+            (
+                position,
+                *(
+                    json.dumps(row.get("meta") or {}, sort_keys=True, default=str)
+                    if column == "meta"
+                    else int(row.get(column) or 0)
+                    if column == "size"
+                    else row.get(column)
+                    for column in FILE_COLUMNS
+                ),
+            )
+            for position, row in enumerate(rows)
+        ],
+    )
+
+
+def _load_files(connection: sqlite3.Connection) -> list[dict]:
+    rows = []
+    for values in connection.execute(
+        f"SELECT {', '.join(FILE_COLUMNS)} FROM files ORDER BY position"
+    ):
+        row = dict(zip(FILE_COLUMNS, values))
+        row["meta"] = json.loads(row["meta"] or "{}")
+        rows.append(row)
+    return rows
+
+
 def _lock_for(root: Path) -> threading.RLock:
     # The workspace write lock lives in ``workspaces``, which imports this
     # module; a migration takes it through a late import.
@@ -214,6 +304,7 @@ def _database(root: Path | str) -> Path:
     database = base / MANIFEST_DB_FILENAME
     if not database.is_file() or (base / LEGACY_JSON_FILENAME).is_file():
         _migrate(base)
+    _upgrade(database)
     return database
 
 
@@ -234,13 +325,40 @@ def read_revision(root: Path | str) -> int:
     return int(row[0] or 0)
 
 
-def write(root: Path | str, manifest: dict) -> None:
-    """Replace the manifest in one transaction. The caller holds the write lock."""
+def read_files(root: Path | str) -> list[dict]:
+    """Every native file's row, in order. ``meta`` is parsed."""
+
+    with _connect(_database(root)) as connection:
+        return _load_files(connection)
+
+
+def write(root: Path | str, manifest: dict, *, files: list[dict] | None = None) -> None:
+    """Replace the manifest in one transaction. The caller holds the write lock.
+
+    ``files``, when given, replaces every file row in the same transaction;
+    ``None`` leaves them as they are.
+    """
 
     with _connect(_database(root)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
             _store(connection, manifest)
+            if files is not None:
+                _store_files(connection, files)
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        connection.execute("COMMIT")
+
+
+def write_files(root: Path | str, rows: list[dict]) -> None:
+    """Replace the file rows alone, the revision untouched: for a migration that
+    moves storage without changing what the files hold."""
+
+    with _connect(_database(root)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            _store_files(connection, rows)
         except Exception:
             connection.execute("ROLLBACK")
             raise
@@ -290,22 +408,36 @@ def remove(root: Path | str) -> None:
 
 
 def export_bytes(root: Path | str) -> bytes:
-    """The manifest as the JSON ``workspace.json`` held: sorted and stable."""
+    """The manifest as the JSON ``workspace.json`` held, sorted and stable, with
+    the file rows under ``files`` when there are any."""
 
-    return json.dumps(read(root), indent=2, sort_keys=True, default=str).encode("utf-8")
+    with _connect(_database(root)) as connection:
+        manifest = _load(connection)
+        rows = _load_files(connection)
+    if rows:
+        manifest[EXPORT_FILES_KEY] = rows
+    return json.dumps(manifest, indent=2, sort_keys=True, default=str).encode("utf-8")
 
 
 def import_bytes(root: Path | str, data: bytes) -> None:
-    """Replace the manifest from an export (or a pre-migration ``workspace.json``)."""
+    """Replace the manifest and the file rows from an export.
+
+    An export with no ``files`` — one taken before there were any, or a
+    pre-migration ``workspace.json`` — leaves no rows; a checkpoint of that age
+    restores ``Files/`` as it was then, and the next read migrates it.
+    """
 
     manifest = json.loads(data.decode("utf-8"))
     if not isinstance(manifest, dict):
         raise ManifestError("A manifest export must hold an object.")
-    write(root, manifest)
+    rows = manifest.pop(EXPORT_FILES_KEY, None) or []
+    write(root, manifest, files=list(rows))
 
 
 __all__ = [
     "DB_SCHEMA_VERSION",
+    "EXPORT_FILES_KEY",
+    "FILE_COLUMNS",
     "LEGACY_BACKUP_FILENAME",
     "LEGACY_JSON_FILENAME",
     "MANIFEST_DB_FILENAME",
@@ -316,8 +448,10 @@ __all__ = [
     "export_bytes",
     "import_bytes",
     "read",
+    "read_files",
     "read_revision",
     "remove",
     "update",
     "write",
+    "write_files",
 ]

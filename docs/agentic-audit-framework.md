@@ -1272,8 +1272,38 @@ database.
   0.04 ms, and a capture, save and rollback on procurement restored the state
   with the revision stamped forward. The suite passes.
 
-Next in 4a′: the `files` table in the same database, content as real files,
-and the first native kinds.
+**4a′, second part done (4 December 2026): the `files` table, free files
+first.** A native file is now a row in `workspace.sqlite` and a real content
+file, not a record in a collection:
+
+- **The row** (`files` table, database schema 2; a version-1 database gains
+  it on first connect) holds the id, kind (`free` for now), title, content
+  type, the content's path and sha1 and size, created and updated, and every
+  other field of the record — skill, input refs, coverage, provenance, run
+  key — in `meta`.
+- **The content** is `Files/<id>/content.json`, written first through the
+  same journal as every sidecar; the rows are replaced in the same
+  transaction as the manifest and its revision, so a file and the revision
+  that publishes it commit together, and a failed commit rolls the content
+  back. Renaming a file touches only its row.
+- **Callers did not change.** `workspace.files` hydrates the rows and their
+  content into the records free files always were, cached against the
+  revision like every artifact; skills, the index, the hashes and `/files`
+  read it as before.
+- **The old `Files/*.json` collection is migrated on first read,** in its
+  `.index.json` order, without moving the revision. Checkpoints carry the
+  rows in the manifest export under `files`, and capture the content files
+  with the rest of the surface; a checkpoint from before the migration
+  restores the old records, which migrate again on the next read.
+- Rolling back a journalled JSON write now restores exactly what was there,
+  where it used to turn a falsy value (`[]`, `null`) into `{}` — content may
+  be any JSON value.
+- `test_native_files` covers the row and content, rename, removal, a failed
+  commit, the exact preimage, the migration, checkpoint restore and the
+  schema upgrade. The suite passes.
+
+Next in 4a′: the EDA memo as a native kind, several per engagement each
+recording the tables it covers, and then the requirement mapping.
 
 4a is done. 4a′ (the workspace database and native files) and 4b (the needs
 declarations and their test) can start now, alongside step 2. 4e must not come

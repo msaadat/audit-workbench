@@ -143,7 +143,10 @@ backend/app/
 |                                ``workspace.legacy.json``. DELETE journal
 |                                mode, so a commit moves the file the
 |                                projection cache signs. Checkpoints capture it
-|                                as the JSON ``workspace.json`` held
+|                                as the JSON ``workspace.json`` held. Also the
+|                                ``files`` table: one row per native file,
+|                                replaced in the same transaction as the
+|                                revision, the content kept as a real file
 |- workspace_transactions.py   - compare-and-swap mutation helper used by the
 |                                workflow engine for conflict-aware commits
 |- artifact_kinds.py           - the kind registry: one declaration per ref
@@ -269,9 +272,11 @@ backend/app/
 |                                shadows a reusable one)
 |- skill_schema.py             - the JSON Schema subset a skill's output schema
 |                                may use; pure, so the worker can validate
-|- free_files.py               - free files (file model 1f, minimal): the
-|                                ``Files`` collection where skill outputs land,
-|                                JSON answers or capped result tables; a skill
+|- free_files.py               - free files (file model 1f, minimal): where
+|                                skill outputs land, JSON answers or capped
+|                                result tables, each a row in the workspace
+|                                database's ``files`` table and a content file
+|                                at ``Files/<id>/content.json``; a skill
 |                                output carries ``coverage`` (pages held,
 |                                supplied and withheld per document) and
 |                                ``complete``, so part of a document never
