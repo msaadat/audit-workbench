@@ -115,7 +115,7 @@ let unsubscribeWorkspaceChanged: (() => void) | undefined
 // What the engagement holds a document as. Ordered planning-first so the
 // picker reads as the partition it is, with evidence — the one value that puts
 // a document under a field schema — last.
-const categories: DocumentCategory[] = ['policy', 'minutes', 'background', 'evidence']
+const categories: DocumentCategory[] = ['regulation', 'policy', 'minutes', 'background', 'evidence']
 const documentCategoryOptions = categories.map(value => ({ value, label: sentenceCase(value) }))
 /** `fx_contract` -> `fx contract`; `local.broker_note` -> `broker note`. */
 function documentTypeLabel(value: string): string {
@@ -284,7 +284,8 @@ const pipeline = computed(() => {
  * tested against them — and the rail now says which is which.
  */
 const CATEGORY_META: Record<string, { icon: string; role: string }> = {
-  policy: { icon: 'aw-icon-shield', role: 'The rules · read for planning' },
+  regulation: { icon: 'aw-icon-landmark', role: 'Imposed rules · read for planning' },
+  policy: { icon: 'aw-icon-shield', role: 'Own rules · read for planning' },
   minutes: { icon: 'aw-icon-messages-square', role: 'Decisions · read for planning' },
   background: { icon: 'aw-icon-book-open', role: 'Context · read for planning' },
   evidence: { icon: 'aw-icon-receipt', role: 'Transactions · tested in fieldwork' },
@@ -2124,13 +2125,13 @@ onUnmounted(() => {
    against them never read as one list: a different icon, and a different
    ground, so the difference survives without colour. */
 .doc-group { display: grid; gap: .125rem; margin-bottom: .625rem; padding: 0 .25rem .375rem; border-radius: var(--aw-radius-surface); }
-.doc-group[data-category='policy'] { background: color-mix(in srgb, var(--aw-info-soft) 75%, transparent); }
+.doc-group[data-category='regulation'], .doc-group[data-category='policy'] { background: color-mix(in srgb, var(--aw-info-soft) 75%, transparent); }
 .doc-group[data-category='minutes'], .doc-group[data-category='background'] { background: var(--aw-raised); }
 .doc-group[data-category='evidence'] { border: 1px solid var(--aw-border); background: var(--aw-panel); }
 .group-head { display: flex; align-items: center; gap: .6rem; width: 100%; margin: 0; padding: .55rem .4rem .4rem; border: 0; border-radius: var(--aw-radius-control); background: transparent; color: var(--aw-muted); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; text-align: left; cursor: pointer; }
 .group-head:hover .group-name { color: var(--aw-teal-strong); }
 .cat-tile { display: inline-grid; place-items: center; flex: none; width: 1.75rem; height: 1.75rem; border-radius: var(--aw-radius-control); background: var(--aw-panel); color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
-.doc-group[data-category='policy'] .cat-tile { background: var(--aw-info-line); color: var(--aw-info); }
+.doc-group[data-category='regulation'] .cat-tile, .doc-group[data-category='policy'] .cat-tile { background: var(--aw-info-line); color: var(--aw-info); }
 .doc-group[data-category='evidence'] .cat-tile { background: var(--aw-ink-strong); color: var(--aw-panel); }
 .group-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .group-name { overflow: hidden; color: var(--aw-ink-strong); font-size: var(--aw-text-sm); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }

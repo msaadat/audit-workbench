@@ -91,6 +91,21 @@ def test_planning_documents_exclude_transaction_evidence():
     assert all(item["category"] != "voucher" for item in documents)
 
 
+def test_regulation_leads_the_planning_documents():
+    """A policy is tested against a regulation, so the regulation is weighed first."""
+
+    regulation = {
+        "id": "d_reg", "source": "SBP Prudential Regulations.pdf",
+        "title": "sbp_prudential_regulations", "category": "regulation",
+    }
+    documents = audit._planning_documents(_Workspace([*_documents(), regulation]))
+
+    assert [item["id"] for item in documents] == ["d_reg", "d_matrix", "d_sop", "d_min"]
+    assert audit._category_breakdown(documents) == (
+        "1 regulation, 2 policy documents and 1 set of minutes"
+    )
+
+
 def test_category_breakdown_describes_the_material_not_the_count():
     assert audit._category_breakdown(_documents()[:3]) == (
         "2 policy documents and 1 set of minutes"

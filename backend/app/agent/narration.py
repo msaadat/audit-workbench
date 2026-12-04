@@ -346,6 +346,7 @@ _NAMED_DOCUMENT_LIMIT = 8
 # when documents are too numerous to name, so the reader still learns what
 # kind of material was involved rather than only how much.
 _CATEGORY_LABELS: dict[str, tuple[str, str]] = {
+    "regulation": ("a regulation", "regulations"),
     "policy": ("a policy document", "policy documents"),
     "minutes": ("a set of minutes", "sets of minutes"),
     "background": ("a background document", "background documents"),

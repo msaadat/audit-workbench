@@ -31,10 +31,10 @@ DOCUMENT_SUFFIXES = frozenset(
     {".pdf", ".txt", ".md", ".markdown", ".docx", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 )
 SUPPORTED_SUFFIXES = TABLE_SUFFIXES | DOCUMENT_SUFFIXES
-#: What a document is *to this engagement*. Four values, read from page one by
+#: What a document is *to this engagement*. Five values, read from page one by
 #: ``documents.categorized`` rather than guessed from a filename.
 #:
-#: The partition is the load-bearing part, not the labels. Three planning values
+#: The partition is the load-bearing part, not the labels. Four planning values
 #: describe how the entity should operate; one evidence value is a record of a
 #: transaction. Every consumer tests set membership and none switches on an
 #: individual value, so the names are free to read well while the split carries
@@ -45,10 +45,12 @@ SUPPORTED_SUFFIXES = TABLE_SUFFIXES | DOCUMENT_SUFFIXES
 #: out of a planning-scoped run; not evidence, so never classified, never
 #: induced, never read under fields.
 DOCUMENT_CATEGORIES = frozenset(
-    {"policy", "minutes", "background", "evidence"}
+    {"regulation", "policy", "minutes", "background", "evidence"}
 )
 ROUTES = frozenset({"table", "document", "unsupported", "ignore"})
-PLANNING_DOCUMENT_CATEGORIES = frozenset({"policy", "minutes", "background"})
+PLANNING_DOCUMENT_CATEGORIES = frozenset(
+    {"regulation", "policy", "minutes", "background"}
+)
 # Transaction-level evidence: the only material read under its type's induced
 # schema, which extracts the structured records a cycle comparison reads.
 # Deliberately disjoint from ``PLANNING_DOCUMENT_CATEGORIES`` — evidence is

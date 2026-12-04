@@ -35,7 +35,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 #: import so ``documents`` stays a leaf module that upload validation can reach
 #: without pulling in intake; ``test_document_categories.py`` fails if the two
 #: drift.
-CATEGORIES = {"policy", "minutes", "background", "evidence"}
+CATEGORIES = {"regulation", "policy", "minutes", "background", "evidence"}
 
 
 def display_name(document: object, fallback: str = "") -> str:

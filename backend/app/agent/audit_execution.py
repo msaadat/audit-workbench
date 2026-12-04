@@ -176,13 +176,16 @@ HIGHLIGHT_LIMIT = 3
 # Planning reads the governing material. Ordering by how directly a category
 # establishes control criteria puts the policy that sets the rule above the
 # meeting that discussed it.
-# Most authoritative first. The three planning categories, in the order an
-# auditor would weigh them: what the entity says it must do, what its board
-# decided, then everything else it agreed or was told.
+# Most authoritative first. The four planning categories, in the order an
+# auditor would weigh them: what the entity is required to do from outside, what
+# it says it must do, what its board decided, then everything else it agreed or
+# was told. Regulation leads because a policy is tested against it, never the
+# reverse.
 _PLANNING_CATEGORY_RANK = {
-    "policy": 0,
-    "minutes": 1,
-    "background": 2,
+    "regulation": 0,
+    "policy": 1,
+    "minutes": 2,
+    "background": 3,
 }
 
 

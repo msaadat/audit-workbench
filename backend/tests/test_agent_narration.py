@@ -1115,6 +1115,21 @@ def test_context_note_groups_documents_by_category_beyond_the_naming_limit():
     assert "VOUCHER-0.pdf" not in text
 
 
+def test_context_note_names_regulations_as_regulations():
+    documents = [
+        {"id": f"r{index}", "title": f"regulation_{index}", "category": "regulation",
+         "source": f"CIRCULAR-{index}.pdf"}
+        for index in range(10)
+    ]
+    manifest = _Manifest(selections=[
+        _Selection("documents", f"document:r{index}") for index in range(10)
+    ])
+
+    text = narration.context_note(manifest, _Workspace(documents))
+
+    assert "10 regulations" in text
+
+
 def test_context_note_does_not_double_pluralise_an_already_plural_source_id():
     manifest = _Manifest(selections=[
         _Selection("analysis_results", "analysis:a1"),

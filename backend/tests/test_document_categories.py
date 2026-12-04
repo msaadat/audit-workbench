@@ -4,7 +4,7 @@ The category was guessed at intake from the filename. It is now read from page
 one by ``documents.categorized``, one stage ahead of the type. Three things these
 tests pin, each of which failed silently before:
 
-- the four values partition the corpus, so nothing lands outside both sets;
+- the five values partition the corpus, so nothing lands outside both sets;
 - an audit run reaches its evidence, rather than scoping itself to the planning
   subset and then reporting satisfied having classified nothing;
 - an auditor's category is not overwritten by a rerun.
@@ -60,6 +60,32 @@ def test_categories_partition_into_planning_and_evidence():
 
 
 @pytest.mark.unit
+def test_regulation_is_planning_material():
+    """A regulator's text is read as prose planning rests on, never under fields."""
+
+    assert "regulation" in intake.PLANNING_DOCUMENT_CATEGORIES
+    assert "regulation" not in intake.EVIDENCE_DOCUMENT_CATEGORIES
+    assert document_capabilities._planning_relevant({"category": "regulation"})
+
+
+@pytest.mark.unit
+def test_the_category_worker_offers_and_accepts_regulation():
+    """The prompt, the value list and the validator name the same five values."""
+
+    from app.agent.workers import documents as document_workers
+
+    assert set(document_workers.CATEGORY_VALUES) == set(intake.DOCUMENT_CATEGORIES)
+    assert '"regulation"' in document_workers.CATEGORY_SYSTEM
+    # The line that decides between the two kinds of rule.
+    assert "decided by who issued it" in document_workers.CATEGORY_SYSTEM
+    parsed = document_workers._category_response_schema(
+        '{"category": "Regulation", "confidence": "high", '
+        '"rationale": "Issued by the central bank as a prudential regulation."}'
+    )
+    assert parsed["category"] == "regulation"
+
+
+@pytest.mark.unit
 def test_document_module_mirrors_the_intake_domain():
     """``documents.CATEGORIES`` is a second copy and must not drift from the first."""
 
@@ -108,6 +134,13 @@ def test_assignment_writes_the_sidecar_and_mirrors_the_entry():
     entry = next(item for item in ws.documents if item["id"] == voucher["id"])
     assert entry["category"] == "evidence"
     assert [item["id"] for item in dc.transaction_evidence(ws)] == [voucher["id"]]
+
+
+def test_a_regulation_is_stored_and_kept_out_of_evidence():
+    ws, policy, _voucher = _workspace()
+    dc.assign_category(ws, policy["id"], "regulation", assigned_by="auditor")
+    assert dc.category(ws, policy["id"]) == "regulation"
+    assert dc.transaction_evidence(ws) == []
 
 
 def test_a_rerun_never_overwrites_an_auditor():

@@ -1749,16 +1749,19 @@ WORKERS.register(REDUCTION_WORKER)
 CATEGORY_WORKER_ID = "documents.category"
 DOCUMENT_CATEGORY_SOURCE_ID = "document_category"
 
-#: The four values, in the order the prompt presents them: planning material
+#: The five values, in the order the prompt presents them: planning material
 #: first, evidence last, so the partition reads as a partition.
-CATEGORY_VALUES = ("policy", "minutes", "background", "evidence")
+CATEGORY_VALUES = ("regulation", "policy", "minutes", "background", "evidence")
 
 CATEGORY_SYSTEM = f"""[agent:document_category]
-Say what the supplied document is *to an audit* — one of four values.
+Say what the supplied document is *to an audit* — one of five values.
 
+  regulation  rules imposed on the entity from outside it: a law, an act, a
+              regulator's or central bank's regulation, circular, directive or
+              prudential framework, a code issued by a standard setter
   policy      how the entity says it should operate: a policy, a procedure, a
-              manual, a regulation, an authority or approval matrix, a
-              delegation of authority, a signature schedule
+              manual, an authority or approval matrix, a delegation of
+              authority, a signature schedule
   minutes     minuted decisions of a governing body: board or committee
               minutes, a resolution
   background  any other planning material: a contract or agreement, a prior
@@ -1769,12 +1772,12 @@ Say what the supplied document is *to an audit* — one of four values.
               confirmation, a bank statement, a bill of lading, a journal
               voucher, a tax payment receipt
 
-The split that matters is the last one against the first three. Policy, minutes
-and background describe how the entity operates, and are read as prose that an
-auditor plans against. Evidence is a record of something that happened, and is
+The split that matters is the last one against the first four. Regulation,
+policy, minutes and background describe how the entity operates or must operate,
+and are read as prose that an auditor plans against. Evidence is a record of something that happened, and is
 read under fields as material for a test.
 
-Two traps, both of which have been fallen into:
+Three traps:
 
   - Classify by what the document *is*, not what it is about. An approval matrix
     setting payment limits is policy, not evidence, however many transactions it
@@ -1782,12 +1785,16 @@ Two traps, both of which have been fallen into:
   - A document naming one transaction is evidence even where its form looks
     administrative — a letter confirming one deal is evidence, a letter setting
     out how deals are confirmed is policy.
+  - Regulation is decided by who issued it, not by its subject. The regulator's
+    own text is regulation; the entity's procedure for complying with it, or a
+    policy that quotes it, is policy. A letter from a regulator about the
+    entity's own position is background.
 
 You are shown the opening page only. That is where a document states what it is.
 
 {{JSON_RULES_PLACEHOLDER}}
 Keys:
-  category    one of "policy", "minutes", "background", "evidence"
+  category    one of "regulation", "policy", "minutes", "background", "evidence"
   confidence  "high" | "medium" | "low"
   rationale   one sentence naming what in the text decided it"""
 CATEGORY_SYSTEM = CATEGORY_SYSTEM.replace(
@@ -1861,14 +1868,14 @@ CATEGORY_RESPONSE_SCHEMA = WorkerResponseSchema(
 )
 CATEGORY_WORKER = WorkerDefinition(
     worker_id=CATEGORY_WORKER_ID,
-    # The whole prompt is module-level: unlike the type catalog, the four values
+    # The whole prompt is module-level: unlike the type catalog, the five values
     # are the same in every workspace, so nothing about this question varies per
     # engagement and the prompt hash covers all of it.
     prompt_hash=_sha256_text(CATEGORY_SYSTEM),
     response_schema=CATEGORY_RESPONSE_SCHEMA,
     repair_policy=WorkerRepairPolicy(
         max_repair_attempts=1,
-        guidance_hash=_sha256_text("Repair the document category against the four values."),
+        guidance_hash=_sha256_text("Repair the document category against the five values."),
     ),
     implementation=run_category_worker,
 )
