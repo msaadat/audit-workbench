@@ -112,10 +112,11 @@ The constraints this document addresses, as they stand in the code:
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ Agent        reads and writes files, runs capabilities and   │
-│              skills, starts playbooks, asks the auditor      │
+│              skills, brings files current, asks the auditor  │
 ├──────────────────────────────────────────────────────────────┤
-│ Methodology  engagement types as data: artifact kinds,       │
-│              playbook graph, templates, skills, phases       │
+│ File graph   file types declare what they need (by kind or   │
+│              role) and what produces them; the engagement's  │
+│              files are its methodology                       │
 ├──────────────────────────────────────────────────────────────┤
 │ Capabilities built-in (code) and skills (declared), one      │
 │              contract: inputs → bounded model/compute → file │
@@ -211,6 +212,10 @@ a checklist audit reuses roughly two-thirds of the product unchanged.
 RCM-specific machinery — the cycle design, the cycle ruleset, cycle vouching,
 the matrix's revision and retirement records — stays, as capabilities of the
 controls-audit methodology rather than as the spine of every audit.
+
+Section 4 gives this model its concrete form: the `criteria` role, which the
+RCM, a checklist and a requirement mapping each provide, and which findings
+depend on.
 
 ### 3. Capabilities and skills
 
@@ -326,32 +331,145 @@ own grain") are *knowledge* that built-in capabilities read. That slot already
 exists — the `methodology` context source — and is empty. Filling it is the
 cheapest improvement in this document and needs no framework.
 
-### 4. Methodologies
+### 4. Files define the graph
 
-A **methodology** (engagement type) is a declaration, not code:
+The first draft of this section made a **methodology** a separate declaration:
+artifact kinds, a playbook graph, templates and phases. Since then the file
+model has given every work product a kind, provenance and currency, and
+requirement mapping has become a capability of its own. Together they point to
+something simpler: **the files an engagement holds define its graph.** An
+engagement with an RCM is a controls audit. One with a checklist and no RCM is
+a checklist audit. One with a requirement mapping is a compliance gap
+assessment. A methodology is then just a starter set of files.
 
-- the artifact kinds the engagement uses;
-- the **playbook** — a graph over capabilities and skills, validated at
-  startup as the graphs are today;
-- the templates (what the memorandum, a finding and the report must contain);
-- default skills and knowledge packs;
-- the engagement record's phases, so progress is shown in the methodology's own
-  terms rather than always data → planning → fieldwork → report.
+#### What already exists
 
-Examples:
+Much of a file type is already declared:
 
-| Methodology | Playbook in brief |
+| What a file type needs | Where it is today |
 |---|---|
-| Controls audit | today's `audit_workflow_v3`, unchanged |
-| Checklist audit (branch visit, regulatory inspection) | select or generate the checklist (from a regulation, a policy or a prior visit) → fieldwork responses with evidence (on site, photos, documents) → exceptions as observations → findings → report |
-| Compliance gap assessment | regulation → requirement register → mapping to policies → gap register → report |
-| Data-analytics review | today's `analysis_workflow_v1` and the EDA memo |
-| Investigation | evidence log → timeline → memo |
+| Identity, storage, one file or many records, viewer, how a model may see it | `artifact_kinds.ArtifactKind` — 26 kinds, `requirement_mapping` among them |
+| Which capability writes it | `Capability.produces` (`documents.requirements_mapped` produces `requirement_mapping`) |
+| What it was made from, and whether that has moved | `artifact_provenance` (`derived_from`) and `artifact_currency` |
+| A parent that never makes it stale | `artifact_kinds.LIVE_REFS` (the memorandum) |
+| Being redone when it is named | `Capability.redoes_named` |
+
+#### What is added: needs, roles and producers
+
+**Each file type declares what it needs.** A sketch, not a final API:
+
+```python
+FileType("rcm",
+    provides=("criteria",),
+    needs=(Need("planning", live=True), Need("cycle_ruleset")),
+    optional=(Need("requirement_mapping"), Need("analysis_summary")),
+    produced_by="planning.rcm_ready", revised_by="planning.rcm_revised",
+    imports=("xlsx",), exports=("xlsx",), signoff="review")
+
+FileType("finding",
+    needs=(Need(role="criteria", min=1, with_results=True),), ...)
+```
+
+A need carries three properties, because the code already relies on each of
+them:
+
+- **Required or optional.** The EDA memo informs the memorandum but is not a
+  dependency of it.
+- **Live or staling.** Editing the memorandum never makes the matrix stale;
+  reshaping the cycle does.
+- **Cardinality.** One, or several.
+
+**Needs name roles, not only kinds.** "Findings depend on the RCM or the
+checklist" is general only if both satisfy the same interface. Otherwise the
+RCM-specific code moves into a switch statement and nothing is gained. So a
+findings register needs a **`criteria` source**: something whose items each
+have an id, a criterion, the procedures that test it, and a result. That
+interface is the object model of section 2 made concrete. Three kinds provide
+it:
+
+| Provider | Criterion | Procedure | Result |
+|---|---|---|---|
+| RCM | control objective of a row | data, document and cycle tests | test results rolled up per row |
+| Checklist | checklist item | the item itself, or linked tests | the auditor's response and evidence |
+| Requirement mapping | regulation requirement | mapping to policy and procedure clauses | covered, partly covered or not found |
+
+The third row is a bonus, and the best test of the abstraction: a compliance
+gap assessment flows into findings and the report with no code of its own.
+
+**A file is satisfied however it was made.** A need is met by a current file of
+the right kind, whether a capability generated it, the auditor imported it from
+a workbook, or someone wrote it by hand. Today generation is assumed. Under
+this model, importing an existing RCM meets "RCM needed" and generates nothing.
+
+#### Two graphs, kept apart
+
+- **The file graph** is what the auditor sees: around ten nodes, such as the
+  memorandum, the cycle, the RCM, a checklist, a requirement mapping, tests,
+  findings and the report.
+- **The capability graph** is how each file is made: today's 37 audit
+  capabilities, `documents.text_ready` through `schemas_stamped` among them.
+
+A file type names its producing capability, and the steps beneath it stay in
+code. Document schemas, chunk analyses and section notes are internal and do
+not become files in the graph. The test for what counts as a file: something
+an auditor would recognise, review and sign off.
+
+To keep one source of truth, the edges between producing capabilities of
+different files follow from the file graph. A startup test checks that the two
+agree, as the capability registries are already checked against their
+workflows.
+
+#### Decisions this design makes
+
+- **Instances, not only kinds.** Today each kind is held at most once per
+  engagement. Five branch visits are five checklists, and two cycles may be two
+  RCMs. The type graph is therefore a template, and the engagement graph links
+  instances: *this* findings register draws on *these* checklists. That
+  answers the workstream question more simply than before: a workstream is a
+  subgraph of instances.
+- **Ambiguity needs a choice.** "Produce the report" when the engagement holds
+  neither an RCM nor a checklist cannot be resolved from the graph alone. The
+  engagement keeps a small declaration of which criteria sources it uses,
+  chosen at creation from a template or asked for by the agent. That
+  declaration is all that is left of "methodology".
+- **Where checklist responses live.** In the RCM world results sit on separate
+  test files. A checklist item is often its own procedure, answered inline. The
+  `criteria` interface allows both: results reached through linked procedures,
+  or held on the item.
+- **Kinds stay in code, for now.** A kind carries contracts — validators, the
+  criteria interface, import columns, what sign-off means. Skills produce
+  *instances* of existing kinds (a checklist skill writes a `checklist` file)
+  or generic files. Kinds declared by auditors can come once the interface has
+  held for three providers.
+- **Import and export live on the kind.** Each kind declares its workbook
+  layout, the columns it reads and writes. For checklist audits this matters
+  most: firms already keep their checklists in Excel, and importing one should
+  create a checklist file in one step.
+- **Sign-off stays per kind.** Confirming a finding and reviewing an RCM row
+  are different acts, and chunk 1e's adapters keep the difference rather than
+  flatten it.
+- **The engagement record follows the file graph.** Its phases are the file
+  graph's layers, so a checklist audit shows checklist, fieldwork, findings and
+  report rather than an empty RCM phase.
+
+#### File sets in place of methodologies
+
+| Starter file set | Files |
+|---|---|
+| Controls audit | memorandum, cycle, RCM, tests, findings, report — today's `audit_workflow_v3` |
+| Checklist audit (branch visit, regulatory inspection) | checklist (imported, generated from a policy, or carried from a prior visit), responses, findings, report |
+| Compliance gap assessment | regulation, policies, requirement mapping, findings, report |
+| Data-analytics review | tables, analyses, the EDA memo |
+| Investigation | evidence log, timeline, memo |
 
 Real engagements mix these: a controls audit with five branch visits, a
-compliance review with a data-analytics component. An engagement therefore
-holds one or more **workstreams**, each with its own methodology, sharing one
-folder, one findings register and one report.
+compliance review with a data-analytics component. Under this model that needs
+no workstream machinery of its own: the engagement holds an RCM and five
+checklists, and its findings register draws on all six.
+
+The main risk is order. A file graph whose findings node quietly assumes RCM
+rows would look general without being general, so the `criteria` interface
+(step 2) has to land before the graph drives scheduling (step 4).
 
 ### The agent
 
@@ -359,12 +477,13 @@ The agent sits on top of the four layers. Its tools are:
 
 - **Files** — list, read (through the kind's context rule), write, revise.
 - **Capabilities and skills** — run one, on named inputs.
-- **Playbooks** — start, continue, or run part of a methodology's graph.
+- **The file graph** — bring a file current ("make the report current"),
+  which schedules whatever it needs that is missing or stale.
 - **The auditor** — ask, propose, request approval.
 
-A playbook is one plan the agent can follow, not the only one: any capability
-or skill also runs on its own, because each is self-contained. "Run a gap
-analysis of this policy against the regulation" needs no playbook.
+Bringing a file current is one plan the agent can follow, not the only one: any
+capability or skill also runs on its own, because each is self-contained. "Run
+a gap analysis of this policy against the regulation" needs no plan around it.
 
 The agent is **not** one large tool loop over everything. Its job is choosing
 and binding, and the work runs as declared pipelines. Skill selection in chat
@@ -634,9 +753,9 @@ far as that path needs before it is widened.
 | 1 | **File model and provenance** | Everything stands on it: agent-written files, skill outputs, generic staleness, sign-off, the folder view. Mostly a generalisation of what exists — RCM rows already carry `apm_sha1` and `workflow_parents`, artifacts carry `created_by`. One metadata contract (`kind`, `produced_by`, `derived_from`, `revision`, sign-off) and a file index over the existing sidecars, with bundles such as the RCM shown as one file and exported as one workbook | — |
 | 2 | **Criteria and procedures separated from the RCM** | The hardest change, and it grows more expensive the longer RCM-specific code keeps growing. Data and document tests become procedures; findings, results, the roll-up and the report reference a procedure and its result, with an RCM row as one optional criterion; `execution_rollup` becomes a roll-up per criterion | 1's ref grammar only (light) |
 | 3 | **One capability contract, output as files** | Built-in capabilities and declared skills share the scheduler, budgets, manifests and replay, and both write files. Document skills reduce the shared section notes of the document-analysis plan's stage F rather than parameterising its map (see [Skills in chunks](#skills-in-chunks)) | 1; stage F for document skills |
-| 4 | **Methodologies as data** | The audit graph moves from code into a methodology declaration (kinds, playbook, templates, phases), and the engagement record is driven by it. The controls audit becomes the first methodology and behaves exactly as today | 2, 3 |
-| 5 | **The checklist methodology** | Proves 2–4: a branch-visit checklist audit runs end to end with no RCM code | 2, 3, 4 |
-| 6 | **The agent over the layers** | Tools for files, running a capability or skill, starting a playbook, asking the auditor — shaped by what the spike found | 1, 3, 4, spike |
+| 4 | **Files define the graph** | File types declare what they need, by kind or by role, and which capability produces them; the file graph drives scheduling and the engagement record. The engagement keeps only a declaration of which criteria sources it uses. The controls audit is the first file set and behaves exactly as today (see [Step 4 in chunks](#step-4-in-chunks-files-define-the-graph)) | 2, 3; 4a needs nothing |
+| 5 | **The checklist file set** | Proves 2–4: a branch-visit checklist audit, and a requirement-mapping gap assessment, each run end to end with no RCM code | 2, 3, 4 |
+| 6 | **The agent over the layers** | Tools for files, running a capability or skill, bringing a file current, asking the auditor — shaped by what the spike found | 1, 3, 4, spike |
 | 7 | **On top** | Skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | 1–6 |
 
 Steps 1 and 2 can run in parallel: they touch different code and meet only at
@@ -788,8 +907,8 @@ that crosses every layer:
 
 > policy document → **checklist generated** (step 3, written as a file by
 > step 1) → **checklist items as criteria, responses as results** (step 2) →
-> exception → observation → finding → report, under a **checklist
-> methodology** (steps 4–5)
+> exception → observation → finding → report, in an engagement whose
+> **criteria source is a checklist** (steps 4–5)
 
 Each layer is built only as far as this path needs:
 
@@ -802,14 +921,15 @@ Each layer is built only as far as this path needs:
 - **Capabilities** — the checklist skill: a reduction of the policy's section
   notes (`requirements`) into checklist rows. It waits for stage F of the
   document-analysis plan.
-- **Methodology** — a minimal checklist methodology declaration: its kinds, a
-  three-step playbook, and its engagement-record phases.
+- **File graph** — the checklist's and the findings register's needs declared
+  (chunk 4a), the checklist as a `criteria` provider (4c), and the engagement
+  declaring a checklist as its criteria source.
 
 The slice forces every abstraction to serve two different audit types from the
 start and produces something demonstrable early. Then each layer is widened:
-the controls audit moves fully onto the procedure model, the audit graph moves
-into its methodology declaration, more file kinds and the folder UI follow, and
-skill authoring comes last.
+the controls audit moves fully onto the `criteria` interface, the file graph
+drives scheduling for every file set, more file kinds and the folder UI follow,
+and skill authoring comes last.
 
 ### Skills in chunks
 
@@ -897,6 +1017,20 @@ and S5 follow stage F. Gap analysis is the plan's stage I, built there as a
 capability. Before stage F is built, its `requirements` schema is checked
 against what a checklist row needs, so it is not widened afterwards.
 
+### Step 4 in chunks: files define the graph
+
+| # | Chunk | What it does | Needs |
+|---|---|---|---|
+| 4a | **Needs and producers, declared** | Every existing work-product kind gains `provides`, `needs` (required or optional, live or staling, cardinality) and `produced_by` / `revised_by`. The file graph is derived from them, and a test checks it agrees with `audit_workflow_v3`'s edges between producing capabilities. No behaviour change, and it shows at once where today's graph does not fit the model | — |
+| 4b | **The `criteria` interface, RCM first** | The interface of section 2 as code: items with an id, a criterion, linked procedures and a result. The RCM is its first provider; the roll-up, observations, findings and the report read through it. This is step 2 seen from the file graph, and the hardest chunk | 4a |
+| 4c | **Checklist and requirement mapping as providers** | `checklist` as a bundle kind with workbook import and export, results inline or through linked procedures; `requirement_mapping` implementing the same interface over its verdicts | 4b |
+| 4d | **"Make file X current"** | A request names a file to bring up to date; the scheduler walks the file graph back to the capabilities that produce what is missing or stale, skipping any need already met by a current file however it was made. The engagement's criteria-source declaration replaces the methodology declaration, and the record's phases come from the file graph | 4b, 4c |
+| 4e | **Instances** | More than one file of a kind per engagement — five checklists, two RCMs — and needs bound to instances, so a findings register names the files it draws on | 4d |
+
+4a can start now, alongside step 2: it is declarations and a test. 4d must not
+come before 4b, or the graph would schedule a findings node that still assumes
+RCM rows.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)
@@ -914,18 +1048,23 @@ general. If it does not, step 2 is not finished.
 
 ## Open questions
 
-- **Workstream boundaries.** Does a finding belong to a workstream or to the
-  engagement? How does one report draw from several methodologies?
-- **Methodology versioning.** What happens to an engagement in flight when its
-  methodology is edited? (Pin the version at creation and migrate on request is
-  the likely answer, mirroring how frozen document schemas behave.)
-- **Who may edit a methodology** — any auditor, or a methodology owner per
-  firm — and how changes are reviewed in multi-user mode.
+- **Findings across sources.** When a findings register draws on an RCM and
+  five checklists, is a finding tied to one source's item, or can it span
+  items from several (the same weakness at three branches)? Consolidation
+  already merges exceptions; whether it merges across sources is open.
+- **One report or several.** Can one engagement issue a report per instance
+  (a letter per branch) as well as one overall, and is that two report files
+  with different needs?
+- **File-type versioning.** What happens to files in flight when a kind's
+  contract changes (a new required column, a widened `criteria` interface)?
+  Pin the contract version on the file and migrate on request is the likely
+  answer, mirroring how frozen document schemas behave.
+- **Who may change a starter file set or a kind's templates** — any auditor, or
+  an owner per firm — and how changes are reviewed in multi-user mode.
 - **Offline fieldwork.** Branch visits often happen without a connection; does
   checklist fieldwork need an offline client, or is upload-afterwards enough?
-- **Engagement record.** How the record view generalises from today's fixed
-  phases to methodology-declared phases without losing the readiness detail it
-  shows now.
+- **Engagement record.** How the record view moves from today's fixed phases
+  to the file graph's layers without losing the readiness detail it shows now.
 - **Existing workspaces.** Whether step 3 migrates existing RCM workspaces or,
   as with `SCHEMA_VERSION` 3, starts fresh and keeps old workspaces readable.
 - **Skill sharing between firms or teams**, and whether skills can depend on
