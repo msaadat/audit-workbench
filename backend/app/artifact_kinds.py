@@ -198,7 +198,6 @@ KINDS: tuple[ArtifactKind, ...] = (
         storage=("Documents/.requirements",),
         bundle_label="Requirement mappings",
         viewer="documents",
-        indexed=False,
         note=(
             "Cross-document regulation -> policy -> procedure mappings keyed by "
             "source and target section-note hashes."
@@ -284,6 +283,81 @@ RUNTIME_PATHS: dict[str, str] = {
 
 KIND_BY_NAME: dict[str, ArtifactKind] = {kind.name: kind for kind in KINDS}
 
+
+# --------------------------------------------------------------------------- #
+# How each kind joins the file model (framework step 4a)
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class FileMode:
+    """How a kind's artifacts are presented as engagement files.
+
+    ``native`` — files of this kind are stored as files (the ``Files``
+    collection). ``projected`` — the kind keeps its own storage and an adapter
+    presents it as files, nothing moved on disk. ``member`` — its records sit
+    inside another kind's file (a cycle ruleset inside its RCM). ``internal`` —
+    machinery an auditor would not recognise, review or sign off, so it is no
+    file at all.
+
+    ``grain`` says how a native or projected kind divides into files: one file
+    for all its records (``bundle`` — the matrix, the findings register) or one
+    file per record (``item`` — each document, each table, each skill).
+    """
+
+    mode: str
+    grain: str = ""
+    of: str | None = None
+    note: str = ""
+
+
+FILE_MODE_VALUES = frozenset({"native", "projected", "member", "internal"})
+FILE_GRAINS = frozenset({"bundle", "item"})
+
+FILE_MODES: dict[str, FileMode] = {
+    # One file each: the memorandum (planning:apm) and the planning context.
+    # The cycle is a member of the RCM file — see ``engagement_files``.
+    "planning": FileMode("projected", "item"),
+    # The RCM file is the cycle, its rulesets and its rows together.
+    "rcm": FileMode("projected", "bundle"),
+    "cycle_ruleset": FileMode("member", of="rcm"),
+    "procedure": FileMode("projected", "bundle"),
+    "datatest": FileMode("projected", "bundle"),
+    "doctest": FileMode("projected", "bundle"),
+    "doctest_item": FileMode("member", of="doctest"),
+    "observation": FileMode("projected", "bundle"),
+    "finding": FileMode("projected", "bundle"),
+    "consolidation": FileMode("member", of="finding"),
+    "report": FileMode("projected", "bundle"),
+    "working_paper": FileMode("projected", "bundle"),
+    "analysis": FileMode("projected", "bundle"),
+    "analysis_summary": FileMode(
+        "projected", "item", note="Native, with several per engagement, after 4a's projection."
+    ),
+    "ruleset": FileMode("projected", "bundle"),
+    "document": FileMode("projected", "item"),
+    "document_analysis": FileMode("member", of="document"),
+    "requirement_mapping": FileMode(
+        "projected", "item", note="Native after 4a's projection; already one per basis."
+    ),
+    "document_schema": FileMode(
+        "internal", note="Induced vocabulary the pipeline reads; nobody signs a schema off."
+    ),
+    "evidence_request": FileMode("projected", "bundle"),
+    "table": FileMode("projected", "item"),
+    "join": FileMode("member", of="table", note="A join is listed and read as a table."),
+    "skill": FileMode("projected", "item"),
+    "file": FileMode("native", "item"),
+    "template": FileMode(
+        "internal", note="Workspace configuration, not engagement work; joins with the folder view."
+    ),
+    "knowledge_pack": FileMode(
+        "internal", note="Methodology the capabilities read, not engagement work."
+    ),
+}
+
+
+def file_mode(kind: str) -> FileMode:
+    return FILE_MODES[get(kind).name]
+
 #: Live documents: artifacts drafted from one record which one they were drafted
 #: from, but are never held stale against it. The memorandum is edited for the
 #: life of the engagement; an auditor tidying a paragraph used to mark the
@@ -350,6 +424,27 @@ def is_claimed(path: str) -> bool:
     return any(item.startswith(target + "/") for item in declared)
 
 
+def _validate_file_modes() -> None:
+    names = set(KIND_BY_NAME)
+    if set(FILE_MODES) != names:
+        missing = sorted(names - set(FILE_MODES))
+        extra = sorted(set(FILE_MODES) - names)
+        raise RuntimeError(
+            f"Every kind declares its file mode exactly once: missing {missing}, unknown {extra}."
+        )
+    for name, mode in FILE_MODES.items():
+        if mode.mode not in FILE_MODE_VALUES:
+            raise RuntimeError(f"Kind '{name}' has unknown file mode '{mode.mode}'.")
+        if mode.mode in ("native", "projected") and mode.grain not in FILE_GRAINS:
+            raise RuntimeError(f"Kind '{name}' is a file and needs a grain.")
+        if mode.mode == "member":
+            holder = FILE_MODES.get(str(mode.of))
+            if holder is None or holder.mode not in ("native", "projected"):
+                raise RuntimeError(f"Member kind '{name}' must sit in a file kind, not '{mode.of}'.")
+        elif mode.of:
+            raise RuntimeError(f"Only a member kind names the kind whose file holds it ('{name}').")
+
+
 def _validate() -> None:
     names = [kind.name for kind in KINDS]
     if len(names) != len(set(names)):
@@ -375,10 +470,13 @@ def _validate() -> None:
 
 
 _validate()
+_validate_file_modes()
 
 
 __all__ = [
     "KINDS",
+    "FILE_MODES",
+    "FileMode",
     "KIND_BY_NAME",
     "LIVE_REFS",
     "MODEL_VIEWS",
@@ -387,6 +485,7 @@ __all__ = [
     "SHAPES",
     "ArtifactKind",
     "get",
+    "file_mode",
     "indexed_kinds",
     "is_claimed",
     "is_registered",

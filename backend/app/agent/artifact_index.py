@@ -12,7 +12,9 @@ from .. import (
     artifact_provenance,
     cycle_rulesets,
     doc_tests,
+    document_requirements,
     document_schemas,
+    engagement_files,
     finding_consolidation,
     report,
     skills,
@@ -199,6 +201,23 @@ def build(workspace: Workspace) -> dict:
                 *[str(ref) for ref in item.get("input_refs") or []],
             ],
         ))
+    for mapping in document_requirements.list_mappings(workspace):
+        basis = str(mapping.get("basis") or "")
+        if not basis:
+            continue
+        entries.append(_entry(
+            "requirement_mapping", basis,
+            f"Requirement mapping — {mapping.get('source_title') or mapping.get('source_document_id')}",
+            mapping,
+            status=(
+                f"{mapping.get('judged')} of {mapping.get('total_requirements')} judged"
+                + ("" if mapping.get("current") else " · out of date")
+            ),
+            linked=[
+                f"document:{mapping.get('source_document_id')}",
+                *[f"document:{value}" for value in mapping.get("target_document_ids") or []],
+            ],
+        ))
     for item in workspace.evidence_requests:
         entries.append(_entry(
             "evidence_request", item["id"],
@@ -211,6 +230,17 @@ def build(workspace: Workspace) -> dict:
                 *([f"doctest:{item['document_test_id']}"] if item.get("document_test_id") else []),
             ],
         ))
+    # The engagement's files (framework 4a), projected over the entries above:
+    # the memorandum, the matrix, the findings register, each document and
+    # table. Listed last, as ``file`` entries beside the native free files, so
+    # ``file:<id>`` reaches any file through the one index.
+    for file in engagement_files.project(workspace, entries):
+        entry = _entry(
+            "file", file["id"], file["title"], file,
+            status=f"{file['mode']} · {file['member_count']} record{'s' if file['member_count'] != 1 else ''}",
+        )
+        entry["file"] = file
+        entries.append(entry)
     revision = canonical_sha1([{k: item.get(k) for k in ("ref", "sha1")} for item in entries])
     return {"revision": f"sha1:{revision}", "entries": entries}
 

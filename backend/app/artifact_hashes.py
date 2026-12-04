@@ -368,6 +368,13 @@ def _skill(workspace: Workspace, item_id: str, ref: str) -> object:
 
 
 def _file(workspace: Workspace, item_id: str, ref: str) -> object:
+    # A projected file (``rcm.default``) is what its members are: their own
+    # hashes, so the file moves exactly when one of its records does.
+    from . import engagement_files
+
+    if engagement_files.is_projected_id(item_id):
+        members = engagement_files.members(workspace, item_id)
+        return parent_hashes(workspace, members) if members else None
     return material_projection(
         next((item for item in workspace.files if item.get("id") == item_id), None)
     )

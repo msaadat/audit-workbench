@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from .. import analytics, artifact_currency, cycle_vouching, free_files, tooling, validation
+from .. import analytics, artifact_currency, cycle_vouching, engagement_files, free_files, tooling, validation
 from ..workspaces import Workspace, WorkspaceError
 from . import actions, artifact_index, operations
 
@@ -310,7 +310,8 @@ class ActionToolSession:
 
     def _get_artifact(self, args: dict) -> dict:
         ref = str(args.get("ref") or "").strip()
-        entry = artifact_index.by_ref(artifact_index.build(self.workspace), ref)
+        built = artifact_index.build(self.workspace)
+        entry = artifact_index.by_ref(built, ref)
         if entry is None:
             note = (
                 consolidation_status(self.workspace, [])
@@ -337,10 +338,7 @@ class ActionToolSession:
             # record does not say.
             "provenance": entry.get("provenance"),
             # Whether those inputs still hash to what they did (file model 1d).
-            "currency": artifact_currency.assess_parents(
-                self.workspace,
-                (entry.get("provenance") or {}).get("derived_from") or {},
-            ),
+            "currency": _currency(self.workspace, entry, built["entries"]),
         }
         if self.include_operations:
             # What may be done to this artifact, from the action catalog and
@@ -413,6 +411,20 @@ def prompts_checks() -> list[dict]:
     return validation.registry_payload()
 
 
+def _currency(workspace, entry: dict, entries: list[dict], *, memo: dict | None = None) -> dict:
+    """An artifact's currency; a projected file's is its members'."""
+
+    file = entry.get("file")
+    if file is not None:
+        by_ref = {str(item["ref"]): item for item in entries}
+        return engagement_files.currency(workspace, file, by_ref, memo=memo)
+    return artifact_currency.assess_parents(
+        workspace,
+        (entry.get("provenance") or {}).get("derived_from") or {},
+        memo=memo,
+    )
+
+
 def _mark_stale(workspace, entries: list[dict], kept: list[dict]) -> list[dict]:
     """Mark the listed artifacts whose stamped inputs have moved.
 
@@ -428,13 +440,9 @@ def _mark_stale(workspace, entries: list[dict], kept: list[dict]) -> list[dict]:
     for entry in entries:
         if entry["ref"] not in wanted:
             continue
-        state = artifact_currency.assess_parents(
-            workspace,
-            (entry.get("provenance") or {}).get("derived_from") or {},
-            memo=memo,
-        )
+        state = _currency(workspace, entry, entries, memo=memo)
         if state["state"] == "stale":
-            moved[entry["ref"]] = state["moved"]
+            moved[entry["ref"]] = state.get("moved") or state.get("stale_members") or []
     return [
         {**item, "currency": "stale", "moved": moved[item["ref"]]}
         if item.get("ref") in moved

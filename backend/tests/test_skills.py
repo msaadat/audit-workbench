@@ -365,10 +365,12 @@ def test_the_routes_save_list_run_and_read(monkeypatch, workspace_with_data):
     assert run["status"] == "completed", run.get("error")
 
     listed = client.get(f"{base}/files").json()["items"]
-    assert listed[0]["rows"] == 3 and "content" not in listed[0]
-    read = client.get(f"{base}/files/{listed[0]['id']}").json()
+    # The listing holds every file now (framework 4a); the skill's is native.
+    (output,) = [item for item in listed if item["mode"] == "native"]
+    assert output["rows"] == 3 and "content" not in output
+    read = client.get(f"{base}/files/{output['id']}").json()
     assert read["content"]["row_count"] == 3
-    assert listed[0]["id"] == skill_file_id(ws.reload().files[0]["run_key"])
+    assert output["id"] == skill_file_id(ws.reload().files[0]["run_key"])
 
 
 # --------------------------------------------------------------------------- #

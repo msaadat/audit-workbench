@@ -269,27 +269,30 @@ prompt to the document pipeline. That would read every section once per skill,
 pay for it each time, and give each skill its own list of obligations with its
 own citations. Step 3.3 of
 [document-analysis-implementation-plan.md](document-analysis-implementation-plan.md)
-(stage F, `documents.sections_noted`) removes the need: the map step writes one
-durable, typed note per section, keyed by the section's text hash and reused
-across runs. Each note holds `requirements` (actor, action, timing or
-frequency, threshold, citation ID), `purpose`, defined terms, roles,
-cross-references, exceptions and governance.
+(stage F, done) removes the need: the map step writes one durable, typed note
+per section through the `documents.section_note` executor, under
+`Documents/.analysis/<id>/sections/`, keyed by the section's text hash and
+reused across runs. Each note holds `requirements` (actor, action, timing or
+frequency, threshold, evidence expected, citation IDs), `purpose`, defined
+terms, roles, cross-references, exceptions and governance.
 
 So the map is shared and typed, and skills are reductions over it:
 
 - **Checklist from a policy** reads the policy's `requirements` and writes
   checklist rows (`item | requirement | evidence expected | citation`). The
   rows' citations are the notes' citation IDs, which already resolve against
-  the stored page Markdown; "evidence expected" is the reduction's judgement.
+  the stored page Markdown. Each note's `evidence_expected` was added for this
+  reader, so the reduction states what the text names rather than guessing it.
   A policy that has not changed costs one reduction call, not a re-read.
 - **Gap analysis against a regulation** is phase 5 of the same plan (stage I,
   `documents.requirements_mapped`): one bounded call per requirement over
   retrieved policy and procedure clauses, judging covered, partly covered or
-  not found, with citations to both sides. It is built there as a capability.
-  A "gap analysis" skill reuses its result rather than re-deriving it. Its
-  output states its coverage — "142 of 150 requirements assessed, 8 not
-  reached" — for the same reason `rows_withheld` exists: a partial gap
-  analysis that reads as complete is worse than none.
+  not found, with citations to both sides. It is built and done as a
+  capability, not a skill, and produces the `requirement_mapping` kind. A "gap
+  analysis" skill reuses its result rather than re-deriving it. Its summary
+  states its coverage (`total_requirements`, `judged`, `pending`, `complete`)
+  for the same reason `rows_withheld` exists: a partial gap analysis that reads
+  as complete is worse than none.
 
 What a note does not carry, a skill cannot invent from it: if checklist rows
 need a field stage F's note schema lacks, the schema is widened there, once, for
@@ -356,28 +359,50 @@ Much of a file type is already declared:
 
 #### What is added: needs, roles and producers
 
-**Each file type declares what it needs.** A sketch, not a final API:
+**Each file type declares what its content needs; each capability keeps what
+its generator reads.** These are two different things, and the first draft of
+this sketch mixed them (decided 4 December 2026):
+
+- **Content needs** are what a file cannot be valid without, however it was
+  made. A finding needs at least one criteria item with a result; a test needs
+  a criteria item; a report needs the findings register and the criteria files
+  it reports on. They belong on the file type.
+- **Production inputs** are what a generator reads: the RCM generator reads
+  the memorandum, the cycle and the document schemas. They already exist, as a
+  capability's `depends_on` and its context preset, and they stay there.
+
+The difference shows when an auditor imports an RCM workbook. That RCM has no
+memorandum behind it. Were "the RCM needs the memorandum" on the file type,
+"make the report current" would either refuse or regenerate the RCM it was
+handed. With the split, the imported RCM meets the content need, carries no
+stamped parents, and is left alone. A sketch, not a final API:
 
 ```python
 FileType("rcm",
     provides=("criteria",),
-    needs=(Need("planning", live=True), Need("cycle_ruleset")),
-    optional=(Need("requirement_mapping"), Need("analysis_summary")),
     produced_by="planning.rcm_ready", revised_by="planning.rcm_revised",
     imports=("xlsx",), exports=("xlsx",), signoff="review")
+    # what the generator reads stays on planning.rcm_ready
 
 FileType("finding",
     needs=(Need(role="criteria", min=1, with_results=True),), ...)
+
+FileType("report",
+    needs=(Need("finding"), Need(role="criteria", min=1)), ...)
 ```
 
-A need carries three properties, because the code already relies on each of
-them:
+A need carries only what the declaration has to say:
 
+- **Role or kind.** What satisfies it (below).
 - **Required or optional.** The EDA memo informs the memorandum but is not a
   dependency of it.
-- **Live or staling.** Editing the memorandum never makes the matrix stale;
-  reshaping the cycle does.
 - **Cardinality.** One, or several.
+
+**Staleness is not declared.** It comes from what an artifact actually
+recorded — its `derived_from` stamp — through `artifact_currency`, as chunk 1d
+built it, not from what its type usually needs. The one exception, a parent
+that never holds anything stale, is already a property of the parent:
+`artifact_kinds.LIVE_REFS`, the memorandum.
 
 **Needs name roles, not only kinds.** "Findings depend on the RCM or the
 checklist" is general only if both satisfy the same interface. Otherwise the
@@ -404,8 +429,8 @@ this model, importing an existing RCM meets "RCM needed" and generates nothing.
 #### Two graphs, kept apart
 
 - **The file graph** is what the auditor sees: around ten nodes, such as the
-  memorandum, the cycle, the RCM, a checklist, a requirement mapping, tests,
-  findings and the report.
+  memorandum, the RCM (with its cycle and ruleset), a checklist, a requirement
+  mapping, the EDA memo, tests, findings and the report.
 - **The capability graph** is how each file is made: today's 37 audit
   capabilities, `documents.text_ready` through `schemas_stamped` among them.
 
@@ -426,12 +451,14 @@ workflows.
   RCMs. The type graph is therefore a template, and the engagement graph links
   instances: *this* findings register draws on *these* checklists. That
   answers the workstream question more simply than before: a workstream is a
-  subgraph of instances.
+  subgraph of instances. What an instance is, and which kinds have them, is
+  under "File identity" below.
 - **Ambiguity needs a choice.** "Produce the report" when the engagement holds
   neither an RCM nor a checklist cannot be resolved from the graph alone. The
   engagement keeps a small declaration of which criteria sources it uses,
-  chosen at creation from a template or asked for by the agent. That
-  declaration is all that is left of "methodology".
+  chosen at creation from a template or asked for by the agent: once there are
+  instances, the list of criteria file ids its findings register and report
+  draw on. That declaration is all that is left of "methodology".
 - **Where checklist responses live.** In the RCM world results sit on separate
   test files. A checklist item is often its own procedure, answered inline. The
   `criteria` interface allows both: results reached through linked procedures,
@@ -451,6 +478,164 @@ workflows.
 - **The engagement record follows the file graph.** Its phases are the file
   graph's layers, so a checklist audit shows checklist, fieldwork, findings and
   report rather than an empty RCM phase.
+
+#### File identity (decided 4 December 2026)
+
+**Only some kinds have more than one file per engagement:** those where the
+auditor genuinely holds several.
+
+| Several per engagement | One per engagement |
+|---|---|
+| RCM — one per cycle | memorandum and planning context |
+| checklist — one per visit or inspection | findings register |
+| requirement mapping — one per regulation (already stored one per basis) | |
+| EDA memo — one per scope of data analysed | |
+| report — later, perhaps a letter per branch | |
+
+The findings register stays single: findings span sources, and one register
+drawing on several criteria files is simpler than several registers.
+
+**An RCM file is its cycle, its ruleset and its rows together.** The rows are
+written against the cycle's step names and the ruleset is bound to that cycle,
+so a second cycle without its own matrix, or a matrix without its cycle, is
+incoherent. The unit an auditor reviews and signs off is the three together,
+and that is the instance.
+
+**Records keep their ids and gain a file id.** Row, finding and test ids are
+already unique across the workspace (`RCM-1A2B3C`, `F-…`, `DAT-…`), so a ref
+such as `rcm:RCM-1A2B3C` does not change. What is added:
+
+- **Membership.** Each record of a multi-instance kind carries a `file_id`.
+- **The instance's own record.** A small container record per instance holds
+  its title, scope, sign-off and provenance, beside the kind's records.
+- **A default instance.** A record with no `file_id` belongs to its kind's
+  default instance. Existing workspaces therefore keep working as they are,
+  and so do the roughly 500 references to `rcm_id` and `rcm_refs` in the code.
+  Code that reads "the RCM" reads "the RCM files in scope", which for every
+  existing workspace is the default one.
+- **Currency from the records.** A bundle file is current when its records
+  are, which the per-record stamps of chunk 1c already give. The container
+  carries sign-off, not a stamp of its own.
+
+**Links run through items, not files.** A finding cites a criteria item — an
+RCM row, a checklist item, a requirement — and the item knows its file. Tests
+attach to items too, so tests need no instances of their own: they are
+procedures under items, not files.
+
+**Several EDA memos.** A memo is written over a scope of tables, and an
+engagement may want more than one: one per cycle's data, or a second after new
+extracts arrive. Today the memo is one object (`Analyses/.summary.json`, the
+`analysis_summary` kind with the single id `current`), and the memorandum's
+*Data analytics performed* section splices "the memo" in. With several, each
+memo records the scope it covers, and the memorandum draws on the memos in
+scope rather than on one.
+
+#### Building it incrementally: generic files first, then each kind
+
+The file infrastructure is built generically first, and the special kinds join
+it one at a time (decided 4 December 2026). What makes that safe is keeping
+**becoming a file** apart from **moving storage**.
+
+**The generic file layer** is the `Files` collection that chunk 1f started and
+skill outputs already land in, grown into the general mechanism:
+
+- **A file record** — id, kind, title, scope, provenance, sign-off and
+  revision.
+- **Three kinds of content** — inline (JSON or a table, as today's free files),
+  a blob (xlsx, docx, PDF), or a set of records in a kind's own store, each
+  carrying the file's id.
+- **One way to reach any file** — the `file:<id>` ref, one listing,
+  `get_artifact`, and currency from provenance, the same for every file.
+- **A table of per-kind hooks** — viewer, workbook import and export layout,
+  what sign-off means — that each kind fills in for itself.
+
+**Where a native file is stored (decided 4 December 2026).** Not as a record
+in a collection, and not as a container pointing at content kept elsewhere:
+
+- **The content is a real file** under `Files/`, in a folder tree an auditor
+  would recognise — `Files/Analysis/EDA – procurement.md`,
+  `Files/Requirements/SBP C6 vs policy.json`, a skill's table as `.csv`. It
+  opens in an editor or Excel, and an agent can read and write it with ordinary
+  file tools.
+- **The metadata is a row** in a `files` table of the workspace database
+  (`workspace.sqlite`, below): stable id, path, kind, title, scope, provenance,
+  sign-off, content hash, created and updated. The id is the identity and the
+  path only presentation, so renaming or moving a file breaks no reference, and
+  nothing reads meaning from a path.
+- **A record set is still records.** RCM rows, findings and tests keep one
+  record each — their own identity, revision and links — and appear as files
+  whose content is their set of records. A workbook such as `RCM.xlsx` is an
+  export, not the storage.
+- **A content file and its row agree.** The content is written to a temporary
+  file, the row committed with its new hash and path, then the file renamed. On
+  opening a workspace a row whose hash no longer matches its file is
+  reconciled: an edit made outside the app is recorded as a person's edit,
+  never passed over by provenance and currency.
+
+**The workspace database (decided 4 December 2026).** `workspace.json` becomes
+`workspace.sqlite`, one database per workspace holding:
+
+- **the manifest** — identity, the revision and settings such as
+  `status_store` as one row; `tables` and `joins` as tables of their own;
+- **`files`** — one row per native file, as above;
+- **later, the artifact-index cache** keyed by revision. The backend
+  performance review measured parsing as cheap — `workspace.json` is 1–3 KB
+  and its parses cost microseconds — and recomputation as the cost: the
+  artifact index is rebuilt from every sidecar on each `get_artifact` and
+  listing (90–110 ms on procurement), and readiness sweeps take 237–441 ms. A
+  cache of the index's entries, hashes and provenance, rebuilt only for what
+  changed, is where SQLite pays.
+
+One database rather than a separate files database because of the revision:
+every write is checked against it, and a native file's row and the revision
+bump then commit in one transaction instead of in two stores that cannot be
+made atomic. `telemetry.db` stays separate — losing it costs history, while
+losing this database would cost the engagement — and checkpoints capture it
+through SQLite's backup API, not by copying a live file.
+
+It is a change to core persistence: `workspace.json` is named 46 times across
+11 modules (registry reconcile, checkpoints, the transaction journal, stage
+status, the revision read in `main.py`, the test stores, two routes) and in 10
+test files. So it is its own chunk, made safe three ways:
+
+- **Migrated on open.** A workspace with `workspace.json` and no
+  `workspace.sqlite` is imported once under the write lock; the JSON is kept as
+  a read-only backup, not deleted.
+- **One accessor.** Every manifest read and write goes through `workspaces.py`,
+  and a test fails if another module opens `workspace.sqlite`, as
+  `test_tenancy` does for the data root.
+- **An export.** SQLite is an open format, but a JSON export keeps "readable
+  without the app" true for the manifest as it is for content files.
+
+**Each special kind then joins in up to two steps:**
+
+1. **Projected.** An adapter presents the kind's existing storage as a file:
+   listed, addressable as `file:<id>`, stamped and assessed for currency, with
+   nothing moved on disk. This is how the artifact index already presents RCM
+   rows. For a kind held once per engagement it is the final state.
+2. **Native.** Only for a kind that needs several instances: its records move
+   under file containers, and a record with no `file_id` falls into the kind's
+   default file.
+
+| Order | Kind | Steps | Why here |
+|---|---|---|---|
+| 1 | Generic files and skill outputs | native | already there |
+| 2 | EDA memo | projected, then native | one object today, few readers (its page, the memorandum's splice, its own readiness), and several are wanted |
+| 3 | Requirement mapping | projected, then native | already stored one per basis, so it is nearly instances already; a `criteria` provider later |
+| 4 | Checklist | native from the start | a new kind with nothing to move; the vertical slice |
+| 5 | Memorandum, planning context, findings register | projected only | one per engagement; nothing to move |
+| 6 | Report | projected; native later | one for now; several once letters per branch come |
+| 7 | RCM, with its cycle and ruleset | projected now; native last | about 500 references; by then the mechanism has held for five kinds |
+
+The RCM needs only to be projected before the `criteria` interface (chunk 4c)
+is built: the interface reads "the criteria files in scope", and a default RCM
+projected from today's storage is one of them. So the riskiest migration comes
+after 4c instead of blocking it.
+
+The one risk is the transition itself: for a while some kinds are native and
+some projected. Callers must not be able to tell which, so the file index is the
+only read path, and a test holds every registered kind to one or the other — the
+same completeness `test_artifact_kinds` already holds for workspace folders.
 
 #### File sets in place of methodologies
 
@@ -753,7 +938,7 @@ far as that path needs before it is widened.
 | 1 | **File model and provenance** | Everything stands on it: agent-written files, skill outputs, generic staleness, sign-off, the folder view. Mostly a generalisation of what exists — RCM rows already carry `apm_sha1` and `workflow_parents`, artifacts carry `created_by`. One metadata contract (`kind`, `produced_by`, `derived_from`, `revision`, sign-off) and a file index over the existing sidecars, with bundles such as the RCM shown as one file and exported as one workbook | — |
 | 2 | **Criteria and procedures separated from the RCM** | The hardest change, and it grows more expensive the longer RCM-specific code keeps growing. Data and document tests become procedures; findings, results, the roll-up and the report reference a procedure and its result, with an RCM row as one optional criterion; `execution_rollup` becomes a roll-up per criterion | 1's ref grammar only (light) |
 | 3 | **One capability contract, output as files** | Built-in capabilities and declared skills share the scheduler, budgets, manifests and replay, and both write files. Document skills reduce the shared section notes of the document-analysis plan's stage F rather than parameterising its map (see [Skills in chunks](#skills-in-chunks)) | 1; stage F for document skills |
-| 4 | **Files define the graph** | File types declare what they need, by kind or by role, and which capability produces them; the file graph drives scheduling and the engagement record. The engagement keeps only a declaration of which criteria sources it uses. The controls audit is the first file set and behaves exactly as today (see [Step 4 in chunks](#step-4-in-chunks-files-define-the-graph)) | 2, 3; 4a needs nothing |
+| 4 | **Files define the graph** | File types declare what they need, by kind or by role, and which capability produces them; the file graph drives scheduling and the engagement record. The engagement keeps only a declaration of which criteria sources it uses. The controls audit is the first file set and behaves exactly as today (see [Step 4 in chunks](#step-4-in-chunks-files-define-the-graph)) | 2, 3; 4a and 4b need nothing |
 | 5 | **The checklist file set** | Proves 2–4: a branch-visit checklist audit, and a requirement-mapping gap assessment, each run end to end with no RCM code | 2, 3, 4 |
 | 6 | **The agent over the layers** | Tools for files, running a capability or skill, bringing a file current, asking the auditor — shaped by what the spike found | 1, 3, 4, spike |
 | 7 | **On top** | Skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | 1–6 |
@@ -791,7 +976,7 @@ What is missing:
 | 1c | **Provenance on write** | Unit-pipeline executors stamp the standard block: run, unit, capability, worker and prompt hash, and inputs with their hashes. Route edits stamp the person. The old fields stay for the readers that use them, and `currency()` reads `derived_from` first. Nothing needs migrating, because "unstamped means current" is already the rule | 1b |
 | 1d | **Staleness for every kind** | `artifact_projection` is extended to every registered kind, and listings show `current`, `stale` or `unstamped` with the inputs that moved. Capability readiness keeps its own logic; this is the shared layer the folder view and the agent read. `LIVE_PARENTS` still applies: the memorandum never makes anything stale | 1a, 1c |
 | 1e | **Sign-off, unified** | A sign-off projection per file: prepared by, reviewed by, when, and the content hash at review, so "changed since review" comes for free. Adapters over the four existing shapes come first, then one write route. No storage migration yet | 1b |
-| 1f | **Free files** | A `Files/` area holding content (Markdown, xlsx, docx, PDF) with a metadata sidecar that carries the contract. Writes are revisioned through `workspace_transactions`, and the files are indexed and checkpointed. Ships the `generic` kind, and the `checklist` kind with its schema | 1a, 1c |
+| 1f | **Free files** | A `Files/` area holding content (Markdown, xlsx, docx, PDF) with a metadata sidecar that carries the contract. Writes are revisioned through `workspace_transactions`, and the files are indexed and checkpointed. Ships the `generic` kind, and the `checklist` kind with its schema. *Its minimal part shipped with skills S2–S3; the rest is now chunk 4a, the generic file layer* | 1a, 1c |
 | 1g | **Folder view** | A `GET /files` tree: inputs, each bundle as one item, and free files. The existing pages become viewers by kind, with a generic viewer for an unknown kind. Bundles export as one workbook: the RCM already does, and findings and tests follow | 1a; badges from 1d, 1e |
 
 **Order and size.**
@@ -919,10 +1104,10 @@ Each layer is built only as far as this path needs:
   a procedure reference. The RCM path keeps working through its existing
   references for now.
 - **Capabilities** — the checklist skill: a reduction of the policy's section
-  notes (`requirements`) into checklist rows. It waits for stage F of the
-  document-analysis plan.
+  notes (`requirements`) into checklist rows. Stage F of the document-analysis
+  plan, which it read from, is done.
 - **File graph** — the checklist's and the findings register's needs declared
-  (chunk 4a), the checklist as a `criteria` provider (4c), and the engagement
+  (chunk 4b), the checklist as a `criteria` provider (4d), and the engagement
   declaring a checklist as its criteria source.
 
 The slice forces every abstraction to serve two different audit types from the
@@ -946,7 +1131,7 @@ minimal part of 1f (a free-files area) is built with the first slice.
 | S5 | **The checklist skill** | "Checklist from a policy" as the first built-in skill and the vertical slice's first step | S4 |
 | S6 | **Writing a skill with the agent** | Draft `SKILL.md`, run it on a sample, adjust, save | step 6 |
 
-**S1–S3 done (3 December 2026, branch `skills-s1-s3`).**
+**S1–S3 done (3 December 2026; merged in `15d4460`, fixes in `e8207db`).**
 
 - **S1 — the skill store.** `app/skills.py` stores the skill folder (`SKILL.md`
   with YAML front matter, `schema.json`, `script.py`, `example.json`). It
@@ -1011,25 +1196,59 @@ the whole budget and the second be withheld entirely; the output now says so,
 but the budget is not shared out between documents. And a document longer than
 the budget still needs S4, which reads the section notes rather than the pages.
 
-**Order, alongside the document-analysis plan.** S1 → S2 → S3 are done.
-On the document side, stage F (3.3) and then stage G (3.4, 3.5) come next; S4
-and S5 follow stage F. Gap analysis is the plan's stage I, built there as a
-capability. Before stage F is built, its `requirements` schema is checked
-against what a checklist row needs, so it is not widened afterwards.
+**Order, alongside the document-analysis plan.** S1 → S2 → S3 are done, and
+so is everything they waited on from the document side: stages F (section
+notes), G (merge by outline section, the planning abstract), H (section notes
+as a search layer) and I (requirement mapping). S4 and S5 are therefore
+unblocked and are the next skills work. The `requirements` schema was checked
+against what a checklist row needs before stage F was built: its `action`
+reads as a checklist criterion and its `evidence_expected` was added for this
+reader, so S5 needs no change to the notes.
 
 ### Step 4 in chunks: files define the graph
 
 | # | Chunk | What it does | Needs |
 |---|---|---|---|
-| 4a | **Needs and producers, declared** | Every existing work-product kind gains `provides`, `needs` (required or optional, live or staling, cardinality) and `produced_by` / `revised_by`. The file graph is derived from them, and a test checks it agrees with `audit_workflow_v3`'s edges between producing capabilities. No behaviour change, and it shows at once where today's graph does not fit the model | — |
-| 4b | **The `criteria` interface, RCM first** | The interface of section 2 as code: items with an id, a criterion, linked procedures and a result. The RCM is its first provider; the roll-up, observations, findings and the report read through it. This is step 2 seen from the file graph, and the hardest chunk | 4a |
-| 4c | **Checklist and requirement mapping as providers** | `checklist` as a bundle kind with workbook import and export, results inline or through linked procedures; `requirement_mapping` implementing the same interface over its verdicts | 4b |
-| 4d | **"Make file X current"** | A request names a file to bring up to date; the scheduler walks the file graph back to the capabilities that produce what is missing or stale, skipping any need already met by a current file however it was made. The engagement's criteria-source declaration replaces the methodology declaration, and the record's phases come from the file graph | 4b, 4c |
-| 4e | **Instances** | More than one file of a kind per engagement — five checklists, two RCMs — and needs bound to instances, so a findings register names the files it draws on | 4d |
+| 4a | **The generic file layer, and projections** | The `Files` collection grown into the general mechanism (file record, inline, blob or record-set content, `file:<id>`, per-kind hooks), which also completes chunk 1f. Then each kind joins in the order of "Building it incrementally" above: projected first, everything that exists today readable as files without moving storage. The RCM is projected only. A test holds every registered kind to native or projected | — |
+| 4a′ | **The workspace database, and native files** | `workspace.json` becomes `workspace.sqlite` (manifest, revision, `tables`, `joins`), migrated on open behind one accessor, with no behaviour change, proven by the existing suite. Then its `files` table, content as real files under `Files/`, and the first native kinds: free files and skill outputs, the EDA memo (several per engagement, each recording the tables it covers) and the requirement mapping. Later, the artifact-index cache in the same database | 4a |
+| 4b | **Needs and producers, declared** | Every existing work-product kind gains `provides`, its content `needs` (role or kind, required or optional, cardinality) and `produced_by` / `revised_by`; production inputs stay on capabilities. A test checks that every content need can be met — by a producer, an import or hand authoring — and that each of `audit_workflow_v3`'s edges between producers follows from a content need or a production input. No behaviour change, and it shows at once where today's graph does not fit the model | 4a |
+| 4c | **The `criteria` interface, RCM first** | The interface of section 2 as code: the items of the criteria files in scope, each with an id, a criterion, linked procedures and a result. The RCM is its first provider; the roll-up, observations, findings and the report read through it. This is step 2 seen from the file graph, and the hardest chunk | 4b |
+| 4d | **Checklist and requirement mapping as providers** | `checklist` as a bundle kind with workbook import and export, results inline or through linked procedures; `requirement_mapping` implementing the same interface over its verdicts | 4c |
+| 4e | **"Make file X current"** | A request names a file to bring up to date; the scheduler walks the file graph back to the capabilities that produce what is missing or stale, skipping any need already met by a current file however it was made. The engagement's criteria-source declaration replaces the methodology declaration, and the record's phases come from the file graph | 4c, 4d |
+| 4f | **The RCM native, and choosing instances** | The RCM, with its cycle and ruleset, moves to native storage, last of the kinds: records gain `file_id`, and existing rows fall into the default file. Several RCMs and checklists per engagement; the criteria-source declaration lists file ids, and the memorandum draws on the memos in scope. The UI to choose between instances | 4e |
 
-4a can start now, alongside step 2: it is declarations and a test. 4d must not
-come before 4b, or the graph would schedule a findings node that still assumes
-RCM rows.
+**4a done (4 December 2026).** The generic layer and every projection are
+built. Native storage — the EDA memo, the requirement mapping, and free files
+moved from a collection to content files — is chunk 4a′, on the workspace
+database.
+
+- **Every kind declares how it joins.** `artifact_kinds.FILE_MODES` gives each
+  of the 26 kinds a mode — `native` (free files), `projected` (19 kinds),
+  `member` (cycle rulesets in the RCM, consolidations in the findings register,
+  document-test items, document analyses, joins) or `internal` (document
+  schemas, templates, knowledge packs) — and a grain: one file for all its
+  records, or one per record. The registry refuses a kind without one.
+- **Projected files come from the index.** `app/engagement_files.py` groups the
+  artifact index's entries into files (`rcm.default`, `finding.default`,
+  `planning.apm`, `document.<id>`, `table.<name>`, …) and the index lists each
+  as a `file` entry beside the native free files. So `file:<id>` reaches any
+  file through `get_artifact`, `list_artifacts` and `/files`, and a projected
+  file can never disagree with what the index lists. The RCM file is the cycle,
+  its rulesets and its rows, as decided.
+- **A file is what its members are.** A projected file's hash is its members'
+  hashes, so it moves exactly when one of its records does, and its currency is
+  theirs: stale when any member is, naming the members.
+- **The requirement mapping is now indexed**, one entry per basis, so each
+  mapping is a file of its own.
+- **Completeness is tested.** `test_engagement_files` holds every record the
+  index lists to exactly one file, and internal kinds to none.
+- On `procurement` the layer lists 30 files in 111 ms.
+
+4a is done. 4a′ (the workspace database and native files) and 4b (the needs
+declarations and their test) can start now, alongside step 2. 4e must not come
+before 4c, or the graph would schedule a findings node that still assumes RCM
+rows. The RCM's move to native storage (4f) comes after 4c rather than before
+it.
 
 ### Alongside
 

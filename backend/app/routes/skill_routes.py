@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import free_files, skills, workspaces
+from .. import engagement_files, free_files, skills, workspaces
 from ..agent import runner
 from ..agent.workflows import skills as skills_workflow
 
@@ -81,20 +81,44 @@ def run_skill(workspace_id: str, name: str, payload: dict = Body(default={})):
 # ------------------------------------------------------------------- files
 @router.get("/files")
 def list_files(workspace_id: str):
-    return {"items": [free_files.summary(item) for item in _ws(workspace_id).files]}
+    """Every file of the engagement (framework 4a): the projected ones — the
+    memorandum, the matrix, each document — and the native free files, which
+    keep the summary fields they always had."""
+
+    ws = _ws(workspace_id)
+    native = {item["id"]: free_files.summary(item) for item in ws.files}
+    return {
+        "items": [
+            {**native.get(file["id"], {}), **{k: v for k, v in file.items() if k != "members"}}
+            for file in engagement_files.list_files(ws)
+        ]
+    }
 
 
 @router.get("/files/{file_id}")
 def get_file(workspace_id: str, file_id: str):
-    return free_files.get(_ws(workspace_id), file_id)
+    ws = _ws(workspace_id)
+    if engagement_files.is_projected_id(file_id):
+        return engagement_files.get_file(ws, file_id)
+    return {**free_files.get(ws, file_id), "mode": "native"}
+
+
+def _native_only(file_id: str) -> None:
+    if engagement_files.is_projected_id(file_id):
+        raise HTTPException(
+            409,
+            f"'{file_id}' is presented from its kind's own storage; change it where that kind is edited.",
+        )
 
 
 @router.patch("/files/{file_id}")
 def rename_file(workspace_id: str, file_id: str, payload: dict = Body(...)):
+    _native_only(file_id)
     return free_files.rename(_ws(workspace_id), file_id, str(payload.get("title") or ""))
 
 
 @router.delete("/files/{file_id}")
 def delete_file(workspace_id: str, file_id: str):
+    _native_only(file_id)
     free_files.remove(_ws(workspace_id), file_id)
     return {"deleted": file_id}

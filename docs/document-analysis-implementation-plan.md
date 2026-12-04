@@ -1144,9 +1144,10 @@ text changed.
 `requirements` has a second reader besides phase 5: the framework's document
 skills reduce section notes rather than re-reading documents, and the first of
 them turns a policy's requirements into checklist rows (see "Skills in chunks"
-in [agentic-audit-framework.md](agentic-audit-framework.md)). Check the schema
-against what a checklist row needs before building it, so it is widened once
-here rather than per skill.
+in [agentic-audit-framework.md](agentic-audit-framework.md)). The schema was
+checked against what a checklist row needs before it was built, and
+`evidence_expected` was added for that reader, so it is widened once here
+rather than per skill.
 
 **Code.**
 - `app/agent/workers/documents.py`: a new response schema and validator.

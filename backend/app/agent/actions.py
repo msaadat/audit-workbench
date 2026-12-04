@@ -425,7 +425,19 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
         return document_schemas.load_schema(workspace, item_id)
     if kind == "working_paper":
         return working_papers.stored_rcm_paper(workspace, item_id)
+    if kind == "requirement_mapping":
+        from .. import document_requirements
+
+        record = document_requirements.load_mapping(workspace, item_id)
+        return document_requirements.mapping_summary(workspace, record) if record else None
     if kind == "file":
+        from .. import engagement_files
+
+        if engagement_files.is_projected_id(item_id):
+            try:
+                return engagement_files.get_file(workspace, item_id)
+            except WorkspaceError:
+                return None
         return copy.deepcopy(next((item for item in workspace.files if str(item.get("id")) == item_id), None))
     if kind == "skill":
         from .. import skills

@@ -150,6 +150,17 @@ backend/app/
 |                                read shape carried on index entries. Not
 |                                app/provenance.py, which reads back a unit's
 |                                manifest, proposal and receipt
+|- engagement_files.py         - the engagement's files (framework 4a): every
+|                                kind declares how it joins
+|                                (artifact_kinds.FILE_MODES: native, projected,
+|                                member or internal); projected files —
+|                                ``rcm.default`` (cycle, rulesets and rows),
+|                                ``planning.apm``, ``document.<id>`` — are
+|                                derived from the artifact index's entries and
+|                                listed there as ``file`` entries beside the
+|                                native free files, so ``file:<id>`` reaches any
+|                                file; a projected file's hash and currency are
+|                                its members'
 |- artifact_currency.py        - current / stale / unstamped / unverifiable
 |                                for any artifact, by recomputing its stamped
 |                                parents; capability readiness uses the same
