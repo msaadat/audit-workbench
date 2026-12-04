@@ -565,6 +565,7 @@ it: `llm.chat` retries transport and rate-limit errors up to
 | `documents.analysis_visual_page` | page analysis | yes | 1 | **vision** | yes |
 | `documents.analysis_group_merge` | `{derived_text_markdown, summary_markdown, audit_notes_markdown}` | yes | 1 | — | yes |
 | `documents.analysis_reduction` | `{derived_text_markdown, summary_markdown, audit_notes_markdown}` | yes | 1 | — | yes |
+| `documents.requirement_mapping` | `{verdict, rationale, gap, cited_candidate_ids[], target_coverage[]}` | yes | 1 | — | yes |
 | `analysis.join_utility` | join utility verdicts | yes | 1 | — | yes |
 | `analysis.reading` | assertion register decisions | yes | 1 | — | yes |
 | `analysis.definitions` | analysis specs | yes | 1 | — | yes |
@@ -737,7 +738,7 @@ Budgets below are `items / characters`.
 | `planning.context` | 9 / 50k | planning_context, document_text | `current_planning_context` (opt, 1/10k), `planning_documents` (**req**, 8/40k, deterministic category rule, `summary` or `raw_pages`) |
 | `planning.apm` | 47 / 96k | planning_context, template_text, document_text, table_metadata, table_profiles, analysis_summary, auditor_instruction | `planning_context` (req), `apm_template` (req), `current_apm` (opt, 32k), `analysis_summary` (opt, 24k), `population_summary` (opt), `table_metadata` (12/8k), `table_profiles` (12/16k), `documents` (lexical, 12/40k), `methodology` (lexical, 5/8k), `instruction` (opt) |
 | `planning.cycle` | 28 / 152k | planning_context, document_text, **document_schemas**, table_metadata, auditor_instruction | `planning_context` (req), `current_apm` (**req, 60k**), `table_metadata` (24/16k), `cycle_schemas` (opt, 1 item carrying every induced type, 64k), `instruction`. Names, shapes and field vocabularies — the only document source is the schema catalog, so no evidence text can reach this turn. |
-| `planning.rcm` | 255 / 138k | planning_context, template_text, document_text, table_metadata, table_profiles, **small_table_rows**, auditor_instruction | `planning_context`, three required templates (`rcm`, `rcm_controls`, `rcm_attributes`), `current_apm` (**req, 60k**), `current_rcm` (opt, 200/40k), `table_metadata`, `table_profiles`, `small_table_rows` (8/16k), `documents` (lexical), `methodology` (lexical), `instruction` |
+| `planning.rcm` | 321 / 156k | planning_context, template_text, document_text, table_metadata, table_profiles, **small_table_rows**, auditor_instruction | `planning_context`, three required templates (`rcm`, `rcm_controls`, `rcm_attributes`), `current_apm` (**req, 60k**), `current_rcm` (opt, 200/40k), `table_metadata`, `table_profiles`, `small_table_rows` (8/16k), `documents` (lexical), `requirement_mappings` (opt, 4/18k — current regulation → policy/procedure mappings, gaps prioritized first), `methodology` (lexical), `instruction` |
 | `planning.delta` | 210 / 120k | planning_context, document_text, auditor_instruction | `new_document_analyses` (**req**, 8/40k), `current_apm` (opt, 32k), `current_rcm` (opt, 200/40k), `planning_context` (req), `instruction` |
 | `tests.generate` | 180 / 160k | planning_context, document_text, **document_schemas**, table_metadata, auditor_instruction | `planning_context` (req), `rcm_row` (req, 16k), `table_metadata` (lexical, 12/24k), `transaction_evidence` (req, 1/40k), `planning_documents` (**lexical_retained**, 8/20k — planning material only), `evidence_types` (opt, 1/4k — one item per document type, with how many records of it), `evidence_schemas` (opt, 1/32k, row-scoped), `methodology` (lexical), `instruction`. No profiles: test code is validated against schema-only empty frames. |
 | `fieldwork.document_qa` | 66 / 44k | document_text | `qa_item` (req, 4k), `document_reading` (opt, 1/4k — one record's structured reading), `criteria_excerpt` (opt, 4/12k — the policy the answer is judged against), `document_pages` (opt, 60/26k — `raw_pages` when the auditor scoped pages, `excerpt` otherwise) |
@@ -753,6 +754,7 @@ Budgets below are `items / characters`.
 | `documents.analysis_visual_page` | 5 / 2k | document_text, **document_images** | `document_metadata`, `document_page_images` (req, 4 images) |
 | `documents.analysis_group_merge` | 201 / 62k | document_text | `document_metadata`, `chunk_analyses` (req, 200/60k, contiguous) |
 | `documents.analysis_reduction` | 201 / 62k | document_text | `document_metadata`, `chunk_analyses` (req, 200/60k, contiguous) |
+| `documents.requirement_mapping` | 25 / 32k | document_text | `requirement` (req, 1/6k — one regulatory requirement from section notes plus source/target metadata), `retrieval_candidates` (opt, 24/26k — up to `k=4` retrieved `T#` excerpts per target document) |
 | `analysis.join_utility` | 13 / 44k | document_text, table_metadata, table_aggregates | `join_candidates` (req), `join_tables` |
 | `analysis.reading` | 577 / 180k | table_metadata, table_profiles, table_aggregates, value_domains | `frame_map` (req, 224/60k), `nominations`, `relationship_map`, `join_hypotheses`, `value_domains`, `analytics_registry` (req) |
 | `analysis.definitions` | 96 / 88k | table_metadata, table_profiles, table_aggregates, value_domains, auditor_instruction | `target_schema` (req), `target_profile`, `target_aggregates`, `related_frames`, `join_hypotheses`, `relationship_evidence`, `analytics_registry` (req), `lookup_candidates`, `probe_findings`, `value_domains`, `current_analyses`, `instruction` |
@@ -953,6 +955,17 @@ Only the *reduced* analysis is an engagement artifact.
 `documents.analysis_reviewed` — the auditor's own review — is on the document
 graph and deliberately **not** on the audit graph: nothing the agent does
 satisfies it, and an audit run must never wait on or imply it.
+`documents.requirements_mapped` — regulation → policy → procedure requirement
+mapping — is likewise a requested capability on `documents_workflow_v1` alone
+(off every template and off `audit_workflow_v3`). It depends only on
+`documents.analysis_chunks_ready`, runs one bounded parallel unit per extracted
+source requirement via worker `documents.requirement_mapping` and executor
+`documents.requirement_mapping` (`parent_hashes`), retrieves up to `k=4` target
+clauses per selected document through `document_search.search`, and persists
+incremental verdicts under `Documents/.requirements/<basis>.json` (keyed by
+source/target document and section-note hashes plus worker/prompt/profile
+identity so unchanged reruns reuse verdicts with zero model calls). Current
+mappings feed `planning.rcm` through its optional `requirement_mappings` source.
 
 ### The exploratory analysis branch
 

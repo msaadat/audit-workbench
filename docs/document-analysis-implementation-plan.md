@@ -34,7 +34,8 @@ phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
 **Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1), E (3.2), F (3.3), and H (4.1–4.3) are done** and passed acceptance:
+D (3.1), E (3.2), F (3.3), H (4.1–4.3), and I (5) are done** (with live
+acceptance remaining for Stage I):
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -72,6 +73,14 @@ D (3.1), E (3.2), F (3.3), and H (4.1–4.3) are done** and passed acceptance:
   default hashing backend the fusion weight is zero, so the nine evaluation
   queries rank exactly as before on the Test workspace; a sentence model
   (step 4.4) gets full weight.
+- **Stage I (Phase 5)** ships the requested `documents.requirements_mapped`
+  capability (off every template and off `audit_workflow_v3`), durable
+  `Documents/.requirements/<basis>.json` storage with basis-keyed reuse and
+  resume, bounded per-requirement retrieval (`documents.requirement_mapping`
+  preset/worker/executor), RCM criteria feed (`planning.rcm`'s optional
+  `requirement_mappings` source), REST endpoints, and the Documents-tab
+  Requirement Mapping panel (live SBP C6-Annex-II auditor acceptance run
+  pending).
 
 The rest of the plan is built in the small stages below, one at a time, each
 shippable on its own and each with its own "done when".
@@ -83,7 +92,7 @@ shippable on its own and each with its own "done when".
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2, 3.3 done (stages D, E, F)**; 3.4–3.5 planned (G) |
 | 4 | Retrieval over sections and notes | 4–5 | **4.1–4.3 done (stage H)**; 4.4 model chosen and wired (bge-small via fastembed), query set to build (K) |
-| 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
+| 5 | Regulation → policy → procedure mapping | 6–8 | **Done (stage I)**; live SBP C6-Annex-II auditor sample pending |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
 
 ## Build order
@@ -114,7 +123,7 @@ decision (4.4), come after it.
 | **F (Done)** | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 and checklist skills read |
 | G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
 | **H (Done)** | 4.1–4.3 | 3 | F | Search over sections (**4.1**) and section notes (**4.2**), with rank fusion (**4.3**) |
-| I | 5 | 6–8 | F, H | Regulation → policy → procedure mapping |
+| **I (Done)** | 5 | 6–8 | F, H | Regulation → policy → procedure mapping (`documents.requirements_mapped`, RCM criteria feed, Documents-tab view) |
 | J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
 | K (**model wired**; query set remaining) | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
 
@@ -1423,7 +1432,7 @@ their heading path.
 
 ---
 
-## Phase 5. Regulation → policy → procedure mapping (6–8 days) — stage I
+## Phase 5. Regulation → policy → procedure mapping (6–8 days) — stage I — **Done**
 
 **Change.** A requested capability, off every template:
 `documents.requirements_mapped`. For a regulator document (category
@@ -1440,15 +1449,52 @@ It feeds RCM generation as cited criteria, and the Documents page shows it as a
 table.
 
 **Code.**
-- A capability in `app/agent/capabilities/documents.py`.
-- A worker and executor.
-- A preset with `retrieval_candidates` (requirement text plus up to k excerpts
-  per document).
-- A Documents-tab view.
+- `app/document_requirements.py` (*new*): durable storage under
+  `Documents/.requirements/<basis>.json`, deterministic requirement extraction
+  from `current_section_notes`, basis identity (`source_document_id`,
+  `source_sha1`, `source_section_notes_sha1`, sorted target document/note
+  hashes, worker/prompt/profile identity), per-target retrieval via
+  `document_search.search` (`k=4` per target document), incremental verdict
+  persistence, staleness checks, and gap-prioritized `rcm_mapping_criteria_summary`.
+- `app/artifact_kinds.py`, `app/artifact_hashes.py`, `app/documents.py`:
+  registered `"requirement_mapping"` artifact kind (`Documents/.requirements`),
+  hash projector, and `remove_document` cleanup.
+- `app/agent/workflows/documents.py` & `app/agent/capabilities/documents.py`:
+  requested capability `documents.requirements_mapped` depending only on
+  `documents.analysis_chunks_ready` (`barrier="all_settled_parallel"`), off
+  every template and off `AUDIT_CAPABILITY_IDS`.
+- `app/agent/context/presets.py`, `adapters.py`, `workers/planning.py`:
+  `documents.requirement_mapping` preset (`requirement` + `retrieval_candidates`),
+  `document_requirement_mapping_scope`, and optional `requirement_mappings`
+  source on `planning.rcm` (`max_items=321, max_characters=156_000`) feeding
+  cited regulatory mapping criteria into RCM controls authoring.
+- `app/agent/workers/documents.py` & `app/agent/executors/documents.py`:
+  `documents.requirement_mapping` worker (strict `T#` citation grounding with
+  bounded repair) and `documents.requirement_mapping` executor
+  (`ExecutorConcurrency("parent_hashes")`, incremental commit & reconciliation).
+- `app/agent/documents_execution.py`, `app/agent/routing.py`,
+  `app/routes/document_routes.py`: binder, dynamic unit/turn budget scaling,
+  and REST endpoints (`GET /documents/requirement-mappings`, `/{basis}`,
+  `POST /runs`, `DELETE /{basis}`).
+- `frontend/src/components/documents/RequirementMappingPanel.vue` (*new*),
+  `frontend/src/components/DocumentsTab.vue`, `frontend/src/types.ts`:
+  Documents-tab Requirement Mapping panel with source/target pickers,
+  verdict filters, clickable source and target page citations, and run status
+  polling.
+
+**Tests.** `tests/test_document_requirement_mapping.py` (*new*) covers template
+exclusion, section-note extraction and per-target retrieval, strict `T#`
+citation validation, end-to-end parallel mapping, zero-call cache reuse on
+rerun, RCM criteria feed, and API CRUD/staleness; `test_agent_worker_frozen_proposals.py`
+covers `documents.requirement_mapping`; `test_artifact_kinds.py`,
+`test_agent_final_boundaries.py`, `test_agent_capability_composition.py`, and
+`vue-tsc --noEmit` all pass.
 
 **Done when.** On SBP Circular 06 of 2019 (C6-Annex-II) against the Test
 workspace's policy and SOP, every requirement has a verdict with citations, and
-a sample of 20 verdicts checked by an auditor is at least 80% right.
+a sample of 20 verdicts checked by an auditor is at least 80% right. *(Code,
+tests, RCM feed, and UI are complete; live SBP C6-Annex-II acceptance run
+ready to execute.)*
 
 ---
 

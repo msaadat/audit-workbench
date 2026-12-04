@@ -813,6 +813,71 @@ def _visual(getfixture):
     return proposal, request
 
 
+@builds("documents.requirement_mapping")
+def _documents_requirement_mapping(_fixture):
+    from app.agent.workers.documents import (
+        DOCUMENT_REQUIREMENT_SOURCE_ID,
+        DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID,
+    )
+
+    request = _documents_request(
+        "documents.requirement_mapping",
+        "documents.requirements_mapped",
+        (
+            DOCUMENT_REQUIREMENT_SOURCE_ID,
+            "document:d_reg#req:abc123456789",
+            "current_artifact",
+            {
+                "source_document": {
+                    "document_id": "d_reg",
+                    "title": "SBP Circular",
+                    "category": "regulation",
+                },
+                "target_documents": [
+                    {
+                        "document_id": "d_pol",
+                        "title": "Outsourcing Policy",
+                        "category": "policy",
+                    }
+                ],
+                "requirement": {
+                    "requirement_key": "abc123456789",
+                    "requirement_index": 1,
+                    "actor": "Board of Directors",
+                    "action": "Approve outsourcing policy annually",
+                },
+            },
+        ),
+        (
+            DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID,
+            "candidate:T1:d_pol:p3",
+            "excerpt",
+            {
+                "candidate_id": "T1",
+                "document_id": "d_pol",
+                "title": "Outsourcing Policy",
+                "page": 3,
+                "excerpt": "The Board reviews and approves this policy annually.",
+            },
+        ),
+    )
+    proposal = {
+        "verdict": "covered",
+        "rationale": "Outsourcing Policy confirms annual Board approval [T1].",
+        "gap": "",
+        "cited_candidate_ids": ["T1"],
+        "target_coverage": [
+            {
+                "document_id": "d_pol",
+                "status": "covered",
+                "summary": "Annual Board review stated.",
+                "cited_candidate_ids": ["T1"],
+            }
+        ],
+    }
+    return proposal, request
+
+
 # --------------------------------------------------------------------------- #
 # The guard
 # --------------------------------------------------------------------------- #

@@ -573,6 +573,7 @@ def _document_model_turns(workspace: Workspace, scope: dict) -> int:
     from .capabilities.documents import (
         analysis_unit_specs,
         preparation_model_turns,
+        requirement_mapping_model_turns,
         resolve_document_scope,
     )
 
@@ -586,6 +587,7 @@ def _document_model_turns(workspace: Workspace, scope: dict) -> int:
         + chunks
         + 2 * max(1, len(document_scope.document_ids))
         + preparation_model_turns(workspace, scope)
+        + requirement_mapping_model_turns(workspace, scope)
     )
 
 
@@ -693,6 +695,47 @@ def resolution_scope(
                 or []
             )
         ]
+        source_doc_id = str(
+            resolution.get("source_document_id")
+            or (run.get("context") or {}).get("source_document_id")
+            or ""
+        ).strip()
+        target_doc_ids = [
+            str(value).strip()
+            for value in (
+                resolution.get("target_document_ids")
+                or (run.get("context") or {}).get("target_document_ids")
+                or []
+            )
+            if str(value or "").strip()
+        ]
+        if source_doc_id:
+            scope["source_document_id"] = source_doc_id
+        if target_doc_ids:
+            scope["target_document_ids"] = list(dict.fromkeys(target_doc_ids))
+        if source_doc_id or target_doc_ids:
+            combined_ids = list(
+                dict.fromkeys(
+                    [
+                        *scope["document_ids"],
+                        *([source_doc_id] if source_doc_id else []),
+                        *target_doc_ids,
+                    ]
+                )
+            )
+            scope["document_ids"] = combined_ids
+        requested_outcomes = list(resolution.get("requested_outcomes") or [])
+        if "documents.requirements_mapped" in requested_outcomes:
+            from .workers.documents import REQUIREMENT_MAPPING_WORKER
+
+            text_profile = dict((run.get("model_profiles") or {}).get("text") or {})
+            scope["requirement_mapping_identity"] = {
+                "worker_id": REQUIREMENT_MAPPING_WORKER.worker_id,
+                "worker_hash": REQUIREMENT_MAPPING_WORKER.definition_hash,
+                "prompt_hash": REQUIREMENT_MAPPING_WORKER.prompt_hash,
+                "model_profile_hash": str(text_profile.get("profile_hash") or ""),
+                "model": str(text_profile.get("model") or ""),
+            }
         # Which of the two forced actions this is. ``generation_mode`` says
         # *whether* to redo work; this says whether the vocabulary may move
         # while it happens, which is the question a master makes separable.
@@ -771,10 +814,17 @@ def install_resolution(workspace: Workspace, run: dict, resolution: dict) -> Non
         generation_mode=generation_mode,
     )
     resolved, stages, reused = plan.resolved, plan.stages, plan.reused
+    from .capabilities.documents import requirement_mapping_unit_ceiling
+
     maximum_units = max(
         int(run.get("limits", {}).get("max_units_per_stage") or 250),
         _document_test_unit_ceiling(workspace, scope),
         int(scope.get("visual_page_limit") or 0) if document_scope_route else 0,
+        (
+            requirement_mapping_unit_ceiling(workspace, scope)
+            if document_route and "documents.requirements_mapped" in requested
+            else 0
+        ),
     )
     oversized = next(
         (stage for stage in stages if len(stage.get("units") or []) > maximum_units),

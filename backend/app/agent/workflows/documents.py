@@ -71,6 +71,10 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "documents.analysis_groups_merged": ("documents.analysis_chunks_ready",),
     "documents.analysis_generated": ("documents.analysis_groups_merged",),
     "documents.analysis_reviewed": ("documents.analysis_generated",),
+    # Requested capability, off every template and off the audit graph: compares
+    # every requirement in a regulation's section notes against candidate clauses
+    # retrieved from selected policy and procedure documents.
+    "documents.requirements_mapped": ("documents.analysis_chunks_ready",),
 }
 
 # The capabilities the audit graph also declares. Auditor review is deliberately

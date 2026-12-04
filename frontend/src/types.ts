@@ -573,6 +573,89 @@ export interface DocumentSearchResult {
   section_id?: string | null
 }
 
+export type RequirementVerdict = 'covered' | 'partly_covered' | 'not_found'
+
+export interface RequirementSourceCitation {
+  id: string
+  page: number
+  excerpt: string
+  start_character?: number
+  end_character?: number
+  origin?: string
+  evidence_kind?: string
+  auditor_confirmed?: boolean
+}
+
+export interface RequirementTargetCitation {
+  candidate_id: string
+  document_id: string
+  title: string
+  category?: string
+  page: number
+  start_character?: number
+  end_character?: number
+  heading_path?: string[]
+  excerpt: string
+  origin?: string
+  source_origin?: string
+  citation_id?: string
+  note_text?: string
+  note_kind?: string
+  evidence_kind?: string
+  auditor_confirmed?: boolean
+}
+
+export interface RequirementTargetCoverage {
+  status: RequirementVerdict
+  summary: string
+  citation_ids: string[]
+}
+
+export interface RequirementMappingRow {
+  requirement_key: string
+  requirement_index: number
+  unit_text_sha: string
+  heading_path: string[]
+  pages: number[]
+  actor: string
+  action: string
+  timing_or_frequency: string
+  threshold: string
+  evidence_expected: string
+  source_citations: RequirementSourceCitation[]
+  verdict: RequirementVerdict
+  rationale: string
+  gap: string
+  target_citations: RequirementTargetCitation[]
+  target_coverage: Record<string, RequirementTargetCoverage>
+  candidates_considered: number
+  agent_run_id?: string
+  unit_id?: string
+  judged_at?: string
+}
+
+export interface RequirementMappingSummary {
+  basis: string
+  source_document_id: string
+  source_title: string
+  source_category?: string
+  target_document_ids: string[]
+  target_documents: { document_id: string; title: string; category?: string }[]
+  model?: string
+  updated_at?: string
+  current: boolean
+  total_requirements: number
+  judged: number
+  pending: number
+  complete: boolean
+  counts: {
+    covered: number
+    partly_covered: number
+    not_found: number
+  }
+  rows?: RequirementMappingRow[]
+}
+
 export interface DocumentPage {
   page: number
   text: string

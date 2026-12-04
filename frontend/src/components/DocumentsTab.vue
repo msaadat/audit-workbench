@@ -24,6 +24,7 @@ import UiEmptyState from './ui/UiEmptyState.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
 import DocumentTypeReview from './documents/DocumentTypeReview.vue'
 import PdfHighlightViewer from './documents/PdfHighlightViewer.vue'
+import RequirementMappingPanel from './documents/RequirementMappingPanel.vue'
 import StructuredEvidenceSheet from './documents/StructuredEvidenceSheet.vue'
 import VisionSettingsDrawer from './shell/VisionSettingsDrawer.vue'
 import { annotateDocxContainer, type DocxAnnotationResult, type DocxNoteInput } from './documents/docxAnnotations'
@@ -48,6 +49,7 @@ const agent = useAgentRun(props.workspace.id)
 
 const documents = ref<AuditDocument[]>([])
 const selectedId = ref('')
+const showRequirementMapping = ref(false)
 const previewPages = ref<DocumentPage[]>([])
 const currentPage = ref(1)
 /**
@@ -1426,11 +1428,30 @@ onUnmounted(() => {
       </span>
       <!-- The page's one filled button is the review itself — `Mark reviewed
            and next`, where the reading ends. -->
+      <Button
+        v-if="documents.length >= 2"
+        :label="showRequirementMapping ? 'Documents' : 'Requirement mapping'"
+        icon="aw-icon aw-icon-list-checks"
+        size="small"
+        outlined
+        :severity="showRequirementMapping ? 'primary' : 'secondary'"
+        @click="showRequirementMapping = !showRequirementMapping"
+      />
       <Button v-if="documents.length" label="Add documents" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="emit('import-requested')" />
       <UiOverflowMenu :items="secondaryActions" tooltip="More document actions" />
     </header>
 
-    <div v-if="documents.length" class="document-layout">
+    <RequirementMappingPanel
+      v-if="documents.length && showRequirementMapping"
+      :workspace-id="workspace.id"
+      :documents="documents"
+      :launch-mode="agent.launchMode.value"
+      @close="showRequirementMapping = false"
+      @open-document="(docId, page) => { showRequirementMapping = false; void selectDocument(docId, page) }"
+      @run-started="() => agent.openPanel()"
+    />
+
+    <div v-else-if="documents.length" class="document-layout">
       <div class="document-grid" :data-pane="pane">
         <aside class="document-rail" aria-label="Documents">
           <div class="rail-tools">

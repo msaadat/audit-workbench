@@ -2456,6 +2456,7 @@ def _controls_user(request: WorkerRequest, rows: list[dict]) -> str:
             "RESOLVED CONTEXT": _context_from_sources(
                 request,
                 RCM_DOCUMENT_SOURCE_ID,
+                "requirement_mappings",
                 "small_table_rows",
                 "table_profiles",
                 "table_metadata",

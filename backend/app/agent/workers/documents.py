@@ -3887,6 +3887,322 @@ READ_WORKER = WorkerDefinition(
 WORKERS.register(READ_WORKER)
 
 
+# --------------------------------------------------------------------------- #
+# documents.requirement_mapping (Phase 5 / Stage I)
+# --------------------------------------------------------------------------- #
+REQUIREMENT_MAPPING_WORKER_ID = "documents.requirement_mapping"
+DOCUMENT_REQUIREMENT_SOURCE_ID = "requirement"
+DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID = "retrieval_candidates"
+_REQUIREMENT_VERDICTS = ("covered", "partly_covered", "not_found")
+_VERDICT_ALIASES = {
+    "covered": "covered",
+    "full": "covered",
+    "fully_covered": "covered",
+    "partly_covered": "partly_covered",
+    "partly covered": "partly_covered",
+    "partially_covered": "partly_covered",
+    "partially covered": "partly_covered",
+    "partial": "partly_covered",
+    "not_found": "not_found",
+    "not found": "not_found",
+    "missing": "not_found",
+    "uncovered": "not_found",
+    "gap": "not_found",
+}
+
+REQUIREMENT_MAPPING_SYSTEM = (
+    "[agent:document_requirement_mapping]\n"
+    "You are an internal audit compliance specialist comparing ONE regulatory "
+    "requirement against candidate excerpts retrieved from the entity's "
+    "policy and procedure documents.\n\n"
+    "Judge strictly from the supplied `retrieval_candidates`. Never assume "
+    "coverage that is not stated in the supplied excerpts, and never invent "
+    "candidate IDs.\n\n"
+    "Return ONE JSON object with:\n"
+    "- `verdict`: one of `\"covered\"`, `\"partly_covered\"`, or `\"not_found\"`.\n"
+    "  * `covered`: the supplied target excerpts address the core obligation, "
+    "key actor/responsibility, and any explicit frequency, threshold, or "
+    "mandatory elements stated in the requirement.\n"
+    "  * `partly_covered`: the target excerpts address the topic or part of "
+    "the obligation, but omit specific mandatory elements, thresholds, "
+    "timings, actors, or operational procedure steps.\n"
+    "  * `not_found`: none of the supplied target excerpts address this "
+    "requirement (or no candidate excerpts were retrieved).\n"
+    "- `rationale`: concise 1-3 sentence explanation citing specific `T#` "
+    "candidate IDs (for example `[T1]`) when covered or partly covered.\n"
+    "- `gap`: concise statement of what is missing or only partly addressed "
+    "when `verdict` is `partly_covered` or `not_found`; empty string `\"\"` "
+    "when `verdict` is `covered`.\n"
+    "- `cited_candidate_ids`: array of `T#` IDs from `retrieval_candidates` "
+    "that directly support your judgment (must be non-empty when `verdict` "
+    "is `covered` or `partly_covered`; empty array when `not_found`).\n"
+    "- `target_coverage`: array with one object per supplied target document: "
+    "`{\"document_id\": \"...\", \"status\": \"covered\"|\"partly_covered\"|\"not_found\", "
+    "\"summary\": \"...\", \"cited_candidate_ids\": [\"T1\"]}`.\n\n"
+    f"{JSON_RULES} {LANGUAGE_RULES}"
+)
+
+
+def _normalize_verdict(raw: object) -> str:
+    cleaned = " ".join(str(raw or "").strip().lower().replace("-", "_").split())
+    if cleaned in _VERDICT_ALIASES:
+        return _VERDICT_ALIASES[cleaned]
+    underscored = cleaned.replace(" ", "_")
+    if underscored in _VERDICT_ALIASES:
+        return _VERDICT_ALIASES[underscored]
+    return ""
+
+
+def _requirement_mapping_response_schema(response: object) -> dict[str, Any]:
+    raw = (
+        decode_json_response(response)
+        if isinstance(response, str)
+        else response
+    )
+    if not isinstance(raw, Mapping):
+        raise WorkerResponseValidationError(
+            "Requirement mapping proposal must be a JSON object."
+        )
+    verdict = _normalize_verdict(raw.get("verdict"))
+    if verdict not in _REQUIREMENT_VERDICTS:
+        raise WorkerResponseValidationError(
+            "verdict must be one of 'covered', 'partly_covered', or 'not_found'."
+        )
+    rationale = str(raw.get("rationale") or "").strip()
+    if not rationale:
+        raise WorkerResponseValidationError("rationale must be a non-empty string.")
+    gap = str(raw.get("gap") or "").strip()
+    raw_cids = raw.get("cited_candidate_ids")
+    if raw_cids is None:
+        cited_ids: list[str] = []
+    elif isinstance(raw_cids, (list, tuple)):
+        cited_ids = [
+            str(item).strip() for item in raw_cids if str(item or "").strip()
+        ]
+    else:
+        raise WorkerResponseValidationError("cited_candidate_ids must be an array.")
+    raw_cov = raw.get("target_coverage")
+    if raw_cov is None:
+        target_cov: list[dict[str, Any]] = []
+    elif isinstance(raw_cov, (list, tuple)):
+        target_cov = []
+        for entry in raw_cov:
+            if not isinstance(entry, Mapping):
+                continue
+            doc_id = str(entry.get("document_id") or "").strip()
+            status = _normalize_verdict(entry.get("status"))
+            if not doc_id or status not in _REQUIREMENT_VERDICTS:
+                continue
+            entry_cids = [
+                str(cid).strip()
+                for cid in (entry.get("cited_candidate_ids") or [])
+                if str(cid or "").strip()
+            ]
+            target_cov.append(
+                {
+                    "document_id": doc_id,
+                    "status": status,
+                    "summary": str(entry.get("summary") or "").strip(),
+                    "cited_candidate_ids": list(dict.fromkeys(entry_cids)),
+                }
+            )
+    else:
+        raise WorkerResponseValidationError("target_coverage must be an array.")
+    return {
+        "verdict": verdict,
+        "rationale": rationale,
+        "gap": "" if verdict == "covered" else gap,
+        "cited_candidate_ids": list(dict.fromkeys(cited_ids)),
+        "target_coverage": target_cov,
+    }
+
+
+def _requirement_mapping_bundle(
+    request: WorkerRequest,
+) -> tuple[Mapping[str, Any], list[Mapping[str, Any]]]:
+    req_content = _resolved_item(request, DOCUMENT_REQUIREMENT_SOURCE_ID)
+    cand_items = _source_items(request, DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID)
+    candidates = [
+        item for item in cand_items if isinstance(item, Mapping)
+    ]
+    return req_content, candidates
+
+
+def run_requirement_mapping_worker(
+    request: WorkerRequest,
+    gateway: ModelGateway,
+    attempt: WorkerAttempt,
+) -> str:
+    req_bundle, candidates = _requirement_mapping_bundle(request)
+    payload = {
+        "source_document": _plain_json(req_bundle.get("source_document") or {}),
+        "target_documents": _plain_json(req_bundle.get("target_documents") or []),
+        "requirement": _plain_json(req_bundle.get("requirement") or {}),
+        "retrieval_candidates": _plain_json(candidates),
+    }
+    user = (
+        "Compare the regulatory requirement below against the retrieved target "
+        "document excerpts and return the JSON verdict.\n\n"
+        + json.dumps(payload, ensure_ascii=False, indent=2)
+    )
+    if attempt.is_repair:
+        user += (
+            "\n\nPREVIOUS RESPONSE WAS REJECTED:\n"
+            f"Errors: {json.dumps(list(attempt.validation_errors), ensure_ascii=False)}\n"
+            "Return one corrected JSON object citing only valid `T#` candidate IDs "
+            "from `retrieval_candidates`."
+        )
+    req_info = req_bundle.get("requirement") or {}
+    source_doc = req_bundle.get("source_document") or {}
+    return gateway.complete(
+        REQUIREMENT_MAPPING_SYSTEM,
+        user,
+        {
+            "purpose": "document_requirement_mapping",
+            "document_id": str(source_doc.get("document_id") or ""),
+            "requirement_key": str(req_info.get("requirement_key") or ""),
+            "candidate_count": len(candidates),
+        },
+        attempt=attempt.number,
+    )
+
+
+def validate_requirement_mapping_proposal(
+    proposal: Mapping[str, Any], request: WorkerRequest
+) -> dict[str, Any]:
+    req_bundle, candidates = _requirement_mapping_bundle(request)
+    candidate_by_id: dict[str, Mapping[str, Any]] = {}
+    candidate_ci: dict[str, str] = {}
+    for cand in candidates:
+        cid = str(cand.get("candidate_id") or "").strip()
+        if cid:
+            candidate_by_id[cid] = cand
+            candidate_ci[cid.casefold()] = cid
+
+    verdict = str(proposal.get("verdict") or "")
+    rationale = str(proposal.get("rationale") or "").strip()
+    gap = str(proposal.get("gap") or "").strip()
+
+    raw_cids = list(proposal.get("cited_candidate_ids") or [])
+    normalized_cids: list[str] = []
+    unknown_cids: list[str] = []
+    for raw_cid in raw_cids:
+        canonical = candidate_ci.get(str(raw_cid or "").strip().casefold())
+        if canonical:
+            if canonical not in normalized_cids:
+                normalized_cids.append(canonical)
+        else:
+            unknown_cids.append(str(raw_cid))
+
+    if unknown_cids:
+        raise WorkerResponseValidationError(
+            "cited_candidate_ids named unknown candidate(s): "
+            + ", ".join(unknown_cids)
+            + ". Cite only supplied T# candidate IDs."
+        )
+    if verdict in {"covered", "partly_covered"} and not normalized_cids:
+        if candidates:
+            raise WorkerResponseValidationError(
+                f"verdict '{verdict}' requires at least one cited_candidate_ids "
+                "entry from retrieval_candidates."
+            )
+        raise WorkerResponseValidationError(
+            f"verdict cannot be '{verdict}' when no retrieval_candidates were supplied; "
+            "use 'not_found'."
+        )
+    if verdict == "not_found":
+        normalized_cids = []
+        if not gap:
+            gap = rationale
+
+    target_docs = [
+        item
+        for item in (req_bundle.get("target_documents") or [])
+        if isinstance(item, Mapping) and str(item.get("document_id") or "").strip()
+    ]
+    valid_target_ids = {str(item["document_id"]) for item in target_docs}
+    cov_by_doc: dict[str, dict[str, Any]] = {}
+    for entry in proposal.get("target_coverage") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        doc_id = str(entry.get("document_id") or "").strip()
+        if doc_id not in valid_target_ids:
+            continue
+        entry_cids: list[str] = []
+        for raw_cid in entry.get("cited_candidate_ids") or []:
+            canonical = candidate_ci.get(str(raw_cid or "").strip().casefold())
+            if (
+                canonical
+                and str(candidate_by_id[canonical].get("document_id") or "") == doc_id
+                and canonical not in entry_cids
+            ):
+                entry_cids.append(canonical)
+        status = str(entry.get("status") or "not_found")
+        if status in {"covered", "partly_covered"} and not entry_cids:
+            status = "not_found"
+        cov_by_doc[doc_id] = {
+            "document_id": doc_id,
+            "status": status,
+            "summary": str(entry.get("summary") or "").strip(),
+            "cited_candidate_ids": entry_cids,
+        }
+    # Ensure every target document has an explicit coverage entry.
+    for item in target_docs:
+        doc_id = str(item["document_id"])
+        if doc_id not in cov_by_doc:
+            doc_cids = [
+                cid
+                for cid in normalized_cids
+                if str(candidate_by_id[cid].get("document_id") or "") == doc_id
+            ]
+            cov_by_doc[doc_id] = {
+                "document_id": doc_id,
+                "status": verdict if doc_cids else "not_found",
+                "summary": "",
+                "cited_candidate_ids": doc_cids,
+            }
+    # Fold any valid per-target cited IDs into top-level cited_candidate_ids.
+    for entry in cov_by_doc.values():
+        for cid in entry["cited_candidate_ids"]:
+            if cid not in normalized_cids:
+                normalized_cids.append(cid)
+
+    req_info = req_bundle.get("requirement") or {}
+    return {
+        "requirement_key": str(req_info.get("requirement_key") or ""),
+        "verdict": verdict,
+        "rationale": rationale,
+        "gap": "" if verdict == "covered" else gap,
+        "cited_candidate_ids": normalized_cids,
+        "target_coverage": [
+            cov_by_doc[str(item["document_id"])] for item in target_docs
+        ],
+        "candidates_considered": len(candidates),
+    }
+
+
+REQUIREMENT_MAPPING_RESPONSE_SCHEMA = WorkerResponseSchema(
+    schema_id="documents.requirement_mapping.response",
+    schema_hash=_sha256_text("v1:requirement-mapping-verdict"),
+    validator=_requirement_mapping_response_schema,
+)
+REQUIREMENT_MAPPING_WORKER = WorkerDefinition(
+    worker_id=REQUIREMENT_MAPPING_WORKER_ID,
+    prompt_hash=_sha256_text(REQUIREMENT_MAPPING_SYSTEM),
+    response_schema=REQUIREMENT_MAPPING_RESPONSE_SCHEMA,
+    repair_policy=WorkerRepairPolicy(
+        max_repair_attempts=1,
+        guidance_hash=_sha256_text(
+            "Repair the requirement mapping verdict using only supplied T# candidate IDs."
+        ),
+    ),
+    implementation=run_requirement_mapping_worker,
+    semantic_validator=validate_requirement_mapping_proposal,
+)
+
+WORKERS.register(REQUIREMENT_MAPPING_WORKER)
+
+
 __all__ = [
     "CHUNK_ANALYSES_SOURCE_ID",
     "CHUNK_RESPONSE_SCHEMA",
@@ -3897,6 +4213,8 @@ __all__ = [
     "DOCUMENT_METADATA_SOURCE_ID",
     "DOCUMENT_READ_IMAGE_SOURCE_ID",
     "DOCUMENT_READ_TEXT_SOURCE_ID",
+    "DOCUMENT_REQUIREMENT_SOURCE_ID",
+    "DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID",
     "DOCUMENT_VISUAL_SOURCE_ID",
     "GROUP_MERGE_RESPONSE_SCHEMA",
     "GROUP_MERGE_SYSTEM",
@@ -3910,6 +4228,10 @@ __all__ = [
     "REDUCTION_SYSTEM",
     "REDUCTION_WORKER",
     "REDUCTION_WORKER_ID",
+    "REQUIREMENT_MAPPING_RESPONSE_SCHEMA",
+    "REQUIREMENT_MAPPING_SYSTEM",
+    "REQUIREMENT_MAPPING_WORKER",
+    "REQUIREMENT_MAPPING_WORKER_ID",
     "TRANSCRIBE_RESPONSE_SCHEMA",
     "TRANSCRIBE_SYSTEM",
     "TRANSCRIBE_WORKER",
@@ -3927,11 +4249,13 @@ __all__ = [
     "run_classification_worker",
     "run_structured_worker",
     "run_reduction_worker",
+    "run_requirement_mapping_worker",
     "run_visual_worker",
     "validate_chunk_proposal",
     "validate_read_proposal",
     "validate_classification_proposal",
     "validate_structured_proposal",
     "validate_reduction_proposal",
+    "validate_requirement_mapping_proposal",
     "validate_visual_proposal",
 ]

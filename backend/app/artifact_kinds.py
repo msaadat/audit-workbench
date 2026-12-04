@@ -194,6 +194,17 @@ KINDS: tuple[ArtifactKind, ...] = (
         note="Reached through its document rather than listed beside it.",
     ),
     ArtifactKind(
+        "requirement_mapping", "Requirement mapping", "bundle", "derived", "record",
+        storage=("Documents/.requirements",),
+        bundle_label="Requirement mappings",
+        viewer="documents",
+        indexed=False,
+        note=(
+            "Cross-document regulation -> policy -> procedure mappings keyed by "
+            "source and target section-note hashes."
+        ),
+    ),
+    ArtifactKind(
         "document_schema", "Document schema", "bundle", "derived", "record",
         storage=("DocumentSchemas", "DocumentMasters"),
         bundle_label="Document schemas",

@@ -31,13 +31,14 @@ from ... import (
     document_masters,
     document_media,
     document_outline,
+    document_requirements,
     document_schemas,
     document_types,
     documents as document_service,
     intake,
 )
 from ...text import counted, verb
-from ...workspaces import Workspace
+from ...workspaces import Workspace, slugify
 from ..context import presets
 from ..workflow import (
     READ_REPAIR_ATTEMPTS,
@@ -60,6 +61,7 @@ CAPABILITY_IDS: tuple[str, ...] = (
     "documents.analysis_groups_merged",
     "documents.analysis_generated",
     "documents.analysis_reviewed",
+    "documents.requirements_mapped",
 )
 
 # The subset the audit graph also declares. Auditor review is excluded: an audit
@@ -94,6 +96,13 @@ def _requested_ids(scope: dict) -> tuple[str, ...]:
     """Explicit document targets from the command or a selected UI artifact."""
 
     names: list[str] = []
+    source_id = str(scope.get("source_document_id") or "").strip()
+    if source_id:
+        names.append(source_id)
+    for value in scope.get("target_document_ids") or []:
+        text = str(value or "").strip()
+        if text:
+            names.append(text)
     for value in scope.get("document_ids") or []:
         text = str(value or "").strip()
         if text:
@@ -2221,6 +2230,271 @@ STAGE_CHECKPOINTS: dict[str, str] = {
 }
 
 
+# --------------------------------------------- documents.requirements_mapped
+def resolve_requirement_mapping_scope(
+    workspace: Workspace, scope: dict
+) -> tuple[str | None, list[str], str | None]:
+    """Resolve ``(source_document_id, target_document_ids, error)`` for requirement mapping."""
+    known = {str(item.get("id")): item for item in workspace.documents}
+    explicit_source = str(scope.get("source_document_id") or "").strip()
+    source_id: str | None = None
+    if explicit_source:
+        if explicit_source not in known:
+            return None, [], f"Source document '{explicit_source}' not found."
+        source_id = explicit_source
+    else:
+        doc_scope = resolve_document_scope(workspace, scope)
+        pool = list(doc_scope.document_ids) or sorted(known)
+        for doc_id in pool:
+            doc = known.get(doc_id)
+            if doc and str(doc.get("category") or "").lower() == "regulation":
+                source_id = doc_id
+                break
+        if source_id is None:
+            for doc_id in sorted(known):
+                if str(known[doc_id].get("category") or "").lower() == "regulation":
+                    source_id = doc_id
+                    break
+    if source_id is None:
+        return (
+            None,
+            [],
+            "Select a source regulation document (or categorize a document as 'regulation').",
+        )
+
+    raw_targets = [
+        str(value or "").strip()
+        for value in (scope.get("target_document_ids") or [])
+        if str(value or "").strip()
+    ]
+    if raw_targets:
+        unknown = [tid for tid in raw_targets if tid not in known]
+        if unknown:
+            return source_id, [], f"Target document '{unknown[0]}' not found."
+        target_ids = sorted({tid for tid in raw_targets if tid != source_id})
+    else:
+        doc_scope = resolve_document_scope(workspace, scope)
+        pool = list(doc_scope.document_ids) or sorted(known)
+        target_ids = sorted(
+            {
+                doc_id
+                for doc_id in pool
+                if doc_id != source_id
+                and doc_id in known
+                and str(known[doc_id].get("category") or "").lower()
+                not in intake.EVIDENCE_DOCUMENT_CATEGORIES
+            }
+        )
+    if not target_ids:
+        return (
+            source_id,
+            [],
+            "Select at least one target policy or procedure document to map against.",
+        )
+    return source_id, target_ids, None
+
+
+def _existing_requirement_mapping(
+    workspace: Workspace,
+    source_id: str,
+    target_ids: list[str],
+    scope: dict,
+) -> dict | None:
+    identity = scope.get("requirement_mapping_identity")
+    if isinstance(identity, dict) and identity:
+        basis_meta = document_requirements.mapping_basis(
+            workspace,
+            source_id,
+            target_ids,
+            worker_id=str(identity.get("worker_id") or "documents.requirement_mapping"),
+            worker_hash=str(identity.get("worker_hash") or ""),
+            prompt_hash=str(identity.get("prompt_hash") or ""),
+            model_profile_hash=str(identity.get("model_profile_hash") or ""),
+            model=str(identity.get("model") or ""),
+        )
+        return document_requirements.load_mapping(workspace, basis_meta["basis"])
+    target_set = sorted(target_ids)
+    for summary in document_requirements.list_mappings(
+        workspace, source_document_id=source_id, current_only=True
+    ):
+        if sorted(summary.get("target_document_ids") or []) == target_set:
+            return document_requirements.load_mapping(workspace, summary["basis"])
+    return None
+
+
+def requirement_mapping_unit_ceiling(workspace: Workspace, scope: dict) -> int:
+    """Per-stage unit ceiling required by a regulation's extracted requirements."""
+    source_id, _target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
+    if error or not source_id:
+        return 0
+    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
+    if not reqs:
+        return 0
+    return min(1_000, max(250, len(reqs) + 25))
+
+
+def requirement_mapping_model_turns(workspace: Workspace, scope: dict) -> int:
+    """Estimated model turns (1 judgment + up to 1 repair) for pending requirements."""
+    source_id, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
+    if error or not source_id:
+        return 0
+    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
+    if not reqs:
+        return 0
+    if _forced(scope):
+        pending_count = len(reqs)
+    else:
+        existing = _existing_requirement_mapping(workspace, source_id, target_ids, scope)
+        judged = set(((existing or {}).get("verdicts") or {}).keys())
+        pending_count = sum(1 for r in reqs if r["requirement_key"] not in judged)
+    return 2 * pending_count
+
+
+def _requirements_mapped_ready(workspace: Workspace, scope: dict) -> Readiness:
+    source_id, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
+    if error or not source_id:
+        return Readiness("blocked", (error or "Requirement mapping scope is invalid.",))
+    notes = document_analysis.current_section_notes(workspace, source_id)
+    if not notes:
+        return Readiness(
+            "missing",
+            ("Source document section notes have not been generated yet",),
+            details={
+                "source_document_id": source_id,
+                "target_document_ids": target_ids,
+                "total_requirements": 0,
+                "mapped": 0,
+            },
+        )
+    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
+    if not reqs:
+        return Readiness(
+            "satisfied",
+            details={
+                "source_document_id": source_id,
+                "target_document_ids": target_ids,
+                "total_requirements": 0,
+                "mapped": 0,
+            },
+        )
+    existing = _existing_requirement_mapping(workspace, source_id, target_ids, scope)
+    judged = set(((existing or {}).get("verdicts") or {}).keys())
+    pending = [req for req in reqs if req["requirement_key"] not in judged]
+    details = {
+        "source_document_id": source_id,
+        "target_document_ids": target_ids,
+        "total_requirements": len(reqs),
+        "mapped": len(reqs) - len(pending),
+        "pending": len(pending),
+    }
+    if not pending:
+        return Readiness("satisfied", details=details)
+    return Readiness(
+        "missing",
+        (
+            f"{counted(len(pending), 'regulatory requirement')} of {len(reqs)} "
+            f"{verb(len(pending), 'has', 'have')} not been mapped",
+        ),
+        details=details,
+    )
+
+
+def requirement_for_unit(
+    workspace: Workspace, unit: dict, default_source_id: str
+) -> tuple[str, dict | None]:
+    """The source document and requirement a mapping unit was expanded for.
+
+    The id is ``requirement_map:<source>:<key>`` with each part slugified
+    (``_2`` becomes ``-2``), and a unit's input payload never reaches its
+    binder. So the source is the parent document whose slug matches and the
+    requirement the one whose key slugifies to the id's last part — slugs are
+    compared, never the raw id text.
+    """
+    parts = str(unit.get("id") or "").split(":")
+    id_source, id_key = (parts[1], parts[-1]) if len(parts) >= 3 else ("", "")
+    source_id = next(
+        (
+            str(ref).split(":", 1)[1]
+            for ref in unit.get("parent_refs") or []
+            if str(ref).startswith("document:")
+            and slugify(str(ref).split(":", 1)[1]) == id_source
+        ),
+        default_source_id,
+    )
+    requirement = next(
+        (
+            item
+            for item in document_requirements.requirements_from_section_notes(
+                workspace, source_id
+            )
+            if slugify(str(item.get("requirement_key") or "")) == id_key
+        ),
+        None,
+    )
+    return source_id, requirement
+
+
+def _requirements_mapped_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    source_id, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
+    if error or not source_id:
+        return []
+    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
+    if not reqs:
+        return []
+    forced = _forced(scope)
+    existing = (
+        None
+        if forced
+        else _existing_requirement_mapping(workspace, source_id, target_ids, scope)
+    )
+    judged = set(((existing or {}).get("verdicts") or {}).keys())
+    parents = (
+        f"document:{source_id}",
+        *(f"document:{tid}" for tid in target_ids),
+    )
+    units: list[UnitSpec] = []
+    for req in reqs:
+        req_key = str(req["requirement_key"])
+        if not forced and req_key in judged:
+            continue
+        short_action = str(req.get("action") or "").strip()
+        if len(short_action) > 72:
+            short_action = short_action[:69] + "..."
+        units.append(
+            UnitSpec(
+                semantic_unit_id("requirement_map", source_id, req_key),
+                "document_requirement_mapping",
+                f"Map requirement #{req['requirement_index']} — {short_action}",
+                parents,
+                {
+                    "source_document_id": source_id,
+                    "target_document_ids": target_ids,
+                    "requirement_key": req_key,
+                    "requirement_index": int(req["requirement_index"]),
+                    "unit_text_sha": str(req.get("unit_text_sha") or ""),
+                },
+            )
+        )
+    return units
+
+
+def _documents_requirements_mapped() -> Capability:
+    return Capability(
+        "documents.requirements_mapped",
+        "document_requirements",
+        "Requirement mapping",
+        "document_requirement_mapping",
+        documents_workflow.dependencies("documents.requirements_mapped"),
+        _requirements_mapped_ready,
+        _requirements_mapped_units,
+        context={"document_requirement_mapping": "documents.requirement_mapping"},
+        barrier="all_settled_parallel",
+        invalidate_on=("documents",),
+        produces=("requirement_mapping",),
+        accepts_refs=("document",),
+    )
+
+
 _BUILDERS = {
     "documents.text_ready": _documents_text_ready,
     "documents.pages_transcribed": _documents_pages_transcribed,
@@ -2233,6 +2507,7 @@ _BUILDERS = {
     "documents.analysis_groups_merged": _documents_analysis_groups_merged,
     "documents.analysis_generated": _documents_analysis_generated,
     "documents.analysis_reviewed": _documents_analysis_reviewed,
+    "documents.requirements_mapped": _documents_requirements_mapped,
 }
 
 
@@ -2266,6 +2541,10 @@ __all__ = [
     "has_usable_analysis",
     "preparation_model_turns",
     "page_limit",
+    "requirement_for_unit",
+    "requirement_mapping_model_turns",
+    "requirement_mapping_unit_ceiling",
+    "resolve_requirement_mapping_scope",
     "section_note_completion_allowance",
     "read_over_window",
     "transcribable_pages",

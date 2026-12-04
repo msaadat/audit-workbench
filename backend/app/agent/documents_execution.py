@@ -27,6 +27,7 @@ from .. import (
     document_masters,
     document_media,
     document_outline,
+    document_requirements,
     document_schemas,
     document_types,
     intake,
@@ -55,6 +56,10 @@ from .capabilities.documents import (
     evidence_read_text,
     has_generated_analysis,
     page_limit,
+    requirement_for_unit,
+    requirement_mapping_model_turns,
+    requirement_mapping_unit_ceiling,
+    resolve_requirement_mapping_scope,
     section_note_completion_allowance,
     preparation_model_turns,
     read_over_window,
@@ -73,6 +78,7 @@ from .context import (
     document_evidence_read_scope,
     document_structured_chunk_scope,
     document_reduction_scope,
+    document_requirement_mapping_scope,
     document_visual_page_scope,
     plan_document_groups,
 )
@@ -81,9 +87,11 @@ from .executors.documents import (
     DocumentCategoryExecutorTarget,
     DocumentClassificationExecutorTarget,
     DocumentReadExecutorTarget,
+    DocumentRequirementMappingExecutorTarget,
     DocumentSectionNoteExecutorTarget,
     DocumentStampExecutorTarget,
     DocumentTranscriptExecutorTarget,
+    REQUIREMENT_MAPPING_EXECUTOR_ID,
     SECTION_NOTE_EXECUTOR_ID,
     TRANSCRIPT_EXECUTOR_ID,
     DOCUMENT_REVIEW_REQUIRED,
@@ -132,6 +140,8 @@ from .workers.documents import (
     CHUNK_WORKER_ID,
     GROUP_MERGE_WORKER_ID,
     REDUCTION_WORKER_ID,
+    REQUIREMENT_MAPPING_WORKER,
+    REQUIREMENT_MAPPING_WORKER_ID,
     TRANSCRIBE_WORKER_ID,
     VISUAL_WORKER_ID,
     reprefix_section_note,
@@ -161,6 +171,7 @@ class DocumentWorkflowExecution(BaseRunner):
         "document_groups": "Document group consolidation",
         "document_analysis": "Document analysis",
         "document_review": "Document analysis review",
+        "document_requirements": "Requirement mapping",
     }
 
     def __init__(
@@ -212,9 +223,22 @@ class DocumentWorkflowExecution(BaseRunner):
             len(groups)
             for groups in (scope.get("document_analysis_groups") or {}).values()
         )
+        requested_outcomes = set(
+            (self.run.get("workflow") or {}).get("requested_outcomes") or []
+        )
+        req_turns = (
+            requirement_mapping_model_turns(self.ws, scope)
+            if "documents.requirements_mapped" in requested_outcomes
+            else 0
+        )
+        req_unit_ceiling = (
+            requirement_mapping_unit_ceiling(self.ws, scope)
+            if "documents.requirements_mapped" in requested_outcomes
+            else 0
+        )
         calculated = 4 + len(specs) + planned_groups + 2 * max(
             1, len(document_scope.document_ids)
-        ) + preparation
+        ) + preparation + req_turns
         prompt_allowance = (
             4 * 12_000
             + text_units * 12_000
@@ -222,6 +246,7 @@ class DocumentWorkflowExecution(BaseRunner):
             + planned_groups * 15_000
             + max(1, len(document_scope.document_ids)) * 12_000
             + preparation * 12_000
+            + req_turns * 8_000
         )
         self.update_limits(
             {
@@ -234,6 +259,7 @@ class DocumentWorkflowExecution(BaseRunner):
                     len(specs),
                     transcription_units,
                     visual_page_limit(scope),
+                    req_unit_ceiling,
                 ),
                 "max_image_parts": max(4, total_vision_units * 4),
                 "max_prepared_image_bytes": max(
@@ -2711,6 +2737,177 @@ class DocumentWorkflowExecution(BaseRunner):
             {"interaction_id": interaction["id"], "count": len(chosen)},
         )
 
+    # ------------------------------------------ documents.requirements_mapped
+    def _requirement_mapping_identity(self) -> dict[str, str]:
+        scope = workflow_scope(self.run)
+        existing = scope.get("requirement_mapping_identity")
+        if isinstance(existing, Mapping) and existing.get("worker_id"):
+            return {
+                "worker_id": str(existing.get("worker_id") or REQUIREMENT_MAPPING_WORKER_ID),
+                "worker_hash": str(existing.get("worker_hash") or REQUIREMENT_MAPPING_WORKER.definition_hash),
+                "prompt_hash": str(existing.get("prompt_hash") or REQUIREMENT_MAPPING_WORKER.prompt_hash),
+                "model_profile_hash": str(existing.get("model_profile_hash") or ""),
+                "model": str(existing.get("model") or ""),
+            }
+        text_profile = dict((self.run.get("model_profiles") or {}).get("text") or {})
+        return {
+            "worker_id": REQUIREMENT_MAPPING_WORKER.worker_id,
+            "worker_hash": REQUIREMENT_MAPPING_WORKER.definition_hash,
+            "prompt_hash": REQUIREMENT_MAPPING_WORKER.prompt_hash,
+            "model_profile_hash": str(text_profile.get("profile_hash") or ""),
+            "model": str(text_profile.get("model") or ""),
+        }
+
+    def _bind_requirement_mapping(
+        self,
+        subject: Workspace,
+        run: dict,
+        capability: workflow.Capability,
+        stage: dict,
+        unit: dict,
+    ) -> BoundUnitPipeline | DeterministicUnitResult:
+        """Bind one regulatory requirement to bounded retrieval + verdict commit."""
+        self.ws = subject
+        scope = workflow_scope(self.run)
+        resolved_source, resolved_targets, err = resolve_requirement_mapping_scope(
+            self.ws, scope
+        )
+        if err or not resolved_source or not resolved_targets:
+            return DeterministicUnitResult("blocked", (), err or "Invalid mapping scope.")
+        source_id, target_ids = resolved_source, resolved_targets
+        source_id, requirement = requirement_for_unit(self.ws, unit, source_id)
+        all_reqs = document_requirements.requirements_from_section_notes(self.ws, source_id)
+        req_key = str((requirement or {}).get("requirement_key") or "")
+        if requirement is None:
+            return DeterministicUnitResult(
+                "skipped",
+                (),
+                "This regulatory requirement is no longer present in the source section notes.",
+            )
+        task = self.add_task(
+            "document_requirements",
+            "workflow:document_requirements",
+            "Requirement mapping",
+        )
+        identity = self._requirement_mapping_identity()
+        basis_meta = document_requirements.mapping_basis(
+            self.ws,
+            source_id,
+            target_ids,
+            worker_id=identity["worker_id"],
+            worker_hash=identity["worker_hash"],
+            prompt_hash=identity["prompt_hash"],
+            model_profile_hash=identity["model_profile_hash"],
+            model=identity["model"],
+        )
+        basis = basis_meta["basis"]
+        forced = scope.get("generation_mode") == "force"
+        if not forced:
+            stored = document_requirements.load_mapping(self.ws, basis)
+            if stored and req_key in (stored.get("verdicts") or {}):
+                self.task_detail(
+                    task,
+                    f"Requirement #{requirement['requirement_index']}: reused cached verdict.",
+                )
+                self.task_status(task, "completed")
+                return DeterministicUnitResult(
+                    "succeeded", (f"requirement_mapping:{basis}",)
+                )
+
+        candidates = document_requirements.retrieve_candidates_for_requirement(
+            self.ws, requirement, target_ids
+        )
+        candidates_by_id = {
+            str(item["candidate_id"]): item
+            for item in candidates
+            if str(item.get("candidate_id") or "")
+        }
+        expected = parent_hashes(
+            self.ws,
+            [document_ref(source_id), *(document_ref(tid) for tid in target_ids)],
+        )
+        target = DocumentRequirementMappingExecutorTarget(
+            workspace=self.ws,
+            run_id=self.run["id"],
+            basis_meta=basis_meta,
+            requirement=requirement,
+            candidates_by_id=candidates_by_id,
+            total_requirements=len(all_reqs),
+        )
+
+        def context_provider():
+            return resolve_context(
+                self,
+                self.context_resolver,
+                capability,
+                unit,
+                document_requirement_mapping_scope(
+                    self.ws,
+                    source_id,
+                    requirement,
+                    basis_meta.get("target_documents") or [],
+                    candidates,
+                ),
+            )
+
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            self.ws = target.workspace
+            verdict = str(
+                ((outcome.receipt.output if outcome and outcome.receipt else {}) or {}).get(
+                    "verdict"
+                )
+                or ""
+            )
+            self.task_detail(
+                task,
+                f"Requirement #{requirement['requirement_index']}: {verdict or 'mapped'}.",
+            )
+            self.task_status(task, "completed")
+            return DeterministicUnitResult(
+                "succeeded", (f"requirement_mapping:{basis}",)
+            )
+
+        return BoundUnitPipeline(
+            request=UnitPipelineRequest(
+                capability_id=capability.id,
+                unit_id=unit["id"],
+                worker_id=REQUIREMENT_MAPPING_WORKER_ID,
+                executor_id=REQUIREMENT_MAPPING_EXECUTOR_ID,
+                unit_input={
+                    "kind": unit.get("kind"),
+                    "input_sha1": unit.get("input_sha1"),
+                    "parent_refs": list(unit.get("parent_refs") or []),
+                    "basis": basis,
+                    "source_document_id": source_id,
+                    "target_document_ids": target_ids,
+                    "requirement_key": req_key,
+                    "requirement_index": int(requirement["requirement_index"]),
+                },
+                activity={
+                    "artifact_refs": list(unit.get("parent_refs") or []),
+                    "document_ids": [source_id, *target_ids],
+                    "task_id": task["id"],
+                },
+                expected_revision=self.ws.revision,
+                expected_parents=expected,
+                capability_definition_hash=workflow.capability_definition_hash(
+                    capability
+                ),
+                approval_kind=None,
+                proposal_reference=unit.get("proposal_sidecar"),
+                receipt_reference=unit.get("receipt_sidecar"),
+                model_profile_hash=identity["model_profile_hash"] or None,
+            ),
+            context_provider=context_provider,
+            context_identity_provider=lambda manifest: self.context_resolver.execution_identity(
+                capability, manifest
+            ),
+            target=target,
+            approval_provider=None,
+            readiness_provider=None,
+            on_committed=on_committed,
+        )
+
     # ---------------------------------------------------------------- finish
     def _finish_projection(
         self,
@@ -2818,6 +3015,7 @@ _PARTIAL_DEPENDENCIES = {
     "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},
     "documents.analysis_generated": {"documents.analysis_groups_merged"},
     "documents.analysis_reviewed": {"documents.analysis_generated"},
+    "documents.requirements_mapped": {"documents.analysis_chunks_ready"},
 }
 
 _PIPELINE_BINDERS = {
@@ -2858,6 +3056,13 @@ _PIPELINE_BINDERS = {
     "documents.analysis_generated": (
         "_bind_reduction",
         {"worker": REDUCTION_WORKER_ID, "executor": "documents.analysis"},
+    ),
+    "documents.requirements_mapped": (
+        "_bind_requirement_mapping",
+        {
+            "worker": REQUIREMENT_MAPPING_WORKER_ID,
+            "executor": REQUIREMENT_MAPPING_EXECUTOR_ID,
+        },
     ),
 }
 _DETERMINISTIC_BINDERS = {

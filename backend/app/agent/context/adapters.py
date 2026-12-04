@@ -22,6 +22,7 @@ from ... import (
     document_classification,
     document_context,
     document_population,
+    document_requirements,
     document_schemas,
     documents,
     intake,
@@ -963,6 +964,139 @@ _RCM_ROW_CONTEXT_FIELDS = (
 )
 
 
+RCM_REQUIREMENT_MAPPINGS_SOURCE_ID = "requirement_mappings"
+DOCUMENT_REQUIREMENT_SOURCE_ID = "requirement"
+DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID = "retrieval_candidates"
+
+
+def rcm_requirement_mapping_candidates(
+    workspace: Workspace,
+) -> tuple[ContextCandidate, ...]:
+    """Current cross-document regulatory requirement mappings as cited RCM criteria."""
+    summaries = document_requirements.rcm_mapping_criteria_summary(workspace)
+    return tuple(
+        ContextCandidate(
+            source_ref=f"requirement_mapping:{item['basis']}",
+            source=item,
+            representations={"current_artifact": item},
+            metadata={
+                "source_document_id": item["source_document_id"],
+                "source_title": item["source_title"],
+                "total_requirements": item["total_requirements"],
+            },
+        )
+        for item in summaries
+    )
+
+
+def document_requirement_mapping_scope(
+    workspace: Workspace,
+    source_document_id: str,
+    requirement: Mapping[str, object],
+    target_documents: Iterable[Mapping[str, object]],
+    retrieval_candidates: Iterable[Mapping[str, object]],
+) -> ContextScope:
+    """Build the local candidate scope for judging one regulatory requirement."""
+    source_doc = next(
+        (doc for doc in workspace.documents if str(doc.get("id")) == str(source_document_id)),
+        None,
+    )
+    if source_doc is None:
+        raise WorkspaceError(f"Document '{source_document_id}' not found.")
+    req_payload = {
+        "source_document": {
+            "document_id": str(source_document_id),
+            "title": str(
+                source_doc.get("title") or source_doc.get("source") or source_document_id
+            ),
+            "category": str(source_doc.get("category") or ""),
+        },
+        "target_documents": [
+            {
+                "document_id": str(item.get("document_id") or ""),
+                "title": str(item.get("title") or item.get("document_id") or ""),
+                "category": str(item.get("category") or ""),
+            }
+            for item in target_documents
+            if isinstance(item, Mapping)
+        ],
+        "requirement": {
+            "requirement_key": str(requirement.get("requirement_key") or ""),
+            "requirement_index": int(requirement.get("requirement_index") or 0),
+            "heading_path": list(requirement.get("heading_path") or []),
+            "pages": list(requirement.get("pages") or []),
+            "actor": str(requirement.get("actor") or ""),
+            "action": str(requirement.get("action") or ""),
+            "timing_or_frequency": str(requirement.get("timing_or_frequency") or ""),
+            "threshold": str(requirement.get("threshold") or ""),
+            "evidence_expected": str(requirement.get("evidence_expected") or ""),
+            "source_citations": [
+                {
+                    "id": str(cit.get("id") or ""),
+                    "page": int(cit.get("page") or 1),
+                    "excerpt": str(cit.get("excerpt") or "")[:600],
+                }
+                for cit in (requirement.get("source_citations") or [])[:4]
+                if isinstance(cit, Mapping)
+            ],
+        },
+    }
+    candidate_items: list[ContextCandidate] = []
+    for raw in retrieval_candidates:
+        if not isinstance(raw, Mapping):
+            continue
+        cid = str(raw.get("candidate_id") or "").strip()
+        if not cid:
+            continue
+        compact = {
+            "candidate_id": cid,
+            "document_id": str(raw.get("document_id") or ""),
+            "title": str(raw.get("title") or ""),
+            "category": str(raw.get("category") or ""),
+            "page": int(raw.get("page") or 1),
+            "heading_path": list(raw.get("heading_path") or []),
+            "origin": str(raw.get("origin") or "extracted_text"),
+            "excerpt": str(raw.get("excerpt") or ""),
+            **(
+                {"matched_section_note": str(raw["note_text"])}
+                if raw.get("note_text")
+                else {}
+            ),
+        }
+        candidate_items.append(
+            ContextCandidate(
+                source_ref=f"candidate:{cid}:{compact['document_id']}:p{compact['page']}",
+                source=compact,
+                representations={"excerpt": compact},
+                metadata={
+                    "candidate_id": cid,
+                    "document_id": compact["document_id"],
+                    "page": compact["page"],
+                },
+            )
+        )
+    return ContextScope(
+        candidates={
+            DOCUMENT_REQUIREMENT_SOURCE_ID: (
+                ContextCandidate(
+                    source_ref=f"document:{source_document_id}#req:{requirement.get('requirement_key')}",
+                    source=req_payload,
+                    representations={"current_artifact": req_payload},
+                    metadata={
+                        "document_id": str(source_document_id),
+                        "requirement_key": str(requirement.get("requirement_key") or ""),
+                    },
+                ),
+            ),
+            DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID: tuple(candidate_items),
+        },
+        selector_context={
+            "source_document_id": str(source_document_id),
+            "requirement_key": str(requirement.get("requirement_key") or ""),
+        },
+    )
+
+
 def rcm_current_row_candidates(workspace: Workspace) -> tuple[ContextCandidate, ...]:
     """Expose each current RCM row as one bounded revision candidate."""
     candidates = []
@@ -1095,6 +1229,9 @@ def rcm_scope(
                 include_audit_notes=False,
             ),
             RCM_METHODOLOGY_SOURCE_ID: apm_methodology_candidates(workspace),
+            RCM_REQUIREMENT_MAPPINGS_SOURCE_ID: rcm_requirement_mapping_candidates(
+                workspace
+            ),
             INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
         },
         selector_context={**context, "rcm_query": rcm_query},

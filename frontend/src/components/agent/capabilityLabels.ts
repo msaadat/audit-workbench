@@ -22,6 +22,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   'documents.analysis_chunks_ready': 'Document chunk analysis',
   'documents.analysis_groups_merged': 'Document group consolidation',
   'documents.analysis_generated': 'Document analysis',
+  'documents.requirements_mapped': 'Requirement mapping',
   'data.relationships_inferred': 'Table relationships',
   'data.join_utility_ready': 'Join utility selection',
   'data.joins_ready': 'Materialized joins',

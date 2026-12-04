@@ -221,6 +221,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
         "documents.analysis_groups_merged": ("documents.analysis_chunks_ready",),
         "documents.analysis_generated": ("documents.analysis_groups_merged",),
         "documents.analysis_reviewed": ("documents.analysis_generated",),
+        "documents.requirements_mapped": ("documents.analysis_chunks_ready",),
     }
     assert documents_workflow.FULL_DOCUMENT_OUTCOMES == [
         "documents.outline_ready",
@@ -1194,11 +1195,13 @@ def test_standalone_and_planning_use_the_same_workers_and_executor():
         "documents.classification",
         "documents.evidence_read",
         "documents.analysis_structured",
+        "documents.requirement_mapping",
     } <= workers
-    assert len({name for name in workers if name.startswith("documents.")}) == 9
+    assert len({name for name in workers if name.startswith("documents.")}) == 10
     assert {name for name in executors if name.startswith("documents.")} == {
         "documents.transcript",
         "documents.section_note",
+        "documents.requirement_mapping",
         "documents.analysis",
         "documents.category",
         "documents.classification",

@@ -14,6 +14,7 @@ from .. import (
     document_classification,
     document_masters,
     document_media,
+    document_requirements,
     document_schemas,
     document_search,
     document_types,
@@ -245,6 +246,109 @@ async def create_document_analysis_run(workspace_id: str, payload: dict = Body(.
         )
     except runner.AgentBusyError as error:
         raise HTTPException(409, detail=str(error)) from error
+
+
+def _requirement_mapping_command(
+    ws,
+    source_document_id: str,
+    target_document_ids: list[str],
+    *,
+    force: bool = False,
+    mode: str = "auto",
+) -> dict:
+    source_id = str(source_document_id or "").strip()
+    targets = list(
+        dict.fromkeys(
+            str(item or "").strip()
+            for item in (target_document_ids or [])
+            if str(item or "").strip() and str(item or "").strip() != source_id
+        )
+    )
+    known = {str(item.get("id")): item for item in ws.documents}
+    if not source_id or source_id not in known:
+        raise workspaces.WorkspaceError("Select a valid source regulation document.")
+    if not targets:
+        raise workspaces.WorkspaceError(
+            "Select at least one target policy or procedure document."
+        )
+    missing = [tid for tid in targets if tid not in known]
+    if missing:
+        raise workspaces.WorkspaceError(f"Target document '{missing[0]}' not found.")
+    source_title = str(
+        known[source_id].get("title") or known[source_id].get("source") or source_id
+    )
+    all_doc_ids = [source_id, *targets]
+    return runner.start_command_run(
+        ws,
+        mode if mode in {"auto", "permission"} else "auto",
+        {
+            "source": "tab_button",
+            "text": (
+                f"Map regulatory requirements from '{source_title}' against "
+                f"{counted(len(targets), 'policy/procedure document')}."
+            ),
+            "requested_outcomes": ["documents.requirements_mapped"],
+            "target_refs": [f"document:{value}" for value in all_doc_ids],
+            "generation_mode": "force" if force else "reuse_existing",
+        },
+        context={
+            "document_ids": all_doc_ids,
+            "source_document_id": source_id,
+            "target_document_ids": targets,
+        },
+    )
+
+
+@router.get("/documents/requirement-mappings")
+def list_requirement_mappings(
+    workspace_id: str,
+    source_document_id: str | None = None,
+    current_only: bool = False,
+    include_rows: bool = True,
+):
+    ws = _ws(workspace_id)
+    return {
+        "items": document_requirements.list_mappings(
+            ws,
+            source_document_id=source_document_id,
+            current_only=current_only,
+            include_rows=include_rows,
+        )
+    }
+
+
+@router.get("/documents/requirement-mappings/{basis}")
+def get_requirement_mapping(workspace_id: str, basis: str):
+    ws = _ws(workspace_id)
+    record = document_requirements.load_mapping(ws, basis)
+    if record is None:
+        raise HTTPException(404, detail="Requirement mapping not found.")
+    return document_requirements.mapping_summary(ws, record, include_rows=True)
+
+
+@router.post("/documents/requirement-mappings/runs")
+async def create_requirement_mapping_run(workspace_id: str, payload: dict = Body(...)):
+    ws = _ws(workspace_id)
+    try:
+        return await asyncio.to_thread(
+            _requirement_mapping_command,
+            ws,
+            str(payload.get("source_document_id") or ""),
+            list(payload.get("target_document_ids") or []),
+            force=bool(payload.get("force")),
+            mode=str(payload.get("mode") or "auto"),
+        )
+    except runner.AgentBusyError as error:
+        raise HTTPException(409, detail=str(error)) from error
+
+
+@router.delete("/documents/requirement-mappings/{basis}")
+def delete_requirement_mapping(workspace_id: str, basis: str):
+    ws = _ws(workspace_id)
+    deleted = document_requirements.delete_mapping(ws, basis)
+    if not deleted:
+        raise HTTPException(404, detail="Requirement mapping not found.")
+    return {"ok": True, "basis": basis}
 
 
 def _reclassify_command(ws, mode: str) -> dict:

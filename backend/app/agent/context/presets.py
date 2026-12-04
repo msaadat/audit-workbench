@@ -1058,6 +1058,17 @@ PRESETS.register(
                     representations=(ContextRepresentation("excerpt"),),
                     budget=ContextBudget(max_items=5, max_characters=8_000),
                 ),
+                # Cross-document regulatory requirement mappings when available:
+                # feeds RCM control and criteria authoring with cited regulatory
+                # obligations and identified policy/SOP gaps.
+                ContextSource(
+                    id="requirement_mappings",
+                    source_type="artifacts",
+                    required=False,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("current_artifact"),),
+                    budget=ContextBudget(max_items=6, max_characters=18_000),
+                ),
                 # What the auditor asked for, when they asked for something.
                 # Optional and absent on every run the workflow schedules for
                 # itself; present when a person said what they wanted changed.
@@ -1073,7 +1084,7 @@ PRESETS.register(
                     budget=ContextBudget(max_items=1, max_characters=2_000),
                 ),
             ),
-            budget=ContextBudget(max_items=315, max_characters=138_000),
+            budget=ContextBudget(max_items=321, max_characters=156_000),
             privacy=ContextPrivacy(
                 allow_auditor_instruction=True,
                 allow_planning_context=True,
@@ -2602,6 +2613,38 @@ PRESETS.register(
                 allow_table_profiles=True,
                 allow_auditor_instruction=True,
             ),
+        ),
+    )
+)
+
+
+PRESETS.register(
+    ContextPreset(
+        preset_id="documents.requirement_mapping",
+        spec=ContextSpec(
+            sources=(
+                ContextSource(
+                    id="requirement",
+                    source_type="documents",
+                    required=True,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    representations=(ContextRepresentation("current_artifact"),),
+                    budget=ContextBudget(max_items=1, max_characters=6_000),
+                ),
+                ContextSource(
+                    id="retrieval_candidates",
+                    source_type="documents",
+                    required=False,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    # Bounded per-target retrieved clauses (up to k excerpts per
+                    # selected policy/procedure document) from local hybrid search
+                    # over outline sections and durable section notes.
+                    representations=(ContextRepresentation("excerpt"),),
+                    budget=ContextBudget(max_items=24, max_characters=30_000),
+                ),
+            ),
+            budget=ContextBudget(max_items=25, max_characters=36_000),
+            privacy=ContextPrivacy(allow_document_text=True),
         ),
     )
 )

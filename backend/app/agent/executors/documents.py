@@ -27,6 +27,7 @@ from ... import (
     document_analysis,
     document_classification,
     document_masters,
+    document_requirements,
     document_schemas,
     documents as document_service,
 )
@@ -44,6 +45,7 @@ from .model import (
 
 ANALYSIS_EXECUTOR_ID = "documents.analysis"
 SECTION_NOTE_EXECUTOR_ID = "documents.section_note"
+REQUIREMENT_MAPPING_EXECUTOR_ID = "documents.requirement_mapping"
 TRANSCRIPT_EXECUTOR_ID = "documents.transcript"
 CATEGORY_EXECUTOR_ID = "documents.category"
 CLASSIFICATION_EXECUTOR_ID = "documents.classification"
@@ -1803,6 +1805,215 @@ SECTION_NOTE_EXECUTOR = ExecutorDefinition(
 EXECUTORS.register(SECTION_NOTE_EXECUTOR)
 
 
+# --------------------------------------------------------------------------- #
+# documents.requirement_mapping (Stage I / Phase 5)
+# --------------------------------------------------------------------------- #
+@dataclass
+class DocumentRequirementMappingExecutorTarget:
+    """Mutable target for committing one requirement verdict into Documents/.requirements/<basis>.json."""
+
+    workspace: Workspace
+    run_id: str
+    basis_meta: Mapping[str, object]
+    requirement: Mapping[str, object]
+    candidates_by_id: Mapping[str, Mapping[str, object]]
+    total_requirements: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workspace, Workspace):
+            raise ValueError("Requirement mapping target requires a Workspace.")
+        if not str(self.run_id or "").strip():
+            raise ValueError("Requirement mapping target requires a run_id.")
+        if not str(self.basis_meta.get("basis") or "").strip():
+            raise ValueError("Requirement mapping target requires a basis.")
+        if not str(self.requirement.get("requirement_key") or "").strip():
+            raise ValueError("Requirement mapping target requires a requirement_key.")
+
+
+def _validated_requirement_mapping(
+    request: ExecutorRequest, raw_target: object
+) -> tuple[DocumentRequirementMappingExecutorTarget, dict]:
+    if not isinstance(raw_target, DocumentRequirementMappingExecutorTarget):
+        raise WorkspaceError(
+            "Requirement mapping executor requires a DocumentRequirementMappingExecutorTarget."
+        )
+    source_id = str(raw_target.basis_meta.get("source_document_id") or "")
+    target_ids = [
+        str(tid) for tid in (raw_target.basis_meta.get("target_document_ids") or [])
+    ]
+    expected_refs = {document_ref(source_id), *(document_ref(tid) for tid in target_ids)}
+    if set(request.expected_parents) != expected_refs:
+        raise WorkspaceError(
+            "Requirement mapping executor requires the source and target document parent hashes."
+        )
+    verdict = str(request.proposal.get("verdict") or "")
+    if verdict not in document_requirements.VERDICTS:
+        raise WorkspaceError(f"Unsupported requirement mapping verdict '{verdict}'.")
+    cited_ids = [
+        str(cid).strip()
+        for cid in (request.proposal.get("cited_candidate_ids") or [])
+        if str(cid or "").strip()
+    ]
+    target_citations: list[dict] = []
+    for cid in cited_ids:
+        cand = raw_target.candidates_by_id.get(cid)
+        if cand is None:
+            raise WorkspaceError(f"Unknown retrieved candidate citation '{cid}'.")
+        target_citations.append(_plain_json(cand))
+    cov_map: dict[str, dict] = {}
+    for entry in request.proposal.get("target_coverage") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        doc_id = str(entry.get("document_id") or "")
+        if not doc_id:
+            continue
+        cov_map[doc_id] = {
+            "status": str(entry.get("status") or "not_found"),
+            "summary": str(entry.get("summary") or "").strip(),
+            "citation_ids": [
+                str(cid).strip()
+                for cid in (entry.get("cited_candidate_ids") or [])
+                if str(cid or "").strip() in raw_target.candidates_by_id
+            ],
+        }
+    req = raw_target.requirement
+    verdict_entry = {
+        "requirement_key": str(req.get("requirement_key") or ""),
+        "requirement_index": int(req.get("requirement_index") or 0),
+        "unit_text_sha": str(req.get("unit_text_sha") or ""),
+        "heading_path": list(req.get("heading_path") or []),
+        "pages": [int(p) for p in (req.get("pages") or [])],
+        "actor": str(req.get("actor") or ""),
+        "action": str(req.get("action") or ""),
+        "timing_or_frequency": str(req.get("timing_or_frequency") or ""),
+        "threshold": str(req.get("threshold") or ""),
+        "evidence_expected": str(req.get("evidence_expected") or ""),
+        "source_citations": _plain_json(req.get("source_citations") or []),
+        "verdict": verdict,
+        "rationale": str(request.proposal.get("rationale") or "").strip(),
+        "gap": "" if verdict == "covered" else str(request.proposal.get("gap") or "").strip(),
+        "target_citations": target_citations,
+        "target_coverage": cov_map,
+        "candidates_considered": int(
+            request.proposal.get("candidates_considered")
+            or len(raw_target.candidates_by_id)
+        ),
+        "agent_run_id": raw_target.run_id,
+        "unit_id": str(request.unit_id or ""),
+        "judged_at": document_service.utcnow(),
+    }
+    return raw_target, verdict_entry
+
+
+def _requirement_mapping_result(
+    request: ExecutorRequest,
+    workspace: Workspace,
+    *,
+    revision_before: int,
+    basis: str,
+    requirement_key: str,
+    verdict: str,
+    target_citations: int,
+) -> ExecutorResult:
+    ref = f"requirement_mapping:{basis}"
+    digest = hashlib.sha1(
+        f"{basis}:{requirement_key}:{verdict}:{target_citations}".encode("utf-8")
+    ).hexdigest()
+    return ExecutorResult(
+        executor_id=request.executor_id,
+        capability_id=request.capability_id,
+        unit_id=request.unit_id,
+        workspace_revision_before=revision_before,
+        workspace_revision_after=workspace.revision,
+        artifact_refs=[ref],
+        applied_parents=dict(request.expected_parents),
+        postcondition_hashes={ref: digest},
+        output={
+            "status": "committed",
+            "basis": basis,
+            "requirement_key": requirement_key,
+            "verdict": verdict,
+            "target_citations": target_citations,
+        },
+    )
+
+
+def execute_document_requirement_mapping(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorResult:
+    """Commit one requirement verdict into ``Documents/.requirements/<basis>.json``."""
+    target, verdict_entry = _validated_requirement_mapping(request, raw_target)
+    state: dict[str, object] = {}
+
+    def commit(fresh: Workspace) -> dict:
+        state["revision_before"] = fresh.revision
+        return document_requirements.save_verdict(
+            fresh,
+            target.basis_meta,
+            verdict_entry,
+            total_requirements=target.total_requirements,
+        )
+
+    committed = mutate(
+        target.workspace,
+        commit,
+        expected_parents=request.expected_parents,
+    )
+    target.workspace = committed.workspace
+    return _requirement_mapping_result(
+        request,
+        committed.workspace,
+        revision_before=int(state["revision_before"]),
+        basis=str(target.basis_meta["basis"]),
+        requirement_key=str(verdict_entry["requirement_key"]),
+        verdict=str(verdict_entry["verdict"]),
+        target_citations=len(verdict_entry["target_citations"]),
+    )
+
+
+def reconcile_document_requirement_mapping(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorReconciliation:
+    """Prove whether this requirement verdict already landed on disk for this run."""
+    target, verdict_entry = _validated_requirement_mapping(request, raw_target)
+    current = Workspace(target.workspace.root)
+    basis = str(target.basis_meta["basis"])
+    stored = document_requirements.load_mapping(current, basis)
+    entry = ((stored or {}).get("verdicts") or {}).get(
+        str(verdict_entry["requirement_key"])
+    )
+    if (
+        isinstance(entry, Mapping)
+        and str(entry.get("agent_run_id") or "") == target.run_id
+        and str(entry.get("unit_id") or "") == str(request.unit_id or "")
+    ):
+        target.workspace = current
+        return ExecutorReconciliation(
+            "already_applied",
+            result=_requirement_mapping_result(
+                request,
+                current,
+                revision_before=current.revision,
+                basis=basis,
+                requirement_key=str(verdict_entry["requirement_key"]),
+                verdict=str(entry.get("verdict") or ""),
+                target_citations=len(entry.get("target_citations") or []),
+            ),
+            reason="This requirement verdict already landed on disk.",
+        )
+    return ExecutorReconciliation("not_applied")
+
+
+REQUIREMENT_MAPPING_EXECUTOR = ExecutorDefinition(
+    executor_id=REQUIREMENT_MAPPING_EXECUTOR_ID,
+    concurrency=ExecutorConcurrency("parent_hashes"),
+    implementation=execute_document_requirement_mapping,
+    reconciler=reconcile_document_requirement_mapping,
+)
+
+EXECUTORS.register(REQUIREMENT_MAPPING_EXECUTOR)
+
+
 ANALYSIS_EXECUTOR = ExecutorDefinition(
     executor_id=ANALYSIS_EXECUTOR_ID,
     concurrency=ExecutorConcurrency("parent_hashes"),
@@ -1819,6 +2030,9 @@ __all__ = [
     "SECTION_NOTE_EXECUTOR",
     "SECTION_NOTE_EXECUTOR_ID",
     "DocumentSectionNoteExecutorTarget",
+    "REQUIREMENT_MAPPING_EXECUTOR",
+    "REQUIREMENT_MAPPING_EXECUTOR_ID",
+    "DocumentRequirementMappingExecutorTarget",
     "TRANSCRIPT_EXECUTOR",
     "TRANSCRIPT_EXECUTOR_ID",
     "DocumentTranscriptExecutorTarget",
