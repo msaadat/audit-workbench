@@ -23,7 +23,7 @@ means. Section references like "eval §2.3" point into the evaluation.
 **Effort** is in developer-days for one person familiar with the codebase. The
 figures are rough.
 
-## Status (3 December 2026)
+## Status (4 December 2026)
 
 **Phases 0 and 1 are done**, committed in `3ded4fb`, and passed their live
 acceptance run on the Test workspace (run `20261202-091049-1a7b7f`; results
@@ -34,7 +34,7 @@ phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
 **Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1), E (3.2) and 4.1 (first part of H) are done** and passed acceptance:
+D (3.1), E (3.2), 4.1 and 4.3 (of H) are done** and passed acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -55,6 +55,10 @@ D (3.1), E (3.2) and 4.1 (first part of H) are done** and passed acceptance:
   for matching only while keeping stored excerpts and offsets unchanged, and
   exposes `heading_path` in search results, `assistant.search_documents`, and
   `document_context`.
+- **Step 4.3 (Stage H)** ranks search by reciprocal rank fusion. With the
+  default hashing backend the fusion weight is zero, so the nine evaluation
+  queries rank exactly as before on the Test workspace; a sentence model
+  (step 4.4) gets full weight.
 
 The rest of the plan is built in the small stages below, one at a time, each
 shippable on its own and each with its own "done when".
@@ -65,7 +69,7 @@ shippable on its own and each with its own "done when".
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2 done (stages D, E)**; 3.3–3.5 planned (F, G) |
-| 4 | Retrieval over sections and notes | 4–5 | **4.1 done**; 4.2–4.4 planned (H, K) |
+| 4 | Retrieval over sections and notes | 4–5 | **4.1, 4.3 done**; 4.2 planned (H), 4.4 (K) |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
 
@@ -96,7 +100,7 @@ decision (4.4), come after it.
 | **E (Done)** | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
 | F | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 reads |
 | G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
-| H (**4.1 done**; 4.2, 4.3 remaining) | 4.1–4.3 | 3 | F | Search over sections (**4.1 done**) and section notes, with rank fusion |
+| H (**4.1, 4.3 done**; 4.2 remaining) | 4.1–4.3 | 3 | F | Search over sections (**4.1 done**) and section notes, with rank fusion (**4.3 done**) |
 | I | 5 | 6–8 | F, H | Regulation → policy → procedure mapping |
 | J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
 | K | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
@@ -1197,7 +1201,7 @@ Each requirement and note in a section note is indexed as a second layer
 carries, so a reworded question ("checks before hiring a cloud vendor") can land
 on SOP 4.7.1 through its note.
 
-### 4.3 Reciprocal rank fusion (0.5 day) — stage H
+### 4.3 Reciprocal rank fusion (0.5 day) — stage H — **Done**
 `document_search.search` replaces `lexical + 0.75 × vector + boosts` with
 reciprocal rank fusion of the keyword ranking and the vector ranking over the
 same chunk set. Today's additive score makes the vector term negligible
@@ -1205,6 +1209,48 @@ same chunk set. Today's additive score makes the vector term negligible
 spike discrepancy (where `"due diligence of cloud service provider"` ranked 1
 in both lists yet fell to 5 under rank fusion) with a unit test asserting that
 a chunk ranked #1 in both rankings stays #1 after fusion.
+
+**Status: done.**
+- **The spike discrepancy.** The spike's "Today" column was the live app's
+  ranks, typed into the script by hand (`current_app_rank`). The keyword list
+  it fused was its own BM25 over Docling's chunks, a different ranking over a
+  different chunk set. So no chunk was first in both lists it fused. Over one
+  candidate set, first in both is the highest fused score possible, and
+  `test_a_chunk_first_in_both_rankings_stays_first_after_fusion` pins it.
+- **Implementation:** `document_search.fuse_rankings` ranks the keyword score
+  (BM25 plus the identifier and exact-phrase boosts) and the cosine
+  separately, keeps the top `RRF_DEPTH = 50` of each, and sums
+  `weight / (RRF_K + rank)` with `RRF_K = 60`. Two rules sit outside the sum:
+  - a chunk containing the whole query as written comes first;
+  - ties go to the better vector rank, then document, page and offset.
+
+  Results carry `score` (fused), `keyword_score`, `keyword_rank`, `vector_rank`
+  and `exact_match`. The index does not change, so no rebuild is needed.
+- **The weight belongs to the backend** (`rank_fusion_weight`): 1.0 for
+  `OnnxSentenceEmbeddingBackend`, 0.0 for `HashingEmbeddingBackend`. Measured
+  on the Test workspace (four documents, 4 December), target ranks for the
+  nine evaluation queries:
+
+  | Setting | Ranks |
+  |---|---|
+  | Before 4.3 (additive) | 2, 1, 1, 1, –, 4, 2, 3, – |
+  | Hashing backend at weight 1 | 1, 1, –, 1, –, 2, 2, 6, – |
+  | Hashing backend at weight 0.25 | 1, 1, 3, 1, –, 2, 2, 4, – |
+  | Hashing backend at weight 0 (shipped) | 2, 1, 1, 1, –, 4, 2, 3, – |
+
+  Every weight above zero lost a literal query. At weight 1, "IT outsourcing
+  approval flow BITC" fell from 1 to outside the top six. No weight found the
+  reworded cloud-vendor query. The hashing vectors re-encode the words with
+  collisions, so their ranking is a noisier keyword ranking, not a second
+  opinion. At weight 0 the cosine still admits candidates and breaks ties, so
+  a page no keyword reaches is still found through its synonyms
+  (`test_local_vector_signal_handles_audit_concept_synonyms`).
+- **What this leaves to 4.4:** fusion has no effect with today's default
+  backend. It takes effect when a sentence model is bundled, and 4.4 decides
+  that on a larger query set.
+  `test_a_sentence_model_lifts_a_reworded_match_into_the_results` shows the
+  effect with a stand-in model.
+- **Tests:** eight in `tests/test_document_analysis_search.py`.
 
 ### 4.4 Decide on an embedding model, with data (1–2 days) — stage K
 Build a query set of 50 or more questions over the unseen corpus, half of them

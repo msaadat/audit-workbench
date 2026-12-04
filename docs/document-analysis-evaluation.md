@@ -732,7 +732,10 @@ Notes:
   both `Today` and `bge-small`, yet rank 5 in `bge-small + keyword`) is
   mathematically inconsistent with standard RRF over the same chunk set—likely
   due to fusing across different chunkers or a bug in the spike script—and
-  should be verified before implementing rank fusion in phase 4.
+  should be verified before implementing rank fusion in phase 4. *Resolved
+  (plan step 4.3):* the "Today" column was typed in from the live app. The
+  keyword list the spike fused was its own BM25 over Docling's chunks, which
+  is not shown, so no chunk was first in both lists it fused.
 
 ### 7.5 Tuned configurations and OCR backends
 The first round ran each library with its defaults. This round tuned the two

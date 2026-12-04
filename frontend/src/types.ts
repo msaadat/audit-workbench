@@ -550,9 +550,16 @@ export interface DocumentSearchResult {
   title: string
   page: number
   excerpt: string
+  /** Reciprocal-rank-fusion score: comparable within one search only. */
   score: number
   lexical_score: number
+  keyword_score?: number
   vector_score: number
+  /** Position in the keyword or vector ranking; null outside its top 50. */
+  keyword_rank?: number | null
+  vector_rank?: number | null
+  /** The chunk contains the whole query as written, which places it first. */
+  exact_match?: boolean
   citation_id: string
   citation: EvidenceRef
   origin?: 'extracted_text' | 'structured_markdown' | 'model_transcript' | 'vision_transcript'
@@ -568,6 +575,8 @@ export interface DocumentPage {
   embedded_images: number
   image_only: boolean
   no_usable_text_no_image?: boolean
+  /** Structured Markdown of the page (PyMuPDF4LLM / MarkItDown); absent or empty on older or scanned extractions. */
+  markdown?: string
 }
 
 /**

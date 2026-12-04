@@ -60,6 +60,15 @@ class HashingEmbeddingBackend:
     model_sha256 = hashlib.sha256(model_id.encode()).hexdigest()
     dimension = 384
     tokenizer_version = "audit-tokenizer-v1"
+    #: How much this backend's ranking counts in search's rank fusion. None:
+    #: its vectors re-encode the words with hash collisions, so its ranking is
+    #: a noisier keyword ranking rather than a second opinion. Measured on the
+    #: Test workspace (4 December 2026), every weight above zero pushed some
+    #: literal query down — "IT outsourcing approval flow BITC" from rank 1 to
+    #: out of the top six at full weight — and no weight lifted the reworded
+    #: query into it. Its cosine still admits a candidate and breaks ties, so
+    #: a page no keyword reaches is still found by its synonyms.
+    rank_fusion_weight = 0.0
 
     def encode(self, texts: Sequence[str]) -> list[list[float]]:
         output: list[list[float]] = []
@@ -84,6 +93,10 @@ class OnnxSentenceEmbeddingBackend:
     """
 
     tokenizer_version = "tokenizers-json-v1"
+    #: A sentence model's ranking is the semantic opinion rank fusion exists to
+    #: weigh, so it counts as much as the keyword ranking. Whether one is
+    #: bundled at all is plan step 4.4.
+    rank_fusion_weight = 1.0
 
     def __init__(self, model_dir: Path, *, model_id: str = "bundled-sentence-encoder"):
         import numpy as np  # type: ignore

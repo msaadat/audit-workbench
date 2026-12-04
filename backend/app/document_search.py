@@ -27,6 +27,16 @@ TOKEN_RE = re.compile(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*", re.I)
 _HEADING_PREFIX_RE = re.compile(r"^(?:#{1,6}\s+|[-*+]\s+)+")
 _INLINE_MD_RE = re.compile(r"(\*\*|__|\*|_|`)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+#: Reciprocal rank fusion. A chunk scores ``1 / (RRF_K + rank)`` in each ranking
+#: it appears in, and the two are added. 60 is the constant the method was
+#: published with and the one most systems use; it keeps one list's top rank
+#: from swamping the other list's evidence.
+RRF_K = 60
+#: Only the top of each ranking votes. Below this, a keyword score is a stray
+#: shared word and a cosine is mostly hash collisions, and letting them vote
+#: would let a long tail of near-zero matches outrank a chunk one list put
+#: near the top.
+RRF_DEPTH = 50
 
 
 def _env_float(name: str, default: float) -> float:
@@ -776,6 +786,66 @@ def _bm25(query_terms: list[str], term_frequencies: dict[str, int], length: int,
     return score
 
 
+def fuse_rankings(candidates: list[dict], *, vector_weight: float = 1.0) -> list[dict]:
+    """Order search candidates by reciprocal rank fusion, best first.
+
+    Each candidate carries ``keyword_score`` (BM25 plus the identifier boost)
+    and ``vector_score`` (cosine). The two are ranked separately and combined
+    by rank, not by value: adding raw scores let BM25, which runs into the
+    tens, drown a cosine that never exceeds one, so the vector side moved
+    nothing (evaluation §3.2). ``vector_weight`` is the backend's
+    ``rank_fusion_weight``: 1 for a sentence model, 0 for the hashing fallback,
+    whose ranking cost literal queries and so only breaks ties.
+
+    One literal guarantee sits above the fusion: a chunk containing the whole
+    query as written comes before any chunk that does not. A pasted clause or
+    a circular number is the query an auditor most expects to land first, and
+    rank fusion alone can let a chunk second in both lists overtake one first
+    in one list and twentieth in the other.
+
+    Ties go to the better vector rank, then to document, page and offset, so the
+    same query over the same index always returns the same list. Sets ``score``,
+    ``keyword_rank`` and ``vector_rank`` (``None`` where the chunk was outside
+    that ranking's top ``RRF_DEPTH``) on each candidate, and drops candidates
+    neither ranking reached.
+    """
+
+    def ranks(key: str) -> dict[int, int]:
+        eligible = [index for index, item in enumerate(candidates) if item[key] > 0]
+        eligible.sort(key=lambda index: (-candidates[index][key], _position(candidates[index])))
+        return {index: rank for rank, index in enumerate(eligible[:RRF_DEPTH], 1)}
+
+    keyword_ranks = ranks("keyword_score")
+    vector_ranks = ranks("vector_score")
+    fused = []
+    for index, item in enumerate(candidates):
+        keyword_rank = keyword_ranks.get(index)
+        vector_rank = vector_ranks.get(index)
+        if keyword_rank is None and vector_rank is None:
+            continue
+        score = sum(
+            weight / (RRF_K + rank)
+            for rank, weight in ((keyword_rank, 1.0), (vector_rank, vector_weight))
+            if rank is not None
+        )
+        fused.append({**item, "score": score, "keyword_rank": keyword_rank, "vector_rank": vector_rank})
+    fused.sort(key=lambda item: (
+        not item.get("exact_match"),
+        -item["score"],
+        # Where the fused scores tie — and at weight 0 every candidate the
+        # keywords missed ties at nothing — the vector ranking still orders
+        # them, so the hashing fallback's synonyms ("purchase" for
+        # "procurement") keep finding a page no keyword reaches.
+        item["vector_rank"] if item["vector_rank"] is not None else RRF_DEPTH + 1,
+        _position(item),
+    ))
+    return fused
+
+
+def _position(item: Mapping) -> tuple:
+    return (item["document_id"], item["page"], item["start_character"])
+
+
 def search(workspace: Workspace, query: str, *, document_ids: list[str] | None = None,
            pages: list[int] | None = None,
            top_k: int = 6, max_characters: int = 8_000, build_missing: bool = True) -> dict:
@@ -838,15 +908,20 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
                             document_frequencies, len(all_chunks), average_length)
             vector_score = sum(a * b for a, b in zip(query_vector, vectors[index])) if query_vector and index < len(vectors) else 0.0
             folded = _matching_text(excerpt, heading_path).casefold()
-            exact = 1.5 if query.casefold() in folded else 0.0
+            exact_match = query.casefold() in folded
             identifiers = [term for term in query_terms if any(char.isdigit() for char in term) or len(term) >= 8]
             identifier_boost = .35 * sum(term in folded for term in identifiers)
-            score = lexical + max(0.0, vector_score) * .75 + exact + identifier_boost
-            if score > 0:
+            # The keyword ranking's own evidence: BM25 and a named identifier.
+            # Both are lexical, so they share a scale; the vector side is
+            # ranked on its own and the two meet by rank in ``fuse_rankings``.
+            keyword_score = lexical + identifier_boost + (1.5 if exact_match else 0.0)
+            if keyword_score > 0 or vector_score > 0:
                 candidate = {"document_id": document_id, "page": int(chunk["page"]),
                              "start_character": int(chunk["start_character"]), "end_character": int(chunk["end_character"]),
-                             "excerpt": excerpt, "score": score, "lexical_score": lexical,
+                             "excerpt": excerpt, "lexical_score": lexical,
+                             "keyword_score": keyword_score,
                              "vector_score": vector_score,
+                             "exact_match": exact_match,
                              "origin": origin,
                              "analysis_id": chunk.get("analysis_id"),
                              "heading_path": heading_path,
@@ -854,7 +929,10 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
                 if chunk.get("section_id"):
                     candidate["section_id"] = chunk["section_id"]
                 candidates.append(candidate)
-    candidates.sort(key=lambda value: (-value["score"], value["document_id"], value["page"], value["start_character"]))
+    candidates = fuse_rankings(
+        candidates,
+        vector_weight=float(getattr(backend, "rank_fusion_weight", 1.0)) if backend else 0.0,
+    )
     selected, used, total = [], set(), 0
     for result in candidates:
         overlap_key = (

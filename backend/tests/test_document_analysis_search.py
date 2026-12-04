@@ -994,3 +994,171 @@ def test_search_excerpt_of_a_markdown_table_reads_as_text_and_offsets_address_th
     assert document_analysis.markdown_plain_text(
         page_md[small["start_character"] : small["end_character"]]
     ) == small["excerpt"]
+
+
+# --------------------------------------------------------------------------- #
+# rank fusion (plan step 4.3)
+# --------------------------------------------------------------------------- #
+def _candidate(name: str, keyword: float, vector: float, *, exact: bool = False, page: int = 1) -> dict:
+    return {
+        "document_id": name, "page": page, "start_character": 0, "end_character": 10,
+        "keyword_score": keyword, "vector_score": vector, "exact_match": exact,
+    }
+
+
+def _order(fused: list[dict]) -> list[str]:
+    return [item["document_id"] for item in fused]
+
+
+@pytest.mark.unit
+def test_a_chunk_first_in_both_rankings_stays_first_after_fusion():
+    """The evaluation spike reported one falling to fifth; it had fused another list.
+
+    Its "today" rank came from the app, but the keyword list it fused was its
+    own BM25 over Docling's chunks, so no chunk was first in both lists it
+    fused. Over one candidate set, first in both is the highest fused score
+    there is.
+    """
+
+    fused = document_search.fuse_rankings([
+        _candidate("b", 9.0, 0.6),
+        _candidate("top", 12.0, 0.9),
+        _candidate("c", 11.0, 0.2),
+        _candidate("d", 1.0, 0.8),
+    ])
+
+    assert _order(fused)[0] == "top"
+    assert (fused[0]["keyword_rank"], fused[0]["vector_rank"]) == (1, 1)
+
+
+@pytest.mark.unit
+def test_fusion_combines_ranks_not_raw_scores():
+    """BM25 in the tens no longer drowns a cosine below one."""
+
+    fused = document_search.fuse_rankings([
+        _candidate("keyword_only", 40.0, 0.0),
+        _candidate("both_second", 30.0, 0.8),
+        _candidate("vector_first", 0.0, 0.9),
+    ])
+
+    # Second in both (2/62) beats first in one list alone (1/61).
+    assert _order(fused)[0] == "both_second"
+    assert fused[0]["score"] == pytest.approx(2 / (document_search.RRF_K + 2))
+    keyword_only = next(item for item in fused if item["document_id"] == "keyword_only")
+    assert keyword_only["vector_rank"] is None
+
+
+@pytest.mark.unit
+def test_the_whole_query_as_written_still_comes_first():
+    fused = document_search.fuse_rankings([
+        _candidate("both_second", 9.0, 0.8),
+        _candidate("verbatim", 10.0, 0.01, exact=True),
+        _candidate("both_third", 8.0, 0.7),
+    ] + [_candidate(f"filler{index}", 0.0, 0.75 - index / 100) for index in range(30)])
+
+    assert _order(fused)[0] == "verbatim"
+
+
+@pytest.mark.unit
+def test_a_zero_weight_backend_leaves_the_keyword_order():
+    """The hashing fallback votes nothing; its cosine admits and breaks ties."""
+
+    fused = document_search.fuse_rankings(
+        [
+            _candidate("second", 5.0, 0.9),
+            _candidate("first", 7.0, 0.1),
+            _candidate("a_weak_cosine", 0.0, 0.2),
+            _candidate("cosine_only", 0.0, 0.95),
+        ],
+        vector_weight=0.0,
+    )
+
+    assert _order(fused) == ["first", "second", "cosine_only", "a_weak_cosine"]
+
+
+@pytest.mark.unit
+def test_only_the_top_of_each_ranking_votes():
+    candidates = [
+        _candidate(f"kw{index:03d}", 100.0 - index, 0.0)
+        for index in range(document_search.RRF_DEPTH + 5)
+    ]
+    fused = document_search.fuse_rankings(candidates)
+
+    assert len(fused) == document_search.RRF_DEPTH
+    assert all(item["keyword_rank"] <= document_search.RRF_DEPTH for item in fused)
+
+
+@pytest.mark.unit
+def test_fusion_ties_break_by_position_so_results_repeat():
+    candidates = [
+        _candidate("a", 3.0, 0.0, page=2),
+        _candidate("a", 3.0, 0.0, page=1),
+    ]
+    assert [item["page"] for item in document_search.fuse_rankings(candidates)] == [1, 2]
+    assert [item["page"] for item in document_search.fuse_rankings(candidates[::-1])] == [1, 2]
+
+
+def test_the_backends_declare_their_fusion_weight():
+    assert embedding.HashingEmbeddingBackend.rank_fusion_weight == 0.0
+    assert embedding.OnnxSentenceEmbeddingBackend.rank_fusion_weight == 1.0
+
+
+class _ConceptBackend:
+    """A stand-in sentence model: vendors and service providers are one concept."""
+
+    model_id = "test-concept-model"
+    model_sha256 = "0" * 64
+    dimension = 2
+    tokenizer_version = "test"
+    rank_fusion_weight = 1.0
+
+    def encode(self, texts):
+        vectors = []
+        for text in texts:
+            folded = text.casefold()
+            concept = 1.0 if ("vendor" in folded or "service provider" in folded) else 0.0
+            vectors.append([concept, 0.2])
+        return vectors
+
+
+def test_a_sentence_model_lifts_a_reworded_match_into_the_results():
+    """With a real second opinion the fusion does what 4.3 is for.
+
+    The reworded question shares one word ("checks") with the hiring page and
+    none with the due-diligence page; the model knows a vendor is a service
+    provider, and rank fusion lets that count.
+    """
+
+    ws = workspaces.create_workspace("Rank fusion")
+    hiring = documents.add_document(
+        ws, "hiring.txt",
+        b"Staff onboarding checks are completed by human resources before "
+        b"hiring any permanent employee.",
+        category="policy",
+    )
+    diligence = documents.add_document(
+        ws, "outsourcing.txt",
+        b"Due diligence of each service provider covers financial standing, "
+        b"security controls and business continuity.",
+        category="policy",
+    )
+    query = "what checks before hiring a cloud vendor"
+    original = embedding.get_backend()
+    try:
+        embedding.set_backend(_ConceptBackend())
+        for doc in (hiring, diligence):
+            document_search.build_index(ws, doc["id"])
+        found = document_search.search(ws, query, top_k=2)
+        embedding.set_backend(None, "keyword only")
+        for doc in (hiring, diligence):
+            document_search.build_index(ws, doc["id"])
+        lexical = document_search.search(ws, query, top_k=2)
+    finally:
+        embedding.set_backend(original)
+
+    by_document = {item["document_id"]: item for item in found["results"]}
+    assert diligence["id"] in by_document
+    assert by_document[diligence["id"]]["vector_rank"] == 1
+    assert by_document[diligence["id"]]["keyword_rank"] is None
+    # Without the model the due-diligence policy is not reached at all.
+    assert [item["document_id"] for item in lexical["results"]] == [hiring["id"]]
