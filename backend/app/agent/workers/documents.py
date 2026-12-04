@@ -56,6 +56,7 @@ REDUCTION_WORKER_ID = "documents.analysis_reduction"
 
 
 DOCUMENT_METADATA_SOURCE_ID = "document_metadata"
+DOCUMENT_OUTLINE_SOURCE_ID = "document_outline"
 DOCUMENT_IDENTITY_SOURCE_ID = "document_identity"
 DOCUMENT_CHUNK_SOURCE_ID = "document_chunk"
 DOCUMENT_VISUAL_SOURCE_ID = "document_page_images"
@@ -169,8 +170,11 @@ must be repaired: copy the source rather than retype it.
 
 
 GROUP_MERGE_SYSTEM = f"""[agent:document_analysis_group_merge]
-Consolidate one contiguous range of generated chunk analyses into a concise
+Consolidate one outline-aligned range of generated chunk analyses into a concise
 section digest for downstream document consolidation. You receive no raw source.
+When DOCUMENT OUTLINE is supplied, use it to understand where this range sits
+within the whole document (including embedded documents and later sections) and
+never describe this range as the entire document.
 Preserve citation markers, document governance details, process order,
 responsibilities, approvals, thresholds, key requirements, and explicit
 `not stated` qualifications. Remove repetition within this range and do not
@@ -185,7 +189,11 @@ an id no chunk carries. Return exactly summary_markdown and audit_notes_markdown
 REDUCTION_SYSTEM = f"""[agent:document_analysis_reduce]
 Consolidate generated chunk analyses into one document-centric summary, one
 concise abstract for downstream planning context, and one set of useful audit
-notes. You receive no raw source. Preserve citation markers, document type,
+notes. You receive no raw source. When DOCUMENT OUTLINE is supplied, use its
+headings, page count, and embedded-document ranges to reflect the document's
+full structure accurately (for example, distinguishing front-matter change
+summaries from the body of a policy) without inventing content for sections not
+present in the supplied analyses. Preserve citation markers, document type,
 governance metadata, process order, responsibilities, approvals, key
 requirements, and explicit `not stated` qualifications. Remove duplication and
 do not introduce new document facts. Do not convert the result into audit
@@ -1933,6 +1941,13 @@ def validate_reduction_proposal(
     return _narrative_bound_to_citations(result)
 
 
+def _optional_document_outline(request: WorkerRequest) -> Mapping[str, Any] | None:
+    items = _source_items(request, DOCUMENT_OUTLINE_SOURCE_ID)
+    if items and isinstance(items[0], Mapping):
+        return _plain_json(items[0])
+    return None
+
+
 def validate_group_merge_proposal(
     proposal: Mapping[str, Any],
     request: WorkerRequest,
@@ -1954,13 +1969,28 @@ def validate_group_merge_proposal(
         if analyses and all(analysis.get("modality") == "image" for analysis in analyses)
         else "text"
     )
-    return {
+    section_titles = [
+        str(title).strip()
+        for title in request.unit_input.get("section_titles") or []
+        if str(title or "").strip()
+    ]
+    parent_path = [
+        str(part).strip()
+        for part in request.unit_input.get("parent_path") or []
+        if str(part or "").strip()
+    ]
+    digest: dict[str, Any] = {
         **dict(validated),
         "chunk_id": group_id,
         "group_id": group_id,
         "pages": pages,
         "modality": modality,
     }
+    if section_titles:
+        digest["section_titles"] = section_titles
+    if parent_path:
+        digest["heading_path"] = parent_path
+    return digest
 
 
 def run_group_merge_worker(
@@ -1968,9 +1998,10 @@ def run_group_merge_worker(
     gateway: ModelGateway,
     attempt: WorkerAttempt,
 ) -> str:
-    """Transform one contiguous range of chunk analyses into a group-merge request."""
+    """Transform one outline-aligned range of chunk analyses into a group-merge request."""
 
     document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
+    outline = _optional_document_outline(request)
     analyses = _supplied_chunk_analyses(request)
     pages = sorted(
         {
@@ -1982,13 +2013,33 @@ def run_group_merge_worker(
     page_span = (
         f"{pages[0]}-{pages[-1]}" if len(pages) > 1 else (str(pages[0]) if pages else "")
     )
-    user = (
+    section_titles = [
+        str(title).strip()
+        for title in request.unit_input.get("section_titles") or []
+        if str(title or "").strip()
+    ]
+    parent_path = [
+        str(part).strip()
+        for part in request.unit_input.get("parent_path") or []
+        if str(part or "").strip()
+    ]
+    parts = [
         "DOCUMENT METADATA (context only; not citation evidence):\n"
-        f"{json.dumps(document_metadata(document), separators=(',', ':'), default=str)}\n"
-        f"GROUP ID: {request.unit_input.get('group_id') or 'G-0001'}\n"
-        f"PAGES COVERED: {page_span}\n"
-        f"GENERATED CHUNK ANALYSES:\n{json.dumps(analyses, default=str)}"
-    )
+        f"{json.dumps(document_metadata(document), separators=(',', ':'), default=str)}"
+    ]
+    if outline:
+        parts.append(
+            "DOCUMENT OUTLINE (headings and page structure; context only):\n"
+            f"{json.dumps(outline, separators=(',', ':'), default=str)}"
+        )
+    parts.append(f"GROUP ID: {request.unit_input.get('group_id') or 'G-0001'}")
+    if parent_path:
+        parts.append(f"SECTION PATH: {' > '.join(parent_path)}")
+    if section_titles:
+        parts.append(f"SECTIONS COVERED: {'; '.join(section_titles)}")
+    parts.append(f"PAGES COVERED: {page_span}")
+    parts.append(f"GENERATED CHUNK ANALYSES:\n{json.dumps(analyses, default=str)}")
+    user = "\n".join(parts)
     if attempt.is_repair:
         user += (
             "\n\nYour previous response could not be used: "
@@ -2018,12 +2069,19 @@ def run_reduction_worker(
     """Transform only the supplied chunk analyses into one model request."""
 
     document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
+    outline = _optional_document_outline(request)
     analyses = _supplied_chunk_analyses(request)
-    user = (
+    parts = [
         "DOCUMENT METADATA (context only; not citation evidence):\n"
-        f"{json.dumps(document_metadata(document), separators=(",", ":"), default=str)}\n"
-        f"GENERATED CHUNK ANALYSES:\n{json.dumps(analyses, default=str)}"
-    )
+        f"{json.dumps(document_metadata(document), separators=(',', ':'), default=str)}"
+    ]
+    if outline:
+        parts.append(
+            "DOCUMENT OUTLINE (headings and page structure; context only):\n"
+            f"{json.dumps(outline, separators=(',', ':'), default=str)}"
+        )
+    parts.append(f"GENERATED CHUNK ANALYSES:\n{json.dumps(analyses, default=str)}")
+    user = "\n".join(parts)
     if attempt.is_repair:
         user += (
             "\n\nYour previous response could not be used: "
@@ -4241,6 +4299,7 @@ __all__ = [
     "CHUNK_WORKER_ID",
     "DOCUMENT_CHUNK_SOURCE_ID",
     "DOCUMENT_METADATA_SOURCE_ID",
+    "DOCUMENT_OUTLINE_SOURCE_ID",
     "DOCUMENT_READ_IMAGE_SOURCE_ID",
     "DOCUMENT_READ_TEXT_SOURCE_ID",
     "DOCUMENT_REQUIREMENT_SOURCE_ID",

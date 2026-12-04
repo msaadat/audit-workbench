@@ -828,11 +828,33 @@ class DocumentWorkflowExecution(BaseRunner):
             if fresh is None:
                 return None
             relocated.append({**item, **fresh})
-        return {
+        relocated_note: dict[str, object] = {
             **dict(note),
             "citations": relocated,
             "pages": [int(page) for page in chunk.get("pages") or [chunk.get("page")]],
         }
+        chunk_heading_path = [
+            str(part).strip()
+            for part in chunk.get("heading_path") or []
+            if str(part or "").strip()
+        ]
+        # Always the unit as it stands now, empty included: a unit that now
+        # packs sibling sections has no shared path, and keeping the note's
+        # older, narrower one would misplace it in the merge grouping.
+        relocated_note["heading_path"] = chunk_heading_path
+        chunk_section_ids = [
+            str(sid).strip()
+            for sid in chunk.get("section_ids") or []
+            if str(sid or "").strip()
+        ]
+        relocated_note["section_ids"] = chunk_section_ids
+        chunk_section_titles = [
+            str(title).strip()
+            for title in chunk.get("section_titles") or []
+            if str(title or "").strip()
+        ]
+        relocated_note["section_titles"] = chunk_section_titles
+        return relocated_note
 
     def _prune_section_notes(
         self, document_id: str, chunks: list[dict], scope: Mapping[str, object]
@@ -1791,7 +1813,10 @@ class DocumentWorkflowExecution(BaseRunner):
                 item.get("analysis_profile") == "structured" for item in analyses
             ):
                 continue
-            groups = plan_document_groups(analyses, max_characters=budget)
+            outline = document_outline.load_outline(self.ws, document_id)
+            groups = plan_document_groups(
+                analyses, max_characters=budget, outline=outline
+            )
             if groups:
                 planned[document_id] = groups
         workflow_state = self.run.setdefault("workflow", {})
@@ -1920,6 +1945,16 @@ class DocumentWorkflowExecution(BaseRunner):
                         str(item.get("chunk_id") or "") for item in group_analyses
                     ],
                     "pages": pages,
+                    **(
+                        {"section_titles": list(group.get("section_titles") or [])}
+                        if group.get("section_titles")
+                        else {}
+                    ),
+                    **(
+                        {"parent_path": list(group.get("parent_path") or [])}
+                        if group.get("parent_path")
+                        else {}
+                    ),
                 },
                 activity={
                     "artifact_refs": list(unit.get("parent_refs") or []),

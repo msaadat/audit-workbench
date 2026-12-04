@@ -2475,6 +2475,14 @@ PRESETS.register(
                     budget=ContextBudget(max_items=1, max_characters=2_000),
                 ),
                 ContextSource(
+                    id="document_outline",
+                    source_type="artifacts",
+                    required=False,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("summary"),),
+                    budget=ContextBudget(max_items=1, max_characters=8_000),
+                ),
+                ContextSource(
                     id="chunk_analyses",
                     source_type="artifacts",
                     required=True,
@@ -2484,7 +2492,7 @@ PRESETS.register(
                     contiguous=True,
                 ),
             ),
-            budget=ContextBudget(max_items=201, max_characters=62_000),
+            budget=ContextBudget(max_items=202, max_characters=70_000),
             privacy=ContextPrivacy(allow_document_text=True),
         ),
     )
@@ -2505,6 +2513,14 @@ PRESETS.register(
                     budget=ContextBudget(max_items=1, max_characters=2_000),
                 ),
                 ContextSource(
+                    id="document_outline",
+                    source_type="artifacts",
+                    required=False,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("summary"),),
+                    budget=ContextBudget(max_items=1, max_characters=8_000),
+                ),
+                ContextSource(
                     id="chunk_analyses",
                     source_type="artifacts",
                     required=True,
@@ -2518,7 +2534,7 @@ PRESETS.register(
                     contiguous=True,
                 ),
             ),
-            budget=ContextBudget(max_items=201, max_characters=62_000),
+            budget=ContextBudget(max_items=202, max_characters=70_000),
             privacy=ContextPrivacy(allow_document_text=True),
         ),
     )

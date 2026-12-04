@@ -34,7 +34,7 @@ phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
 **Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1), E (3.2), F (3.3), H (4.1–4.3), and I (5) are done** and passed
+D (3.1), E (3.2), F (3.3), G (3.4 + 3.5), H (4.1–4.3), and I (5) are done** and passed
 acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
@@ -58,6 +58,12 @@ acceptance:
   `requirements[*].evidence_expected` ready for checklist skills (S4/S5),
   cross-run reuse, soft size warnings (`12,000` chars), and lifecycle pruning
   on `replace_document` / `remove_document`.
+- **Step 3.4 (Stage G)** upgrades `documents.analysis_groups_merged` to group
+  chunk analyses by outline parent (recursively descending when a single parent
+  exceeds the 60k budget, keeping every fitting section whole) and adds the
+  compact `document_outline` source (headings, page count, embedded documents)
+  to both `documents.analysis_group_merge` and `documents.analysis_reduction`
+  presets and prompts.
 - **Step 4.1 (Stage H)** builds search chunks from outline sections
   (`SEARCH_CHUNKER_VERSION = "outline-section-v1"`), prepending `heading_path`
   for matching only while keeping stored excerpts and offsets unchanged, and
@@ -96,7 +102,7 @@ shippable on its own and each with its own "done when".
 | 0 | A report that measures a run the same way every time | 0.5 | **Done** |
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
-| 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2, 3.3 done (stages D, E, F)**; 3.4–3.5 planned (G) |
+| 3 | Outline, durable section notes, two-level merge by section | 10–12 | **Done (stages D, E, F, G)** |
 | 4 | Retrieval over sections and notes | 4–5 | **4.1–4.3 done (stage H)**; 4.4 model chosen and wired (bge-small via fastembed), query set to build (K) |
 | 5 | Regulation → policy → procedure mapping | 6–8 | **Done (stage I)**; live acceptance passed |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
@@ -127,7 +133,7 @@ decision (4.4), come after it.
 | **D (Done)** | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
 | **E (Done)** | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
 | **F (Done)** | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 and checklist skills read |
-| G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
+| **G (Done)** | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call (**3.4**); short abstract for planning (**3.5**) |
 | **H (Done)** | 4.1–4.3 | 3 | F | Search over sections (**4.1**) and section notes (**4.2**), with rank fusion (**4.3**) |
 | **I (Done)** | 5 | 6–8 | F, H | Regulation → policy → procedure mapping (`documents.requirements_mapped`, RCM criteria feed, Documents-tab view) |
 | J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
@@ -1194,7 +1200,7 @@ unit re-maps only itself; replacing a document drops its notes.
   pruning, and removal cleanup) plus updated assertions in
   `tests/test_workflow_documents.py`.
 
-### 3.4 Two fixed merge levels by section (2 days) — stage G
+### 3.4 Two fixed merge levels by section (2 days) — stage G — **Done**
 **Change.** 1.9's grouping is upgraded from chunk order to outline parent,
 keeping the same stable capability ID (`documents.analysis_groups_merged`) so
 persisted runs, workflow hashes, and graph docs do not churn. Level 1 merges
@@ -1208,6 +1214,28 @@ is the number of groups.
 key to outline parent; merge presets gain an `outline` source.
 
 **Tests.** Grouping by parent; the outline is present in every merge request.
+
+**Status: done.**
+- **Outline-parent grouping:** `app/document_outline.py` adds
+  `chunk_outline_path` and `compact_outline_for_merge` (headings, page count,
+  embedded documents, contents pages, bounded to 7.5k chars with explicit
+  `headings_omitted` reporting). `adapters.plan_document_groups` groups chunk
+  analyses by outline ancestor (automatically descending into sub-headings when
+  a wrapper root or oversize section exceeds the 60k budget, keeping fitting
+  sections whole and falling back cleanly to contiguous packing when no outline
+  exists) and carries `section_titles` / `parent_path` onto group digests.
+- **Outline in every merge & reduction call:** `presets.py` adds optional
+  `document_outline` (1 item / 8k chars, global budget 202 / 70k so
+  `chunk_analyses` keeps its full 60k budget) to both
+  `documents.analysis_group_merge` and `documents.analysis_reduction`;
+  `document_reduction_scope` supplies it automatically; `GROUP_MERGE_SYSTEM`,
+  `REDUCTION_SYSTEM`, `run_group_merge_worker`, and `run_reduction_worker`
+  render `DOCUMENT OUTLINE` (plus `SECTION PATH` / `SECTIONS COVERED` for
+  group merges).
+- **Tests:** `tests/test_workflow_documents.py` verifies outline-parent
+  grouping (including oversize wrapper-root descent), presence of `DOCUMENT
+  OUTLINE` in every level-1 merge and level-2 reduction prompt and context
+  manifest, and bounded omission reporting on 300-heading outlines.
 
 ### 3.5 Outputs for planning (1.5 days) — stage G (may move earlier)
 **Change.** The final analysis also produces a **short abstract** of about 2k

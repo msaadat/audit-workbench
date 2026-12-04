@@ -752,8 +752,8 @@ Budgets below are `items / characters`.
 | `documents.analysis_chunk` | 2 / 34k | document_text | `document_metadata` (req), `document_chunk` (req, 32k) |
 | `documents.analysis_structured` | 1 / 32k | document_text | `document_structured_chunk` (req) |
 | `documents.analysis_visual_page` | 5 / 2k | document_text, **document_images** | `document_metadata`, `document_page_images` (req, 4 images) |
-| `documents.analysis_group_merge` | 201 / 62k | document_text | `document_metadata`, `chunk_analyses` (req, 200/60k, contiguous) |
-| `documents.analysis_reduction` | 201 / 62k | document_text | `document_metadata`, `chunk_analyses` (req, 200/60k, contiguous) |
+| `documents.analysis_group_merge` | 202 / 70k | document_text | `document_metadata`, `document_outline` (opt, 1/8k — headings, page count, embedded documents), `chunk_analyses` (req, 200/60k, contiguous) |
+| `documents.analysis_reduction` | 202 / 70k | document_text | `document_metadata`, `document_outline` (opt, 1/8k — headings, page count, embedded documents), `chunk_analyses` (req, 200/60k, contiguous) |
 | `documents.requirement_mapping` | 25 / 32k | document_text | `requirement` (req, 1/6k — one regulatory requirement from section notes plus source/target metadata), `retrieval_candidates` (opt, 24/26k — up to `k=4` retrieved `T#` excerpts per target document) |
 | `analysis.join_utility` | 13 / 44k | document_text, table_metadata, table_aggregates | `join_candidates` (req), `join_tables` |
 | `analysis.reading` | 577 / 180k | table_metadata, table_profiles, table_aggregates, value_domains | `frame_map` (req, 224/60k), `nominations`, `relationship_map`, `join_hypotheses`, `value_domains`, `analytics_registry` (req) |
@@ -934,9 +934,9 @@ reduction commit prunes the notes of units the document no longer has, and
 | | |
 | --- | --- |
 | Depends on | `documents.analysis_chunks_ready` |
-| Units | one per planned contiguous chunk group (`document_group:<doc>:<group>`), expanded only when a document's compact chunk analyses exceed the 60k reduction budget; expands **zero** units when all chunks fit a single reduction call |
+| Units | one per planned outline-aligned chunk group (`document_group:<doc>:<group>`), expanded only when a document's compact chunk analyses exceed the 60k reduction budget; groups keep each fitting outline section whole (descending into child headings only when a single parent exceeds 60k) and expand **zero** units when all chunks fit a single reduction call |
 | Binding | pipeline, **proposal-only** (`executor_id=None`) — worker `documents.analysis_group_merge`; intermediate group digests persist in run-local proposal sidecars |
-| Context | `documents.analysis_group_merge` — compact chunk narratives and `{id, page}` citation catalogs without verbatim excerpts (contiguous, 60k) plus document metadata |
+| Context | `documents.analysis_group_merge` — document metadata, compact `document_outline` (headings, page count, embedded documents; 1/8k), and compact chunk narratives with `{id, page}` citation catalogs (contiguous, 60k) |
 | Output | `{chunk_id, group_id, chunk_ids, pages, derived_text_markdown, summary_markdown, audit_notes_markdown, citations[]}` |
 | Barrier | **parallel** — groups are disjoint contiguous spans and commit nothing |
 
@@ -947,7 +947,7 @@ reduction commit prunes the notes of units the document no longer has, and
 | Depends on | `documents.analysis_groups_merged` |
 | Units | one per document (`document_analysis:<doc>`) |
 | Binding | pipeline — worker `documents.analysis_reduction`, executor `documents.analysis` |
-| Context | `documents.analysis_reduction` — up to 200 compact chunk analyses or group digests (contiguous, 60k, no verbatim excerpts) plus document metadata |
+| Context | `documents.analysis_reduction` — document metadata, compact `document_outline` (headings, page count, embedded documents; 1/8k), and up to 200 compact chunk analyses or group digests (contiguous, 60k, no verbatim excerpts) |
 | Output | `{derived_text_markdown, summary_markdown, audit_notes_markdown}` with full citation excerpts/hashes re-attached by citation ID from leaf chunks at commit, and lineage-derived `coverage` recording any omitted pages (`merge_budget`, `page_limit`, `map_unit_failed`, `document_requires_vision`, `visual_page_limit_reached`) |
 | Commit | `Documents/.analysis` sidecars under the document's material parent hash, stamped with run/unit/content provenance so an interrupted commit is reconciled rather than repeated |
 

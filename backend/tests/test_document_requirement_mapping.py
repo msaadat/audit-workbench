@@ -651,7 +651,14 @@ def test_rcm_feed_keeps_one_mapping_per_pairing_and_counts_what_the_budget_left_
             )
         return meta["basis"]
 
-    file_mapping("sha256:model-a", "not_found")
+    older = file_mapping("sha256:model-a", "not_found")
+    # Timestamps have one-second resolution; date the first mapping back so
+    # "newest" is unambiguous.
+    record = document_requirements.load_mapping(ws, older)
+    workspaces.write_json_atomic(
+        document_requirements.mapping_path(ws, older),
+        {**record, "updated_at": "2000-01-01T00:00:00+00:00"},
+    )
     newer = file_mapping("sha256:model-b", "covered")
     feed = document_requirements.rcm_mapping_criteria_summary(ws)
     assert [item["basis"] for item in feed] == [newer]

@@ -2033,17 +2033,34 @@ def _group_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
                 if len(pages) > 1
                 else (f"page {pages[0]}" if pages else group_id)
             )
+            section_titles = [
+                str(section).strip()
+                for section in group.get("section_titles") or []
+                if str(section or "").strip()
+            ]
+            parent_path = [
+                str(part).strip()
+                for part in group.get("parent_path") or []
+                if str(part or "").strip()
+            ]
+            section_hint = (
+                f"{section_titles[0]} ({page_label})"
+                if len(section_titles) == 1
+                else page_label
+            )
             units.append(
                 UnitSpec(
                     semantic_unit_id("document_group", document_id, group_id),
                     "document_analysis_group_merge",
-                    f"Consolidate group — {title} ({page_label})",
+                    f"Consolidate group — {title} ({section_hint})",
                     (f"document:{document_id}",),
                     {
                         "document_id": document_id,
                         "group_id": group_id,
                         "chunk_ids": [str(cid) for cid in group.get("chunk_ids") or []],
                         "pages": pages,
+                        **({"section_titles": section_titles} if section_titles else {}),
+                        **({"parent_path": parent_path} if parent_path else {}),
                     },
                 )
             )

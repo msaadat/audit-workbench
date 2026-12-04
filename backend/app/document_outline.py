@@ -746,3 +746,191 @@ def ensure_outline(
         )
         write_json_atomic(outline_path(workspace, document_id), outline)
         return outline
+
+
+def compact_outline_for_merge(
+    outline: Mapping[str, object] | None,
+    *,
+    max_headings: int = 200,
+    max_characters: int = 7_500,
+) -> dict[str, object] | None:
+    """Return a compact, headings-only outline projection for merge and reduction prompts.
+
+    Carries document page count, embedded-document ranges, contents pages, and
+    heading titles with levels and pages (or fallback page-group spans when no
+    headings were detected). Trims trailing entries within ``max_characters``
+    and records any omission count so the outline fits its preset budget
+    without ever dropping silently.
+    """
+    if not isinstance(outline, Mapping):
+        return None
+    page_count = int(outline.get("page_count") or 0)
+    fallback = bool(outline.get("fallback"))
+    embedded = [
+        {
+            "title": str(item.get("title") or "").strip(),
+            "start_page": int(item.get("start_page") or 0),
+            "end_page": int(item.get("end_page") or 0),
+            # The outline stores this as ``printed_total_pages``.
+            **(
+                {
+                    "printed_total": int(
+                        item.get("printed_total_pages") or item.get("printed_total")
+                    )
+                }
+                if item.get("printed_total_pages") or item.get("printed_total")
+                else {}
+            ),
+        }
+        for item in outline.get("embedded_documents") or []
+        if isinstance(item, Mapping)
+    ]
+    contents_pages = [
+        int(page) for page in outline.get("contents_pages") or [] if int(page or 0) > 0
+    ]
+    payload: dict[str, object] = {
+        "page_count": page_count,
+        "fallback": fallback,
+    }
+    if embedded:
+        payload["embedded_documents"] = embedded
+    if contents_pages:
+        payload["contents_pages"] = contents_pages
+
+    raw_headings = [
+        {
+            "level": max(1, int(item.get("level") or 1)),
+            "text": str(item.get("text") or "").strip(),
+            "page": int(item.get("page") or 0),
+        }
+        for item in outline.get("headings") or []
+        if isinstance(item, Mapping) and str(item.get("text") or "").strip()
+    ]
+    if raw_headings:
+        kept: list[dict[str, object]] = []
+        omitted = 0
+        for idx, entry in enumerate(raw_headings):
+            if len(kept) >= max_headings:
+                omitted = len(raw_headings) - len(kept)
+                break
+            candidate = {**payload, "headings": [*kept, entry]}
+            if len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False)) > max_characters:
+                omitted = len(raw_headings) - len(kept)
+                break
+            kept.append(entry)
+        payload["headings"] = kept
+        if omitted:
+            payload["headings_omitted"] = omitted
+        return payload
+
+    raw_sections = [
+        {
+            "title": str(item.get("title") or "").strip(),
+            "start_page": int(item.get("start_page") or 0),
+            "end_page": int(item.get("end_page") or 0),
+        }
+        for item in outline.get("sections") or []
+        if isinstance(item, Mapping) and str(item.get("title") or "").strip()
+    ]
+    if not raw_sections and page_count <= 0:
+        return None
+    kept_sections: list[dict[str, object]] = []
+    omitted_sections = 0
+    for entry in raw_sections:
+        if len(kept_sections) >= max_headings:
+            omitted_sections = len(raw_sections) - len(kept_sections)
+            break
+        candidate = {**payload, "sections": [*kept_sections, entry]}
+        if len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False)) > max_characters:
+            omitted_sections = len(raw_sections) - len(kept_sections)
+            break
+        kept_sections.append(entry)
+    payload["sections"] = kept_sections
+    if omitted_sections:
+        payload["sections_omitted"] = omitted_sections
+    return payload
+
+
+def _common_path_prefix(paths: Sequence[Sequence[str]]) -> tuple[str, ...]:
+    cleaned = [
+        tuple(str(part).strip() for part in path if str(part).strip())
+        for path in paths
+        if path
+    ]
+    if not cleaned:
+        return ()
+    prefix = list(cleaned[0])
+    for path in cleaned[1:]:
+        limit = min(len(prefix), len(path))
+        idx = 0
+        while idx < limit and prefix[idx] == path[idx]:
+            idx += 1
+        prefix = prefix[:idx]
+        if not prefix:
+            break
+    return tuple(prefix)
+
+
+def chunk_outline_path(
+    chunk: Mapping[str, object],
+    outline: Mapping[str, object] | None = None,
+) -> tuple[str, ...]:
+    """Resolve the outline heading path for one chunk or section-note analysis."""
+    direct = [
+        str(part).strip()
+        for part in chunk.get("heading_path") or []
+        if str(part or "").strip()
+    ]
+    if direct:
+        return tuple(direct)
+    if not isinstance(outline, Mapping) or bool(outline.get("fallback")):
+        return ()
+    sections = [
+        item for item in outline.get("sections") or [] if isinstance(item, Mapping)
+    ]
+    if not sections:
+        return ()
+    by_id = {str(item.get("id") or ""): item for item in sections if item.get("id")}
+    section_ids = [
+        str(sid).strip() for sid in chunk.get("section_ids") or [] if str(sid or "").strip()
+    ]
+    if section_ids:
+        matched_paths = [
+            list(by_id[sid].get("heading_path") or [])
+            for sid in section_ids
+            if sid in by_id and by_id[sid].get("heading_path")
+        ]
+        if matched_paths:
+            common = _common_path_prefix(matched_paths)
+            if common:
+                return common
+            return tuple(
+                str(part).strip() for part in matched_paths[0] if str(part or "").strip()
+            )
+    pages = sorted({int(p) for p in chunk.get("pages") or [] if int(p or 0) > 0})
+    if not pages:
+        return ()
+    first_page = pages[0]
+    page_paths = [
+        list(item.get("heading_path") or [])
+        for item in sections
+        if item.get("heading_path")
+        and int(item.get("start_page") or 0) <= first_page <= int(item.get("end_page") or 0)
+    ]
+    if not page_paths:
+        page_set = set(pages)
+        page_paths = [
+            list(item.get("heading_path") or [])
+            for item in sections
+            if item.get("heading_path")
+            and any(
+                int(item.get("start_page") or 0) <= p <= int(item.get("end_page") or 0)
+                for p in page_set
+            )
+        ]
+    if not page_paths:
+        return ()
+    common = _common_path_prefix(page_paths)
+    if common:
+        return common
+    return tuple(str(part).strip() for part in page_paths[0] if str(part or "").strip())

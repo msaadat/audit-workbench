@@ -551,3 +551,17 @@ def test_analysis_units_keep_a_page_outside_every_section_in_page_order():
     units = document_analysis.analysis_units(outline, extracted, max_characters=len(body) + 40)
     order = [page for unit in units for page in unit["pages"]]
     assert order == [1, 2, 3]
+
+
+def test_merge_outline_keeps_an_embedded_documents_printed_total():
+    """``build_outline`` stores the total as ``printed_total_pages``; the compact
+    outline handed to every merge call must carry it."""
+    outline = {
+        "page_count": 45,
+        "embedded_documents": [
+            {"title": "Policy", "start_page": 12, "end_page": 45, "printed_total_pages": 33},
+        ],
+        "headings": [{"text": "1. Purpose", "level": 2, "page": 12}],
+    }
+    compact = document_outline.compact_outline_for_merge(outline)
+    assert compact["embedded_documents"][0]["printed_total"] == 33

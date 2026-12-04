@@ -2111,7 +2111,11 @@ def test_truncated_reduction_reports_lineage_partial_coverage_with_merge_budget(
     original_preset = PRESETS.get("documents.analysis_reduction")
     narrow_spec = ContextSpec(
         sources=(
-            original_preset.spec.sources[0],
+            *(
+                src
+                for src in original_preset.spec.sources
+                if src.id != "chunk_analyses"
+            ),
             ContextSource(
                 id="chunk_analyses",
                 source_type="artifacts",
@@ -2122,7 +2126,7 @@ def test_truncated_reduction_reports_lineage_partial_coverage_with_merge_budget(
                 contiguous=True,
             ),
         ),
-        budget=ContextBudget(max_items=201, max_characters=6_500),
+        budget=ContextBudget(max_items=202, max_characters=14_500),
         privacy=ContextPrivacy(allow_document_text=True),
     )
     original_compile = PRESETS.compile
@@ -3560,6 +3564,204 @@ def test_execute_document_analysis_enqueues_reindex_when_search_index_stale(monk
     )
     doc_executors.execute_document_analysis(req, target)
     assert enqueued == [([doc["id"]], "analysis")]
+
+
+# --------------------------------------------------------------------------- #
+# Step 3.4 — two fixed merge levels by outline parent + outline in every merge
+# --------------------------------------------------------------------------- #
+def test_plan_document_groups_keeps_outline_parents_whole_and_descends_oversize_roots():
+    from app.agent.context import compact_chunk_analysis, plan_document_groups
+    from app.agent.context.manifest import supplied_size
+
+    def make_chunk(chunk_id: str, page: int, heading_path: list[str], body: str) -> dict:
+        return {
+            "chunk_id": chunk_id,
+            "pages": [page],
+            "modality": "text",
+            "heading_path": heading_path,
+            "summary_markdown": body,
+            "audit_notes_markdown": "Verify evidence.",
+            "citations": [{"id": f"{chunk_id.lower()}-c1", "page": page}],
+        }
+
+    # Two sections of two chunks each. A flat greedy packer with budget ~3x
+    # chunk size would pack [A1, A2, B1] and split Section B across two groups.
+    # Outline-parent grouping keeps Section A and Section B whole.
+    a1 = make_chunk("AC-0001", 1, ["1. Governance", "1.1 Board"], "Gov detail. " * 40)
+    a2 = make_chunk("AC-0002", 2, ["1. Governance", "1.2 Committee"], "Gov detail. " * 40)
+    b1 = make_chunk("AC-0003", 3, ["2. Risk", "2.1 Assessment"], "Risk detail. " * 30)
+    b2 = make_chunk("AC-0004", 4, ["2. Risk", "2.2 Monitoring"], "Risk detail. " * 30)
+    chunk_size = max(
+        supplied_size(compact_chunk_analysis(item)).characters for item in (a1, a2, b1, b2)
+    )
+    # Fits 3 chunks flat, fits each 2-chunk section whole, cannot fit all 4.
+    budget = int(chunk_size * 3.1)
+
+    groups = plan_document_groups([a1, a2, b1, b2], max_characters=budget)
+    assert [group["chunk_ids"] for group in groups] == [
+        ["AC-0001", "AC-0002"],
+        ["AC-0003", "AC-0004"],
+    ]
+    assert groups[0]["section_titles"] == ["1. Governance"]
+    assert groups[1]["section_titles"] == ["2. Risk"]
+
+    # When a single document-title root wraps the entire document, grouping
+    # descends one level so child sections stay whole instead of degrading to
+    # flat chunk packing.
+    wrapped = [
+        make_chunk("AC-0001", 1, ["Outsourcing Policy", "1. Governance", "1.1 Board"], "Gov detail. " * 40),
+        make_chunk("AC-0002", 2, ["Outsourcing Policy", "1. Governance", "1.2 Committee"], "Gov detail. " * 40),
+        make_chunk("AC-0003", 3, ["Outsourcing Policy", "2. Risk", "2.1 Assessment"], "Risk detail. " * 30),
+        make_chunk("AC-0004", 4, ["Outsourcing Policy", "2. Risk", "2.2 Monitoring"], "Risk detail. " * 30),
+    ]
+    wrapped_budget = int(
+        max(supplied_size(compact_chunk_analysis(item)).characters for item in wrapped)
+        * 3.1
+    )
+    wrapped_groups = plan_document_groups(wrapped, max_characters=wrapped_budget)
+    assert [group["chunk_ids"] for group in wrapped_groups] == [
+        ["AC-0001", "AC-0002"],
+        ["AC-0003", "AC-0004"],
+    ]
+    assert wrapped_groups[0]["section_titles"] == ["1. Governance"]
+    assert wrapped_groups[1]["section_titles"] == ["2. Risk"]
+    assert wrapped_groups[0]["parent_path"] == ["Outsourcing Policy", "1. Governance"]
+
+
+def test_every_merge_and_reduction_request_carries_document_outline(monkeypatch):
+    from app import document_outline
+    from app.agent.context import load_manifest
+
+    ws = workspaces.create_workspace("Outline in every merge")
+    document = documents.add_document(
+        ws,
+        "Outsourcing Policy.txt",
+        b"placeholder",
+        category="policy",
+    )
+    pages = [
+        {
+            "page": 1,
+            "text": "# 1. Summary of Changes\n\n" + ("Summary change item. " * 800),
+            "markdown": "# 1. Summary of Changes\n\n" + ("Summary change item. " * 800),
+            "headings": [{"level": 1, "text": "1. Summary of Changes"}],
+        },
+        {
+            "page": 2,
+            "text": "## 1.1 Effective Dates\n\n" + ("Effective date detail. " * 800),
+            "markdown": "## 1.1 Effective Dates\n\n" + ("Effective date detail. " * 800),
+            "headings": [{"level": 2, "text": "1.1 Effective Dates"}],
+        },
+        {
+            "page": 3,
+            "text": "# 2. Policy Body\n\n" + ("Board governance requirement. " * 800),
+            "markdown": "# 2. Policy Body\n\n" + ("Board governance requirement. " * 800),
+            "headings": [{"level": 1, "text": "2. Policy Body"}],
+        },
+        {
+            "page": 4,
+            "text": "## 2.1 Cloud Due Diligence\n\n" + ("Cloud security assessment. " * 800),
+            "markdown": "## 2.1 Cloud Due Diligence\n\n" + ("Cloud security assessment. " * 800),
+            "headings": [{"level": 2, "text": "2.1 Cloud Due Diligence"}],
+        },
+    ]
+    extracted = {
+        "document_id": document["id"],
+        "source_sha1": document["sha1"],
+        "source_suffix": ".txt",
+        "state": "extracted",
+        "layout_version": 2,
+        "pages": pages,
+    }
+    monkeypatch.setattr(documents, "extract_document", lambda _ws, _id: extracted)
+    monkeypatch.setattr(documents, "cached_extraction", lambda _ws, _id: extracted)
+    document_outline.ensure_outline(ws, document["id"], force=True)
+
+    def verbose_chunk(user: str) -> dict:
+        source = _source_of(user)
+        page = int(user.split("\nPAGE: ", 1)[1].splitlines()[0])
+        excerpt = next(
+            (line.strip() for line in source.splitlines() if line.strip() and not line.strip().startswith("#")),
+            source[:80].strip(),
+        )[:80]
+        return {
+            "purpose": f"Section on page {page} [C1].",
+            "requirements": [
+                {
+                    "actor": "Board",
+                    "action": f"Maintain requirement from page {page}",
+                    "citation_ids": ["C1"],
+                }
+            ],
+            "notes": f"Review evidence for page {page} [C1]. " + ("Detail. " * 160),
+            "citations": [{"id": "C1", "page": page, "excerpt": excerpt}],
+        }
+
+    fake = _fake_model(monkeypatch, {MAP_TAG: verbose_chunk})
+    run = _document_run(ws, [document["id"]])
+    # Small enough to trigger two outline-aligned groups (Section 1 vs Section 2).
+    run["workflow"]["scope"]["reduction_budget_characters"] = 3_500
+    store.save_run(ws, run)
+
+    scheduler = build_documents_workflow_runner(
+        ws, run, runner.RunHandle(ws.id, run["id"])
+    )
+    scheduler.execute()
+
+    group_calls = [call for call in fake.calls if call["tag"] == GROUP_MERGE_TAG]
+    reduce_calls = [call for call in fake.calls if call["tag"] == REDUCE_TAG]
+    assert len(group_calls) >= 2
+    assert len(reduce_calls) == 1
+
+    # Every level-1 merge call and the level-2 reduction call carry the full
+    # document outline (including headings from outside that group's own pages).
+    for call in [*group_calls, *reduce_calls]:
+        user_msg = call["messages"][-1]["content"]
+        assert "DOCUMENT OUTLINE" in user_msg
+        assert "1. Summary of Changes" in user_msg
+        assert "2. Policy Body" in user_msg
+        assert "2.1 Cloud Due Diligence" in user_msg
+
+    # Every group-merge and reduction context manifest records the selected
+    # document_outline source.
+    saved_run = store.load_run(ws, run["id"])
+    merge_units = [
+        unit
+        for stage in saved_run["workflow"]["stages"]
+        if stage["capability"] in {"documents.analysis_groups_merged", "documents.analysis_generated"}
+        for unit in stage.get("units") or []
+    ]
+    assert merge_units
+    for unit in merge_units:
+        manifest_ref = unit.get("context_manifest") or {}
+        manifest = load_manifest(ws, run["id"], manifest_ref)
+        assert manifest is not None
+        assert any(sel.source_id == "document_outline" for sel in manifest.selections)
+
+
+def test_compact_outline_for_merge_caps_large_heading_lists():
+    from app import document_outline
+
+    large_outline = {
+        "page_count": 1200,
+        "fallback": False,
+        "contents_pages": [2, 3],
+        "embedded_documents": [
+            {"title": "Part A", "start_page": 1, "end_page": 400, "printed_total": 400},
+            {"title": "Part B", "start_page": 401, "end_page": 1200, "printed_total": 800},
+        ],
+        "headings": [
+            {"level": 1, "text": f"Section {idx}: Detailed Governance Requirement", "page": idx}
+            for idx in range(1, 301)
+        ],
+    }
+    compact = document_outline.compact_outline_for_merge(large_outline, max_characters=7_500)
+    assert compact is not None
+    assert len(json.dumps(compact, separators=(",", ":"))) <= 7_600
+    assert compact["page_count"] == 1200
+    assert len(compact["embedded_documents"]) == 2
+    assert compact["headings_omitted"] > 0
+
 
 
 

@@ -21,6 +21,7 @@ from ... import (
     document_analysis,
     document_classification,
     document_context,
+    document_outline,
     document_population,
     document_requirements,
     document_schemas,
@@ -4335,6 +4336,7 @@ DOCUMENT_READ_TEXT_SOURCE_ID = "document_pages"
 #: already resolves.
 DOCUMENT_READ_IMAGE_SOURCE_ID = DOCUMENT_ANALYSIS_VISUAL_SOURCE_ID
 DOCUMENT_ANALYSIS_CHUNKS_SOURCE_ID = "chunk_analyses"
+DOCUMENT_ANALYSIS_OUTLINE_SOURCE_ID = "document_outline"
 
 # The document fields a chunk or reduction turn is allowed to see as
 # classification context. Storage paths, sizes, and internal filenames are
@@ -4724,23 +4726,130 @@ def compact_chunk_analysis(item: Mapping[str, object]) -> dict[str, object]:
         compact["derived_text_markdown"] = derived
     if item.get("chunk_ids"):
         compact["chunk_ids"] = [str(cid) for cid in item.get("chunk_ids") or []]
+    heading_path = [
+        str(part).strip()
+        for part in item.get("heading_path") or []
+        if str(part or "").strip()
+    ]
+    if heading_path:
+        compact["heading_path"] = heading_path
+    section_titles = [
+        str(title).strip()
+        for title in item.get("section_titles") or []
+        if str(title or "").strip()
+    ]
+    if section_titles:
+        compact["section_titles"] = section_titles
     return compact
 
 
 GROUP_MERGE_BUDGET_CHARACTERS = 60_000
 
 
+def _split_outline_bucket(
+    entries: list[tuple[dict[str, object], int, tuple[str, ...]]],
+    *,
+    depth: int,
+    limit: int,
+) -> list[tuple[tuple[str, ...], list[tuple[dict[str, object], int, tuple[str, ...]]]]]:
+    """Partition an ordered slice of chunk analyses by outline ancestor at ``depth``.
+
+    Contiguous chunks sharing an ancestor stay in one atomic bucket whenever
+    the bucket fits ``limit``. When a single ancestor exceeds ``limit`` and has
+    deeper sub-headings, partition recursively at ``depth + 1`` before falling
+    back to sequential chunk splitting.
+    """
+    runs: list[
+        tuple[tuple[str, ...], list[tuple[dict[str, object], int, tuple[str, ...]]]]
+    ] = []
+    for entry in entries:
+        path = entry[2]
+        key = path[: depth + 1] if len(path) > depth else path
+        if key and runs and runs[-1][0] == key:
+            runs[-1][1].append(entry)
+        elif key:
+            runs.append((key, [entry]))
+        else:
+            runs.append(((), [entry]))
+
+    atomic: list[
+        tuple[tuple[str, ...], list[tuple[dict[str, object], int, tuple[str, ...]]]]
+    ] = []
+    for key, run in runs:
+        run_chars = sum(size for _, size, _ in run)
+        if run_chars <= limit or len(run) <= 1:
+            atomic.append((key, run))
+            continue
+        if key and any(len(path) > depth + 1 for _, _, path in run):
+            atomic.extend(_split_outline_bucket(run, depth=depth + 1, limit=limit))
+        else:
+            acc: list[tuple[dict[str, object], int, tuple[str, ...]]] = []
+            acc_chars = 0
+            for entry in run:
+                if acc and acc_chars + entry[1] > limit:
+                    atomic.append((key, acc))
+                    acc = []
+                    acc_chars = 0
+                acc.append(entry)
+                acc_chars += entry[1]
+            if acc:
+                atomic.append((key, acc))
+    return atomic
+
+
+def _build_group_record(
+    index: int,
+    buckets: list[
+        tuple[tuple[str, ...], list[tuple[dict[str, object], int, tuple[str, ...]]]]
+    ],
+) -> dict[str, object]:
+    items = [item for _, run in buckets for item, _, _ in run]
+    keys = [key for key, _ in buckets if key]
+    section_titles = list(dict.fromkeys(key[-1] for key in keys if key))
+    shared_parent: list[str] = []
+    if keys:
+        prefix = list(keys[0])
+        for key in keys[1:]:
+            bound = min(len(prefix), len(key))
+            pos = 0
+            while pos < bound and prefix[pos] == key[pos]:
+                pos += 1
+            prefix = prefix[:pos]
+            if not prefix:
+                break
+        shared_parent = prefix
+    record: dict[str, object] = {
+        "group_id": f"G-{index:04d}",
+        "chunk_ids": [str(entry.get("chunk_id") or "") for entry in items],
+        "pages": sorted(
+            {
+                int(page)
+                for entry in items
+                for page in entry.get("pages") or []
+            }
+        ),
+    }
+    if section_titles:
+        record["section_titles"] = section_titles
+    if shared_parent:
+        record["parent_path"] = shared_parent
+    return record
+
+
 def plan_document_groups(
     chunk_analyses: Iterable[Mapping[str, object]],
     *,
     max_characters: int = GROUP_MERGE_BUDGET_CHARACTERS,
+    outline: Mapping[str, object] | None = None,
 ) -> list[dict[str, object]]:
-    """Partition compact chunk analyses into contiguous merge groups when needed.
+    """Partition compact chunk analyses into outline-aligned merge groups when needed.
 
     Returns an empty list when all analyses fit inside a single reduction call.
-    Otherwise packs consecutive analyses in stable chunk order so each group
-    fits within ``max_characters`` using the resolver's exact ``supplied_size``
-    measurement.
+    Otherwise groups chunks under their outline parent (descending into child
+    headings only when a single parent exceeds ``max_characters``) and packs
+    whole consecutive section buckets up to ``max_characters`` using the
+    resolver's exact ``supplied_size`` measurement. When no outline or heading
+    paths are available, falls back cleanly to contiguous chunk packing.
     """
     from .manifest import supplied_size
 
@@ -4756,81 +4865,101 @@ def plan_document_groups(
     ]
     if sum(sizes) <= limit:
         return []
+
+    entries = [
+        (item, item_chars, document_outline.chunk_outline_path(item, outline))
+        for item, item_chars in zip(ordered, sizes)
+    ]
+    atomic_buckets = _split_outline_bucket(entries, depth=0, limit=limit)
+
     groups: list[dict[str, object]] = []
-    current: list[dict[str, object]] = []
+    current_buckets: list[
+        tuple[tuple[str, ...], list[tuple[dict[str, object], int, tuple[str, ...]]]]
+    ] = []
     current_chars = 0
-    for item, item_chars in zip(ordered, sizes):
-        if current and current_chars + item_chars > limit:
-            groups.append(
-                {
-                    "group_id": f"G-{len(groups) + 1:04d}",
-                    "chunk_ids": [str(entry.get("chunk_id") or "") for entry in current],
-                    "pages": sorted(
-                        {
-                            int(page)
-                            for entry in current
-                            for page in entry.get("pages") or []
-                        }
-                    ),
-                }
-            )
-            current = []
+    for key, run in atomic_buckets:
+        run_chars = sum(size for _, size, _ in run)
+        if current_buckets and current_chars + run_chars > limit:
+            groups.append(_build_group_record(len(groups) + 1, current_buckets))
+            current_buckets = []
             current_chars = 0
-        current.append(item)
-        current_chars += item_chars
-    if current:
-        groups.append(
-            {
-                "group_id": f"G-{len(groups) + 1:04d}",
-                "chunk_ids": [str(entry.get("chunk_id") or "") for entry in current],
-                "pages": sorted(
-                    {
-                        int(page)
-                        for entry in current
-                        for page in entry.get("pages") or []
-                    }
-                ),
-            }
-        )
+        current_buckets.append((key, run))
+        current_chars += run_chars
+    if current_buckets:
+        groups.append(_build_group_record(len(groups) + 1, current_buckets))
     return groups if len(groups) >= 2 else []
+
+
+def _document_outline_candidate(
+    workspace: Workspace,
+    document_id: str,
+    outline: Mapping[str, object] | None = None,
+) -> ContextCandidate | None:
+    resolved_outline = outline
+    if resolved_outline is None:
+        resolved_outline = document_outline.load_outline(workspace, document_id)
+    if resolved_outline is None:
+        extracted = documents.cached_extraction(workspace, document_id)
+        if extracted is not None and str(extracted.get("state") or "") != "failed":
+            resolved_outline = document_outline.build_outline(
+                extracted, document_id=document_id
+            )
+    compact = document_outline.compact_outline_for_merge(resolved_outline)
+    if not compact:
+        return None
+    return ContextCandidate(
+        source_ref=f"document_outline:{document_id}",
+        source=compact,
+        representations={"summary": compact},
+        metadata={
+            "document_id": str(document_id),
+            "outline_identity": str((resolved_outline or {}).get("outline_identity") or ""),
+            "fallback": bool(compact.get("fallback")),
+        },
+    )
 
 
 def document_reduction_scope(
     workspace: Workspace,
     document_id: str,
     chunk_analyses: Iterable[Mapping[str, object]],
+    *,
+    outline: Mapping[str, object] | None = None,
 ) -> ContextScope:
     """Build the local candidate scope for one document reduction or group-merge unit.
 
     The merge sees no raw source and no verbatim citation excerpts — only the
-    validated chunk/group narratives and `{id, page}` citation catalogs. The
-    binding re-attaches full excerpts and hashes by citation id at commit time,
-    so the resolver's budget measures only what the model actually reads.
+    document metadata, the compact headings-only outline, and the validated
+    chunk/group narratives with `{id, page}` citation catalogs. The binding
+    re-attaches full excerpts and hashes by citation id at commit time, so the
+    resolver's budget measures only what the model actually reads.
     """
     analyses = [dict(item) for item in chunk_analyses]
     if not analyses:
         raise WorkspaceError(
             f"Document '{document_id}' has no analyzed source chunks to consolidate."
         )
-    return ContextScope(
-        candidates={
-            DOCUMENT_ANALYSIS_METADATA_SOURCE_ID: (
-                document_metadata_candidate(workspace, document_id),
-            ),
-            DOCUMENT_ANALYSIS_CHUNKS_SOURCE_ID: tuple(
-                ContextCandidate(
-                    source_ref=_merge_input_ref(document_id, item),
-                    source=item,
-                    representations={"summary": compact_chunk_analysis(item)},
-                    metadata={
-                        "document_id": str(document_id),
-                        "chunk_id": str(item.get("chunk_id") or ""),
-                    },
-                )
-                for item in sorted(analyses, key=document_analysis.analysis_order_key)
-            ),
-        },
-    )
+    outline_candidate = _document_outline_candidate(workspace, document_id, outline)
+    candidates: dict[str, tuple[ContextCandidate, ...]] = {
+        DOCUMENT_ANALYSIS_METADATA_SOURCE_ID: (
+            document_metadata_candidate(workspace, document_id),
+        ),
+        DOCUMENT_ANALYSIS_CHUNKS_SOURCE_ID: tuple(
+            ContextCandidate(
+                source_ref=_merge_input_ref(document_id, item),
+                source=item,
+                representations={"summary": compact_chunk_analysis(item)},
+                metadata={
+                    "document_id": str(document_id),
+                    "chunk_id": str(item.get("chunk_id") or ""),
+                },
+            )
+            for item in sorted(analyses, key=document_analysis.analysis_order_key)
+        ),
+    }
+    if outline_candidate is not None:
+        candidates[DOCUMENT_ANALYSIS_OUTLINE_SOURCE_ID] = (outline_candidate,)
+    return ContextScope(candidates=candidates)
 
 
 def _merge_input_ref(document_id: str, item: Mapping[str, object]) -> str:
@@ -4935,6 +5064,7 @@ __all__ = [
     "DOCUMENT_ANALYSIS_CHUNKS_SOURCE_ID",
     "DOCUMENT_ANALYSIS_IDENTITY_SOURCE_ID",
     "DOCUMENT_ANALYSIS_METADATA_SOURCE_ID",
+    "DOCUMENT_ANALYSIS_OUTLINE_SOURCE_ID",
     "DOCUMENT_ANALYSIS_VISUAL_SOURCE_ID",
     "DOCUMENT_QA_ITEM_SOURCE_ID",
     "DOCUMENT_QA_PAGE_SOURCE_ID",
