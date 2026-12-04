@@ -3,11 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="AI is already in the audit file. Audit Workbench is the governed workplace around it — full-population testing, traceable evidence, and a report that refuses to finish before the work does." />
+  <meta name="description" content="Audit Workbench is the governed workplace around AI — local-first full-population testing, structured document analysis, RCM traceability, and a report that refuses to finish before the work does." />
   <title>Audit Workbench — The Auditor of the Future</title>
   <style>
     :root {
       --navy: #07162b;
+      --navy-2: #0d2240;
       --ink: #10233f;
       --muted: #4b5d74;
       --teal: #14b8a6;
@@ -15,18 +16,17 @@
       --mint: #5eead4;
       --ice: #eafaf7;
       --line: #d5dfea;
+      --line-dark: rgba(255, 255, 255, .12);
       --paper: #ffffff;
-      --on-dark: #e6eef6;
-      --on-dark-2: #c9d6e5;
-      --on-dark-3: #afc0d3;
+      --surface: #f6f9fc;
+      --on-dark: #eef4fa;
+      --on-dark-2: #c5d4e5;
+      --on-dark-3: #8fa6c0;
       --header-h: 64px;
       --ease-deck: cubic-bezier(.77, 0, .18, 1);
     }
 
-    /* The deck's root size follows the smaller of the viewport's width and
-       height, so a slide fills a large screen and still fits a short one.
-       Everything inside a slide is sized in rem; the header stays in px. */
-    html { font-size: clamp(15px, min(1.08vw, 1.95vh), 21px); }
+    html { font-size: clamp(14.5px, min(1.06vw, 1.9vh), 20px); }
 
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; }
@@ -35,21 +35,23 @@
       color: var(--ink);
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       font-size: 1rem;
-      line-height: 1.5;
+      line-height: 1.48;
       overflow: hidden;
     }
     a { color: inherit; }
     img { max-width: 100%; }
-    .shell { width: min(76rem, calc(100% - 64px)); margin: 0 auto; }
+    button { font: inherit; }
+    .shell { width: min(78rem, calc(100% - 64px)); margin: 0 auto; }
 
     .eyebrow {
-      margin: 0 0 .75rem;
+      margin: 0 0 .55rem;
       color: var(--teal-deep);
-      font-size: .75rem;
+      font-size: .74rem;
       font-weight: 800;
       letter-spacing: .14em;
       text-transform: uppercase;
     }
+    .slide.dark .eyebrow { color: var(--mint); }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
     /* Header */
@@ -60,7 +62,7 @@
       height: var(--header-h);
       color: #fff;
       background: rgba(7, 22, 43, .97);
-      border-bottom: 1px solid rgba(255,255,255,.09);
+      border-bottom: 1px solid rgba(255, 255, 255, .09);
       backdrop-filter: blur(18px);
     }
     .topbar-shell {
@@ -81,7 +83,7 @@
       color: var(--navy);
       background: var(--mint);
       font-weight: 950;
-      box-shadow: 0 0 24px rgba(94,234,212,.2);
+      box-shadow: 0 0 24px rgba(94, 234, 212, .22);
     }
     .brand-copy { display: flex; flex-direction: column; line-height: 1.15; }
     .brand-copy strong { font-size: 15px; letter-spacing: .01em; white-space: nowrap; }
@@ -102,36 +104,36 @@
       align-items: center;
       gap: 7px;
       flex-shrink: 0;
-      padding: 8px 12px;
+      padding: 8px 11px;
       border: 0;
       border-radius: 8px;
       color: var(--on-dark-3);
       background: none;
-      font: inherit;
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 650;
       cursor: pointer;
       transition: color .2s, background .2s;
     }
-    .tab:hover { color: #fff; background: rgba(255,255,255,.06); }
-    .tab-no { color: #7f97b3; font-size: 11px; font-weight: 850; letter-spacing: .08em; }
-    .tab.active { color: #fff; background: rgba(94,234,212,.13); }
+    .tab:hover { color: #fff; background: rgba(255, 255, 255, .06); }
+    .tab-no { color: #718aa6; font-size: 11px; font-weight: 850; letter-spacing: .08em; }
+    .tab.active { color: #fff; background: rgba(94, 234, 212, .14); }
     .tab.active .tab-no { color: var(--mint); }
     .open-app {
       display: inline-flex;
       flex-shrink: 0;
       align-items: center;
       padding: 9px 14px;
-      border: 1px solid rgba(255,255,255,.18);
+      border: 1px solid rgba(255, 255, 255, .18);
       border-radius: 8px;
-      background: rgba(255,255,255,.05);
+      background: rgba(255, 255, 255, .06);
       color: var(--on-dark);
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 700;
       text-decoration: none;
       white-space: nowrap;
+      transition: border-color .2s, background .2s;
     }
-    .open-app:hover { border-color: rgba(94,234,212,.45); }
+    .open-app:hover { border-color: rgba(94, 234, 212, .5); background: rgba(94, 234, 212, .1); }
     .progress {
       position: absolute;
       left: 0;
@@ -151,80 +153,102 @@
       align-items: center;
       background: var(--paper);
       transform: translateY(102%);
-      transition: transform .8s var(--ease-deck), visibility 0s linear .8s;
+      transition: transform .78s var(--ease-deck), visibility 0s linear .78s;
       visibility: hidden;
       overflow: hidden;
     }
+    .slide.dark {
+      background: radial-gradient(circle at 82% 18%, rgba(20, 184, 166, .16), transparent 46%),
+                  linear-gradient(160deg, #07162b 0%, #0b1f3b 100%);
+      color: var(--on-dark);
+    }
     .slide.above { transform: translateY(-102%); }
     .slide.active { transform: none; visibility: visible; transition-delay: 0s, 0s; }
-    .slide-inner { width: 100%; max-height: 100%; padding: 1.8rem 0; }
-    [data-anim] { opacity: 0; transform: translateY(24px); transition: opacity .65s ease, transform .65s ease; }
-    .slide.active [data-anim] { opacity: 1; transform: none; transition-delay: .22s; }
-    .slide.active [data-anim="2"] { transition-delay: .36s; }
-    .slide.active [data-anim="3"] { transition-delay: .5s; }
-    .slide.active [data-anim="4"] { transition-delay: .64s; }
+    .slide-inner { width: 100%; max-height: 100%; padding: 1.5rem 0; }
+
+    [data-anim] { opacity: 0; transform: translateY(20px); transition: opacity .6s ease, transform .6s ease; }
+    .slide.active [data-anim] { opacity: 1; transform: none; transition-delay: .2s; }
+    .slide.active [data-anim="2"] { transition-delay: .32s; }
+    .slide.active [data-anim="3"] { transition-delay: .44s; }
+    .slide.active [data-anim="4"] { transition-delay: .56s; }
+
     .counter {
       position: fixed;
       z-index: 55;
       right: 26px;
-      bottom: 22px;
+      bottom: 20px;
       color: var(--muted);
       font-size: 13px;
       font-variant-numeric: tabular-nums;
       letter-spacing: .08em;
+      transition: color .3s;
     }
     .counter b { color: var(--ink); }
+    body.on-dark .counter { color: var(--on-dark-3); }
+    body.on-dark .counter b { color: #fff; }
 
     .slide h2 {
       margin: 0;
-      font-size: 2.45rem;
+      font-size: 2.35rem;
       line-height: 1.08;
       letter-spacing: -.04em;
       text-wrap: balance;
     }
-    .section-lede { max-width: 52rem; margin: .8rem 0 0; color: var(--muted); font-size: 1.15rem; }
+    .lede { max-width: 48rem; margin: .65rem 0 0; color: var(--muted); font-size: 1.08rem; }
+    .slide.dark .lede { color: var(--on-dark-2); }
 
-    /* Shared text blocks */
-    .bullets { display: grid; gap: .45rem; margin: 1rem 0 0; padding: 0; list-style: none; max-width: 56rem; }
-    .bullets li { position: relative; padding-left: 1.25rem; color: var(--muted); font-size: 1.05rem; }
+    /* Shared UI primitives */
+    .split { display: grid; grid-template-columns: 1fr 1.15fr; gap: 2.4rem; align-items: center; }
+    .split-even { display: grid; grid-template-columns: 1.05fr 1fr; gap: 2.2rem; align-items: start; margin-top: 1.25rem; }
+
+    .bullets { display: grid; gap: .5rem; margin: .9rem 0 0; padding: 0; list-style: none; }
+    .bullets li { position: relative; padding-left: 1.15rem; color: var(--muted); font-size: .98rem; }
     .bullets li::before {
       content: "";
       position: absolute;
       left: 0;
-      top: .62em;
+      top: .58em;
       width: .38rem;
       height: .38rem;
       border-radius: 50%;
       background: var(--teal);
     }
     .bullets li b { color: var(--ink); font-weight: 700; }
-    .bullets.tight li { font-size: 1rem; }
-
-    .kicker { margin: 1.2rem 0 0; font-size: 1.1rem; font-weight: 700; letter-spacing: -.015em; }
 
     .quote {
-      margin: 1.1rem 0 0;
-      padding: .9rem 1.1rem;
+      margin: 1rem 0 0;
+      padding: .85rem 1.05rem;
       border-left: 3px solid var(--teal);
-      border-radius: 0 .7rem .7rem 0;
-      color: #1f4a63;
+      border-radius: 0 .65rem .65rem 0;
+      color: #19455c;
       background: var(--ice);
-      font-size: .95rem;
-      line-height: 1.5;
+      font-size: .93rem;
+      line-height: 1.48;
     }
     .quote b { color: var(--ink); }
 
+    .kicker { margin: 1.15rem 0 0; font-size: 1.04rem; font-weight: 700; letter-spacing: -.015em; }
+
+    /* Screenshot frame (clickable for lightbox) */
     .shot {
+      position: relative;
       border: 1px solid #cbd6e2;
       border-radius: .75rem;
       background: #fff;
-      box-shadow: 0 30px 70px rgba(11,31,54,.18), 0 4px 14px rgba(11,31,54,.08);
+      box-shadow: 0 26px 64px rgba(7, 22, 43, .16), 0 4px 12px rgba(7, 22, 43, .08);
       overflow: hidden;
+      cursor: zoom-in;
+      transition: transform .25s ease, box-shadow .25s ease;
+    }
+    .shot:hover { transform: translateY(-2px); box-shadow: 0 32px 72px rgba(7, 22, 43, .22), 0 6px 16px rgba(7, 22, 43, .1); }
+    .slide.dark .shot {
+      border-color: rgba(255, 255, 255, .16);
+      box-shadow: 0 32px 80px rgba(0, 0, 0, .48), 0 0 0 1px rgba(94, 234, 212, .12);
     }
     .shot::before {
       content: "";
       display: block;
-      height: 25px;
+      height: 24px;
       border-bottom: 1px solid #dce4ed;
       background:
         radial-gradient(circle at 13px 12px, #fb7185 0 3px, transparent 4px),
@@ -232,166 +256,347 @@
         radial-gradient(circle at 37px 12px, #34d399 0 3px, transparent 4px),
         #eef2f6;
     }
-    .shot img { display: block; width: 100%; max-height: calc(100vh - var(--header-h) - 21rem); object-fit: cover; object-position: top; }
-    .media-caption { margin: .7rem 2px 0; color: var(--muted); font-size: .85rem; line-height: 1.45; }
+    .shot::after {
+      content: "Expand ⤢";
+      position: absolute;
+      right: 10px;
+      top: 3px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #5b6e84;
+      opacity: .75;
+      pointer-events: none;
+    }
+    .shot img {
+      display: block;
+      width: 100%;
+      max-height: calc(100vh - var(--header-h) - 15rem);
+      object-fit: cover;
+      object-position: top left;
+    }
+    .media-caption { margin: .55rem 2px 0; color: var(--muted); font-size: .84rem; line-height: 1.4; }
+    .slide.dark .media-caption { color: var(--on-dark-3); }
 
-    /* Full-width heading, then a two-column body */
-    .body-split { display: grid; grid-template-columns: 1.15fr .85fr; gap: 2.4rem; align-items: start; margin-top: 1.4rem; }
-
-    /* 01 · AI is here */
-    #ai-is-here { isolation: isolate; }
-    #ai-is-here::before {
+    /* 01 · Hero (Dark) */
+    #hero::before {
       content: "";
       position: absolute;
-      z-index: -1;
+      z-index: 0;
       inset: 0;
       background-image:
-        linear-gradient(rgba(16,35,63,.045) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(16,35,63,.045) 1px, transparent 1px);
+        linear-gradient(rgba(255, 255, 255, .035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, .035) 1px, transparent 1px);
       background-size: 56px 56px;
-      mask-image: linear-gradient(to bottom, #000, transparent 88%);
+      mask-image: linear-gradient(to bottom, #000, transparent 85%);
+      pointer-events: none;
     }
-    #ai-is-here::after {
-      content: "";
-      position: absolute;
-      z-index: -1;
-      width: 32rem;
-      height: 32rem;
-      right: -10rem;
-      top: 1.25rem;
-      border: 1px solid rgba(20,184,166,.2);
-      border-radius: 50%;
-      box-shadow: 0 0 0 5rem rgba(20,184,166,.035), 0 0 0 10rem rgba(20,184,166,.025);
-    }
-    #ai-is-here h1 {
-      max-width: 62rem;
+    #hero .slide-inner { position: relative; z-index: 1; }
+    #hero h1 {
       margin: 0;
-      font-size: 4.2rem;
-      line-height: 1;
-      letter-spacing: -.055em;
+      font-size: 3.65rem;
+      line-height: 1.02;
+      letter-spacing: -.05em;
+      color: #fff;
       text-wrap: balance;
     }
-    #ai-is-here h1 span {
+    #hero h1 span {
       color: transparent;
-      background: linear-gradient(90deg, var(--teal-deep) 0%, var(--teal) 55%, #0284c7 100%);
+      background: linear-gradient(90deg, var(--mint) 0%, #38bdf8 100%);
       -webkit-background-clip: text;
       background-clip: text;
     }
-    .position {
-      max-width: 56rem;
-      margin: 1.3rem 0 0;
-      padding: .9rem 1.15rem;
-      border-left: 3px solid var(--teal);
-      border-radius: 0 .65rem .65rem 0;
-      color: var(--ink);
-      background: var(--ice);
-      font-size: 1.05rem;
+    .hero-pillars {
+      display: grid;
+      gap: .65rem;
+      margin-top: 1.4rem;
+    }
+    .pillar {
+      display: flex;
+      align-items: baseline;
+      gap: .8rem;
+      padding: .68rem .9rem;
+      border: 1px solid var(--line-dark);
+      border-radius: .65rem;
+      background: rgba(255, 255, 255, .04);
+    }
+    .pillar strong {
+      flex-shrink: 0;
+      min-width: 9.2rem;
+      color: var(--mint);
+      font-size: .88rem;
+      font-weight: 800;
       letter-spacing: -.01em;
     }
-    .position b { color: var(--teal-deep); }
-    .outcome-strip {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      margin-top: 1.8rem;
-      border-top: 1px solid var(--line);
-      border-bottom: 1px solid var(--line);
+    .pillar span { color: var(--on-dark-2); font-size: .9rem; }
+    .scroll-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: .6rem;
+      margin-top: 1.4rem;
+      color: var(--on-dark-3);
+      font-size: .84rem;
+      background: none;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
     }
-    .outcome { padding: 1.05rem 1.4rem; border-right: 1px solid var(--line); }
-    .outcome:first-child { padding-left: 0; }
-    .outcome:last-child { border-right: 0; }
-    .outcome strong { display: block; color: var(--ink); font-size: 1.05rem; letter-spacing: -.02em; }
-    .outcome small { display: block; margin-top: .35rem; color: var(--muted); font-size: .88rem; line-height: 1.45; }
-    .scroll-hint { display: inline-flex; align-items: center; gap: .65rem; margin-top: 1.6rem; color: var(--muted); font-size: .85rem; }
+    .scroll-hint:hover { color: #fff; }
     .scroll-hint i {
       display: grid;
-      width: 1.9rem;
-      height: 1.9rem;
+      width: 1.8rem;
+      height: 1.8rem;
       place-items: center;
-      border: 1px solid var(--line);
+      border: 1px solid rgba(94, 234, 212, .35);
       border-radius: 50%;
-      color: var(--teal-deep);
+      color: var(--mint);
       font-style: normal;
       animation: bob 2.2s ease-in-out infinite;
     }
-    @keyframes bob { 50% { transform: translateY(5px); } }
+    @keyframes bob { 50% { transform: translateY(4px); } }
 
     /* 02 · Why not ChatGPT */
     .known-risk {
-      display: flex;
-      align-items: flex-start;
-      gap: .65rem;
-      max-width: 56rem;
-      margin: 1rem 0 0;
-      padding: .7rem 1rem;
+      display: inline-flex;
+      align-items: center;
+      gap: .6rem;
+      margin: .85rem 0 0;
+      padding: .6rem .95rem;
       border: 1px solid #f6dfae;
       border-radius: .6rem;
       color: #7a5008;
       background: #fef8e9;
-      font-size: .98rem;
+      font-size: .95rem;
     }
     .known-risk b { color: #5c3b04; }
-    .compare { max-width: 66rem; margin-top: 1.3rem; border-bottom: 1px solid var(--line); }
+    .compare { max-width: 68rem; margin-top: 1.35rem; border-bottom: 1px solid var(--line); }
     .compare-row {
       display: grid;
       grid-template-columns: 10.5rem 1fr 1.45fr;
       gap: 1.5rem;
       align-items: baseline;
-      padding: .75rem 0;
+      padding: .85rem 0;
       border-top: 1px solid var(--line);
     }
     .compare-head { padding: 0 0 .5rem; border-top: 0; }
     .compare-head span { color: var(--muted); font-size: .72rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
     .compare-head span + span { padding-left: 1.3rem; }
     .compare-head span:last-child { color: var(--teal-deep); }
-    .compare-row > b { font-size: 1.02rem; letter-spacing: -.02em; }
-    .compare-row p { position: relative; margin: 0; padding-left: 1.3rem; font-size: .98rem; line-height: 1.45; }
-    .compare-row p::before { position: absolute; left: 0; top: .1em; font-size: .78rem; font-weight: 900; }
+    .compare-row > b { font-size: 1rem; letter-spacing: -.02em; }
+    .compare-row p { position: relative; margin: 0; padding-left: 1.3rem; font-size: .98rem; line-height: 1.42; }
+    .compare-row p::before { position: absolute; left: 0; top: .08em; font-size: .78rem; font-weight: 900; }
     .c-agent { color: var(--muted); }
     .c-agent::before { content: "✕"; color: #d15a5a; }
     .c-wb { color: var(--ink); font-weight: 600; }
     .c-wb::before { content: "✓"; color: var(--teal-deep); }
 
-    /* 03 · What we built */
-    .statement { margin: 0; font-size: 1.2rem; font-weight: 700; letter-spacing: -.02em; }
-    .statement em { color: var(--teal-deep); font-style: normal; }
-
-    /* 04 · What's ours */
-    .points { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.6rem; max-width: 72rem; margin-top: 1.6rem; }
-    .point { padding-top: .8rem; border-top: 2px solid var(--teal); }
-    .point small { display: block; color: var(--teal-deep); font-size: .72rem; font-weight: 850; letter-spacing: .1em; text-transform: uppercase; }
-    .point b { display: block; margin-top: .4rem; font-size: 1.22rem; letter-spacing: -.025em; }
-    .point p { margin: .45rem 0 0; color: var(--muted); font-size: .98rem; line-height: 1.5; }
-
-    /* 05 · Accountability */
-    .assurance-list { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; margin-top: 1.25rem; }
-    .assurance {
-      padding: .85rem 1rem;
-      border: 1px solid var(--line);
-      border-radius: .7rem;
-      background: #fff;
+    /* 03 · Interactive Lifecycle Showcase */
+    .feature-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .45rem;
+      margin-top: 1.05rem;
     }
-    .assurance strong { display: block; color: var(--ink); font-size: .98rem; }
-    .assurance strong::before { content: "✓"; margin-right: .5rem; color: var(--teal-deep); font-weight: 900; font-size: .78rem; }
-    .assurance p { margin: .3rem 0 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
-    .closing-row { display: flex; align-items: center; justify-content: space-between; gap: 1.1rem; margin-top: 1.1rem; }
-    .closing-row p { margin: 0; color: var(--ink); font-weight: 600; font-size: .95rem; }
+    .ftab {
+      display: inline-flex;
+      align-items: center;
+      gap: .45rem;
+      padding: .48rem .85rem;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--muted);
+      font-size: .84rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all .18s ease;
+    }
+    .ftab:hover { border-color: var(--teal); color: var(--ink); }
+    .ftab.active {
+      border-color: var(--teal-deep);
+      background: var(--navy);
+      color: #fff;
+    }
+    .ftab span { color: var(--teal-deep); font-size: .74rem; font-weight: 850; }
+    .ftab.active span { color: var(--mint); }
+
+    .feature-stage {
+      display: grid;
+      grid-template-columns: .82fr 1.35fr;
+      gap: 2rem;
+      align-items: center;
+      margin-top: 1.2rem;
+    }
+    .feature-copy h3 {
+      margin: 0;
+      font-size: 1.45rem;
+      line-height: 1.18;
+      letter-spacing: -.03em;
+    }
+    .feature-tag {
+      display: inline-block;
+      margin-bottom: .55rem;
+      padding: .2rem .6rem;
+      border-radius: 6px;
+      background: var(--ice);
+      color: var(--teal-deep);
+      font-size: .74rem;
+      font-weight: 800;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+    }
+    .feature-shot img { max-height: calc(100vh - var(--header-h) - 17.5rem); }
+
+    /* 04 · Governed AI */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: .75rem;
+      margin-top: 1.1rem;
+    }
+    .pipe-step {
+      position: relative;
+      padding: .75rem .9rem;
+      border: 1px solid var(--line);
+      border-radius: .65rem;
+      background: var(--surface);
+    }
+    .pipe-step small {
+      display: block;
+      color: var(--teal-deep);
+      font-size: .7rem;
+      font-weight: 850;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+    .pipe-step strong { display: block; margin-top: .2rem; font-size: .96rem; }
+    .pipe-step span { display: block; margin-top: .18rem; color: var(--muted); font-size: .82rem; line-height: 1.35; }
+    .pipe-step.gate { border-color: var(--teal); background: var(--ice); }
+
+    .mini-switch {
+      display: inline-flex;
+      gap: .35rem;
+      margin-bottom: .55rem;
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+    .mini-switch button {
+      padding: .3rem .65rem;
+      border: 0;
+      border-radius: 6px;
+      background: none;
+      color: var(--muted);
+      font-size: .78rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .mini-switch button.active { background: var(--navy); color: #fff; }
+    #governed-ai .shot img { max-height: calc(100vh - var(--header-h) - 21rem); }
+
+    /* 05 · Built in Code (Dark metrics) */
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 1.15rem;
+      margin-top: 1.65rem;
+    }
+    .metric {
+      padding: 1.25rem 1.2rem;
+      border: 1px solid var(--line-dark);
+      border-top: 3px solid var(--mint);
+      border-radius: .75rem;
+      background: rgba(255, 255, 255, .04);
+    }
+    .metric-num {
+      display: block;
+      font-size: 2.65rem;
+      font-weight: 850;
+      line-height: 1;
+      letter-spacing: -.045em;
+      color: var(--mint);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric b { display: block; margin-top: .65rem; color: #fff; font-size: 1.02rem; letter-spacing: -.015em; }
+    .metric p { margin: .4rem 0 0; color: var(--on-dark-2); font-size: .88rem; line-height: 1.45; }
+
+    .pill-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .6rem;
+      margin-top: 1.45rem;
+    }
+    .pill-strip span {
+      padding: .42rem .85rem;
+      border: 1px solid rgba(94, 234, 212, .28);
+      border-radius: 999px;
+      background: rgba(94, 234, 212, .08);
+      color: var(--on-dark);
+      font-size: .84rem;
+      font-weight: 650;
+    }
+
+    /* 06 · Accountability */
+    .assurance-list { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; margin-top: 1rem; }
+    .assurance {
+      padding: .8rem .95rem;
+      border: 1px solid var(--line);
+      border-radius: .65rem;
+      background: var(--surface);
+    }
+    .assurance strong { display: block; color: var(--ink); font-size: .94rem; }
+    .assurance strong::before { content: "✓"; margin-right: .45rem; color: var(--teal-deep); font-weight: 900; font-size: .78rem; }
+    .assurance p { margin: .25rem 0 0; color: var(--muted); font-size: .84rem; line-height: 1.4; }
+    .closing-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: .95rem; }
+    .closing-row p { margin: 0; color: var(--ink); font-weight: 650; font-size: .94rem; }
     .button {
       display: inline-flex;
       align-items: center;
       flex-shrink: 0;
-      min-height: 44px;
-      padding: 0 1.15rem;
+      min-height: 42px;
+      padding: 0 1.2rem;
       border: 1px solid var(--teal-deep);
       border-radius: 8px;
       color: #fff;
       background: var(--teal-deep);
-      font-size: .92rem;
+      font-size: .9rem;
       font-weight: 750;
       text-decoration: none;
+      transition: background .2s;
     }
     .button:hover { background: #0b5f58; }
 
-    @media (max-width: 1060px) {
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      z-index: 100;
+      inset: 0;
+      display: none;
+      place-items: center;
+      padding: 2rem;
+      background: rgba(5, 14, 28, .88);
+      backdrop-filter: blur(8px);
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: grid; }
+    .lightbox-inner {
+      max-width: min(1320px, 94vw);
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: .75rem;
+    }
+    .lightbox img {
+      max-width: 100%;
+      max-height: 82vh;
+      border-radius: .65rem;
+      border: 1px solid rgba(255, 255, 255, .18);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, .6);
+    }
+    .lightbox-caption { color: var(--on-dark-2); font-size: .9rem; text-align: center; }
+
+    @media (max-width: 1080px) {
       .tab-label { display: none; }
       .brand-copy small { display: none; }
     }
@@ -406,33 +611,30 @@
       visibility: visible;
       transition: none;
       overflow: visible;
-      padding-top: var(--header-h);
+      padding: 3rem 0;
     }
-    body.scroll-mode .slide:first-child { padding-top: calc(var(--header-h) + 10px); }
-    body.scroll-mode .slide-inner { max-height: none; padding: 2.5rem 0; }
+    body.scroll-mode .slide:first-child { padding-top: calc(var(--header-h) + 2.5rem); }
+    body.scroll-mode .slide-inner { max-height: none; padding: 0; }
     body.scroll-mode [data-anim] { opacity: 1; transform: none; }
     body.scroll-mode .counter { display: none; }
-    @media (max-width: 860px) {
-      html { font-size: 16px; }
+
+    @media (max-width: 900px) {
+      html { font-size: 15.5px; }
       .shell { width: calc(100% - 32px); }
-      #ai-is-here h1 { font-size: 2.6rem; }
+      #hero h1 { font-size: 2.45rem; }
       .slide h2 { font-size: 1.85rem; }
-      .body-split { grid-template-columns: 1fr; gap: 1.6rem; }
-      .outcome-strip { grid-template-columns: 1fr 1fr; }
-      .outcome:nth-child(2) { border-right: 0; }
-      .outcome:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
-      .outcome:nth-child(3) { padding-left: 0; }
+      .split, .split-even, .feature-stage { grid-template-columns: 1fr; gap: 1.5rem; }
+      .pipeline, .metrics { grid-template-columns: 1fr 1fr; }
       .compare-row { grid-template-columns: 1fr 1fr; gap: .4rem 1rem; }
       .compare-row > b { grid-column: 1 / -1; }
       .compare-head > span:first-child { display: none; }
-      .points { grid-template-columns: 1fr; gap: 1.1rem; }
-      .shot img { max-height: none; }
+      .shot img, .feature-shot img, #governed-ai .shot img { max-height: none; }
       .scroll-hint { display: none; }
     }
-    @media (max-width: 520px) {
+    @media (max-width: 560px) {
       .open-app { display: none; }
-      .outcome-strip, .assurance-list { grid-template-columns: 1fr; }
-      .outcome { padding-left: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+      .pipeline, .metrics, .assurance-list { grid-template-columns: 1fr; }
+      .pillar { flex-direction: column; gap: .2rem; }
       .closing-row { flex-direction: column; align-items: flex-start; }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -445,7 +647,7 @@
     <div class="topbar-shell">
       <a class="brand" href="/" aria-label="Audit Workbench home">
         <span class="brand-mark">✓</span>
-        <span class="brand-copy"><strong>Audit Workbench</strong><small>Tools for the auditor of the future</small></span>
+        <span class="brand-copy"><strong>Audit Workbench</strong><small>Governed AI for modern audit</small></span>
       </a>
       <nav class="section-tabs" id="sectionTabs" aria-label="Sections"></nav>
       <a class="open-app" href="/">Open workbench →</a>
@@ -454,25 +656,29 @@
   </header>
 
   <main class="deck" id="deck">
-    <!-- 01 · AI is here -->
-    <section class="slide" id="ai-is-here" data-title="AI is here">
+    <!-- 01 · Hero -->
+    <section class="slide dark" id="hero" data-title="Overview">
       <div class="slide-inner">
         <div class="shell">
-          <p class="eyebrow" data-anim>The auditor of the future</p>
-          <h1 data-anim>AI is <span>already</span> in your audit file.</h1>
-          <ul class="bullets" data-anim="2">
-            <li>Drafting memos. Summarising policies. Writing up findings.</li>
-            <li>Not by policy — because it works, and the deadline is real.</li>
-            <li><b>The question is no longer whether auditors use AI.</b> It is whether the file behind the report still holds up when they do.</li>
-          </ul>
-          <p class="position" data-anim="2">A model will not replace the auditor. But an auditor without proper tools <b>will be replaced by one who has them</b> — and if those tools are a browser tab, assurance quality falls while the documents get better-looking every year.</p>
-          <div class="outcome-strip" data-anim="3" aria-label="What the tooling should do">
-            <div class="outcome"><strong>Machine does the assembly</strong><small>Reconciliation, extraction, sampling — most of an audit was never auditing</small></div>
-            <div class="outcome"><strong>Auditor does the judgment</strong><small>Scope, materiality, intent, sufficiency</small></div>
-            <div class="outcome"><strong>The file gets built anyway</strong><small>Evidence, coverage and traceability held as state, not prose</small></div>
-            <div class="outcome"><strong>The signature stays human</strong><small>Accountability that cannot be delegated</small></div>
+          <div class="split">
+            <div>
+              <p class="eyebrow" data-anim>The auditor of the future</p>
+              <h1 data-anim>AI is <span>already</span> in your audit file.</h1>
+              <p class="lede" data-anim="2">Audit Workbench is the governed workplace around it — local full-population testing, structured evidence, and a report that won’t finish before the work does.</p>
+              <div class="hero-pillars" data-anim="3">
+                <div class="pillar"><strong>100% Population</strong><span>Deterministic Polars analytics locally; raw rows stay off-model.</span></div>
+                <div class="pillar"><strong>End-to-End RCM</strong><span>Planning, tests, working papers, findings, and report wired as state.</span></div>
+                <div class="pillar"><strong>Human Sign-Off</strong><span>Software enforces completion gates; auditors hold the signature.</span></div>
+              </div>
+              <button class="scroll-hint" type="button" data-anim="4" id="startBtn"><i>↓</i> Start with the obvious objection</button>
+            </div>
+            <div data-anim="3">
+              <div class="shot" data-zoom data-caption="Audit Dashboard — engagement progress, coverage, and open work at a glance.">
+                <img src="/showcase/audit-dashboard.png" alt="Audit Workbench engagement dashboard showing workflow stages, test coverage, and open work" />
+              </div>
+              <p class="media-caption">Live engagement workspace — click any screenshot to expand.</p>
+            </div>
           </div>
-          <p class="scroll-hint" data-anim="4"><i>↓</i> Start with the obvious objection</p>
         </div>
       </div>
     </section>
@@ -482,122 +688,173 @@
       <div class="slide-inner">
         <div class="shell">
           <p class="eyebrow" data-anim>The obvious objection</p>
-          <h2 data-anim>“So why not just give the folder to ChatGPT or Claude?”</h2>
-          <p class="section-lede" data-anim="2">You can. It's the same kind of AI we use. By lunch you'll have a memo, a risk matrix and a report that all read well.</p>
-          <p class="known-risk" data-anim="2"><span>⚠</span><span><b>That's the problem. It makes vibe-auditing easy:</b> signing off because the draft reads well, not because the testing was done.</span></p>
+          <h2 data-anim>“Why not just give the folder to ChatGPT or Claude?”</h2>
+          <p class="known-risk" data-anim="2"><span>⚠</span><span><b>Because it makes vibe-auditing easy:</b> signing off because the draft reads well, not because the testing was done.</span></p>
 
           <div class="compare" data-anim="3" role="table" aria-label="A general AI agent compared with Audit Workbench">
             <div class="compare-row compare-head" role="row">
-              <span role="columnheader"><span class="sr-only">Question</span></span>
+              <span role="columnheader"><span class="sr-only">Dimension</span></span>
               <span role="columnheader">A general AI agent</span>
               <span role="columnheader">Audit Workbench</span>
             </div>
             <div class="compare-row" role="row">
-              <b role="rowheader">Is it finished?</b>
-              <p class="c-agent" role="cell">It decides, and says yes.</p>
-              <p class="c-wb" role="cell">Software counts the open work. Until it's done, the report says preliminary, and no AI output can clear that.</p>
+              <b role="rowheader">Completion</b>
+              <p class="c-agent" role="cell">Decides it’s done, and says yes.</p>
+              <p class="c-wb" role="cell">Software counts open work. Report stays preliminary until cleared.</p>
             </div>
             <div class="compare-row" role="row">
-              <b role="rowheader">Same answer twice?</b>
+              <b role="rowheader">Repeatability</b>
               <p class="c-agent" role="cell">Fresh analysis every time you ask.</p>
-              <p class="c-wb" role="cell">Tests are saved and re-run identically on every row. If a number moves, the data moved.</p>
+              <p class="c-wb" role="cell">Saved Polars tests re-run identically on 100% of rows.</p>
             </div>
             <div class="compare-row" role="row">
-              <b role="rowheader">How do we know?</b>
-              <p class="c-agent" role="cell">The links live in the prose.</p>
-              <p class="c-wb" role="cell">Every finding links to its test, result and risk, and to its evidence down to the row or page.</p>
+              <b role="rowheader">Traceability</b>
+              <p class="c-agent" role="cell">Citations live only in prose.</p>
+              <p class="c-wb" role="cell">Every finding links to its test, risk, and exact row or page.</p>
             </div>
             <div class="compare-row" role="row">
-              <b role="rowheader">Who approved it?</b>
-              <p class="c-agent" role="cell">It marks its own work. A redo can erase your edits.</p>
-              <p class="c-wb" role="cell">Some steps only an auditor can complete. A redraft lands beside your edits, not over them.</p>
+              <b role="rowheader">Governance</b>
+              <p class="c-agent" role="cell">Marks its own work; redos erase edits.</p>
+              <p class="c-wb" role="cell">Human approval gates. Redrafts land beside your edits, never over them.</p>
             </div>
           </div>
 
-          <p class="kicker" data-anim="4">These are rules in the software, not instructions to the AI. They hold whichever model you connect, and at 11pm on a deadline.</p>
+          <p class="kicker" data-anim="4">Rules live in the software, not in prompts — they hold on any model, and at 11pm on a deadline.</p>
         </div>
       </div>
     </section>
 
-    <!-- 03 · What we built -->
-    <section class="slide" id="what-we-built" data-title="What we built">
+    <!-- 03 · Interactive Feature Tour -->
+    <section class="slide" id="features" data-title="Features">
+      <div class="slide-inner">
+        <div class="shell">
+          <p class="eyebrow" data-anim>Inside the workbench</p>
+          <h2 data-anim>One governed lifecycle. Every artifact wired together.</h2>
+
+          <div class="feature-tabs" id="featureTabs" data-anim="2" role="tablist" aria-label="Workbench capabilities"></div>
+
+          <div class="feature-stage" data-anim="3">
+            <div class="feature-copy">
+              <span class="feature-tag" id="featureTag"></span>
+              <h3 id="featureTitle"></h3>
+              <ul class="bullets" id="featureBullets"></ul>
+            </div>
+            <div class="feature-shot">
+              <div class="shot" data-zoom id="featureShot">
+                <img id="featureImg" src="/showcase/analysis-procedure.png" alt="Audit Workbench feature preview" />
+              </div>
+              <p class="media-caption" id="featureCaption"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 · Governed AI -->
+    <section class="slide" id="governed-ai" data-title="Governed AI">
       <div class="slide-inner">
         <div class="shell">
           <p class="eyebrow" data-anim>Human in the loop, by construction</p>
           <h2 data-anim>Same model. Different workplace.</h2>
-          <p class="section-lede" data-anim="2">No proprietary AI. The difference is everything built around it.</p>
 
-          <div class="body-split" data-anim="3">
+          <div class="pipeline" data-anim="2">
+            <div class="pipe-step"><small>Step 01</small><strong>Plan</strong><span>One instruction decomposes into a tracked engagement graph.</span></div>
+            <div class="pipe-step"><small>Step 02</small><strong>Execute</strong><span>Local Polars compute &amp; bounded workers draft each artifact.</span></div>
+            <div class="pipe-step"><small>Step 03</small><strong>Verify</strong><span>Software validates citations, schema, and coverage before advancing.</span></div>
+            <div class="pipe-step gate"><small>Step 04 · Gate</small><strong>Auditor Sign-Off</strong><span>Runs pause wherever professional judgment is required.</span></div>
+          </div>
+
+          <div class="split-even" data-anim="3">
             <div>
-              <p class="statement">One instruction: <em>“prepare a full audit working draft.”</em></p>
               <ul class="bullets">
-                <li><b>60 tasks, planned and run.</b> Documents read, scope and risk matrix drafted, tests prepared, working papers and report drafted.</li>
-                <li><b>Checked by software</b> at every step, before the next one starts.</li>
-                <li><b>Stops</b> where only an auditor can decide.</li>
+                <li><b>60-task runs, end to end:</b> intake, APM, RCM, tests, working papers, and report draft.</li>
+                <li><b>Zero silent overwrites:</b> provenance and staleness tracking flag upstream changes.</li>
+                <li><b>Full context audit trail:</b> every AI call records what it saw — and what was withheld.</li>
               </ul>
-              <p class="quote">A chatbot is a brilliant intern: it has read everything, remembers nothing, never shows its working, and never admits it didn't finish. This is the firm around that intern.</p>
+              <p class="quote">A chatbot is a brilliant intern: it has read everything, remembers nothing, never shows its working, and never admits it didn’t finish. <b>This is the firm around that intern.</b></p>
             </div>
-
             <div>
-              <div class="shot"><img src="/showcase/agent-chat.png" alt="Audit assistant chat panel beside the generated planning memorandum, showing a completed 60-task agent run" loading="lazy" /></div>
-              <p class="media-caption">The assistant beside the planning memorandum it drafted.</p>
+              <div class="mini-switch" id="agentSwitch">
+                <button type="button" class="active" data-src="/showcase/agent-chat.png" data-cap="Assistant chat beside the planning memorandum it drafted.">Assistant &amp; Draft</button>
+                <button type="button" data-src="/showcase/agent-dashboard.png" data-cap="Agent run dashboard tracking tasks, approvals, and execution provenance.">Run Dashboard</button>
+              </div>
+              <div class="shot" data-zoom id="agentShot" data-caption="Assistant chat beside the planning memorandum it drafted.">
+                <img id="agentImg" src="/showcase/agent-chat.png" alt="Audit assistant chat panel beside the generated planning memorandum" loading="lazy" />
+              </div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 04 · What's ours -->
-    <section class="slide" id="whats-ours" data-title="What's ours">
+    <!-- 05 · Built in Code (Dark Proof) -->
+    <section class="slide dark" id="proof" data-title="Built in Code">
       <div class="slide-inner">
         <div class="shell">
-          <p class="eyebrow" data-anim>The second objection</p>
-          <h2 data-anim>“Isn't it just a workflow anyone could rebuild?”</h2>
-          <p class="section-lede" data-anim="2">The workflow, yes. It's audit methodology, and a good team with AI coding tools could demo it in weeks. Making it trustworthy takes far longer. That's what we own.</p>
+          <p class="eyebrow" data-anim>What’s defensible</p>
+          <h2 data-anim>Anyone can rebuild a workflow. The IP is where AI gets stopped.</h2>
+          <p class="lede" data-anim="2">The controls live in deterministic code, not model prompts — so better models make the workbench stronger, never obsolete.</p>
 
-          <div class="points" data-anim="3">
-            <div class="point"><small>01 · Rules</small><b>Where AI work gets rejected</b><p>31 checkpoints, each verified by software. Drafts that cite missing data, skip a required section or check half the documents are thrown out. Many rules came from real failures, and 2,500+ automated tests hold them in place.</p></div>
-            <div class="point"><small>02 · Proof</small><b>Scored against answer keys</b><p>Practice engagements with exceptions planted in the data, in the documents, and in the gap between them. We count what it finds. On procurement, analytics alone find 18 of 28, before any AI.</p></div>
-            <div class="point"><small>03 · Independence</small><b>Rules that outlive the model</b><p>The controls sit in the software, so a better model makes the product better, not obsolete. The methodology belongs to the firm, not to an AI vendor.</p></div>
+          <div class="metrics" data-anim="3">
+            <div class="metric">
+              <span class="metric-num">31</span>
+              <b>Software checkpoints</b>
+              <p>Drafts that cite missing data, skip required sections, or check half the documents are rejected automatically.</p>
+            </div>
+            <div class="metric">
+              <span class="metric-num">18/28</span>
+              <b>Caught before AI</b>
+              <p>On our procurement answer-key benchmark, local analytics catch 18 of 28 planted exceptions before any LLM runs.</p>
+            </div>
+            <div class="metric">
+              <span class="metric-num">2,500+</span>
+              <b>Automated tests</b>
+              <p>Real failure modes turned into regression tests that enforce methodology rules across every release.</p>
+            </div>
+            <div class="metric">
+              <span class="metric-num">0</span>
+              <b>Raw tables sent to LLM</b>
+              <p>Population math runs locally in Polars; only bounded results and explicitly permitted exception rows cross the boundary.</p>
+            </div>
           </div>
 
-          <p class="kicker" data-anim="4">Anyone can rebuild the workflow. The IP is knowing, and proving, where AI cuts corners in it.</p>
+          <div class="pill-strip" data-anim="4">
+            <span>Model-agnostic</span>
+            <span>Firm-owned methodology</span>
+            <span>Editable markdown templates</span>
+            <span>Auditor-authored skills</span>
+            <span>Replayable audit trail</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 05 · Accountability -->
+    <!-- 06 · Accountability -->
     <section class="slide" id="accountability" data-title="Accountability">
       <div class="slide-inner">
         <div class="shell">
           <p class="eyebrow" data-anim>Where accountability lives</p>
           <h2 data-anim>Somebody signs.</h2>
 
-          <div class="body-split" data-anim="2">
+          <div class="split-even" data-anim="2">
             <div>
-              <ul class="bullets tight">
-                <li>The risk was never that AI would do the auditor's job.</li>
-                <li>It is that AI would do it <b>invisibly</b> — output accepted, file never built.</li>
-                <li>Quality falls while the documents look better than ever.</li>
-                <li><b>The answer: make the fast path and the defensible path the same path.</b></li>
-              </ul>
+              <p class="kicker" style="margin-top:0">Make the fast path and the defensible path the same path.</p>
               <div class="assurance-list">
-                <div class="assurance"><strong>Auditor approval</strong><p>Proposed changes pause for review before they are applied.</p></div>
-                <div class="assurance"><strong>Evidence retained</strong><p>Tests, observations and findings keep their supporting links.</p></div>
-                <div class="assurance"><strong>Completion gates</strong><p>Open material work prevents an unsupported final conclusion.</p></div>
-                <div class="assurance"><strong>AI use on record</strong><p>Every AI step records what it was given, and what was left out.</p></div>
+                <div class="assurance"><strong>Auditor approval</strong><p>Proposed changes pause for review before they commit.</p></div>
+                <div class="assurance"><strong>Evidence retained</strong><p>Tests, observations, and findings keep exact row &amp; page links.</p></div>
+                <div class="assurance"><strong>Completion gates</strong><p>Open material work blocks an unsupported final conclusion.</p></div>
+                <div class="assurance"><strong>AI use on record</strong><p>Every AI step logs what it received — and what was left out.</p></div>
               </div>
-              <p class="quote">Testing 25 items out of tens of thousands was never a methodology. It was a labour constraint. Removing it doesn't shrink the team. It moves the weeks from reconciliation to intent, scope, and the conversation management would rather not have. <b>The hours move up, not away.</b></p>
+              <p class="quote">Testing 25 items out of tens of thousands was never a methodology — it was a labour constraint. <b>The hours move up to judgment, not away.</b></p>
             </div>
 
             <div>
-              <div class="shot"><img src="/showcase/findings.png" alt="Findings workspace showing evidence-linked issues with condition, criteria, cause and effect" loading="lazy" /></div>
-              <p class="media-caption">Every finding keeps its links back to the test, the evidence and the risk it came from.</p>
-              <div class="closing-row">
-                <p>We didn't build an AI that audits. We built the place where an auditor can safely let one help.</p>
+              <div class="shot" data-zoom data-caption="Findings workspace — every issue linked back to its test, evidence, and risk.">
+                <img src="/showcase/findings.png" alt="Findings workspace showing evidence-linked issues" loading="lazy" />
               </div>
               <div class="closing-row">
-                <a class="button" href="/">Open Audit Workbench →</a>
+                <p>We didn’t build an AI that audits. We built the place where an auditor can safely let one help.</p>
+                <a class="button" href="/">Open Workbench →</a>
               </div>
             </div>
           </div>
@@ -608,18 +865,26 @@
 
   <div class="counter" id="counter" aria-hidden="true"></div>
 
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Expanded screenshot">
+    <div class="lightbox-inner">
+      <img id="lightboxImg" src="" alt="" />
+      <p class="lightbox-caption" id="lightboxCaption"></p>
+    </div>
+  </div>
+
   <script>
     const deck = document.getElementById('deck');
     const slides = Array.from(deck.querySelectorAll('.slide'));
     const tabsHost = document.getElementById('sectionTabs');
     const progress = document.getElementById('progress');
     const counter = document.getElementById('counter');
-    const scrollModeQuery = matchMedia('(max-width: 860px), (max-height: 540px)');
+    const scrollModeQuery = matchMedia('(max-width: 900px), (max-height: 560px)');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    const TRANSITION_MS = 820;
+    const TRANSITION_MS = 800;
     let index = 0;
     let locked = false;
 
+    /* Top navigation tabs */
     slides.forEach((slide, i) => {
       const tab = document.createElement('button');
       tab.className = 'tab';
@@ -630,6 +895,8 @@
     });
     const tabs = Array.from(tabsHost.children);
 
+    document.getElementById('startBtn')?.addEventListener('click', () => goTo(1));
+
     function render() {
       slides.forEach((slide, i) => {
         slide.classList.toggle('active', i === index);
@@ -637,6 +904,7 @@
       });
       tabs.forEach((tab, i) => tab.classList.toggle('active', i === index));
       tabs[index].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      document.body.classList.toggle('on-dark', slides[index].classList.contains('dark'));
       progress.style.width = `${((index + 1) / slides.length) * 100}%`;
       counter.innerHTML = `<b>${String(index + 1).padStart(2, '0')}</b> / ${String(slides.length).padStart(2, '0')}`;
       history.replaceState(null, '', `#${slides[index].id}`);
@@ -660,9 +928,155 @@
       }
     }
 
+    /* Interactive Feature Tour (Slide 03) */
+    const FEATURES = [
+      {
+        no: '01',
+        label: 'Data & Analytics',
+        tag: 'Local Polars Engine',
+        title: 'Full-population analytics without uploading raw tables',
+        bullets: [
+          '<b>100% population compute:</b> CSV/Excel, derived joins, query builder, and canned audit analytics.',
+          '<b>Rows stay local:</b> Polars computes exact answers; AI receives bounded summaries, never raw populations.',
+          '<b>Durable validation rules:</b> save checks once and re-run identically whenever data refreshes.'
+        ],
+        src: '/showcase/analysis-procedure.png',
+        caption: 'Saved analytics procedure running locally over the full population.'
+      },
+      {
+        no: '02',
+        label: 'Documents',
+        tag: 'Structured Document Pipeline',
+        title: 'Mixed-folder intake turned into typed, searchable evidence',
+        bullets: [
+          '<b>Automatic triage:</b> categorizes mixed PDFs, policies, and support files on intake.',
+          '<b>Induced schemas:</b> reads every evidence document against a frozen schema per document type.',
+          '<b>Exact citations:</b> deterministic outlines and page-level anchors back every claim.'
+        ],
+        src: '/showcase/documents-evidence.png',
+        caption: 'Document inventory with extracted evidence, typing, and page-anchored traceability.'
+      },
+      {
+        no: '03',
+        label: 'Planning & RCM',
+        tag: 'RCM-Driven Workflow',
+        title: 'Risk-Control Matrix wired directly to cycle steps and tests',
+        bullets: [
+          '<b>Cycle design from APM:</b> RCM rows map directly to the memorandum’s business-cycle steps.',
+          '<b>Single source of truth:</b> each row links to durable Data &amp; Document Tests via references.',
+          '<b>Live currency tracking:</b> instantly flags stale downstream work when upstream inputs change.'
+        ],
+        src: '/showcase/rcm-matrix.png',
+        caption: 'Risk-Control Matrix linking risks, controls, cycle steps, and test coverage.'
+      },
+      {
+        no: '04',
+        label: 'Data Tests',
+        tag: 'Deterministic Testing',
+        title: 'Repeatable population tests with exact exception rosters',
+        bullets: [
+          '<b>Zero guesswork:</b> predicates run against real column domains and exact Polars expressions.',
+          '<b>Exception-level proof:</b> flags exact failing invoices, POs, or journal entries with counts.',
+          '<b>Cross-test consolidation:</b> compares shared entity keys before drafting findings.'
+        ],
+        src: '/showcase/data-tests.png',
+        caption: 'Durable Data Tests with full-population execution results and exception counts.'
+      },
+      {
+        no: '05',
+        label: 'Doc Tests',
+        tag: 'Cycle Vouching',
+        title: 'Structured document testing against induced field schemas',
+        bullets: [
+          '<b>Record-level assessment:</b> evaluates every document in scope, not an ad-hoc chat summary.',
+          '<b>Explicit coverage:</b> partial runs state exactly what was tested and what was withheld.',
+          '<b>Direct promotion:</b> exceptions flow straight into observations and working papers.'
+        ],
+        src: '/showcase/doc-tests.png',
+        caption: 'Document Tests vouching structured evidence fields against audit criteria.'
+      },
+      {
+        no: '06',
+        label: 'Findings & Report',
+        tag: 'Completion-Gated Output',
+        title: 'Report-ready findings and a draft that refuses to fake completion',
+        bullets: [
+          '<b>Template-driven narratives:</b> completeness checked against your firm’s editable headings.',
+          '<b>Immutable provenance:</b> every finding keeps its RCM, test, execution, and evidence links.',
+          '<b>Reconciled reporting:</b> open material work keeps the report preliminary until resolved.'
+        ],
+        src: '/showcase/report-draft.png',
+        caption: 'Draft audit report reconciled against findings, working papers, and completion gates.'
+      }
+    ];
+
+    const fTabsHost = document.getElementById('featureTabs');
+    const fTag = document.getElementById('featureTag');
+    const fTitle = document.getElementById('featureTitle');
+    const fBullets = document.getElementById('featureBullets');
+    const fImg = document.getElementById('featureImg');
+    const fShot = document.getElementById('featureShot');
+    const fCaption = document.getElementById('featureCaption');
+
+    function selectFeature(idx) {
+      const f = FEATURES[idx];
+      Array.from(fTabsHost.children).forEach((btn, i) => {
+        btn.classList.toggle('active', i === idx);
+        btn.setAttribute('aria-selected', String(i === idx));
+      });
+      fTag.textContent = f.tag;
+      fTitle.textContent = f.title;
+      fBullets.innerHTML = f.bullets.map((b) => `<li>${b}</li>`).join('');
+      fImg.src = f.src;
+      fImg.alt = f.title;
+      fShot.dataset.caption = f.caption;
+      fCaption.textContent = f.caption;
+    }
+
+    FEATURES.forEach((f, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ftab';
+      btn.role = 'tab';
+      btn.innerHTML = `<span>${f.no}</span>${f.label}`;
+      btn.addEventListener('click', () => selectFeature(i));
+      fTabsHost.appendChild(btn);
+    });
+    selectFeature(0);
+
+    /* Agent view switcher (Slide 04) */
+    const agentSwitch = document.getElementById('agentSwitch');
+    const agentImg = document.getElementById('agentImg');
+    const agentShot = document.getElementById('agentShot');
+    agentSwitch?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      Array.from(agentSwitch.children).forEach((b) => b.classList.toggle('active', b === btn));
+      agentImg.src = btn.dataset.src;
+      agentShot.dataset.caption = btn.dataset.cap;
+    });
+
+    /* Click-to-zoom lightbox */
+    const lightbox = document.getElementById('lightbox');
+    const lightboxImg = document.getElementById('lightboxImg');
+    const lightboxCaption = document.getElementById('lightboxCaption');
+
+    document.addEventListener('click', (e) => {
+      const shot = e.target.closest('[data-zoom]');
+      if (!shot) return;
+      const img = shot.querySelector('img');
+      if (!img) return;
+      lightboxImg.src = img.src;
+      lightboxImg.alt = img.alt;
+      lightboxCaption.textContent = shot.dataset.caption || img.alt;
+      lightbox.classList.add('open');
+    });
+    lightbox.addEventListener('click', () => lightbox.classList.remove('open'));
+
+    /* Wheel, keyboard & touch navigation */
     let wheelArmed = true;
     deck.addEventListener('wheel', (event) => {
-      if (scrollModeQuery.matches) return;
+      if (scrollModeQuery.matches || lightbox.classList.contains('open')) return;
       event.preventDefault();
       if (locked) { wheelArmed = false; return; }
       if (Math.abs(event.deltaY) < 8) { wheelArmed = true; return; }
@@ -672,7 +1086,11 @@
     }, { passive: false });
 
     addEventListener('keydown', (event) => {
-      if (scrollModeQuery.matches || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'Escape' && lightbox.classList.contains('open')) {
+        lightbox.classList.remove('open');
+        return;
+      }
+      if (scrollModeQuery.matches || lightbox.classList.contains('open') || event.altKey || event.ctrlKey || event.metaKey) return;
       const forward = ['ArrowDown', 'ArrowRight', 'PageDown', ' '];
       const backward = ['ArrowUp', 'ArrowLeft', 'PageUp'];
       if (forward.includes(event.key)) { event.preventDefault(); goTo(index + 1); }
@@ -684,7 +1102,7 @@
     let touchStartY = null;
     deck.addEventListener('touchstart', (event) => { touchStartY = event.touches[0].clientY; }, { passive: true });
     deck.addEventListener('touchend', (event) => {
-      if (scrollModeQuery.matches || touchStartY === null) return;
+      if (scrollModeQuery.matches || lightbox.classList.contains('open') || touchStartY === null) return;
       const delta = touchStartY - event.changedTouches[0].clientY;
       touchStartY = null;
       if (Math.abs(delta) > 60) goTo(index + (delta > 0 ? 1 : -1));
