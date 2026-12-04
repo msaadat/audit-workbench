@@ -6,7 +6,9 @@ console can roll that step back afterwards.  It is deliberately not a snapshot
 of the whole workspace folder:
 
 ===================  ==========================================================
-Captured             ``workspace.json`` and every artifact family the audit
+Captured             the manifest (exported from ``workspace.sqlite`` as the
+                     JSON ``workspace.json`` once held, and captured under that
+                     name) and every artifact family the audit
                      writes: Planning, DocTests, DataTests, DataTestResults,
                      Findings, Observations, Reports, Analyses, Imports, the
                      document schemas and masters, and the derived state under
@@ -40,9 +42,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import uuid
 
-from . import debug_store, telemetry_db
+from . import debug_store, telemetry_db, workspace_manifest
 from .workspaces import (
     Workspace,
     WorkspaceError,
@@ -61,9 +64,13 @@ EXCLUDED_TOP_LEVEL = frozenset({
     CHECKPOINT_DIRNAME, ".Transactions",
 })
 
-#: The one file captured from the workspace root.  Everything else there is
-#: either the telemetry database or a lock/temp artifact.
-ROOT_FILE = "workspace.json"
+#: The manifest's path in a checkpoint. Since chunk 4a′ the manifest is a row in
+#: ``workspace.sqlite``, not a file; it is captured as the JSON
+#: ``workspace.json`` held (``workspace_manifest.export_bytes``) and restored by
+#: importing it, so checkpoints taken before the migration still restore.
+#: Nothing else at the workspace root is captured: the databases are imported
+#: or exported here, and the rest is lock or temp files.
+ROOT_FILE = workspace_manifest.LEGACY_JSON_FILENAME
 
 
 def enabled() -> bool:
@@ -98,9 +105,6 @@ def surface(workspace: Workspace) -> list[Path]:
     """
     root = workspace.root
     found: list[Path] = []
-    definition = root / ROOT_FILE
-    if definition.is_file():
-        found.append(definition)
     for entry in sorted(root.iterdir(), key=lambda item: item.name):
         if not entry.is_dir() or entry.name in EXCLUDED_TOP_LEVEL:
             continue
@@ -119,6 +123,23 @@ def _sha1(path: Path) -> str | None:
     except OSError:
         return None
     return digest.hexdigest()
+
+
+def _manifest_export(workspace: Workspace) -> tuple[bytes, str]:
+    data = workspace_manifest.export_bytes(workspace.root)
+    return data, hashlib.sha1(data).hexdigest()
+
+
+def _store_bytes(workspace: Workspace, data: bytes, digest: str) -> int:
+    """Store ``data`` as a blob; return the bytes it added (none if held)."""
+    target = _blob_path(workspace, digest)
+    if target.exists():
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = target.with_name(f".{digest}.{uuid.uuid4().hex[:6]}.tmp")
+    staged.write_bytes(data)
+    os.replace(staged, target)
+    return len(data)
 
 
 def _store_blob(workspace: Workspace, path: Path, digest: str) -> int:
@@ -192,6 +213,10 @@ def capture(
                 digest,
                 size,
             ))
+        data, digest = _manifest_export(workspace)
+        new_bytes += _store_bytes(workspace, data, digest)
+        total_bytes += len(data)
+        rows.append((checkpoint_id, ROOT_FILE, digest, len(data)))
     summary = {
         "id": checkpoint_id,
         "run_id": str(run_id or ""),
@@ -288,30 +313,33 @@ def _manifest(workspace: Workspace, checkpoint_id: str) -> dict[str, tuple[str, 
     }
 
 
-def _matches(workspace: Workspace, relative: str, live: Path, digest: str) -> bool:
-    """Whether the live file already holds the checkpoint's content.
+def _manifest_matches(workspace: Workspace, digest: str) -> bool:
+    """Whether the live manifest already holds the checkpoint's, revision aside.
 
-    ``workspace.json`` is compared with its ``revision`` set aside. A restore
-    deliberately stamps the definition *forward* past every revision the artifact
-    cache may hold (see :func:`restore`), so the workspace left behind by a
-    successful rollback never byte-matches the checkpoint it was rolled back to.
-    Comparing on the hash alone would make that restored state read as one file
-    still outstanding, and offer to write a definition differing only in the
-    number the rollback was obliged to change.
+    A restore deliberately stamps the revision *forward* past every revision
+    the artifact cache may hold (see :func:`restore`), so a successful rollback
+    never byte-matches the checkpoint it was rolled back to.
     """
-    if _sha1(live) == digest:
+    data, live_digest = _manifest_export(workspace)
+    if live_digest == digest:
         return True
-    if relative != ROOT_FILE:
-        return False
-    blob = _blob_path(workspace, digest)
     try:
-        current = json.loads(live.read_text(encoding="utf-8"))
-        captured = json.loads(blob.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        current = json.loads(data.decode("utf-8"))
+        captured = json.loads(_blob_path(workspace, digest).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return False
     current.pop("revision", None)
     captured.pop("revision", None)
     return current == captured
+
+
+def _matches(workspace: Workspace, relative: str, live: Path, digest: str) -> bool:
+    """Whether the live file already holds the checkpoint's content.
+
+    The manifest is compared separately (:func:`_manifest_matches`), since it is
+    a database row rather than a file.
+    """
+    return _sha1(live) == digest
 
 
 def plan(workspace: Workspace, checkpoint_id: str) -> dict:
@@ -334,6 +362,17 @@ def plan(workspace: Workspace, checkpoint_id: str) -> dict:
     }
     changed, removed, restored, missing_blobs = [], [], [], []
     for path, (digest, _size) in sorted(manifest.items()):
+        if path == ROOT_FILE:
+            # The manifest is a row, not a file: compared through its export,
+            # and never "removed" or "restored", only changed or not.
+            if _manifest_matches(workspace, digest):
+                continue
+            blob = _blob_path(workspace, digest)
+            if not blob.is_file() or _sha1(blob) != digest:
+                missing_blobs.append(path)
+            else:
+                changed.append(path)
+            continue
         live = current.get(path)
         if live is not None and _matches(workspace, path, live, digest):
             continue
@@ -392,7 +431,10 @@ def restore(workspace: Workspace, checkpoint_id: str) -> dict:
         live_revision = _current_revision(workspace)
         for path in [*outcome["changed"], *outcome["restored"]]:
             digest, _size = manifest[path]
-            _materialize(root / path, _blob_path(workspace, digest))
+            if path == ROOT_FILE:
+                workspace_manifest.import_bytes(root, _blob_path(workspace, digest).read_bytes())
+            else:
+                _materialize(root / path, _blob_path(workspace, digest))
             written += 1
         for path in outcome["removed"]:
             try:
@@ -443,23 +485,17 @@ def _materialize(target: Path, blob: Path) -> None:
 
 def _current_revision(workspace: Workspace) -> int:
     try:
-        stored = json.loads((workspace.root / ROOT_FILE).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        return workspace_manifest.read_revision(workspace.root)
+    except (OSError, ValueError, sqlite3.Error):
         return int(workspace.revision or 0)
-    return int(stored.get("revision") or 0)
 
 
 def _restamp_revision(root: Path, revision: int) -> int:
     """Advance the restored definition past every revision anything has cached."""
-    path = root / ROOT_FILE
     try:
-        definition = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        workspace_manifest.update(root, revision=int(revision))
+    except (OSError, ValueError, sqlite3.Error) as error:
         raise WorkspaceError(f"Restored workspace definition is unreadable: {error}") from error
-    definition["revision"] = int(revision)
-    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex[:6]}.tmp")
-    staged.write_text(json.dumps(definition, indent=2), encoding="utf-8")
-    os.replace(staged, path)
     return int(revision)
 
 

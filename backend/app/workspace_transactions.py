@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -218,11 +219,10 @@ def recover_linked_writes(root: Path) -> None:
             return
         clear_artifact_cache(root)
         try:
-            current_revision = int(
-                json.loads((root / "workspace.json").read_text(encoding="utf-8")).get("revision")
-                or 0
-            )
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            from . import workspace_manifest
+
+            current_revision = workspace_manifest.read_revision(root)
+        except (OSError, TypeError, ValueError, sqlite3.Error):
             return
         for journal_path in sorted(journal_dir.glob("txn-*.json")):
             try:

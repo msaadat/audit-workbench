@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import workspaces
+from app import workspace_manifest
 from app.main import create_app
 from app.workspaces import WorkspaceError
 
@@ -427,4 +428,4 @@ def test_create_clears_leftover_folder_without_manifest():
     (root / "telemetry.db").write_bytes(b"")
 
     again = workspaces.create_workspace("Leftover")
-    assert (again.root / "workspace.json").exists()
+    assert workspace_manifest.exists(again.root)

@@ -1,5 +1,8 @@
+import json
 import polars as pl
 import pytest
+
+from app import workspace_manifest
 from fastapi.testclient import TestClient
 
 from app import validation, workspaces
@@ -481,6 +484,6 @@ def test_report_is_multi_sheet(workspace_with_data):
 def test_workspace_without_rulesets_key_loads(workspace_with_data):
     # Rulesets are sidecars in v4, so an empty manifest has none to hydrate.
     ws = workspace_with_data
-    definition = ws.definition_path.read_text(encoding="utf-8")
+    definition = json.dumps(workspace_manifest.read(ws.root))
     assert '"rulesets"' not in definition
     assert workspaces.load_workspace(ws.id).rulesets == []

@@ -13,6 +13,8 @@ import json
 
 import polars as pl
 import pytest
+
+from app import workspace_manifest
 from fastapi.testclient import TestClient
 
 from app import engagement_record, stage_status, workspaces
@@ -59,21 +61,21 @@ def _states(payload: dict) -> dict:
 
 def _legacy(ws) -> dict:
     """The record as a workspace without the flag draws it."""
-    definition = json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    definition = workspace_manifest.read(ws.root)
     definition.pop(stage_status.FLAG)
-    ws.definition_path.write_text(json.dumps(definition), encoding="utf-8")
+    workspace_manifest.write(ws.root, definition)
     try:
         return engagement_record.record(ws.reload())
     finally:
         definition[stage_status.FLAG] = True
-        ws.definition_path.write_text(json.dumps(definition), encoding="utf-8")
+        workspace_manifest.write(ws.root, definition)
 
 
 def test_a_new_workspace_carries_the_flag_and_keeps_it_across_saves():
     ws = workspaces.create_workspace("Flagged")
     assert ws.status_store
     ws.add_table("t.csv", _csv({"A": [1, 2]}))
-    stored = json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    stored = workspace_manifest.read(ws.root)
     assert stored[stage_status.FLAG] is True
 
 
@@ -96,9 +98,9 @@ def test_a_workspace_without_the_flag_sweeps_and_stores_nothing(monkeypatch):
 
 def _unflag(ws) -> int:
     """Strip the flag as a workspace created before the store has none."""
-    definition = json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    definition = workspace_manifest.read(ws.root)
     definition.pop(stage_status.FLAG)
-    ws.definition_path.write_text(json.dumps(definition), encoding="utf-8")
+    workspace_manifest.write(ws.root, definition)
     return int(definition["revision"])
 
 
@@ -110,7 +112,7 @@ def test_opening_an_older_workspace_gives_it_the_flag_without_a_new_revision():
     opened = workspaces.load_workspace(ws.id)
 
     assert opened.status_store
-    stored = json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    stored = workspace_manifest.read(ws.root)
     assert stored[stage_status.FLAG] is True
     assert stored["revision"] == revision
 
@@ -143,7 +145,7 @@ def test_an_instance_loaded_before_adoption_keeps_the_flag_when_it_saves():
     held.description = "Edited by a run that started earlier."
     held.save()
 
-    stored = json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    stored = workspace_manifest.read(ws.root)
     assert stored[stage_status.FLAG] is True
 
 
@@ -152,7 +154,7 @@ def test_with_the_store_off_an_older_workspace_is_left_unflagged(monkeypatch):
     ws = workspaces.create_workspace("Store off")
 
     assert not workspaces.load_workspace(ws.id).status_store
-    stored = json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    stored = workspace_manifest.read(ws.root)
     assert stage_status.FLAG not in stored
 
 

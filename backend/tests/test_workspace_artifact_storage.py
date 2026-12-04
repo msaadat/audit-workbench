@@ -7,6 +7,7 @@ import json
 import pytest
 
 from app import workspaces
+from app import workspace_manifest
 
 
 def test_legacy_audit_records_migrate_to_independent_artifact_files():
@@ -29,7 +30,7 @@ def test_legacy_audit_records_migrate_to_independent_artifact_files():
         "report": {"markdown": "# Draft report"},
         "dashboard_advice": {"note": "Review coverage"},
     }
-    ws.definition_path.write_text(json.dumps(legacy), encoding="utf-8")
+    workspace_manifest.write(ws.root, legacy)
 
     migrated = workspaces.Workspace(ws.root)
 
@@ -44,7 +45,7 @@ def test_legacy_audit_records_migrate_to_independent_artifact_files():
     assert (ws.root / "Findings" / "F-1.json").is_file()
     assert (ws.root / "Reports" / "current.json").is_file()
 
-    manifest = json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    manifest = workspace_manifest.read(ws.root)
     assert manifest["schema_version"] == 4
     assert not ({"planning", "rcm", "data_tests", "findings", "report"} & set(manifest))
 
@@ -62,19 +63,16 @@ def test_sidecar_mutations_reload_without_embedded_workspace_records():
     assert reloaded.rcm[0]["id"] == row["id"]
     assert json.loads((ws.root / "Planning" / "RCM" / ".index.json").read_text()) == {"ids": [row["id"]]}
     assert reloaded.findings[0]["title"] == "Draft"
-    assert "rcm" not in json.loads(ws.definition_path.read_text(encoding="utf-8"))
+    assert "rcm" not in workspace_manifest.read(ws.root)
 
 
 def test_failed_manifest_write_rolls_back_all_new_sidecars(monkeypatch):
     ws = workspaces.create_workspace("Sidecar rollback")
-    original_write = workspaces.write_json_atomic
 
-    def fail_manifest(path, payload):
-        if path == ws.definition_path:
-            raise OSError("simulated manifest failure")
-        original_write(path, payload)
+    def fail_manifest(root, payload):
+        raise OSError("simulated manifest failure")
 
-    monkeypatch.setattr(workspaces, "write_json_atomic", fail_manifest)
+    monkeypatch.setattr(workspace_manifest, "write", fail_manifest)
     with pytest.raises(OSError, match="manifest failure"):
         ws.add_rcm({"id": "RCM-ROLLBACK", "process": "Cash", "risk": "Misstatement"})
 

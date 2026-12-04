@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+from app import workspace_manifest
+
 from app import assistant_chats, llm, workspaces
 from app.agent import routing, store
 
@@ -25,7 +27,7 @@ def test_chat_crud_title_and_safe_delete(workspace_with_data):
 
     assistant_chats.delete_chat(ws, chat["id"])
     assert assistant_chats.list_chats(ws)["chats"] == []
-    assert ws.definition_path.exists()
+    assert workspace_manifest.exists(ws.root)
 
 
 def test_q_and_a_is_durable_idempotent_and_uses_bounded_history(workspace_with_data, monkeypatch):

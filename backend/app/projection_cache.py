@@ -33,7 +33,10 @@ T = TypeVar("T")
 
 #: Files whose churn says nothing about a projection: the telemetry database
 #: and its journal are written on every request, including the one asking.
-_IGNORED_PREFIXES = ("telemetry.db",)
+# ``workspace.sqlite`` itself is signed: a commit lands in the file (DELETE
+# journal mode), so its size and mtime move with every revision. Its transient
+# rollback journal and staging files are not.
+_IGNORED_PREFIXES = ("telemetry.db", "workspace.sqlite-", ".workspace.sqlite.")
 
 #: Enough for every open workspace's handful of projections. A payload is a
 #: few tens of kilobytes; the bound is against a long-lived process browsing

@@ -220,14 +220,14 @@ KINDS: tuple[ArtifactKind, ...] = (
         storage=("Data",),
         bundle_label="Data",
         viewer="data",
-        note="Registered in workspace.json; joins are listed as tables too.",
+        note="Registered in the manifest; joins are listed as tables too.",
     ),
     ArtifactKind(
         "join", "Join", "member", "derived", "schema_only",
         viewer="data",
         parent="table",
         indexed=False,
-        note="Declared in workspace.json and listed as a table.",
+        note="Declared in the manifest and listed as a table.",
     ),
     ArtifactKind(
         "skill", "Skill", "bundle", "work_product", "text",
@@ -269,7 +269,9 @@ KINDS: tuple[ArtifactKind, ...] = (
 #: Workspace paths that hold no artifact: the engagement's machinery. Each is
 #: here for its own reason, so a new folder cannot hide among them unnoticed.
 RUNTIME_PATHS: dict[str, str] = {
-    "workspace.json": "the manifest: identity, revision, and table and join declarations",
+    "workspace.sqlite": "the manifest: identity, revision, and table and join declarations",
+    "workspace.json": "the manifest before chunk 4a′, migrated to workspace.sqlite on open",
+    "workspace.legacy.json": "the pre-migration manifest, kept as a read-only backup",
     "AgentRuns": "durable run records and their proposal, context and receipt sidecars",
     "AssistantChats": "chat transcripts and their artifacts",
     "Imports": "staged intake batches before they are applied",

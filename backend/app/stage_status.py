@@ -30,6 +30,7 @@ no flag and is read exactly as it was: the record sweeps on every read.
 from __future__ import annotations
 
 import json
+import sqlite3
 import logging
 import threading
 import time
@@ -73,15 +74,23 @@ def _key(root: Path | str) -> str:
     return str(Path(root).resolve())
 
 
+def _is_workspace(root: Path | str) -> bool:
+    from . import workspace_manifest
+
+    return workspace_manifest.exists(root)
+
+
 def _path(root: Path | str) -> Path:
     return Path(root) / DIRNAME / FILENAME
 
 
 def enabled(root: Path | str) -> bool:
     """Whether the workspace at ``root`` keeps a stored status."""
+    from . import workspace_manifest
+
     try:
-        definition = json.loads((Path(root) / "workspace.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        definition = workspace_manifest.read(root)
+    except (OSError, ValueError, sqlite3.Error):
         return False
     return isinstance(definition, dict) and bool(definition.get(FLAG))
 
@@ -166,7 +175,7 @@ def refresh(root: Path | str, compute: Callable[[], dict] | None = None) -> dict
         # and one computed in this request cannot differ.
         stages = json.loads(json.dumps(stages, default=str))
         with _lock(_file_locks, root):
-            if not (Path(root) / "workspace.json").exists():
+            if not _is_workspace(root):
                 return stages
             data = _read(root)
             data.update(
@@ -222,7 +231,7 @@ def _work() -> None:
     while True:
         key = _next_due()
         try:
-            if (Path(key) / "workspace.json").exists():
+            if _is_workspace(key):
                 refresh(key)
         except Exception:
             # The answer stays marked out of date, so the next read schedules

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from app import accounts, auth, config, registry, workspaces
+from app import workspace_manifest
 from app.workspaces import WorkspaceError
 
 
@@ -24,7 +25,7 @@ def test_a_workspace_lands_in_its_owners_home(tmp_path):
     ws = workspaces.create_workspace("Procurement Audit")
     assert ws.root == tmp_path / "Users" / accounts.LOCAL_USER_ID / "Workspaces" / "procurement-audit"
     assert ws.dir_name == "procurement-audit"
-    assert (ws.root / "workspace.json").is_file()
+    assert workspace_manifest.db_path(ws.root).is_file()
 
 
 def test_identity_is_separate_from_location():
@@ -33,7 +34,7 @@ def test_identity_is_separate_from_location():
     assert ws.id == ws.uid
     assert ws.dir_name == "procurement-audit"
     assert ws.name == "Procurement Audit"
-    stored = json.loads((ws.root / "workspace.json").read_text(encoding="utf-8"))
+    stored = workspace_manifest.read(ws.root)
     assert stored["uid"] == ws.uid and stored["owner_id"] == accounts.LOCAL_USER_ID
 
 
@@ -165,7 +166,10 @@ def test_reconcile_registers_a_hand_moved_workspace():
     root = _plant_legacy_workspace(accounts.LOCAL_USER_ID, "procurement", "procurement")
     summary = registry.reconcile()
     assert summary == {"scanned": 1, "stamped": 1, "registered": 1}
-    stored = json.loads((root / "workspace.json").read_text(encoding="utf-8"))
+    stored = workspace_manifest.read(root)
+    # Reconcile migrated the hand-moved JSON and kept it as a backup.
+    assert (root / workspace_manifest.LEGACY_BACKUP_FILENAME).is_file()
+    assert not (root / "workspace.json").exists()
     assert stored["uid"].startswith("ws_")
     assert stored["owner_id"] == accounts.LOCAL_USER_ID
     assert stored["legacy_slug"] == "procurement"
@@ -177,9 +181,8 @@ def test_reconcile_registers_a_hand_moved_workspace():
 def test_reconcile_is_idempotent():
     _plant_legacy_workspace(accounts.LOCAL_USER_ID, "procurement", "procurement")
     first = registry.reconcile()
-    stamped = json.loads(
-        (config.data_root() / "Users" / accounts.LOCAL_USER_ID / "Workspaces"
-         / "procurement" / "workspace.json").read_text(encoding="utf-8")
+    stamped = workspace_manifest.read(
+        config.data_root() / "Users" / accounts.LOCAL_USER_ID / "Workspaces" / "procurement"
     )
     second = registry.reconcile()
     assert first["registered"] == 1

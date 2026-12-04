@@ -1,10 +1,11 @@
 """Workspace model and storage.
 
 A workspace is the unit of an engagement: a folder holding the auditor's data
-files plus a JSON definition of the tables and joins built on them::
+files plus a manifest of the tables and joins built on them::
 
     Workspaces/<id>/
-        workspace.json   ← engagement manifest + table/join definitions
+        workspace.sqlite ← engagement manifest + table/join definitions
+                           (``workspace_manifest``; was workspace.json)
         Data/            ← the uploaded data files
         Planning/        ← APM, planning context, and RCM row sidecars
         DataTests/       ← independently persisted Data Test definitions
@@ -25,6 +26,7 @@ import keyword
 import os
 import re
 import shutil
+import sqlite3
 import time
 import tokenize
 import uuid
@@ -37,7 +39,7 @@ from pathlib import Path
 import polars as pl
 
 from . import config  # noqa: F401  # loads .env before any path is resolved
-from . import artifact_provenance, loader, profiler, stage_status
+from . import artifact_provenance, loader, profiler, stage_status, workspace_manifest
 from .field_names import resolve_columns
 from .text import counted, plural_word
 
@@ -61,7 +63,7 @@ def write_json_atomic(path: Path, payload: dict) -> None:
     before_meta = None
     # The prior contents are read only to describe them for state telemetry, and
     # the recorder below ignores exactly the paths written most often (run.json,
-    # workspace.json, and the Debug tree itself). Deciding that up front keeps a
+    # the manifest, and the Debug tree itself). Deciding that up front keeps a
     # hot save from parsing a record whose "before" is then discarded.
     if _traces_artifact_transitions(path) and path.exists():
         try:
@@ -147,7 +149,7 @@ def _traces_artifact_transitions(path: Path) -> bool:
         return False
     if stage_status.DIRNAME in path.parts:
         return False
-    if path.name == "workspace.json":
+    if path.name in (workspace_manifest.LEGACY_JSON_FILENAME, workspace_manifest.MANIFEST_DB_FILENAME):
         return False
     if path.name == "run.json" and "AgentRuns" in path.parts:
         return False
@@ -160,12 +162,12 @@ def _record_atomic_artifact_transition(path: Path, before: dict | None, payload:
     if not _traces_artifact_transitions(path):
         return
     root = path.parent
-    while root != root.parent and not (root / "workspace.json").exists():
+    while root != root.parent and not workspace_manifest.exists(root):
         root = root.parent
-    if not (root / "workspace.json").exists():
+    if not workspace_manifest.exists(root):
         return
     try:
-        workspace_id = str(json.loads((root / "workspace.json").read_text(encoding="utf-8")).get("id") or root.name)
+        workspace_id = str(workspace_manifest.read(root).get("id") or root.name)
         from . import debug_store
         after = _debug_artifact_meta(path, payload)
         relative = str(path.relative_to(root))
@@ -339,7 +341,8 @@ def workspace_write_lock(root: Path) -> threading.RLock:
 
 
 # Audit artifacts are deliberately stored as independently replaceable files.
-# ``workspace.json`` is now the engagement manifest: it owns identity, the
+# The manifest (``workspace.sqlite``, read and written only through
+# ``workspace_manifest``) owns identity, the
 # optimistic-concurrency revision, and data-workbench configuration.  The
 # collections below are hydrated into the same in-memory shape the rest of the
 # application already consumes, which keeps read-side call sites simple while
@@ -502,7 +505,7 @@ _LAZY_ARTIFACTS = frozenset({"planning", *_ARTIFACT_COLLECTIONS, *_ARTIFACT_OBJE
 
 # Parsed artifacts keyed by ``(root, revision, name)``.  Artifacts cannot change
 # without the manifest revision changing with them: ``_save_locked`` writes the
-# sidecars and then ``workspace.json``, and nothing else under the root writes a
+# sidecars and then the manifest, and nothing else under the root writes a
 # collection.  That makes the revision a sound key for the parsed form.
 #
 # Entries are shared and never mutated — hydration hands out a copy and keeps
@@ -664,7 +667,7 @@ def _migrate_artifacts(root: Path, definition: dict) -> dict:
         return definition
     with workspace_write_lock(root):
         # Another opener may have completed the migration while we waited.
-        definition = json.loads((root / "workspace.json").read_text(encoding="utf-8"))
+        definition = workspace_manifest.read(root)
         if int(definition.get("schema_version") or 1) >= SCHEMA_VERSION:
             return definition
         planning = {**_PLANNING_DEFAULT, **dict(definition.get("planning") or {})}
@@ -696,7 +699,7 @@ def _migrate_artifacts(root: Path, definition: dict) -> dict:
             write_json_atomic(_artifact_object_path(root, name), dict(definition.get(name) or {}))
         manifest = {key: definition.get(key) for key in _MANIFEST_FIELDS if key in definition}
         manifest["schema_version"] = SCHEMA_VERSION
-        write_json_atomic(root / "workspace.json", manifest)
+        workspace_manifest.write(root, manifest)
         return manifest
 
 
@@ -1042,10 +1045,11 @@ def _migrate_finding_narrative(item: dict) -> None:
 class Workspace:
     def __init__(self, root: Path):
         self.root = Path(root)
-        self.definition_path = self.root / "workspace.json"
-        definition = _migrate_artifacts(
-            self.root, json.loads(read_text_with_retry(self.definition_path))
-        )
+        try:
+            manifest = workspace_manifest.read(self.root)
+        except (workspace_manifest.ManifestError, sqlite3.Error) as error:
+            raise WorkspaceError(f"Workspace manifest is unreadable: {error}") from error
+        definition = _migrate_artifacts(self.root, manifest)
         # Set before anything else can miss an attribute: ``__getattr__``
         # consults these, so they must exist before the first lazy name.
         self._loaded: set[str] = set()
@@ -1177,15 +1181,15 @@ class Workspace:
             expected = self.revision
         current = 0
         on_disk = None
-        if self.definition_path.exists():
+        if workspace_manifest.exists(self.root):
             try:
-                on_disk = json.loads(self.definition_path.read_text(encoding="utf-8"))
+                on_disk = workspace_manifest.read(self.root)
                 current = int(on_disk.get("revision") or 0)
                 # Sticky: an instance loaded before the flag was adopted must
                 # not write it back out of the manifest.
                 if on_disk.get(stage_status.FLAG):
                     self.status_store = True
-            except (OSError, json.JSONDecodeError, TypeError, ValueError, AttributeError):
+            except (sqlite3.Error, TypeError, ValueError, AttributeError):
                 on_disk = None
                 current = 0
         if current != expected:
@@ -1215,7 +1219,7 @@ class Workspace:
 
                 transaction = prepare_artifact_writes(self, writes)
                 apply_artifact_writes(writes)
-            write_json_atomic(self.definition_path, definition)
+            workspace_manifest.write(self.root, definition)
         except Exception:
             if transaction is not None:
                 from .workspace_transactions import rollback_artifact_writes
@@ -2732,7 +2736,7 @@ def open_workspace(actor, workspace_ref: str) -> Workspace:
     if row is None or not accessible(actor, row):
         raise WorkspaceError(f"Workspace '{workspace_ref}' not found.")
     root = workspace_root(row["owner_id"], row["dir_name"])
-    if not (root / "workspace.json").exists():
+    if not workspace_manifest.exists(root):
         raise WorkspaceError(f"Workspace '{workspace_ref}' not found.")
     from .workspace_transactions import recover_linked_writes
 
@@ -2756,26 +2760,20 @@ def _adopt_status_store(root: Path) -> None:
     """
     if not stage_status.ENABLED:
         return
-    path = root / "workspace.json"
 
-    def unflagged() -> dict | None:
+    def unflagged() -> bool:
         try:
-            definition = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if not isinstance(definition, dict) or definition.get(stage_status.FLAG):
-            return None
-        return definition
+            definition = workspace_manifest.read(root)
+        except (sqlite3.Error, ValueError):
+            return False
+        return not definition.get(stage_status.FLAG)
 
-    if unflagged() is None:
+    if not unflagged():
         return
     with workspace_write_lock(root):
         # Another opener may have adopted it while we waited.
-        definition = unflagged()
-        if definition is None:
-            return
-        definition[stage_status.FLAG] = True
-        write_json_atomic(path, definition)
+        if unflagged():
+            workspace_manifest.update(root, **{stage_status.FLAG: True})
 
 
 def list_workspaces(actor=None) -> list[dict]:
@@ -2844,16 +2842,15 @@ def read_revision(workspace_id: str, actor=None) -> int:
     which it was otherwise paying for twice on every workspace request.
 
     Recovery is deliberately not run here.  ``recover_linked_writes`` resolves
-    interrupted artifact writes but never rewrites ``workspace.json``, so the
+    interrupted artifact writes but never rewrites the manifest, so the
     revision it would leave behind is the one already on disk; the route's own
     ``load_workspace`` still performs the recovery pass before reading anything.
     """
-    path = workspace_root_of(workspace_id, actor) / "workspace.json"
+    root = workspace_root_of(workspace_id, actor)
     try:
-        definition = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        return workspace_manifest.read_revision(root)
+    except (sqlite3.Error, ValueError, OSError) as error:
         raise WorkspaceError(f"Workspace '{workspace_id}' not found.") from error
-    return int(definition.get("revision") or 0)
 
 
 def create_workspace(name: str, description: str = "", actor=None) -> Workspace:
@@ -2867,7 +2864,7 @@ def create_workspace(name: str, description: str = "", actor=None) -> Workspace:
     user_workspaces_dir(principal.user_id).mkdir(parents=True, exist_ok=True)
     root = workspace_root(principal.user_id, dir_name)
     if root.exists():
-        if (root / "workspace.json").exists():
+        if workspace_manifest.exists(root):
             raise WorkspaceError(f"A workspace named '{dir_name}' already exists.")
         # No manifest means no workspace: the remains of an earlier delete that
         # could not finish.  Clear them rather than blocking the name forever.
@@ -2877,24 +2874,21 @@ def create_workspace(name: str, description: str = "", actor=None) -> Workspace:
         _remove_tree(root)
     uid = new_workspace_uid()
     (root / "Data").mkdir(parents=True)
-    (root / "workspace.json").write_text(
-        json.dumps(
-            {
-                "schema_version": SCHEMA_VERSION,
-                "revision": 0,
-                "id": uid,
-                "uid": uid,
-                "owner_id": principal.user_id,
-                "name": name,
-                "description": str(description).strip(),
-                "created": date.today().isoformat(),
-                "tables": [],
-                "joins": [],
-                **({stage_status.FLAG: True} if stage_status.ENABLED else {}),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+    workspace_manifest.create(
+        root,
+        {
+            "schema_version": SCHEMA_VERSION,
+            "revision": 0,
+            "id": uid,
+            "uid": uid,
+            "owner_id": principal.user_id,
+            "name": name,
+            "description": str(description).strip(),
+            "created": date.today().isoformat(),
+            "tables": [],
+            "joins": [],
+            **({stage_status.FLAG: True} if stage_status.ENABLED else {}),
+        },
     )
     register(principal.user_id, uid, dir_name, name=name)
     return Workspace(root)
@@ -2916,11 +2910,8 @@ def delete_workspace(workspace_id: str, actor=None) -> None:
     # The manifest goes first: a folder without one is not a workspace, so if
     # the rest cannot be removed the workspace is still gone and the leftover
     # is recognisable as one (see ``create_workspace``).
-    manifest = ws.root / "workspace.json"
     try:
-        manifest.unlink()
-    except FileNotFoundError:
-        pass
+        workspace_manifest.remove(ws.root)
     except OSError as error:
         raise WorkspaceError(f"Could not delete workspace: {error}") from error
     _remove_tree(ws.root)

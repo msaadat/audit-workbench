@@ -20,12 +20,13 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import threading
 import time
 import uuid
 from typing import Any, Iterator
 
-from . import telemetry_db
+from . import telemetry_db, workspace_manifest
 from .workspaces import WorkspaceError
 
 SESSION_ID = uuid.uuid4().hex
@@ -108,10 +109,10 @@ def workspace_root(workspace_id: str) -> Path:
     hinted = _context.get().get("workspace_root")
     if hinted:
         candidate = Path(str(hinted))
-        if (candidate / "workspace.json").exists():
+        if workspace_manifest.exists(candidate):
             try:
-                stored = json.loads((candidate / "workspace.json").read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                stored = workspace_manifest.read(candidate)
+            except (OSError, ValueError, sqlite3.Error):
                 stored = {}
             if str(stored.get("id") or candidate.name) == value:
                 return candidate
@@ -125,7 +126,7 @@ def workspace_root(workspace_id: str) -> Path:
     if row is None:
         raise WorkspaceError(f"Workspace '{value}' not found.")
     root = registry.workspace_root(row["owner_id"], row["dir_name"])
-    if not (root / "workspace.json").exists():
+    if not workspace_manifest.exists(root):
         raise WorkspaceError(f"Workspace '{value}' not found.")
     return root
 
@@ -492,7 +493,7 @@ def capture_structural_state(workspace: Any, *, trigger: str, run_id: str | None
         except Exception as error: joins.append({"name": entry.get("name"), "error": str(error)})
     artifacts = []
     for folder in workspace.root.iterdir():
-        if folder.name in {DEBUG_DIRNAME, "Data", "workspace.json"} or not folder.is_dir(): continue
+        if folder.name in {DEBUG_DIRNAME, "Data"} or not folder.is_dir(): continue
         for path in folder.rglob("*"):
             if not path.is_file(): continue
             try: stat = path.stat()
@@ -506,8 +507,8 @@ def capture_structural_state(workspace: Any, *, trigger: str, run_id: str | None
         )
         handle.commit()
     try:
-        definition = json.loads(workspace.definition_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError): definition = {}
+        definition = workspace_manifest.read(workspace.root)
+    except (OSError, ValueError, sqlite3.Error): definition = {}
     try:
         from . import llm
         runtime = {"assistant": llm.status(), "agent": llm.agent_status(),

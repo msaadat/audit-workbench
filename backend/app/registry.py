@@ -5,7 +5,7 @@ and the control-plane row that maps its globally unique ``uid`` to that
 location.  Every path under the data root is derived here, so the resolver in
 :mod:`.workspaces` is the only way a workspace ID becomes a filesystem root.
 
-    <DATA_ROOT>/Users/<owner_id>/Workspaces/<dir_name>/workspace.json
+    <DATA_ROOT>/Users/<owner_id>/Workspaces/<dir_name>/workspace.sqlite
 
 Identity and location are deliberately separate.  ``uid`` is globally unique,
 opaque, appears in URLs, and never changes — it is what sharing will key on.
@@ -22,8 +22,8 @@ workspaces to moving folders.
 
 from __future__ import annotations
 
-import json
 import re
+import sqlite3
 import secrets
 import threading
 import time
@@ -222,20 +222,28 @@ def accessible(principal, row: dict) -> bool:
 
 
 # ------------------------------------------------------------------ reconcile
-def _read_manifest(path: Path) -> dict | None:
+def _is_workspace(folder: Path) -> bool:
+    from . import workspace_manifest
+
+    return workspace_manifest.exists(folder)
+
+
+def _read_manifest(folder: Path) -> dict | None:
+    # A workspace folder still holding workspace.json is migrated to its
+    # database by this read, under the workspace's write lock.
+    from . import workspace_manifest
+
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        parsed = workspace_manifest.read(folder)
+    except (OSError, ValueError, sqlite3.Error):
         return None
     return parsed if isinstance(parsed, dict) else None
 
 
-def _stamp(path: Path, definition: dict, updates: dict) -> dict:
-    from .workspaces import write_json_atomic
+def _stamp(folder: Path, definition: dict, updates: dict) -> dict:
+    from . import workspace_manifest
 
-    stamped = {**definition, **updates}
-    write_json_atomic(path, stamped)
-    return stamped
+    return workspace_manifest.update(folder, **updates)
 
 
 _reconciled: set[str] = set()
@@ -289,10 +297,9 @@ def reconcile() -> dict:
             # and this pass picks it up.
             continue
         for folder in sorted((home / WORKSPACES_DIRNAME).glob("*")):
-            manifest = folder / "workspace.json"
-            if not folder.is_dir() or not manifest.is_file():
+            if not folder.is_dir() or not _is_workspace(folder):
                 continue
-            definition = _read_manifest(manifest)
+            definition = _read_manifest(folder)
             if definition is None:
                 continue
             summary["scanned"] += 1
@@ -300,7 +307,7 @@ def reconcile() -> dict:
             if not uid:
                 uid = new_workspace_uid()
                 legacy = str(definition.get("id") or folder.name)
-                definition = _stamp(manifest, definition, {
+                definition = _stamp(folder, definition, {
                     # ``id`` is set too, so the manifest is self-consistent the
                     # moment it is stamped rather than only after the next save.
                     # The slug it used to hold survives as ``legacy_slug``,

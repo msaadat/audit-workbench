@@ -41,7 +41,12 @@ def test_capture_covers_artifacts_and_excludes_sources_and_history(workspace_wit
         str(path.relative_to(ws.root)).replace("\\", "/")
         for path in checkpoints.surface(ws)
     }
-    assert "workspace.json" in captured
+    # The manifest is a database row now (chunk 4a′): a capture records it as
+    # the JSON workspace.json held, not as a file of the surface.
+    summary = _capture(ws)
+    recorded = {path for path in checkpoints._manifest(ws, summary["id"])}
+    assert "workspace.json" in recorded
+    assert "workspace.sqlite" not in captured
     assert not any(path.startswith("Data/") for path in captured)
     assert not any(path.startswith("AgentRuns/") for path in captured)
     assert not any(path.startswith("AssistantChats/") for path in captured)

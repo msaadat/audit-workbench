@@ -1244,6 +1244,37 @@ database.
   index lists to exactly one file, and internal kinds to none.
 - On `procurement` the layer lists 30 files in 111 ms.
 
+**4a′, first part done (4 December 2026): the workspace database.**
+`workspace.json` is now `workspace.sqlite`, behind one accessor
+(`app/workspace_manifest.py`), with no behaviour change:
+
+- **Schema.** One `workspace` row (identity, revision, schema version, name,
+  created, and an `extra` column holding any other key verbatim, such as the
+  stage-status flag), and `tables` and `joins` tables holding each entry in
+  order. `read` returns exactly the dict `workspace.json` held.
+- **Migrated on open,** under the write lock: the database is built under a
+  temporary name and renamed into place, then the JSON renamed to
+  `workspace.legacy.json` and kept. An interrupted migration finishes on the
+  next open. Registry reconcile migrates a hand-moved workspace the same way.
+- **Every reader and writer routed through it** — the save path, open,
+  create and delete, the status-flag adoption, the revision read in `main.py`,
+  stage status, the transaction journal's recovery, registry reconcile, and
+  the debug store. `test_workspace_manifest` fails if any other module names
+  the manifest's files.
+- **Checkpoints** capture the manifest as the JSON `workspace.json` held,
+  under that name, and restore by importing it; the revision is still stamped
+  forward. A checkpoint taken before the migration holds the same JSON and
+  restores the same way.
+- **DELETE journal mode,** not WAL, so every commit moves the database file
+  that the projection cache signs.
+- **Measured** on copies of the four local workspaces: each migrated to an
+  identical manifest (revisions 330–1,031 kept), `read_revision` takes
+  0.04 ms, and a capture, save and rollback on procurement restored the state
+  with the revision stamped forward. The suite passes.
+
+Next in 4a′: the `files` table in the same database, content as real files,
+and the first native kinds.
+
 4a is done. 4a′ (the workspace database and native files) and 4b (the needs
 declarations and their test) can start now, alongside step 2. 4e must not come
 before 4c, or the graph would schedule a findings node that still assumes RCM

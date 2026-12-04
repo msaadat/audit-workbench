@@ -134,6 +134,16 @@ backend/app/
 |- workspaces.py               - Workspace model, persistence, revisioned save
 |                                semantics, the open_workspace resolver, CRUD
 |                                helpers, audit entities
+|- workspace_manifest.py       - the workspace database (``workspace.sqlite``):
+|                                the manifest — identity, the revision,
+|                                settings, tables and joins — behind the one
+|                                accessor every reader and writer goes
+|                                through; migrated from ``workspace.json`` on
+|                                open, which is kept as
+|                                ``workspace.legacy.json``. DELETE journal
+|                                mode, so a commit moves the file the
+|                                projection cache signs. Checkpoints capture it
+|                                as the JSON ``workspace.json`` held
 |- workspace_transactions.py   - compare-and-swap mutation helper used by the
 |                                workflow engine for conflict-aware commits
 |- artifact_kinds.py           - the kind registry: one declaration per ref
@@ -565,7 +575,11 @@ frontend/src/
   reuse it. A save diffs only what was hydrated.
 - Workspace writes are revisioned. `main.py` exposes `ETag` /
   `X-Workspace-Revision`, and mutating requests may supply `If-Match` to get
-  strict optimistic concurrency.
+  strict optimistic concurrency. The revision and the rest of the manifest live
+  in `workspace.sqlite` (`app/workspace_manifest.py`), the one accessor; a test
+  fails if any other module names the manifest's files. `telemetry.db` stays a
+  separate database: losing it costs history, losing the manifest costs the
+  engagement.
 - The workflow engine uses `workspace_transactions.mutate(...)` plus parent hash
   checks to detect conflicts when committing generated artifacts.
 

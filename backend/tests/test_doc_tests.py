@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import doc_tests, documents, llm, working_papers, workspaces
+from app import workspace_manifest
 from app.agent import runner
 from app.main import create_app
 from conftest import wait_run
@@ -48,7 +49,7 @@ def test_vouching_builder_freezes_seeded_sample_outside_workspace(workspace_with
     assert len(test["items"]) == 2
     assert set(test["items"][0]["frozen"]) == {"invoice_no", "amount", "tx_date"}
     assert (ws.root / "DocTests" / f"{test['id']}.json").is_file()
-    workspace_json = json.loads((ws.root / "workspace.json").read_text(encoding="utf-8"))
+    workspace_json = workspace_manifest.read(ws.root)
     assert "DocTests" not in workspace_json
     assert "frozen" not in workspace_json
 
