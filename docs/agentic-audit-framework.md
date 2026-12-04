@@ -579,13 +579,17 @@ in a collection, and not as a container pointing at content kept elsewhere:
 - **the manifest** — identity, the revision and settings such as
   `status_store` as one row; `tables` and `joins` as tables of their own;
 - **`files`** — one row per native file, as above;
-- **later, the artifact-index cache** keyed by revision. The backend
+- ~~later, the artifact-index cache keyed by revision~~ — built in memory
+  instead (5 December 2026; see the fifth part below). The backend
   performance review measured parsing as cheap — `workspace.json` is 1–3 KB
   and its parses cost microseconds — and recomputation as the cost: the
   artifact index is rebuilt from every sidecar on each `get_artifact` and
-  listing (90–110 ms on procurement), and readiness sweeps take 237–441 ms. A
-  cache of the index's entries, hashes and provenance, rebuilt only for what
-  changed, is where SQLite pays.
+  listing (90–110 ms on procurement), and readiness sweeps take 237–441 ms.
+  Measured again, the index's cost is Document Test hydration, which reads
+  files written outside the revision, so a revision key would serve stale
+  entries; and the sound key, the signature of every file, signs
+  `workspace.sqlite` itself, so a cache written into it would invalidate
+  itself and every other cached projection.
 
 One database rather than a separate files database because of the revision:
 every write is checked against it, and a native file's row and the revision
@@ -1379,11 +1383,39 @@ last of the first native kinds.
   `test_requirement_mapping_files` rather than on a copy of real data.
   The backend suite passes.
 
-Next in 4a′: the artifact-index cache in the workspace database.
+**4a′, fifth part done (5 December 2026): the artifact-index cache — in
+memory, not in the database.** Decided with the auditor after measuring.
 
-4a is done. 4a′ (the workspace database and native files) and 4b (the needs
-declarations and their test) can start now, alongside step 2. 4e must not come
-before 4c, or the graph would schedule a findings node that still assumes RCM
+- **What the index costs.** On copies of the local workspaces a build takes
+  52–74 ms on treasury (188 entries) and 8–11 ms on procurement (94, since
+  it was recreated). Nearly all of it is Document Test hydration — resolving
+  each test's populations against schemas, readings and cycle rulesets —
+  and those, like skills, working papers and consolidation suggestions, are
+  files written outside the revision.
+- **So the key is the files, not the revision.** `artifact_index.build`
+  goes through `projection_cache`, the cache the record, the status and the
+  planning page already use: keyed by the path, size and mtime of every file
+  under the workspace (2.4 ms to sign), plus — new, through `cached(…,
+  also=…)` — the auditor's reusable skills folder, the one thing the index
+  lists from outside the workspace. Single-flight, so a burst of listings
+  draws once. A cached read is about 2 ms.
+- **Never for unsaved changes.** The cached index is drawn from a fresh load
+  of the workspace on disk. It stands in for the caller's instance only when
+  `Workspace.has_unsaved_changes()` is false (no manifest field or hydrated
+  artifact differs from what it was loaded or last saved as) and the
+  instance is at the revision the index was drawn at; otherwise the index is
+  drawn from the instance, as before. A caller gets its own list of the
+  shared entries, which it must not change.
+- **Why not in `workspace.sqlite`.** A cache needs no atomicity with the
+  revision, which is the one reason the files table shares the database; it
+  would ride along in checkpoints and exports; and writing it would move the
+  file the signature signs. The cost is that a restarted server draws each
+  index once. `test_artifact_index_cache` covers the hit, a save, a write
+  outside the revision, unsaved changes and an instance behind the disk; the
+  backend suite passes.
+
+4a and 4a′ are done. 4b (the needs declarations and their test) can start
+now, alongside step 2. 4e must not come before 4c, or the graph would schedule a findings node that still assumes RCM
 rows. The RCM's move to native storage (4f) comes after 4c rather than before
 it.
 

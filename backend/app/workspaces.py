@@ -1429,12 +1429,35 @@ class Workspace:
         self.created: str = definition.get("created") or ""
         self.tables: list[dict] = list(definition.get("tables") or [])
         self.joins: list[dict] = list(definition.get("joins") or [])
+        self._manifest_snapshot = self._manifest_state()
         # Artifact collections, objects, and planning are deliberately not read
         # here.  Most routes name one or two of the thirteen, and an agent run
         # reloads its workspace on every commit, so parsing every sidecar under
         # the root at construction was a fixed cost paid by requests that never
         # looked at the result.  ``__getattr__`` reads an artifact the first time
         # it is named and records the pristine state its save diffs against.
+
+    def _manifest_state(self) -> tuple:
+        """The manifest fields as this instance holds them, copied."""
+        return copy.deepcopy((
+            self.name, self.description, self.created, self.owner_id,
+            self.legacy_slug, self.status_store, self.tables, self.joins,
+        ))
+
+    def has_unsaved_changes(self) -> bool:
+        """Whether this instance holds anything its load or last save did not.
+
+        True for a changed manifest field or a hydrated artifact that differs
+        from the state its save would diff against — and, conservatively, for
+        an artifact hydration retired a legacy field from, until it is saved.
+        A projection cached for the workspace on disk may stand in for this
+        instance only when this is False and the revisions agree.
+        """
+        if self._manifest_state() != self._manifest_snapshot:
+            return True
+        return any(
+            self.__dict__.get(name) != self._artifact_snapshot.get(name) for name in self._loaded
+        )
 
     # ------------------------------------------------------------- hydration
     def __getattr__(self, name: str):
@@ -1589,6 +1612,7 @@ class Workspace:
         self.revision = current + 1
         self.schema_version = SCHEMA_VERSION
         self._artifact_snapshot = after_artifacts
+        self._manifest_snapshot = self._manifest_state()
         stage_status.mark_dirty(self)
         if request_state is not None:
             request_state["revision"] = self.revision

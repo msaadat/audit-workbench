@@ -99,6 +99,11 @@ def _scope_root(workspace: Workspace, scope: str) -> Path:
     raise SkillError("A skill's scope is workspace or reusable.")
 
 
+def reusable_root(workspace: Workspace) -> Path:
+    """Where this auditor's reusable skills live, outside any workspace."""
+    return _scope_root(workspace, "reusable")
+
+
 def _folder(workspace: Workspace, scope: str, name: str) -> Path:
     if not NAME_RE.match(str(name or "")):
         raise SkillError(
@@ -508,6 +513,7 @@ __all__ = [
     "load_skill",
     "parse_skill_md",
     "remove_skill",
+    "reusable_root",
     "save_skill",
     "summary",
     "validate_against",

@@ -410,7 +410,11 @@ backend/app/
    |- context_bundles.py       - bounded command-router context bundle
    |- actions.py               - registered action catalog and executors
    |- ledger.py                - domain-neutral action graph validation
-   |- artifact_index.py        - artifact selectors and canonical resolution
+   |- artifact_index.py        - artifact selectors and canonical resolution;
+   |                             the index kept in memory (projection_cache)
+   |                             while no file under the workspace or the
+   |                             auditor's reusable skills changes, and never
+   |                             served for an instance with unsaved changes
    |- joins.py                 - deterministic join inference/diagnostics
    |- suggest.py               - deterministic validation rule suggestions
    |- data_map.py              - the data map: facts, masters, children, the

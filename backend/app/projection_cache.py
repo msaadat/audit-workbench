@@ -27,7 +27,7 @@ import os
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Callable, Iterable, TypeVar
 
 T = TypeVar("T")
 
@@ -83,8 +83,17 @@ def workspace_signature(root: Path | str) -> str:
     return digest.hexdigest()
 
 
-def cached(root: Path | str, name: str, compute: Callable[[], T]) -> T:
+def cached(
+    root: Path | str,
+    name: str,
+    compute: Callable[[], T],
+    *,
+    also: Iterable[Path | str] = (),
+) -> T:
     """``compute()``'s value for the workspace at ``root`` as it stands now.
+
+    ``also`` names folders outside the workspace the projection reads — an
+    auditor's reusable skills — signed with it, so a change there misses too.
 
     Answered from memory while nothing under ``root`` has changed since it was
     computed; computed once, by the first of any concurrent callers, otherwise.
@@ -98,6 +107,8 @@ def cached(root: Path | str, name: str, compute: Callable[[], T]) -> T:
     """
     key = (str(root), name)
     signature = workspace_signature(root)
+    for folder in also:
+        signature += ":" + workspace_signature(folder)
     with _entries_lock:
         hit = _entries.get(key)
         if hit is not None and hit[0] == signature:

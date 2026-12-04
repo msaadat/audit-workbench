@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 
 from .. import (
     analysis_memos,
+    projection_cache,
     artifact_kinds,
     artifact_provenance,
     cycle_rulesets,
@@ -63,6 +64,42 @@ def _entry(
 
 
 def build(workspace: Workspace) -> dict:
+    """The engagement's artifact index: every entry, its hash and provenance.
+
+    Kept between calls while nothing it reads has changed (framework 4a′).
+    Most of its cost is Document Test hydration, which reads schemas,
+    readings and rulesets written outside the revision, so the key is not the
+    revision but ``projection_cache``'s signature of every file under the
+    workspace, and of the auditor's reusable skills — the one thing listed
+    from outside it. An index drawn for the workspace on disk stands in for
+    ``workspace`` only when that instance is unchanged since it was loaded or
+    saved and at the revision the index was drawn at; otherwise it is drawn
+    from the instance, unsaved changes and all.
+
+    The entries are shared with later callers: read them, never change them.
+    """
+    if workspace.has_unsaved_changes():
+        return _build(workspace)
+    try:
+        reusable = skills.reusable_root(workspace)
+    except Exception:
+        # A workspace outside the registry's layout has no home to sign.
+        return _build(workspace)
+    root = workspace.root
+
+    def draw() -> tuple[int, dict]:
+        fresh = Workspace(root)
+        return fresh.revision, _build(fresh)
+
+    revision, index = projection_cache.cached(
+        root, "artifact_index", draw, also=(reusable,)
+    )
+    if revision != workspace.revision:
+        return _build(workspace)
+    return {"revision": index["revision"], "entries": list(index["entries"])}
+
+
+def _build(workspace: Workspace) -> dict:
     entries: list[dict] = []
     planning = workspace.planning
     entries.append(_entry("planning", "apm", "Audit planning memorandum", planning,
