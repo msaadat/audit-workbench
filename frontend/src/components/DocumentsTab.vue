@@ -28,6 +28,7 @@ import StructuredEvidenceSheet from './documents/StructuredEvidenceSheet.vue'
 import VisionSettingsDrawer from './shell/VisionSettingsDrawer.vue'
 import { annotateDocxContainer, type DocxAnnotationResult, type DocxNoteInput } from './documents/docxAnnotations'
 import FileBadge from './documents/FileBadge.vue'
+import { chipCitationsInMarkdown, citeIdsFromHref, citedIds, splitCitations } from './documents/citationMarkers'
 import { documentStatus } from '../composables/documentStatus'
 import {
   DOCUMENT_QUEUES, documentLabel, documentMeta, documentTone, documentsStatus, filterDocuments, isAnalysed, isModelTyped,
@@ -403,6 +404,53 @@ const visibleObservations = computed(() => (
 ))
 const pageNotes = computed(() => (quietObservation.value ? [] : highlights.value?.notes ?? []))
 
+// --- Citations -------------------------------------------------------------
+// The prose cites `[ac01-c1]`; the reader gets a `p.N` chip that opens the page,
+// and the full list of passages sits folded, by page, below.
+const analysisCitations = computed(() => analysis.value?.effective?.citations ?? [])
+/** The summary with its citation markers turned into page chips. */
+const summaryChipped = computed(() => chipCitationsInMarkdown(
+  summaryDraft.value || '_No summary was written._',
+  analysisCitations.value,
+))
+/** Each observation without its markers, and the chips they stood for. */
+const observationParts = computed(() => visibleObservations.value.map(text => splitCitations(text, analysisCitations.value)))
+const citedInReading = computed(() => citedIds(summaryDraft.value, notesDraft.value))
+
+const sourceScope = ref<'cited' | 'all'>('cited')
+/** A reading that cites nothing has no "cited" subset to narrow to. */
+const effectiveSourceScope = computed(() => (citedInReading.value.size && sourceScope.value === 'cited' ? 'cited' : 'all'))
+const citedCount = computed(() => analysisCitations.value.filter(citation => citedInReading.value.has(citation.id)).length)
+const sourceGroups = computed(() => {
+  const pool = effectiveSourceScope.value === 'cited'
+    ? analysisCitations.value.filter(citation => citedInReading.value.has(citation.id))
+    : analysisCitations.value
+  const byPage = new Map<number, DocumentAnalysisCitation[]>()
+  for (const citation of pool) {
+    const held = byPage.get(citation.page)
+    if (held) held.push(citation)
+    else byPage.set(citation.page, [citation])
+  }
+  return [...byPage].sort(([a], [b]) => a - b).map(([page, items]) => ({ page, items }))
+})
+
+/** One click handler for every chip drawn inside rendered Markdown. */
+function onChipClick(event: MouseEvent) {
+  const link = (event.target as HTMLElement | null)?.closest?.('a')
+  const ids = citeIdsFromHref(link?.getAttribute('href'))
+  if (!ids) return
+  event.preventDefault()
+  void openCitationById(ids[0])
+}
+function openCitationById(id: string) {
+  const citation = analysisCitations.value.find(item => item.id === id)
+  return citation ? openCitation(citation) : undefined
+}
+/** The citation excerpt on one line, full text in the tooltip. */
+function citationLine(citation: DocumentAnalysisCitation): string {
+  return citation.evidence_kind === 'visual' ? citation.description || 'Visual region' : citation.excerpt || ''
+}
+
 const docxNotes = computed<DocxNoteInput[]>(() =>
   findings.value.map((text, index) => ({
     key: `note:${index + 1}`,
@@ -652,6 +700,8 @@ function cycleGrouping() {
 }
 
 const current = computed(() => previewPages.value.find(page => page.page === currentPage.value) || previewPages.value[0])
+/** The page's structured Markdown, or '' when the extraction has none (older or scanned pages). */
+const currentMarkdown = computed(() => (current.value?.markdown || '').trim())
 const isPdf = computed(() => !!selected.value && /\.pdf$/i.test(selected.value.file))
 const isDocx = computed(() => !!selected.value && /\.docx$/i.test(selected.value.file))
 const isImage = computed(() => !!selected.value && /\.(png|jpe?g|webp|bmp)$/i.test(selected.value.file))
@@ -1631,6 +1681,9 @@ onUnmounted(() => {
               </article>
               <div ref="docxContainer" class="docx-frame" :class="{ loading: docxLoading }" :aria-busy="docxLoading" />
             </div>
+            <!-- The Text view renders the page's structured Markdown where the
+                 extraction produced any, and the plain text where it did not. -->
+            <MarkdownView v-else-if="currentMarkdown" class="page-text page-markdown" :markdown="currentMarkdown" />
             <pre v-else class="page-text">{{ current?.text || 'No extractable text on this page.' }}</pre>
           </div>
         </main>
@@ -1781,7 +1834,7 @@ onUnmounted(() => {
                     <button type="button" class="obs-link" @click="readingTab = 'notes'">Edit</button>
                   </header>
                   <ol class="observations-list">
-                    <li v-for="(obs, index) in visibleObservations" :key="index">
+                    <li v-for="(obs, index) in observationParts" :key="index">
                       <button
                         type="button"
                         class="obs-item"
@@ -1789,8 +1842,19 @@ onUnmounted(() => {
                         @click="focusObservation(index)"
                       >
                         <span class="obs-num aw-figure">{{ index + 1 }}</span>
-                        <span class="obs-text">{{ obs }}</span>
+                        <span class="obs-text">{{ obs.text }}</span>
                       </button>
+                      <!-- Chips sit beside the button, not in it: a button cannot hold buttons. -->
+                      <span v-if="obs.chips.length" class="obs-cites">
+                        <button
+                          v-for="chip in obs.chips"
+                          :key="chip.page"
+                          type="button"
+                          class="cite-chip"
+                          :title="plural(chip.ids.length, 'passage') + ' on page ' + chip.page"
+                          @click="openCitationById(chip.ids[0])"
+                        >p.{{ chip.page }}</button>
+                      </span>
                     </li>
                   </ol>
                   <button
@@ -1818,7 +1882,7 @@ onUnmounted(() => {
                 <!-- Prose summary for planning/policy/minutes documents -->
                 <template v-if="!hasStructuredSummary">
                   <MarkdownEditor v-if="editingReading" v-model="summaryDraft" class="reading-editor" />
-                  <MarkdownView v-else :markdown="summaryDraft || '_No summary was written._'" class="reading-text" />
+                  <MarkdownView v-else :markdown="summaryChipped" class="reading-text" @click="onChipClick" />
                 </template>
 
                 <!-- Structured extracted fields right beside the PDF -->
@@ -1865,32 +1929,42 @@ onUnmounted(() => {
                 </section>
 
                 <!-- When structured fields already carry inline p.N badges, tuck raw source fragments behind a disclosure so they don't dominate the pane. -->
-                <details v-if="analysis.effective.citations.length && hasRecords" class="source-excerpts">
+                <!-- The passages behind the reading: folded, then by page, one line each.
+                     The chips in the prose are the way in; this is the full record. -->
+                <details v-if="analysis.effective.citations.length" class="source-excerpts">
                   <summary>
-                    Source excerpts · <span class="aw-figure">{{ plural(analysis.effective.citations.length, 'citation') }}</span>
+                    Sources · <span class="aw-figure">{{ plural(analysis.effective.citations.length, 'passage') }}</span>
+                    <span v-if="citedCount" class="sources-cited"> · {{ citedCount }} cited above</span>
                   </summary>
-                  <div class="analysis-sources">
-                    <button v-for="citation in analysis.effective.citations" :key="`${citation.id}:${citation.page}`" type="button" @click="openCitation(citation)">
-                      <strong>
-                        <span class="aw-figure">{{ citation.id }}</span> · Page {{ citation.page }}
-                        <span v-if="citation.evidence_kind === 'visual'" class="visual-tag">AI visual description</span>
-                      </strong>
-                      <span v-if="citation.evidence_kind === 'visual'">{{ citation.description || 'Visual region' }}</span>
-                      <span v-else>{{ citation.excerpt }}</span>
-                    </button>
+                  <div v-if="citedCount && citedCount < analysis.effective.citations.length" class="sources-scope" role="group" aria-label="Which passages to list">
+                    <button type="button" :class="{ active: effectiveSourceScope === 'cited' }" @click="sourceScope = 'cited'">Cited above <span class="aw-figure">{{ citedCount }}</span></button>
+                    <button type="button" :class="{ active: effectiveSourceScope === 'all' }" @click="sourceScope = 'all'">All <span class="aw-figure">{{ analysis.effective.citations.length }}</span></button>
                   </div>
+                  <details
+                    v-for="group in sourceGroups"
+                    :key="group.page"
+                    class="source-page"
+                    :open="group.page === currentPage || undefined"
+                  >
+                    <summary>
+                      <span>Page {{ group.page }}</span>
+                      <span class="source-count aw-figure">{{ group.items.length }}</span>
+                    </summary>
+                    <button
+                      v-for="citation in group.items"
+                      :key="citation.id"
+                      type="button"
+                      class="source-line"
+                      :class="{ cited: citedInReading.has(citation.id) }"
+                      :title="citationLine(citation)"
+                      @click="openCitation(citation)"
+                    >
+                      <span class="source-id aw-figure">{{ citation.id }}</span>
+                      <span v-if="citation.evidence_kind === 'visual'" class="visual-tag">AI visual</span>
+                      <span class="source-text">{{ citationLine(citation) }}</span>
+                    </button>
+                  </details>
                 </details>
-                <section v-else-if="analysis.effective.citations.length" class="analysis-sources">
-                  <h4 class="aw-label">Where it says so</h4>
-                  <button v-for="citation in analysis.effective.citations" :key="`${citation.id}:${citation.page}`" type="button" @click="openCitation(citation)">
-                    <strong>
-                      <span class="aw-figure">{{ citation.id }}</span> · Page {{ citation.page }}
-                      <span v-if="citation.evidence_kind === 'visual'" class="visual-tag">AI visual description</span>
-                    </strong>
-                    <span v-if="citation.evidence_kind === 'visual'">{{ citation.description || 'Visual region' }}</span>
-                    <span v-else>{{ citation.excerpt }}</span>
-                  </button>
-                </section>
                 <p v-else class="muted">No validated source citations were generated.</p>
 
                 <details class="technical-details">
@@ -2299,6 +2373,8 @@ onUnmounted(() => {
 .fields-door b { color: var(--aw-ink-strong); font-weight: 600; }
 .fields-door .aw-icon { color: var(--aw-teal); }
 .page-text { min-height: 25rem; margin: 0; padding: 1.35rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); font-family: var(--aw-font-sans); white-space: pre-wrap; line-height: 1.65; box-shadow: var(--aw-shadow-sm); }
+/* Rendered Markdown wraps itself; pre-wrap would turn its source newlines into gaps. */
+.page-text.page-markdown { white-space: normal; line-height: 1.55; }
 
 /* --- the reading ---------------------------------------------------------- */
 .reading-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--aw-border); background: var(--aw-panel); }
@@ -2438,7 +2514,42 @@ onUnmounted(() => {
   font-size: var(--aw-text-xs);
   font-weight: 600;
 }
-.source-excerpts .analysis-sources { margin-top: .55rem; }
+.source-excerpts .sources-cited { color: var(--aw-muted); font-weight: 400; }
+.sources-scope { display: inline-flex; gap: 2px; margin: .5rem 0 .25rem; padding: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
+.sources-scope button {
+  padding: .1rem .5rem; border: 0; border-radius: calc(var(--aw-radius-control) - 2px);
+  background: transparent; color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); cursor: pointer;
+}
+.sources-scope button.active { background: var(--aw-panel); color: var(--aw-ink-strong); font-weight: 600; box-shadow: var(--aw-shadow-sm); }
+/* One group per page; the page on screen opens itself. */
+.source-page { border-top: 1px solid var(--aw-border); }
+.source-page:first-of-type { margin-top: .4rem; }
+.source-page > summary {
+  display: flex; align-items: center; gap: .4rem; padding: .3rem 0;
+  color: var(--aw-ink); font-weight: 600;
+}
+.source-count { color: var(--aw-muted); font-weight: 400; }
+/* A passage is one line; the whole excerpt is its tooltip, the page its target. */
+.source-line {
+  display: flex; align-items: baseline; gap: .4rem; width: 100%;
+  padding: .2rem .35rem; border: 0; border-radius: var(--aw-radius-control);
+  background: transparent; color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); text-align: left; cursor: pointer;
+}
+.source-line:hover { background: var(--aw-panel); color: var(--aw-ink); }
+.source-id { flex: none; color: var(--aw-muted); }
+.source-line.cited .source-id { color: var(--aw-accent); }
+.source-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A page chip: where a sentence of the reading comes from. */
+.cite-chip, .reading-text :deep(a[href^='#cite-']) {
+  display: inline-block; padding: 0 .35rem;
+  border: 1px solid var(--aw-accent-line); border-radius: var(--aw-radius-pill);
+  background: var(--aw-accent-soft); color: var(--aw-accent);
+  font-family: var(--aw-font-mono); font-size: var(--aw-text-2xs); font-weight: 600; line-height: 1.5;
+  text-decoration: none; cursor: pointer; vertical-align: 1px;
+}
+.cite-chip:hover, .reading-text :deep(a[href^='#cite-']):hover { border-color: var(--aw-accent); }
+.obs-cites { display: flex; flex-wrap: wrap; gap: .25rem; padding: 0 .45rem .2rem 2.15rem; }
 
 .reading-text { color: var(--aw-ink); }
 .reading-editor { min-height: 14rem; }
@@ -2480,12 +2591,7 @@ onUnmounted(() => {
 .coverage-warning p { margin: .25rem 0 0; }
 .coverage-warning ul { margin: .35rem 0 0; padding-left: 1.1rem; }
 .analysis-section { display: flex; flex-direction: column; gap: .5rem; }
-.analysis-sources { display: grid; gap: .375rem; }
-.analysis-sources h4, .analysis-section h4 { margin: 0; }
-.analysis-sources button { display: grid; gap: .25rem; width: 100%; padding: .5rem .625rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-panel); color: inherit; font: inherit; font-size: var(--aw-text-xs); text-align: left; cursor: pointer; }
-.analysis-sources button:hover { border-color: var(--aw-teal); }
-.analysis-sources button strong { display: flex; align-items: center; gap: .375rem; color: var(--aw-ink-strong); font-weight: 600; }
-.analysis-sources button > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; color: var(--aw-ink-soft); line-height: 1.45; }
+.analysis-section h4 { margin: 0; }
 .visual-tag { padding: 0 .375rem; border-radius: var(--aw-radius-pill); background: var(--aw-accent-soft); color: var(--aw-accent); font-size: var(--aw-text-2xs); font-weight: 600; }
 .candidate-compare { display: grid; gap: .625rem; padding: .75rem; border: 1px solid var(--aw-info-line); border-radius: var(--aw-radius-control); background: var(--aw-info-soft); }
 .candidate-compare h4 { margin: 0; font-size: var(--aw-text-sm); }

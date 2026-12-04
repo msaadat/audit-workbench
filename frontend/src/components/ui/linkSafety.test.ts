@@ -18,6 +18,12 @@ describe('safeHref', () => {
     expect(safeHref('https://example.com')).toBe('https://example.com')
   })
 
+  it('allows a citation chip fragment and nothing else that starts with #', () => {
+    expect(safeHref('#cite-ac01-c1,ac01-c2')).toBe('#cite-ac01-c1,ac01-c2')
+    expect(safeHref('#top')).toBeNull()
+    expect(safeHref('#cite-"onclick=x')).toBeNull()
+  })
+
   it('refuses a protocol-relative address, which starts with a slash but leaves the site', () => {
     expect(safeHref('//attacker.example/pixel')).toBeNull()
     expect(safeHref('/\\attacker.example')).toBeNull()
