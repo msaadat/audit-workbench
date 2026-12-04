@@ -6,11 +6,14 @@ import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
 import { api } from '../../api'
 import { TERMINAL_STATUSES } from '../../composables/useAgentRun'
+import UiTriageCounts, { type TriageCount } from '../ui/UiTriageCounts.vue'
+import UiEmptyState from '../ui/UiEmptyState.vue'
 import type {
   AgentRun,
   AuditDocument,
   RequirementMappingRow,
   RequirementMappingSummary,
+  RequirementTargetCitation,
   RequirementVerdict,
 } from '../../types'
 
@@ -224,10 +227,142 @@ async function removeMapping(basis: string) {
   }
 }
 
+const VERDICT_ICON: Record<RequirementVerdict, string> = {
+  covered: 'aw-icon aw-icon-circle-check',
+  partly_covered: 'aw-icon aw-icon-circle-alert',
+  not_found: 'aw-icon aw-icon-circle-x',
+}
+
+/** The notes say "Not stated" where a requirement names no one; shown in bold
+ *  beside the action, a placeholder reads as a role. */
+const PLACEHOLDER_ACTOR = /^(not stated|not specified|unspecified|none|n\/a|unknown)\.?$/i
+function actorOf(row: RequirementMappingRow): string {
+  const actor = (row.actor || '').trim()
+  return PLACEHOLDER_ACTOR.test(actor) ? '' : actor
+}
+
 function verdictLabel(verdict: RequirementVerdict): string {
   if (verdict === 'covered') return 'Covered'
   if (verdict === 'partly_covered') return 'Partly covered'
   return 'Not found'
+}
+
+/* ------------------------------------------------------------- overview */
+const judgedTotal = computed(() => activeMapping.value?.judged ?? 0)
+function share(count: number): number {
+  return judgedTotal.value ? (count / judgedTotal.value) * 100 : 0
+}
+const coveredShare = computed(() => Math.round(share(activeMapping.value?.counts.covered ?? 0)))
+const multipleTargets = computed(() => (activeMapping.value?.target_documents.length ?? 0) > 1)
+const targetTitles = computed(() =>
+  (activeMapping.value?.target_documents ?? []).map(item => item.title || item.document_id),
+)
+const updatedLabel = computed(() => {
+  const value = activeMapping.value?.updated_at
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? ''
+    : date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+})
+
+/* ------------------------------------------------------------- sections
+   Requirements are grouped by the first heading level at which they differ.
+   Every requirement of one regulation usually shares the document's title,
+   so grouping on the top of the path would put them all in one group. */
+const sharedDepth = computed(() => {
+  const paths = (activeMapping.value?.rows ?? [])
+    .map(row => row.heading_path || [])
+    .filter(path => path.length)
+  if (!paths.length) return 0
+  let depth = 0
+  while (paths.every(path => path.length > depth + 1 && path[depth] === paths[0][depth])) depth += 1
+  return depth
+})
+
+function sectionOf(row: RequirementMappingRow): string {
+  const path = row.heading_path || []
+  return path[sharedDepth.value] || path[path.length - 1] || 'Other requirements'
+}
+
+interface SectionGroup {
+  name: string
+  rows: RequirementMappingRow[]
+  counts: Record<RequirementVerdict, number>
+}
+
+function groupRows(rows: RequirementMappingRow[]): SectionGroup[] {
+  const groups: SectionGroup[] = []
+  const byName = new Map<string, SectionGroup>()
+  for (const row of rows) {
+    const name = sectionOf(row)
+    let group = byName.get(name)
+    if (!group) {
+      group = { name, rows: [], counts: { covered: 0, partly_covered: 0, not_found: 0 } }
+      byName.set(name, group)
+      groups.push(group)
+    }
+    group.rows.push(row)
+    group.counts[row.verdict] += 1
+  }
+  return groups
+}
+
+const allSections = computed(() => groupRows(activeMapping.value?.rows ?? []))
+const sectionFilter = ref<string | null>(null)
+const showSections = ref(false)
+function toggleSection(name: string) {
+  sectionFilter.value = sectionFilter.value === name ? null : name
+}
+
+const triageCounts = computed<TriageCount[]>(() => {
+  const counts = activeMapping.value?.counts ?? { covered: 0, partly_covered: 0, not_found: 0 }
+  return [
+    { key: 'all', label: 'All', value: judgedTotal.value },
+    { key: 'not_found', label: 'Not found', value: counts.not_found, tone: 'danger' },
+    { key: 'partly_covered', label: 'Partly covered', value: counts.partly_covered, tone: 'warn' },
+    { key: 'covered', label: 'Covered', value: counts.covered, tone: 'ok' },
+  ]
+})
+function selectVerdict(key: string) {
+  verdictFilter.value = key as 'all' | RequirementVerdict
+}
+
+const visibleSections = computed(() =>
+  groupRows(
+    filteredRows.value.filter(row => !sectionFilter.value || sectionOf(row) === sectionFilter.value),
+  ),
+)
+const visibleCount = computed(() =>
+  visibleSections.value.reduce((sum, group) => sum + group.rows.length, 0),
+)
+
+/* ------------------------------------------------------------ expansion */
+const expanded = ref<Set<string>>(new Set())
+function toggleRow(key: string) {
+  const next = new Set(expanded.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expanded.value = next
+}
+const allExpanded = computed(() =>
+  visibleCount.value > 0
+  && visibleSections.value.every(group => group.rows.every(row => expanded.value.has(row.requirement_key))),
+)
+function toggleAll() {
+  expanded.value = allExpanded.value
+    ? new Set()
+    : new Set(visibleSections.value.flatMap(group => group.rows.map(row => row.requirement_key)))
+}
+
+/** Where a policy clause sits: the id the reasoning cites it by (`[T2]`), its
+ *  page and section, and its document only when more than one is mapped — one
+ *  name repeated on every clause is noise. */
+function clauseLabel(cit: RequirementTargetCitation): string {
+  const section = cit.heading_path?.length ? cit.heading_path[cit.heading_path.length - 1] : ''
+  const where = `p.${cit.page}${section ? ` · ${section}` : ''}`
+  const located = multipleTargets.value ? `${cit.title} · ${where}` : where
+  return cit.candidate_id ? `${cit.candidate_id} · ${located}` : located
 }
 
 onMounted(() => {
@@ -241,27 +376,25 @@ onUnmounted(stopPolling)
 <template>
   <section class="req-map">
     <header class="req-map-head">
-      <div>
-        <h2>Regulation → Policy → Procedure Mapping</h2>
-        <p class="req-map-sub">
-          Compares every requirement extracted from the regulation's section notes against candidate clauses in your selected policy and procedure documents.
+      <div class="req-map-title">
+        <h2 class="aw-type-section">Regulation mapping</h2>
+        <p v-if="!activeMapping" class="aw-type-meta">
+          Each requirement in a regulation's section notes, judged against the clauses retrieved from the policies and procedures you choose.
         </p>
       </div>
-      <div class="req-map-head-actions">
-        <Button
-          label="Back to documents"
-          icon="aw-icon aw-icon-arrow-left"
-          size="small"
-          severity="secondary"
-          outlined
-          @click="emit('close')"
-        />
-      </div>
+      <Button
+        label="Back to documents"
+        icon="aw-icon aw-icon-arrow-left"
+        size="small"
+        severity="secondary"
+        text
+        @click="emit('close')"
+      />
     </header>
 
-    <div class="req-map-controls">
-      <div class="control-group">
-        <label class="control-label">Source regulation</label>
+    <div class="setup">
+      <div class="setup-field">
+        <span class="aw-label">Regulation</span>
         <Select
           v-model="sourceDocumentId"
           :options="sourceOptions"
@@ -272,16 +405,16 @@ onUnmounted(stopPolling)
           class="source-select"
         />
       </div>
-
-      <div class="control-group targets-group">
-        <label class="control-label">Target policy / procedure documents</label>
-        <div class="target-chips">
+      <div class="setup-field setup-targets">
+        <span class="aw-label">against</span>
+        <div class="target-toggles">
           <button
             v-for="doc in targetCandidates"
             :key="doc.id"
             type="button"
-            class="target-chip"
-            :class="{ active: targetDocumentIds.includes(doc.id) }"
+            class="target-toggle"
+            :class="{ on: targetDocumentIds.includes(doc.id) }"
+            :aria-pressed="targetDocumentIds.includes(doc.id)"
             @click="toggleTarget(doc.id)"
           >
             <i
@@ -290,13 +423,12 @@ onUnmounted(stopPolling)
             />
             <span>{{ doc.title || doc.source }}</span>
           </button>
-          <span v-if="!targetCandidates.length" class="muted">
-            Import at least one policy or procedure document to map against.
+          <span v-if="!targetCandidates.length" class="aw-type-meta">
+            Import a policy or procedure to map against.
           </span>
         </div>
       </div>
-
-      <div class="run-actions">
+      <div class="setup-actions">
         <Button
           :label="running ? 'Mapping…' : 'Map requirements'"
           :icon="running ? 'aw-icon aw-icon-spin aw-icon-loader-circle' : 'aw-icon aw-icon-play'"
@@ -312,174 +444,230 @@ onUnmounted(stopPolling)
           severity="secondary"
           outlined
           :disabled="running"
-          v-tooltip.bottom="'Re-evaluate all requirements against current documents'"
+          v-tooltip.bottom="'Judge every requirement again against the current documents'"
           @click="startMapping(true)"
         />
       </div>
     </div>
 
-    <div v-if="mappings.length > 1" class="saved-bar">
-      <span class="control-label">Saved mappings</span>
-      <div class="saved-tabs">
-        <button
-          v-for="item in mappings"
-          :key="item.basis"
-          type="button"
-          class="saved-tab"
-          :class="{ active: activeMapping?.basis === item.basis }"
-          @click="selectedBasis = item.basis"
-        >
-          <span>{{ item.source_title }}</span>
-          <span class="muted">({{ item.judged }}/{{ item.total_requirements }})</span>
-          <span v-if="!item.current" class="stale-badge">Stale</span>
-        </button>
-      </div>
+    <div v-if="mappings.length > 1" class="saved">
+      <span class="aw-label">Saved mappings</span>
+      <button
+        v-for="item in mappings"
+        :key="item.basis"
+        type="button"
+        class="saved-tab"
+        :class="{ on: activeMapping?.basis === item.basis }"
+        @click="selectedBasis = item.basis"
+      >
+        <span>{{ item.source_title }}</span>
+        <span class="aw-figure muted">{{ item.judged }}/{{ item.total_requirements }}</span>
+        <span v-if="!item.current" class="tag tag-warn">Out of date</span>
+      </button>
     </div>
 
     <template v-if="activeMapping">
-      <div class="summary-bar">
-        <div class="summary-metrics">
-          <button
-            type="button"
-            class="metric-pill"
-            :class="{ active: verdictFilter === 'all' }"
-            @click="verdictFilter = 'all'"
+      <section class="overview" aria-label="Coverage overview">
+        <div class="overview-row">
+          <div class="headline">
+            <span class="headline-figure aw-figure">{{ coveredShare }}%</span>
+            <span class="headline-words">
+              fully covered ·
+              <span class="aw-figure">{{ activeMapping.counts.covered }}</span> of
+              <span class="aw-figure">{{ judgedTotal }}</span><template v-if="activeMapping.pending">
+                · <span class="aw-figure">{{ activeMapping.pending }}</span> to judge</template>
+            </span>
+          </div>
+          <div
+            class="coverage-bar"
+            role="img"
+            :aria-label="`${activeMapping.counts.covered} covered, ${activeMapping.counts.partly_covered} partly covered, ${activeMapping.counts.not_found} not found`"
           >
-            All <b class="aw-figure">{{ activeMapping.judged }}</b>
-            <span v-if="activeMapping.pending" class="muted"> / {{ activeMapping.total_requirements }}</span>
-          </button>
-          <button
-            type="button"
-            class="metric-pill"
-            data-verdict="not_found"
-            :class="{ active: verdictFilter === 'not_found' }"
-            @click="verdictFilter = 'not_found'"
-          >
-            Not found <b class="aw-figure">{{ activeMapping.counts.not_found }}</b>
-          </button>
-          <button
-            type="button"
-            class="metric-pill"
-            data-verdict="partly_covered"
-            :class="{ active: verdictFilter === 'partly_covered' }"
-            @click="verdictFilter = 'partly_covered'"
-          >
-            Partly covered <b class="aw-figure">{{ activeMapping.counts.partly_covered }}</b>
-          </button>
-          <button
-            type="button"
-            class="metric-pill"
-            data-verdict="covered"
-            :class="{ active: verdictFilter === 'covered' }"
-            @click="verdictFilter = 'covered'"
-          >
-            Covered <b class="aw-figure">{{ activeMapping.counts.covered }}</b>
-          </button>
-          <span class="status-tag" :data-current="activeMapping.current">
-            {{ activeMapping.current ? 'Current' : 'Stale' }}
-          </span>
+            <span class="seg seg-ok" :style="{ width: `${share(activeMapping.counts.covered)}%` }" />
+            <span class="seg seg-warn" :style="{ width: `${share(activeMapping.counts.partly_covered)}%` }" />
+            <span class="seg seg-danger" :style="{ width: `${share(activeMapping.counts.not_found)}%` }" />
+          </div>
+          <div class="legend">
+            <span><i class="dot dot-ok" />Covered <b class="aw-figure">{{ activeMapping.counts.covered }}</b></span>
+            <span><i class="dot dot-warn" />Partly <b class="aw-figure">{{ activeMapping.counts.partly_covered }}</b></span>
+            <span><i class="dot dot-danger" />Not found <b class="aw-figure">{{ activeMapping.counts.not_found }}</b></span>
+          </div>
         </div>
-        <div class="summary-tools">
-          <InputText
-            v-model="query"
+        <div class="overview-meta aw-type-meta">
+          <span class="doc-name">{{ activeMapping.source_title }}</span>
+          <i class="aw-icon aw-icon-arrow-right" aria-hidden="true" />
+          <span class="doc-name">{{ targetTitles.join(', ') }}</span>
+          <span :class="['tag', activeMapping.current ? 'tag-ok' : 'tag-warn']">
+            {{ activeMapping.current ? 'Current' : 'Out of date' }}
+          </span>
+          <template v-if="updatedLabel"><span class="sep">·</span>Updated {{ updatedLabel }}</template>
+          <template v-if="activeMapping.model"><span class="sep">·</span>{{ activeMapping.model }}</template>
+          <span class="meta-spacer" />
+          <Button
+            v-if="allSections.length > 1"
+            :label="showSections ? 'Hide sections' : `By section (${allSections.length})`"
+            :icon="showSections ? 'aw-icon aw-icon-chevron-up' : 'aw-icon aw-icon-chevron-down'"
+            iconPos="right"
             size="small"
-            placeholder="Filter requirements, gaps, citations…"
-            class="filter-input"
+            text
+            severity="secondary"
+            :aria-expanded="showSections"
+            @click="showSections = !showSections"
           />
           <Button
             icon="aw-icon aw-icon-trash-2"
             size="small"
             text
             severity="secondary"
-            aria-label="Delete mapping"
-            v-tooltip.bottom="'Delete saved mapping'"
+            aria-label="Delete this mapping"
+            v-tooltip.bottom="'Delete this mapping'"
             @click="removeMapping(activeMapping.basis)"
           />
         </div>
+
+        <div v-if="showSections && allSections.length > 1" class="sections">
+          <button
+            v-for="group in allSections"
+            :key="group.name"
+            type="button"
+            class="section-line"
+            :class="{ on: sectionFilter === group.name, dim: sectionFilter && sectionFilter !== group.name }"
+            :aria-pressed="sectionFilter === group.name"
+            @click="toggleSection(group.name)"
+          >
+            <span class="section-name" :title="group.name">{{ group.name }}</span>
+            <span class="mini-bar" aria-hidden="true">
+              <span class="seg seg-ok" :style="{ flexGrow: group.counts.covered }" />
+              <span class="seg seg-warn" :style="{ flexGrow: group.counts.partly_covered }" />
+              <span class="seg seg-danger" :style="{ flexGrow: group.counts.not_found }" />
+            </span>
+            <span class="section-count aw-figure">{{ group.rows.length }}</span>
+          </button>
+        </div>
+      </section>
+
+      <div class="toolbar">
+        <UiTriageCounts :counts="triageCounts" :active="verdictFilter" @select="selectVerdict" />
+        <button v-if="sectionFilter" type="button" class="tag tag-filter" @click="sectionFilter = null">
+          {{ sectionFilter }}
+          <i class="aw-icon aw-icon-x" aria-hidden="true" />
+        </button>
+        <span class="toolbar-spacer" />
+        <Button
+          :label="allExpanded ? 'Collapse all' : 'Expand all'"
+          :icon="allExpanded ? 'aw-icon aw-icon-chevrons-down-up' : 'aw-icon aw-icon-chevrons-up-down'"
+          size="small"
+          text
+          severity="secondary"
+          :disabled="!visibleCount"
+          @click="toggleAll"
+        />
+        <InputText
+          v-model="query"
+          size="small"
+          placeholder="Search requirements, gaps, clauses"
+          class="filter-input"
+        />
       </div>
 
-      <div class="table-wrap">
-        <table class="req-table">
-          <thead>
-            <tr>
-              <th class="col-idx">#</th>
-              <th class="col-req">Regulatory requirement</th>
-              <th class="col-verdict">Verdict</th>
-              <th class="col-cov">Policy &amp; procedure coverage</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in filteredRows" :key="row.requirement_key">
-              <td class="col-idx aw-figure">{{ row.requirement_index }}</td>
-              <td class="col-req">
-                <div v-if="row.heading_path?.length" class="req-path">
-                  {{ row.heading_path.join(' › ') }}
-                </div>
-                <div class="req-action">
-                  <strong v-if="row.actor">{{ row.actor }}:</strong> {{ row.action }}
-                </div>
-                <div
-                  v-if="row.timing_or_frequency || row.threshold || row.evidence_expected"
-                  class="req-meta"
-                >
-                  <span v-if="row.timing_or_frequency">Timing: {{ row.timing_or_frequency }}</span>
-                  <span v-if="row.threshold">Threshold: {{ row.threshold }}</span>
-                  <span v-if="row.evidence_expected">Evidence: {{ row.evidence_expected }}</span>
-                </div>
-                <div v-if="row.source_citations?.length" class="cite-row">
-                  <button
-                    v-for="cit in row.source_citations"
-                    :key="cit.id"
-                    type="button"
-                    class="cite-chip"
-                    :title="cit.excerpt"
-                    @click="emit('open-document', activeMapping.source_document_id, cit.page)"
-                  >
-                    {{ activeMapping.source_title }} · p.{{ cit.page }}
-                  </button>
-                </div>
-              </td>
-              <td class="col-verdict">
-                <span class="verdict-pill" :data-verdict="row.verdict">
-                  {{ verdictLabel(row.verdict) }}
+      <div class="req-list">
+        <section v-for="group in visibleSections" :key="group.name" class="req-group">
+          <header class="group-head">
+            <span class="group-name">{{ group.name }}</span>
+            <span class="group-counts aw-type-meta">
+              <span v-if="group.counts.not_found" class="count-danger"><b class="aw-figure">{{ group.counts.not_found }}</b> not found</span>
+              <span v-if="group.counts.partly_covered" class="count-warn"><b class="aw-figure">{{ group.counts.partly_covered }}</b> partly</span>
+              <span v-if="group.counts.covered" class="count-ok"><b class="aw-figure">{{ group.counts.covered }}</b> covered</span>
+            </span>
+          </header>
+
+          <article
+            v-for="row in group.rows"
+            :key="row.requirement_key"
+            class="req"
+            :data-verdict="row.verdict"
+            :class="{ open: expanded.has(row.requirement_key) }"
+          >
+            <button
+              type="button"
+              class="req-line"
+              :aria-expanded="expanded.has(row.requirement_key)"
+              @click="toggleRow(row.requirement_key)"
+            >
+              <span class="req-index aw-figure">{{ row.requirement_index }}</span>
+              <i :class="['verdict-icon', VERDICT_ICON[row.verdict]]" aria-hidden="true" />
+              <span class="req-body">
+                <span class="req-text">
+                  <strong v-if="actorOf(row)">{{ actorOf(row) }}</strong>
+                  {{ row.action }}
                 </span>
-              </td>
-              <td class="col-cov">
+                <span v-if="row.gap && !expanded.has(row.requirement_key)" class="req-gap">
+                  {{ row.gap }}
+                </span>
+              </span>
+              <span class="verdict-word">{{ verdictLabel(row.verdict) }}</span>
+              <i class="aw-icon aw-icon-chevron-right req-chevron" aria-hidden="true" />
+            </button>
+
+            <div v-if="expanded.has(row.requirement_key)" class="req-detail">
+              <div class="detail-col">
+                <span class="aw-label">Regulation says</span>
+                <p v-if="row.timing_or_frequency || row.threshold || row.evidence_expected" class="req-facts">
+                  <span v-if="row.timing_or_frequency"><em>When</em> {{ row.timing_or_frequency }}</span>
+                  <span v-if="row.threshold"><em>Threshold</em> {{ row.threshold }}</span>
+                  <span v-if="row.evidence_expected"><em>Evidence</em> {{ row.evidence_expected }}</span>
+                </p>
+                <button
+                  v-for="cit in row.source_citations"
+                  :key="cit.id"
+                  type="button"
+                  class="quote"
+                  @click="emit('open-document', activeMapping.source_document_id, cit.page)"
+                >
+                  <span class="quote-where aw-figure">p.{{ cit.page }}</span>
+                  <span class="quote-text">{{ cit.excerpt }}</span>
+                </button>
+              </div>
+              <div class="detail-col">
+                <span class="aw-label">Policy coverage</span>
                 <p class="rationale">{{ row.rationale }}</p>
-                <p v-if="row.gap" class="gap-note"><strong>Gap:</strong> {{ row.gap }}</p>
-                <div v-if="row.target_citations?.length" class="cite-row">
-                  <button
-                    v-for="cit in row.target_citations"
-                    :key="`${cit.candidate_id}-${cit.document_id}-${cit.page}`"
-                    type="button"
-                    class="cite-chip target"
-                    :title="cit.excerpt"
-                    @click="emit('open-document', cit.document_id, cit.page)"
-                  >
-                    {{ cit.title }} · p.{{ cit.page }}<template v-if="cit.heading_path?.length"> ({{ cit.heading_path[cit.heading_path.length - 1] }})</template>
-                  </button>
-                </div>
-              </td>
-            </tr>
-            <tr v-if="!filteredRows.length">
-              <td colspan="4" class="empty-row">
-                No mapped requirements match the current filter.
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                <p v-if="row.gap" class="gap"><strong>Gap</strong> {{ row.gap }}</p>
+                <button
+                  v-for="cit in row.target_citations"
+                  :key="`${cit.candidate_id}-${cit.document_id}-${cit.page}`"
+                  type="button"
+                  class="quote quote-target"
+                  @click="emit('open-document', cit.document_id, cit.page)"
+                >
+                  <span class="quote-where">{{ clauseLabel(cit) }}</span>
+                  <span class="quote-text">{{ cit.excerpt }}</span>
+                </button>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <UiEmptyState
+          v-if="!visibleCount"
+          compact
+          icon="aw-icon aw-icon-search-x"
+          title="No requirement matches"
+          description="Clear the search, the verdict filter or the section to see more."
+        />
       </div>
     </template>
 
-    <div v-else class="req-map-empty">
-      <p v-if="loading">Loading saved requirement mappings…</p>
-      <template v-else>
-        <p><strong>No requirement mapping yet.</strong></p>
-        <p class="muted">
-          Choose a source regulation and one or more policy or procedure documents above, then click <strong>Map requirements</strong>. Results are cached on disk against section-note hashes and automatically feed RCM criteria.
-        </p>
-      </template>
-    </div>
+    <UiEmptyState
+      v-else-if="loading"
+      icon="aw-icon aw-icon-loader-circle"
+      title="Loading saved mappings"
+    />
+    <UiEmptyState
+      v-else
+      icon="aw-icon aw-icon-scale"
+      title="No regulation mapped yet"
+      description="Choose a regulation and the policies or procedures to map it against, then Map requirements. Verdicts are kept against the section notes they read, so a repeat costs nothing, and they feed the RCM's criteria."
+    />
   </section>
 </template>
 
@@ -487,273 +675,324 @@ onUnmounted(stopPolling)
 .req-map {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 20px;
+  gap: var(--aw-space-3);
   min-height: 0;
   flex: 1;
   overflow: auto;
+  padding: var(--aw-space-4) var(--aw-space-5);
 }
 .req-map-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--aw-space-4);
 }
-.req-map-head h2 {
-  margin: 0 0 4px;
-  font-size: 16px;
-  font-weight: 600;
-}
-.req-map-sub {
-  margin: 0;
-  font-size: 13px;
-  color: var(--aw-text-muted, #64748b);
-}
-.req-map-controls {
+.req-map-title { display: grid; gap: var(--aw-space-1); }
+.req-map-title .aw-type-meta { max-width: var(--aw-measure); margin: 0; }
+
+/* --------------------------------------------------------------- setup
+   One row: what is mapped against what, and the two actions. Labels sit
+   beside their controls rather than over them, so the bar is one control
+   high. */
+.setup {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 14px;
-  padding: 12px 14px;
-  border: 1px solid var(--aw-border, #e2e8f0);
-  border-radius: 8px;
-  background: var(--aw-surface-subtle, #f8fafc);
+  align-items: center;
+  gap: var(--aw-space-2) var(--aw-space-3);
+  padding: var(--aw-space-2) var(--aw-space-3);
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-surface);
+  background: var(--aw-panel);
 }
-.control-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.targets-group {
-  flex: 1;
-  min-width: 240px;
-}
-.control-label {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--aw-text-muted, #64748b);
-}
-.source-select {
-  min-width: 240px;
-}
-.target-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.target-chip {
+.setup-field { display: flex; align-items: center; gap: var(--aw-space-2); }
+.setup-targets { flex: 1; min-width: 16rem; }
+.source-select { min-width: 13rem; }
+.target-toggles { display: flex; flex-wrap: wrap; gap: var(--aw-space-1) var(--aw-space-2); }
+.target-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  font-size: 12px;
-  border-radius: 999px;
-  border: 1px solid var(--aw-border, #cbd5e1);
-  background: var(--aw-surface, #fff);
-  color: inherit;
+  gap: .35rem;
+  height: var(--aw-control-height-sm);
+  padding: 0 .65rem;
+  border: 1px dashed var(--aw-border-strong);
+  border-radius: var(--aw-radius-pill);
+  background: transparent;
+  color: var(--aw-ink-soft);
+  font: inherit;
+  font-size: var(--aw-text-sm);
   cursor: pointer;
 }
-.target-chip.active {
-  border-color: var(--aw-accent, #2563eb);
-  background: color-mix(in srgb, var(--aw-accent, #2563eb) 10%, transparent);
-  font-weight: 500;
+.target-toggle:hover { border-color: var(--aw-accent-line); color: var(--aw-ink); }
+.target-toggle.on {
+  border-style: solid;
+  border-color: var(--aw-accent-line);
+  background: var(--aw-accent-soft);
+  color: var(--aw-ink-strong);
+  font-weight: 600;
 }
-.run-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.saved-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.saved-tabs {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
+.setup-actions { display: flex; gap: var(--aw-space-2); margin-left: auto; }
+
+.saved { display: flex; flex-wrap: wrap; align-items: center; gap: var(--aw-space-2); }
 .saved-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  font-size: 12px;
-  border-radius: 6px;
-  border: 1px solid var(--aw-border, #e2e8f0);
+  gap: .4rem;
+  padding: .2rem .6rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control);
   background: transparent;
+  color: var(--aw-ink-soft);
+  font: inherit;
+  font-size: var(--aw-text-sm);
   cursor: pointer;
 }
-.saved-tab.active {
-  border-color: var(--aw-accent, #2563eb);
-  font-weight: 600;
+.saved-tab.on { border-color: var(--aw-accent-line); color: var(--aw-ink-strong); font-weight: 600; }
+
+/* ------------------------------------------------------------ overview
+   Two lines: the figure, the bar and the legend; then what was mapped, when,
+   and the section breakdown on request. */
+.overview {
+  display: grid;
+  gap: var(--aw-space-2);
+  padding: var(--aw-space-3) var(--aw-space-4);
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-surface);
+  background: var(--aw-panel);
 }
-.stale-badge {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #fef3c7;
-  color: #92400e;
-}
-.summary-bar {
+.overview-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-}
-.summary-metrics {
-  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--aw-space-2) var(--aw-space-5);
+}
+.headline { display: flex; align-items: baseline; gap: var(--aw-space-2); white-space: nowrap; }
+.headline-figure {
+  color: var(--aw-ink-strong);
+  font-size: var(--aw-text-2xl);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.headline-words { color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
+.coverage-bar {
+  display: flex;
+  flex: 1;
+  min-width: 12rem;
+  height: .6rem;
+  overflow: hidden;
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel-wash);
+}
+.seg { display: block; height: 100%; min-width: 0; transition: width .3s ease; }
+.seg-ok { background: var(--aw-ok); }
+.seg-warn { background: var(--aw-warn); }
+.seg-danger { background: var(--aw-danger); }
+.legend {
+  display: flex;
   flex-wrap: wrap;
-}
-.metric-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  font-size: 12px;
-  border-radius: 999px;
-  border: 1px solid var(--aw-border, #e2e8f0);
-  background: var(--aw-surface, #fff);
-  cursor: pointer;
-}
-.metric-pill.active {
-  border-color: var(--aw-accent, #2563eb);
-  font-weight: 600;
-}
-.status-tag {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #dcfce7;
-  color: #166534;
-}
-.status-tag[data-current='false'] {
-  background: #fef3c7;
-  color: #92400e;
-}
-.summary-tools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.filter-input {
-  width: 240px;
-}
-.table-wrap {
-  border: 1px solid var(--aw-border, #e2e8f0);
-  border-radius: 8px;
-  overflow: auto;
-}
-.req-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.req-table th {
-  text-align: left;
-  padding: 8px 10px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--aw-text-muted, #64748b);
-  border-bottom: 1px solid var(--aw-border, #e2e8f0);
-  background: var(--aw-surface-subtle, #f8fafc);
-}
-.req-table td {
-  padding: 10px;
-  vertical-align: top;
-  border-bottom: 1px solid var(--aw-border, #f1f5f9);
-}
-.col-idx {
-  width: 40px;
-  color: var(--aw-text-muted, #64748b);
-}
-.col-req {
-  width: 42%;
-}
-.col-verdict {
-  width: 120px;
+  gap: var(--aw-space-3);
+  color: var(--aw-ink-soft);
+  font-size: var(--aw-text-sm);
   white-space: nowrap;
 }
-.req-path {
-  font-size: 11px;
-  color: var(--aw-text-muted, #64748b);
-  margin-bottom: 3px;
-}
-.req-action {
-  line-height: 1.45;
-}
-.req-meta {
+.legend span { display: inline-flex; align-items: center; gap: .35rem; }
+.legend b { color: var(--aw-ink-strong); }
+.dot { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; }
+.dot-ok { background: var(--aw-ok); }
+.dot-warn { background: var(--aw-warn); }
+.dot-danger { background: var(--aw-danger); }
+.overview-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--aw-text-muted, #64748b);
+  align-items: center;
+  gap: .4rem;
+  margin: 0;
 }
-.verdict-pill {
-  display: inline-block;
-  font-size: 11px;
+.overview-meta .doc-name { color: var(--aw-ink); font-weight: 600; }
+.overview-meta .sep { color: var(--aw-border-strong); }
+.meta-spacer { flex: 1; }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .05rem .5rem;
+  border: 1px solid transparent;
+  border-radius: var(--aw-radius-pill);
+  font-size: var(--aw-text-xs);
   font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
 }
-.verdict-pill[data-verdict='covered'] {
-  background: #dcfce7;
-  color: #166534;
-}
-.verdict-pill[data-verdict='partly_covered'] {
-  background: #fef3c7;
-  color: #92400e;
-}
-.verdict-pill[data-verdict='not_found'] {
-  background: #fee2e2;
-  color: #991b1b;
-}
-.rationale {
-  margin: 0 0 6px;
-  line-height: 1.45;
-}
-.gap-note {
-  margin: 0 0 6px;
-  font-size: 12px;
-  color: #92400e;
-}
-.cite-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 6px;
-}
-.cite-chip {
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  border: 1px solid var(--aw-border, #cbd5e1);
-  background: var(--aw-surface-subtle, #f8fafc);
-  color: inherit;
+.tag-ok { border-color: var(--aw-ok-line); background: var(--aw-ok-soft); color: var(--aw-ok); }
+.tag-warn { border-color: var(--aw-warn-line); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
+.tag-filter {
+  border-color: var(--aw-accent-line);
+  background: var(--aw-accent-soft);
+  color: var(--aw-ink-strong);
+  font: inherit;
+  font-size: var(--aw-text-sm);
   cursor: pointer;
 }
-.cite-chip.target {
-  border-color: color-mix(in srgb, var(--aw-accent, #2563eb) 35%, transparent);
+
+.sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
+  gap: .1rem var(--aw-space-4);
+  max-height: 11rem;
+  overflow: auto;
+  padding-top: var(--aw-space-2);
+  border-top: 1px solid var(--aw-border);
 }
-.cite-chip:hover {
-  border-color: var(--aw-accent, #2563eb);
+.section-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem 1.5rem;
+  align-items: center;
+  gap: var(--aw-space-2);
+  padding: .2rem .4rem;
+  border: 0;
+  border-radius: var(--aw-radius-control);
+  background: transparent;
+  color: var(--aw-ink);
+  font: inherit;
+  font-size: var(--aw-text-sm);
+  text-align: left;
+  cursor: pointer;
 }
-.empty-row,
-.req-map-empty {
-  text-align: center;
-  padding: 32px 16px;
-  color: var(--aw-text-muted, #64748b);
+.section-line:hover { background: var(--aw-panel-wash); }
+.section-line.on { background: var(--aw-accent-soft); }
+.section-line.dim { opacity: .55; }
+.section-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mini-bar {
+  display: flex;
+  height: .4rem;
+  overflow: hidden;
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel-wash);
 }
-.muted {
-  color: var(--aw-text-muted, #64748b);
+.section-count { color: var(--aw-muted); text-align: right; }
+
+/* ------------------------------------------------------------- toolbar */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--aw-space-2); }
+.toolbar-spacer { flex: 1; }
+.filter-input { width: 16rem; }
+
+/* -------------------------------------------------------- requirements */
+.req-list { display: grid; gap: var(--aw-space-4); }
+.req-group {
+  overflow: hidden;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-surface);
+  background: var(--aw-raised);
+}
+.group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--aw-space-3);
+  padding: .55rem var(--aw-space-4);
+  border-bottom: 1px solid var(--aw-border);
+  background: var(--aw-panel);
+}
+.group-name { color: var(--aw-ink-strong); font-weight: 600; }
+.group-counts { display: flex; gap: var(--aw-space-3); }
+.count-ok b { color: var(--aw-ok); }
+.count-warn b { color: var(--aw-warn-ink); }
+.count-danger b { color: var(--aw-danger-ink); }
+
+.req { border-bottom: 1px solid var(--aw-border); }
+.req:last-child { border-bottom: 0; }
+.req-line {
+  display: grid;
+  grid-template-columns: 2rem 1.1rem minmax(0, 1fr) auto 1rem;
+  align-items: start;
+  gap: var(--aw-space-3);
+  width: 100%;
+  padding: .65rem var(--aw-space-4);
+  border: 0;
+  background: transparent;
+  color: var(--aw-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.req-line:hover,
+.req.open .req-line { background: var(--aw-panel-wash); }
+.req-index { padding-top: .1rem; color: var(--aw-muted); font-size: var(--aw-text-sm); }
+.verdict-icon { margin-top: .2rem; }
+.req[data-verdict='covered'] .verdict-icon { color: var(--aw-ok); }
+.req[data-verdict='partly_covered'] .verdict-icon { color: var(--aw-warn); }
+.req[data-verdict='not_found'] .verdict-icon { color: var(--aw-danger); }
+.req-body { display: grid; gap: .2rem; min-width: 0; }
+.req-text { line-height: 1.45; }
+.req-text strong { margin-right: .25rem; color: var(--aw-ink-strong); }
+.req-gap {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  color: var(--aw-warn-ink);
+  font-size: var(--aw-text-sm);
+}
+.req[data-verdict='not_found'] .req-gap { color: var(--aw-danger-ink); }
+.verdict-word { padding-top: .1rem; color: var(--aw-muted); font-size: var(--aw-text-sm); white-space: nowrap; }
+.req-chevron { margin-top: .25rem; color: var(--aw-muted); transition: transform .15s ease; }
+.req.open .req-chevron { transform: rotate(90deg); }
+
+.req-detail {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--aw-space-5);
+  padding: var(--aw-space-2) var(--aw-space-4) var(--aw-space-4) calc(var(--aw-space-4) + 3.1rem + 2 * var(--aw-space-3));
+  background: var(--aw-panel-wash);
+}
+.detail-col { display: grid; gap: var(--aw-space-2); align-content: start; min-width: 0; }
+.req-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem var(--aw-space-3);
+  margin: 0;
+  color: var(--aw-ink);
+  font-size: var(--aw-text-sm);
+}
+.req-facts em { margin-right: .25rem; color: var(--aw-muted); font-style: normal; }
+.rationale { margin: 0; color: var(--aw-ink); line-height: 1.5; }
+.gap { margin: 0; color: var(--aw-warn-ink); line-height: 1.5; }
+.gap strong { margin-right: .3rem; }
+.req[data-verdict='not_found'] .gap { color: var(--aw-danger-ink); }
+
+.quote {
+  display: grid;
+  gap: .2rem;
+  width: 100%;
+  padding: .5rem .7rem;
+  border: 0;
+  border-left: 3px solid var(--aw-border-strong);
+  border-radius: 0 var(--aw-radius-control) var(--aw-radius-control) 0;
+  background: var(--aw-panel);
+  color: var(--aw-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.quote:hover { border-left-color: var(--aw-accent); }
+.quote-target { border-left-color: var(--aw-accent-line); }
+.quote-where { color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
+.quote-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  font-size: var(--aw-text-sm);
+  line-height: 1.5;
+}
+
+.muted { color: var(--aw-muted); }
+
+@media (max-width: 1000px) {
+  .req-detail { grid-template-columns: 1fr; padding-left: var(--aw-space-4); }
 }
 </style>
