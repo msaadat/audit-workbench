@@ -1414,10 +1414,50 @@ memory, not in the database.** Decided with the auditor after measuring.
   outside the revision, unsaved changes and an instance behind the disk; the
   backend suite passes.
 
-4a and 4a′ are done. 4b (the needs declarations and their test) can start
-now, alongside step 2. 4e must not come before 4c, or the graph would schedule a findings node that still assumes RCM
-rows. The RCM's move to native storage (4f) comes after 4c rather than before
-it.
+**4b done (5 December 2026): needs and producers, declared.** No behaviour
+changes: nothing reads the declarations yet.
+
+- **`app/file_types.py`** gives each of the 23 file kinds (every kind whose
+  file mode is not `internal`) one `FileType`: the roles it `provides`, its
+  content `needs` (a kind or a role, required or not, one or several), the
+  capabilities that write it (`produced_by`) and revise it (`revised_by`), in
+  any workflow, and whether a person can import or author one. Two roles:
+  `criteria`, which the RCM provides, and `procedure`, which data and
+  document tests provide. The requirement mapping does not provide `criteria`
+  yet; that is 4d.
+- **Production inputs stay on capabilities**, and are read from what they
+  already declare: `invalidate_on` through `BASIS_PRODUCERS`, and the context
+  preset's sources, whose types `SOURCE_TYPE_KINDS` maps to the kinds they
+  read (`artifacts` sources are too various to classify and name none).
+- **`test_file_types`** holds them true: each file kind declared once; every
+  kind, role and capability named is registered; every source type
+  classified; every content need can be met by a producer, an import or hand
+  authoring; a required need that `audit_workflow_v3` produces is produced
+  before what needs it, or in the same unit; and every edge of the graph
+  between two file-writing capabilities is explained, or recorded.
+- **Where today's graph does not fit** (`GRAPH_MISFITS`, held exact both
+  ways). Of the edges between file writers, three follow from neither a
+  content need nor a declared input:
+  - `analysis.register_ready → analysis.definitions_ready`: the register is
+    run-durable, not a file, so this is a step beneath the analysis file.
+  - `tests.cycle_ruleset_approved → tests.specified`: cycle tests are written
+    from the approved ruleset, which `tests.specified` reads in its own code,
+    through neither its context nor `invalidate_on`. So approving a ruleset
+    after the tests were written stales nothing.
+  - `tests.specified → tests.promoted_from_analysis`: ordering only.
+- **`Capability.produces` is coarse** (`PRODUCES_MISMATCHES`, held exact):
+  15 capabilities disagree with what they write. Some list a kind they only
+  read or report on (`sources.imported` and the relationship steps list
+  `table`); others name the wrong kind (`tests.cycle_ruleset_approved` lists
+  the validation `ruleset`, not `cycle_ruleset`; `working_papers.generated`
+  lists `procedure`, not `working_paper`; `analysis.summarized` lists
+  `analysis`, not `analysis_summary`); others leave out a member they write.
+  `produces` feeds the operations index, so correcting it changes behaviour
+  and is a step of its own.
+
+4c (the `criteria` interface, RCM first) can start. 4e must not come before
+4c, or the graph would schedule a findings node that still assumes RCM rows.
+The RCM's move to native storage (4f) comes after 4c rather than before it.
 
 ### Alongside
 

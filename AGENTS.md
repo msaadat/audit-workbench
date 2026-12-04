@@ -155,6 +155,14 @@ backend/app/
 |                                and the material projection refuse a kind it
 |                                does not declare, and test_artifact_kinds
 |                                fails on a workspace folder nothing claims
+|- file_types.py               - the file graph, declared (framework 4b): per
+|                                file kind the roles it provides (criteria,
+|                                procedure), its content needs, and the
+|                                capabilities that produce and revise it.
+|                                Nothing reads it yet; test_file_types holds
+|                                it to the registries and audit_workflow_v3,
+|                                and GRAPH_MISFITS records the edges that do
+|                                not follow from it
 |- artifact_provenance.py      - the provenance block: ``stamp`` (an
 |                                executor's commit: run, capability, unit,
 |                                worker and its hash, proposal hash, and the
