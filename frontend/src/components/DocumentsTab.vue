@@ -95,6 +95,8 @@ const analysisBusy = ref(false)
 const compareCandidate = ref(false)
 /** The vocabulary's field table, behind the count that names it. */
 const fieldsOpen = ref(false)
+// The classification's rationale stays folded until asked for.
+const whyOpen = ref(false)
 const fullVisualCoverage = ref(false)
 const session = useSession()
 // Single-user installations run as an administrator, so this is transparent
@@ -1661,25 +1663,66 @@ onUnmounted(() => {
               <!-- AI Classification & Rationale: visible whether or not full analysis has finished. -->
               <section v-if="selectedClassification" class="ai-class-card" :class="{ thin: selectedVocabulary?.thin, other: selectedClassification.isOther }">
                 <div class="ai-class-head">
-                  <span class="by" :data-edited="(!selectedClassification.isModel && !readingSource) || readingSource?.edited || null">
-                    <i class="aw-icon" :class="readingSource?.edited ? 'aw-icon-user-pen' : selectedClassification.isModel ? 'aw-icon-sparkles' : 'aw-icon-user-pen'" aria-hidden="true" />
-                    {{ readingSource?.edited ? 'Edited by auditor' : selectedClassification.isModel ? 'AI classified' : 'Classified' }}
-                  </span>
-                  <span class="grow" />
-                  <UiOverflowMenu :items="readingActions" tooltip="Reading actions" />
-                </div>
-                <div class="ai-class-title">
+                  <!-- The icon alone says who made the call; the words are its tooltip. -->
+                  <i
+                    class="aw-icon by"
+                    :class="readingSource?.edited || !selectedClassification.isModel ? 'aw-icon-user-pen' : 'aw-icon-sparkles'"
+                    :data-edited="(!selectedClassification.isModel && !readingSource) || readingSource?.edited || null"
+                    v-tooltip.top="readingSource?.edited ? 'Edited by auditor' : selectedClassification.isModel ? 'AI classified' : 'Classified by auditor'"
+                    role="img"
+                    :aria-label="readingSource?.edited ? 'Edited by auditor' : selectedClassification.isModel ? 'AI classified' : 'Classified by auditor'"
+                  />
                   <strong class="ai-class-type">{{ selectedClassification.primary }}</strong>
                   <span v-if="selectedClassification.secondary" class="ai-class-under">{{ selectedClassification.secondary }}</span>
+                  <span class="grow" />
+                  <label class="held-as">
+                    <span>Held as</span>
+                    <Select
+                      class="held-select"
+                      :modelValue="selected.category"
+                      :options="documentCategoryOptions"
+                      optionLabel="label"
+                      optionValue="value"
+                      :disabled="classificationBusy"
+                      placeholder="Not yet read"
+                      size="small"
+                      aria-label="What this engagement holds the document as"
+                      @update:modelValue="updateClassification"
+                    />
+                  </label>
+                  <UiOverflowMenu :items="readingActions" tooltip="Reading actions" />
                 </div>
-                <span v-if="selectedClassification.confidence" class="conf" :data-level="selectedClassification.confidence">
-                  <span class="conf-bars" aria-hidden="true">
-                    <i v-for="bar in 3" :key="bar" :class="{ on: bar <= selectedClassification.confidenceBars }" />
+                <div v-if="selectedClassification.confidence || selectedClassification.rationale || isEvidence" class="ai-class-sub">
+                  <span v-if="selectedClassification.confidence" class="conf" :data-level="selectedClassification.confidence">
+                    <span class="conf-bars" aria-hidden="true">
+                      <i v-for="bar in 3" :key="bar" :class="{ on: bar <= selectedClassification.confidenceBars }" />
+                    </span>
+                    {{ sentenceCase(selectedClassification.confidence) }} confidence
                   </span>
-                  {{ sentenceCase(selectedClassification.confidence) }} confidence
-                </span>
-                <p v-if="selectedClassification.rationale" class="ai-class-rationale"><span class="why">Why:</span> {{ selectedClassification.rationale }}</p>
-                <div class="ai-class-meta">
+                  <template v-if="selectedClassification.rationale">
+                    <span v-if="selectedClassification.confidence" class="sep" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      class="fields-link"
+                      :aria-expanded="whyOpen"
+                      @click="whyOpen = !whyOpen"
+                    >
+                      Why
+                      <i class="aw-icon" :class="whyOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" aria-hidden="true" />
+                    </button>
+                  </template>
+                  <span class="grow" />
+                  <Button
+                    v-if="isEvidence"
+                    label="Change type"
+                    size="small"
+                    severity="secondary"
+                    text
+                    @click="typeReviewOpen = true"
+                  />
+                </div>
+                <p v-if="whyOpen && selectedClassification.rationale" class="ai-class-rationale">{{ selectedClassification.rationale }}</p>
+                <div v-if="readingSource?.meta || selectedVocabulary" class="ai-class-meta">
                   <span v-if="readingSource?.meta" class="aw-type-meta">{{ readingSource.meta }}</span>
                   <template v-if="selectedVocabulary">
                     <span v-if="readingSource?.meta" aria-hidden="true">·</span>
@@ -1711,32 +1754,6 @@ onUnmounted(() => {
                     </tr>
                   </tbody>
                 </table>
-                <!-- Where a person overrides the AI's call. -->
-                <div class="ai-class-actions">
-                  <Button
-                    v-if="isEvidence"
-                    label="Change type"
-                    size="small"
-                    severity="secondary"
-                    outlined
-                    @click="typeReviewOpen = true"
-                  />
-                  <label class="held-as">
-                    <span>Held as</span>
-                    <Select
-                      class="held-select"
-                      :modelValue="selected.category"
-                      :options="documentCategoryOptions"
-                      optionLabel="label"
-                      optionValue="value"
-                      :disabled="classificationBusy"
-                      placeholder="Not yet read"
-                      size="small"
-                      aria-label="What this engagement holds the document as"
-                      @update:modelValue="updateClassification"
-                    />
-                  </label>
-                </div>
               </section>
 
               <UiEmptyState
@@ -2297,8 +2314,8 @@ onUnmounted(() => {
 
 /* AI classification & rationale card */
 .ai-class-card {
-  display: flex; flex-direction: column; gap: .5rem;
-  padding: .7rem .8rem .8rem;
+  display: flex; flex-direction: column; gap: .25rem;
+  padding: .5rem .625rem;
   border: 1px solid var(--aw-accent-line);
   border-radius: var(--aw-radius-surface);
   background: color-mix(in srgb, var(--aw-accent-soft) 55%, var(--aw-panel));
@@ -2307,19 +2324,16 @@ onUnmounted(() => {
   border-color: var(--aw-warn-line);
   background: var(--aw-warn-soft);
 }
-.ai-class-head { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem .5rem; }
-.ai-class-head .by {
-  display: inline-flex; align-items: center; gap: .25rem;
-  padding: .08rem .45rem;
-  border-radius: var(--aw-radius-pill);
-  background: var(--aw-panel);
-  color: var(--aw-accent);
-  font-size: var(--aw-text-2xs); font-weight: 700;
-}
+/* One line: who decided (icon), the decision, what it sits under, and the
+   person's override. The rationale and fields fold beneath. */
+.ai-class-head { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; }
+.ai-class-head .by { flex: none; color: var(--aw-accent); font-size: var(--aw-text-sm); }
 .ai-class-head .by[data-edited] { color: var(--aw-ink-soft); }
 .ai-class-head :deep(.p-button) { width: 1.75rem; height: 1.75rem; }
+.ai-class-sub { display: flex; align-items: center; flex-wrap: wrap; gap: .125rem .4rem; min-height: 1.5rem; }
+.ai-class-sub .sep { color: var(--aw-muted); }
+.ai-class-sub :deep(.p-button) { height: 1.5rem; padding: 0 .4rem; font-size: var(--aw-text-xs); }
 /* The decision, large; what it sits under, small. */
-.ai-class-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .5rem; }
 .ai-class-type { color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; line-height: 1.25; }
 .ai-class-under { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
 /* Confidence as three bars and a word: the word is the meaning. */
@@ -2332,11 +2346,9 @@ onUnmounted(() => {
   margin: 0;
   color: var(--aw-ink-soft);
   font-size: var(--aw-text-sm);
-  line-height: 1.5;
+  line-height: 1.45;
 }
-.ai-class-rationale .why { color: var(--aw-muted); }
-.ai-class-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding-top: .15rem; }
-.held-as { display: inline-flex; align-items: center; gap: .4rem; margin-left: auto; color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.held-as { display: inline-flex; align-items: center; gap: .4rem; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .held-as :deep(.held-select.p-select) { min-height: 1.75rem; }
 .held-as :deep(.held-select .p-select-label) { padding: .125rem .25rem .125rem .5rem; font-size: var(--aw-text-xs); font-weight: 600; }
 
