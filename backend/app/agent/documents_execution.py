@@ -1031,6 +1031,7 @@ class DocumentWorkflowExecution(BaseRunner):
         def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
             if note_target is not None:
                 self.ws = note_target.workspace
+                document_analysis.repair_status(self.ws, document_id)
                 warning = str(
                     (
                         (getattr(outcome, "proposal", None) or {}).get("soft_size_warning")
@@ -2147,6 +2148,7 @@ class DocumentWorkflowExecution(BaseRunner):
             self.ws = target.workspace
             document_analysis.set_run_state(self.ws, document_id, "idle")
             self._prune_section_notes(document_id, chunks, scope)
+            document_analysis.repair_status(self.ws, document_id)
             self.emit(
                 "workspace_changed",
                 {"kind": "document_analysis", "id": document_id},
@@ -2342,6 +2344,14 @@ class DocumentWorkflowExecution(BaseRunner):
                         durable = dict(durable)
                     relocated = self._relocated_note(durable, chunk, source_sha1)
                     if relocated is not None:
+                        if source_sha1 and str(durable.get("source_sha1") or "") != source_sha1:
+                            # Reused across a replacement: every citation
+                            # resolved in this version, so the note is now
+                            # confirmed against it, and search may index it.
+                            relocated = {**relocated, "source_sha1": source_sha1}
+                            document_analysis.save_section_note(
+                                self.ws, document_id, relocated
+                            )
                         analyses.append(relocated)
                         continue
             try:

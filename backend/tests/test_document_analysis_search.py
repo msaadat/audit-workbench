@@ -1,10 +1,11 @@
 import json
 import time
 
+import hashlib
 import pytest
 from fastapi.testclient import TestClient
 
-from app import document_analysis, document_context, document_search, documents, embedding, llm, workspaces
+from app import assistant, document_analysis, document_context, document_outline, document_search, documents, embedding, llm, workspaces
 from app.agent import prompts, runner, store
 from app.agent.context import adapters
 from app.main import create_app
@@ -1286,3 +1287,467 @@ def test_a_content_change_is_not_mistaken_for_a_model_change(monkeypatch):
 
     state = document_search.manifest_state(ws, doc["id"])
     assert (state["state"], state["stale_reason"]) == ("stale", "content")
+
+
+def test_section_note_layer_resolves_reworded_query_to_source_span():
+    """Stage H (4.2): section notes are indexed as a second layer resolving to cited source spans."""
+    ws = workspaces.create_workspace("Section note search")
+    doc = documents.add_document(
+        ws, "outsourcing-sop.txt", b"placeholder", category="policy"
+    )
+    page1_md = (
+        "# 4. Procedures\n\n"
+        "## 4.7.1 Due Diligence\n\n"
+        "Prior to onboarding an **external hosting provider**, Information Security "
+        "must complete a technical risk evaluation and verify SOC 2 attestation."
+    )
+    page2_md = (
+        "## 4.8 Emergency Carve-Out\n\n"
+        "Temporary engagements under thirty days may proceed with Chief Risk Officer sign-off."
+    )
+    extracted = {
+        "schema_version": 2,
+        "layout_version": 2,
+        "document_id": doc["id"],
+        "source_sha1": doc["sha1"],
+        "state": "extracted",
+        "pages": [
+            {
+                "page": 1,
+                "text": page1_md.replace("**", "").replace("# ", "").replace("## ", ""),
+                "markdown": page1_md,
+                "headings": [
+                    {"text": "4. Procedures", "level": 1},
+                    {"text": "4.7.1 Due Diligence", "level": 2},
+                ],
+                "characters": len(page1_md),
+            },
+            {
+                "page": 2,
+                "text": page2_md.replace("## ", ""),
+                "markdown": page2_md,
+                "headings": [
+                    {"text": "4.8 Emergency Carve-Out", "level": 2},
+                ],
+                "characters": len(page2_md),
+            },
+        ],
+    }
+    documents.cache_path(ws, doc["id"]).parent.mkdir(parents=True, exist_ok=True)
+    documents.cache_path(ws, doc["id"]).write_text(
+        json.dumps(extracted), encoding="utf-8"
+    )
+    outline = document_outline.ensure_outline(ws, doc["id"], force=True)
+    assert outline is not None
+
+    # Before section notes exist, the index builds cleanly with zero note chunks
+    # and the reworded query finds nothing in keyword-only / hashing mode.
+    manifest_before = document_search.build_index(ws, doc["id"])
+    assert manifest_before["section_note_chunk_count"] == 0
+    assert "section_notes_sha1" not in manifest_before
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+    before_hits = document_search.search(
+        ws, "checks before hiring a cloud vendor", document_ids=[doc["id"]]
+    )
+    assert all(hit["origin"] != "section_note" for hit in before_hits["results"])
+
+    # Persist a durable section note whose requirement uses auditor/paraphrase
+    # wording anchored to the exact Markdown spans on pages 1 and 2.
+    span1 = "Prior to onboarding an **external hosting provider**, Information Security must complete a technical risk evaluation and verify SOC 2 attestation."
+    start1 = page1_md.index(span1)
+    end1 = start1 + len(span1)
+    span2 = "Temporary engagements under thirty days may proceed with Chief Risk Officer sign-off."
+    start2 = page2_md.index(span2)
+    end2 = start2 + len(span2)
+    unit_sha = hashlib.sha1(b"unit-4-7-and-4-8").hexdigest()
+    document_analysis.save_section_note(
+        ws,
+        doc["id"],
+        {
+            "document_id": doc["id"],
+            "source_sha1": doc["sha1"],
+            "chunk_id": "AC-0001",
+            "unit_text_sha": unit_sha,
+            "cache_key": "a" * 64,
+            "worker_id": "documents.analysis_chunk",
+            "pages": [1, 2],
+            "heading_path": [],
+            "purpose": "Defines pre-engagement controls for cloud vendors [ac01-c1].",
+            "requirements": [
+                {
+                    "actor": "Information Security",
+                    "action": "Complete mandatory due diligence checks before hiring a cloud vendor",
+                    "timing_or_frequency": "Prior to onboarding",
+                    "threshold": "All external hosting providers",
+                    "evidence_expected": "Technical risk evaluation and SOC 2 report",
+                    "citation_ids": ["ac01-c1"],
+                    "citation_id": "ac01-c1",
+                }
+            ],
+            "exceptions": [
+                {
+                    "condition": "Short-term urgent vendor engagement under 30 days",
+                    "approval_or_handling": "Requires CRO waiver approval",
+                    "citation_ids": ["ac01-c2"],
+                    "citation_id": "ac01-c2",
+                }
+            ],
+            "notes": "- Verify cloud vendor screening records before contract signature [ac01-c1].",
+            "citations": [
+                {
+                    "id": "ac01-c1",
+                    "page": 1,
+                    "excerpt": document_analysis.markdown_plain_text(span1),
+                    "excerpt_hash": hashlib.sha1(
+                        document_analysis.markdown_plain_text(span1).encode()
+                    ).hexdigest(),
+                    "stored_excerpt_hash": hashlib.sha1(span1.encode()).hexdigest(),
+                    "start_character": start1,
+                    "end_character": end1,
+                    "origin": "structured_markdown",
+                    "source_sha1": doc["sha1"],
+                },
+                {
+                    "id": "ac01-c2",
+                    "page": 2,
+                    "excerpt": span2,
+                    "excerpt_hash": hashlib.sha1(span2.encode()).hexdigest(),
+                    "stored_excerpt_hash": hashlib.sha1(span2.encode()).hexdigest(),
+                    "start_character": start2,
+                    "end_character": end2,
+                    "origin": "structured_markdown",
+                    "source_sha1": doc["sha1"],
+                },
+            ],
+        },
+    )
+
+    # Adding section notes stales both manifest_state and authoritative status.
+    stale_state = document_search.manifest_state(ws, doc["id"])
+    assert (stale_state["state"], stale_state["stale_reason"]) == ("stale", "content")
+    assert (
+        document_analysis.rebuild_status_catalog(ws)["entries"][doc["id"]][
+            "search_index_state"
+        ]
+        == "stale"
+    )
+
+    # Searching rebuilds inline and resolves the reworded query to SOP 4.7.1's
+    # exact source span with its outline heading path.
+    found = document_search.search(
+        ws, "checks before hiring a cloud vendor", document_ids=[doc["id"]]
+    )
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+    assert (
+        document_analysis.rebuild_status_catalog(ws)["entries"][doc["id"]][
+            "search_index_state"
+        ]
+        == "ready"
+    )
+    assert found["results"]
+    top = found["results"][0]
+    assert top["origin"] == "section_note"
+    assert top["source_origin"] == "structured_markdown"
+    assert top["page"] == 1
+    assert top["start_character"] == start1
+    assert top["end_character"] == end1
+    assert top["heading_path"] == ["4. Procedures", "4.7.1 Due Diligence"]
+    assert top["note_citation_id"] == "ac01-c1"
+    assert "[ac01-c1]" not in top["note_text"]
+    assert "**" not in top["excerpt"]
+    assert "external hosting provider" in top["excerpt"]
+    assert "SOC 2 attestation" in top["excerpt"]
+    assert top["citation"]["page"] == 1
+
+    # Exception entry on page 2 is also searchable and resolves to page 2.
+    waiver = document_search.search(
+        ws, "CRO waiver urgent vendor engagement", document_ids=[doc["id"]]
+    )
+    assert waiver["results"][0]["origin"] == "section_note"
+    assert waiver["results"][0]["page"] == 2
+    assert waiver["results"][0]["note_kind"] == "exception"
+    assert waiver["results"][0]["heading_path"] == [
+        "4. Procedures",
+        "4.8 Emergency Carve-Out",
+    ]
+    assert "Chief Risk Officer sign-off" in waiver["results"][0]["excerpt"]
+
+    # Assistant search_documents and document_context expose the resolved span.
+    tool_payload, _ = assistant._Session(ws).search_documents(
+        {"query": "checks before hiring a cloud vendor", "document_ids": [doc["id"]]}
+    )
+    assert tool_payload["results"][0]["origin"] == "section_note"
+    assert tool_payload["results"][0]["heading_path"] == [
+        "4. Procedures",
+        "4.7.1 Due Diligence",
+    ]
+    assert tool_payload["results"][0]["note_text"]
+    ctx = document_context.get_document_context(
+        ws,
+        doc["id"],
+        "search_excerpts",
+        query="checks before hiring a cloud vendor",
+        record_activity=False,
+    )
+    assert ctx["outcome"] == "supplied"
+    assert "external hosting provider" in ctx["content"]
+
+
+def test_section_note_layer_deduplicates_overlapping_spans_and_keeps_literal_order():
+    """Overlapping source and section-note hits share one slot without duplicating the span."""
+    ws = workspaces.create_workspace("Section note dedup")
+    source_text = (
+        "BPRD Circular No. 01 of 2023 requires quarterly vendor oversight reports "
+        "submitted to the Board Risk Committee."
+    )
+    doc = documents.add_document(ws, "circular.txt", source_text.encode(), category="regulation")
+    documents.extract_document(ws, doc["id"])
+    document_analysis.save_section_note(
+        ws,
+        doc["id"],
+        {
+            "document_id": doc["id"],
+            "source_sha1": doc["sha1"],
+            "chunk_id": "AC-0001",
+            "unit_text_sha": hashlib.sha1(b"circular-unit-1").hexdigest(),
+            "cache_key": "b" * 64,
+            "worker_id": "documents.analysis_chunk",
+            "pages": [1],
+            "requirements": [
+                {
+                    "actor": "Risk Management",
+                    "action": "Submit BPRD Circular No. 01 of 2023 quarterly vendor oversight reports",
+                    "citation_ids": ["ac01-c1"],
+                    "citation_id": "ac01-c1",
+                }
+            ],
+            "notes": "",
+            "citations": [
+                {
+                    "id": "ac01-c1",
+                    "page": 1,
+                    "excerpt": source_text,
+                    "excerpt_hash": hashlib.sha1(source_text.encode()).hexdigest(),
+                    "start_character": 0,
+                    "end_character": len(source_text),
+                    "source_sha1": doc["sha1"],
+                }
+            ],
+        },
+    )
+    document_search.build_index(ws, doc["id"])
+
+    found = document_search.search(
+        ws, "BPRD Circular No. 01 of 2023", document_ids=[doc["id"]], top_k=6
+    )
+    # Exactly one hit for this overlapping page-1 span, preferring the verbatim source chunk.
+    assert len(found["results"]) == 1
+    assert found["results"][0]["origin"] == "extracted_text"
+    assert found["results"][0]["exact_match"] is True
+
+
+def test_section_note_layer_preserves_transcript_provenance_and_drops_ungrounded():
+    """Transcript-backed section notes stay unconfirmed; unresolvable citations are never indexed."""
+    ws = workspaces.create_workspace("Section note transcript provenance")
+    doc = documents.add_document(ws, "scan.txt", b"x", category="policy")
+    transcript_text = "All wire transfers over USD 100,000 require dual executive authorization."
+    extracted = {
+        "schema_version": 2,
+        "document_id": doc["id"],
+        "source_sha1": doc["sha1"],
+        "state": "extracted",
+        "pages": [
+            {
+                "page": 1,
+                "text": "",
+                "characters": 0,
+                "image_only": True,
+                "transcript": {
+                    "markdown": transcript_text,
+                    "model": "vision-test",
+                    "blank": False,
+                },
+            }
+        ],
+    }
+    documents.cache_path(ws, doc["id"]).parent.mkdir(parents=True, exist_ok=True)
+    documents.cache_path(ws, doc["id"]).write_text(
+        json.dumps(extracted), encoding="utf-8"
+    )
+    document_analysis.save_section_note(
+        ws,
+        doc["id"],
+        {
+            "document_id": doc["id"],
+            "source_sha1": doc["sha1"],
+            "chunk_id": "AC-0001",
+            "unit_text_sha": hashlib.sha1(b"scan-unit-1").hexdigest(),
+            "cache_key": "c" * 64,
+            "worker_id": "documents.analysis_chunk",
+            "pages": [1],
+            "requirements": [
+                {
+                    "actor": "Treasury",
+                    "action": "Enforce two-person payment release signoff on high-value remittances",
+                    "citation_ids": ["ac01-c1"],
+                    "citation_id": "ac01-c1",
+                },
+                {
+                    "actor": "Treasury",
+                    "action": "Phantom rule pointing to missing text that must never be indexed",
+                    "citation_ids": ["ac01-missing"],
+                    "citation_id": "ac01-missing",
+                },
+            ],
+            "citations": [
+                {
+                    "id": "ac01-c1",
+                    "page": 1,
+                    "excerpt": transcript_text,
+                    "excerpt_hash": hashlib.sha1(transcript_text.encode()).hexdigest(),
+                    "start_character": 0,
+                    "end_character": len(transcript_text),
+                    "evidence_kind": "model_generated_transcription",
+                    "auditor_confirmed": False,
+                    "source_sha1": doc["sha1"],
+                },
+                {
+                    "id": "ac01-missing",
+                    "page": 1,
+                    "excerpt": "This clause does not exist on the page.",
+                    "source_sha1": doc["sha1"],
+                },
+            ],
+        },
+    )
+    manifest = document_search.build_index(ws, doc["id"])
+    assert manifest["section_note_chunk_count"] == 1
+
+    hit = document_search.search(
+        ws, "two-person payment release signoff high-value remittances", document_ids=[doc["id"]]
+    )["results"][0]
+    assert hit["origin"] == "section_note"
+    assert hit["source_origin"] == "model_transcript"
+    assert hit["evidence_kind"] == "model_generated_transcription"
+    assert hit["auditor_confirmed"] is False
+    assert hit["citation"]["evidence_kind"] == "model_generated_transcription"
+    assert hit["citation"]["auditor_confirmed"] is False
+
+    phantom = document_search.search(
+        ws, "Phantom rule pointing to missing text", document_ids=[doc["id"]]
+    )["results"]
+    assert all("Phantom rule" not in str(item.get("note_text") or "") for item in phantom)
+
+
+def test_section_note_index_invalidates_on_update_and_prune():
+    """Updating or pruning durable section notes invalidates the index and removes stale notes."""
+    ws = workspaces.create_workspace("Section note lifecycle")
+    source_text = "Quarterly vendor access reviews must be documented and retained for five years."
+    doc = documents.add_document(ws, "policy.txt", source_text.encode(), category="policy")
+    documents.extract_document(ws, doc["id"])
+    unit_sha = hashlib.sha1(b"lifecycle-unit-1").hexdigest()
+    base_note = {
+        "document_id": doc["id"],
+        "source_sha1": doc["sha1"],
+        "chunk_id": "AC-0001",
+        "unit_text_sha": unit_sha,
+        "cache_key": "d" * 64,
+        "worker_id": "documents.analysis_chunk",
+        "pages": [1],
+        "requirements": [
+            {
+                "actor": "IT Security",
+                "action": "Audit third-party credentials every quarter",
+                "citation_ids": ["ac01-c1"],
+                "citation_id": "ac01-c1",
+            }
+        ],
+        "citations": [
+            {
+                "id": "ac01-c1",
+                "page": 1,
+                "excerpt": source_text,
+                "excerpt_hash": hashlib.sha1(source_text.encode()).hexdigest(),
+                "start_character": 0,
+                "end_character": len(source_text),
+                "source_sha1": doc["sha1"],
+            }
+        ],
+    }
+    document_analysis.save_section_note(ws, doc["id"], base_note)
+    m1 = document_search.build_index(ws, doc["id"])
+    assert m1["section_note_chunk_count"] == 1
+    assert m1.get("section_notes_sha1")
+
+    # Updating a note requirement stales the index; rebuilding picks up the new wording.
+    updated_note = {
+        **base_note,
+        "requirements": [
+            {
+                "actor": "IT Security",
+                "action": "Revalidate external supplier logins each quarter",
+                "citation_ids": ["ac01-c1"],
+                "citation_id": "ac01-c1",
+            }
+        ],
+    }
+    document_analysis.save_section_note(ws, doc["id"], updated_note)
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "stale"
+    assert document_search.search(
+        ws, "external supplier logins", document_ids=[doc["id"]]
+    )["results"][0]["origin"] == "section_note"
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+
+    # Pruning all notes stales the index; rebuilding drops the note layer cleanly.
+    removed = document_analysis.prune_section_notes(ws, doc["id"], keep_unit_shas=[])
+    assert removed == 1
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "stale"
+    m2 = document_search.build_index(ws, doc["id"])
+    assert m2["section_note_chunk_count"] == 0
+    assert "section_notes_sha1" not in m2
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "ready"
+
+
+def test_a_note_from_an_earlier_version_is_not_indexed_until_confirmed():
+    """A replacement keeps the previous version's notes for reuse, but search
+    states what the document says now: a note joins the index only once an
+    analysis has confirmed it against the current version."""
+    ws = workspaces.create_workspace("Section note version")
+    source_text = "Quarterly vendor access reviews must be documented and retained for five years."
+    doc = documents.add_document(ws, "policy.txt", source_text.encode(), category="policy")
+    documents.extract_document(ws, doc["id"])
+    note = {
+        "document_id": doc["id"],
+        "source_sha1": "sha-of-the-previous-version",
+        "chunk_id": "AC-0001",
+        "unit_text_sha": hashlib.sha1(b"version-unit-1").hexdigest(),
+        "cache_key": "e" * 64,
+        "worker_id": "documents.analysis_chunk",
+        "pages": [1],
+        "requirements": [
+            {
+                "actor": "IT Security",
+                "action": "Revalidate external supplier logins each quarter",
+                "citation_ids": ["ac01-c1"],
+                "citation_id": "ac01-c1",
+            }
+        ],
+        "citations": [
+            {
+                "id": "ac01-c1",
+                "page": 1,
+                "excerpt": source_text,
+                "excerpt_hash": hashlib.sha1(source_text.encode()).hexdigest(),
+                "start_character": 0,
+                "end_character": len(source_text),
+            }
+        ],
+    }
+    document_analysis.save_section_note(ws, doc["id"], note)
+    assert document_analysis.current_section_notes(ws, doc["id"]) == []
+    assert document_analysis.section_notes_index_sha(ws, doc["id"]) == ""
+    assert document_search.build_index(ws, doc["id"])["section_note_chunk_count"] == 0
+
+    document_analysis.save_section_note(ws, doc["id"], {**note, "source_sha1": doc["sha1"]})
+    assert document_search.manifest_state(ws, doc["id"])["state"] == "stale"
+    assert document_search.build_index(ws, doc["id"])["section_note_chunk_count"] == 1

@@ -562,7 +562,12 @@ export interface DocumentSearchResult {
   exact_match?: boolean
   citation_id: string
   citation: EvidenceRef
-  origin?: 'extracted_text' | 'structured_markdown' | 'model_transcript' | 'vision_transcript'
+  origin?: 'extracted_text' | 'structured_markdown' | 'model_transcript' | 'vision_transcript' | 'section_note'
+  source_origin?: 'extracted_text' | 'structured_markdown' | 'model_transcript' | 'vision_transcript'
+  note_text?: string
+  note_kind?: string
+  note_citation_id?: string
+  note_unit_sha?: string
   analysis_id?: string | null
   heading_path?: string[]
   section_id?: string | null

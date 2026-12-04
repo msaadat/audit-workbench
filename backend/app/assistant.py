@@ -962,7 +962,16 @@ class _Session:
         return {"results": [
             {
                 key: item[key]
-                for key in ("document_id", "title", "page", "heading_path", "excerpt", "citation_id")
+                for key in (
+                    "document_id",
+                    "title",
+                    "page",
+                    "heading_path",
+                    "excerpt",
+                    "citation_id",
+                    "origin",
+                    "note_text",
+                )
                 if key in item
             }
             for item in result["results"]

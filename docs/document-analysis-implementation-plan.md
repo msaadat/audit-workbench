@@ -34,7 +34,7 @@ phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
 under "Evidence documents".
 
 **Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1), E (3.2), F (3.3), 4.1 and 4.3 (of H) are done** and passed acceptance:
+D (3.1), E (3.2), F (3.3), and H (4.1–4.3) are done** and passed acceptance:
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -62,6 +62,12 @@ D (3.1), E (3.2), F (3.3), 4.1 and 4.3 (of H) are done** and passed acceptance:
   for matching only while keeping stored excerpts and offsets unchanged, and
   exposes `heading_path` in search results, `assistant.search_documents`, and
   `document_context`.
+- **Step 4.2 (Stage H)** indexes durable section notes (`requirements`, `notes`,
+  `purpose`, `exceptions`, `roles`, `defined_terms`, `cross_references`) as a
+  second search layer (`origin: "section_note"`) whose hits resolve back to
+  their cited source spans with outline `heading_path`s, per-layer BM25 length
+  calibration, cross-layer span deduplication, transcript provenance, and
+  `section_notes_sha1` index identity/staleness parity.
 - **Step 4.3 (Stage H)** ranks search by reciprocal rank fusion. With the
   default hashing backend the fusion weight is zero, so the nine evaluation
   queries rank exactly as before on the Test workspace; a sentence model
@@ -76,7 +82,7 @@ shippable on its own and each with its own "done when".
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
 | 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | **3.1, 3.2, 3.3 done (stages D, E, F)**; 3.4–3.5 planned (G) |
-| 4 | Retrieval over sections and notes | 4–5 | **4.1, 4.3 done**; 4.4 model chosen and wired (bge-small via fastembed), query set to build (K); 4.2 planned (H) |
+| 4 | Retrieval over sections and notes | 4–5 | **4.1–4.3 done (stage H)**; 4.4 model chosen and wired (bge-small via fastembed), query set to build (K) |
 | 5 | Regulation → policy → procedure mapping | 6–8 | Planned; the goal of the stages below |
 | V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
 
@@ -107,7 +113,7 @@ decision (4.4), come after it.
 | **E (Done)** | 3.2 | 1.5 | C, D | Analysis units by section instead of by page pack |
 | **F (Done)** | 3.3 | 3 | E | Durable typed section notes, including the `requirements` phase 5 and checklist skills read |
 | G | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call; the short abstract for planning |
-| H (**4.1, 4.3 done**; 4.2 remaining) | 4.1–4.3 | 3 | F | Search over sections (**4.1 done**) and section notes, with rank fusion (**4.3 done**) |
+| **H (Done)** | 4.1–4.3 | 3 | F | Search over sections (**4.1**) and section notes (**4.2**), with rank fusion (**4.3**) |
 | I | 5 | 6–8 | F, H | Regulation → policy → procedure mapping |
 | J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
 | K (**model wired**; query set remaining) | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
@@ -1251,11 +1257,52 @@ used for matching only. The stored excerpt and offsets are unchanged.
   stored excerpts/offsets, fallback outlines, uncovered gaps, `search_documents`
   and `document_context` output, and `layout_version` staleness parity.
 
-### 4.2 Index section notes (1.5 days) — stage H
+### 4.2 Index section notes (1.5 days) — stage H — **Done**
 Each requirement and note in a section note is indexed as a second layer
 (`origin: section_note`). A hit resolves to the source span of the citation it
 carries, so a reworded question ("checks before hiring a cloud vendor") can land
 on SOP 4.7.1 through its note.
+
+**Status: done.**
+- **Implementation:** `document_search.section_note_chunks` indexes each
+  grounded `requirement`, `note` block, `purpose`, `exception`, `role`,
+  `defined_term`, and `cross_reference` from durable section notes
+  (`Documents/.analysis/<id>/sections/`) as `origin: "section_note"` chunks
+  (stripping inline `[citation_id]` markers from matching text and dropping
+  unresolvable citations). Each chunk stores `source_origin`, `page`,
+  `start_character`, `end_character`, `text_sha1`, `heading_path` (from the
+  outline span owning the cited passage), `note_text`, `note_kind`,
+  `note_citation_id`, and `note_unit_sha`.
+- **Resolution, scoring, and provenance:** `document_search._resolve` slices
+  and hash-verifies the verbatim span from `source_origin` so `excerpt` and
+  `citation` always point to the document source (rendered via
+  `markdown_plain_text` for `structured_markdown`, and stamped
+  `evidence_kind: "model_generated_transcription"` / `auditor_confirmed: false`
+  when backed by a `model_transcript`). BM25 calibrates `average_length` per
+  layer so short notes do not distort source-chunk scores; overlap deduplication
+  runs on `(document_id, page, source_origin)` so a source chunk and note
+  covering the same span never duplicate a slot (ties favor the source chunk),
+  and `trimmed` reflects actual budget/`top_k` cuts rather than overlap
+  deduplication. `assistant.search_documents` exposes `origin` and `note_text`,
+  and `frontend/src/types.ts` extends `DocumentSearchResult`.
+- **Index identity & staleness:** `document_analysis.section_notes_index_sha`
+  (`SECTION_NOTE_INDEX_VERSION = 1`) returns `""` when no section notes exist
+  (preserving Step 1.1 so narrative analyses without notes leave the index
+  `ready`) and hashes material note content when present, included in both
+  `document_search._manifest_identity` / `manifest_state` and
+  `document_analysis._authoritative_status`, with `repair_status` called after
+  note commit and reduction-time pruning. Only notes confirmed against the
+  document's current version are indexed (`current_section_notes`): a
+  replacement keeps the previous version's notes for reuse, and an analysis
+  that reuses one re-resolves its citations and re-stamps its `source_sha1`,
+  so search never presents a requirement the current version may not state.
+- **Verification:** four new tests in `tests/test_document_analysis_search.py`
+  covering reworded queries resolving to cited Markdown spans and outline
+  headings, cross-layer deduplication, transcript provenance & ungrounded
+  citation rejection, and update/prune invalidation; also verified locally on a
+  copy of `test_sectionnotes_live` with `bge-small-en-v1.5` (`c6_annex_ii`'s 3
+  live section notes indexed 192 grounded `section_note` chunks alongside 95
+  source chunks with zero literal-query regression).
 
 ### 4.3 Reciprocal rank fusion (0.5 day) — stage H — **Done**
 `document_search.search` replaces `lexical + 0.75 × vector + boosts` with

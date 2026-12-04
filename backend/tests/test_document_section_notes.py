@@ -404,6 +404,11 @@ def test_section_notes_reuse_unchanged_units_and_remap_only_changed_unit(monkeyp
     v2_notes = document_analysis.list_section_notes(workspaces.load_workspace(ws.id), doc["id"])
     assert len(v2_notes) == 2
     assert len({note["unit_text_sha"] for note in v2_notes} & v1_shas) == 1
+    # The reused note is now confirmed against v2, so search may index it.
+    v2_sha = next(
+        d["sha1"] for d in workspaces.load_workspace(ws.id).documents if d["id"] == doc["id"]
+    )
+    assert {note["source_sha1"] for note in v2_notes} == {v2_sha}
 
     # Replacing with a completely different document leaves no note any of its
     # units can use; removing the document deletes the folder.

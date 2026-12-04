@@ -26,6 +26,7 @@ ANALYSIS_PROMPT_VERSION = "document-analysis-v9-english-narrative-guard"
 STATUS_SCHEMA_VERSION = 1
 ANALYSIS_CHUNK_CHARACTERS = 24_000
 SECTION_NOTE_SCHEMA_VERSION = 1
+SECTION_NOTE_INDEX_VERSION = 1
 SECTION_NOTE_SOFT_CHARACTER_TARGET = 12_000
 _SECTION_NOTE_SHA_RE = re.compile(r"^[0-9a-f]{12,64}$")
 
@@ -501,6 +502,10 @@ def _authoritative_status(workspace: Workspace, document: dict) -> dict:
                 bool(expected_outline)
                 and str(search_manifest.get("outline_identity") or "") != expected_outline
             )
+            expected_notes_sha = section_notes_index_sha(workspace, document["id"])
+            section_notes_mismatch = (
+                str(search_manifest.get("section_notes_sha1") or "") != expected_notes_sha
+            )
             if (
                 search_manifest.get("source_sha1") != document.get("sha1")
                 or runtime_mismatch
@@ -508,6 +513,7 @@ def _authoritative_status(workspace: Workspace, document: dict) -> dict:
                 or analysis_mismatch
                 or transcript_mismatch
                 or outline_mismatch
+                or section_notes_mismatch
             ):
                 result["search_index_state"] = "stale"
             else:
@@ -2155,6 +2161,76 @@ def list_section_notes(workspace: Workspace, document_id: str) -> list[dict]:
             notes.append(data)
     notes.sort(key=analysis_order_key)
     return notes
+
+
+def current_section_notes(workspace: Workspace, document_id: str) -> list[dict]:
+    """Section notes confirmed against the document's current source version.
+
+    A replacement keeps the previous version's notes so unchanged units can
+    reuse theirs; an analysis that reuses one re-resolves its citations and
+    re-stamps its ``source_sha1``. Until then a note may describe text the
+    current version no longer has, so readers that present notes as what the
+    document says — search above all — take only these.
+    """
+    document = next(
+        (item for item in workspace.documents if str(item.get("id")) == str(document_id)),
+        None,
+    )
+    source_sha1 = str((document or {}).get("sha1") or "")
+    if not source_sha1:
+        return []
+    return [
+        note
+        for note in list_section_notes(workspace, document_id)
+        if str(note.get("source_sha1") or "") == source_sha1
+    ]
+
+
+def section_notes_index_sha(workspace: Workspace, document_id: str) -> str:
+    """Stable content digest of a document's durable section notes for search indexing.
+
+    Returns ``""`` when no durable section notes exist, so a document without
+    section notes keeps its exact search-index identity and a narrative
+    analysis without section notes never stales the index (step 1.1).
+    """
+    notes = current_section_notes(workspace, document_id)
+    if not notes:
+        return ""
+    digest_items = []
+    for note in sorted(notes, key=lambda item: str(item.get("unit_text_sha") or "")):
+        material = {
+            "purpose": note.get("purpose") or "",
+            "requirements": note.get("requirements") or [],
+            "defined_terms": note.get("defined_terms") or [],
+            "roles": note.get("roles") or [],
+            "cross_references": note.get("cross_references") or [],
+            "exceptions": note.get("exceptions") or [],
+            "governance": note.get("governance") or {},
+            "notes": note.get("notes") or "",
+            "citations": note.get("citations") or [],
+            "heading_path": note.get("heading_path") or [],
+        }
+        digest_items.append(
+            {
+                "unit_text_sha": str(note.get("unit_text_sha") or ""),
+                "cache_key": str(note.get("cache_key") or ""),
+                "source_sha1": str(note.get("source_sha1") or ""),
+                "content_sha1": hashlib.sha1(
+                    json.dumps(
+                        material,
+                        sort_keys=True,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest(),
+            }
+        )
+    payload = {"version": SECTION_NOTE_INDEX_VERSION, "notes": digest_items}
+    return hashlib.sha1(
+        json.dumps(
+            payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 def prune_section_notes(

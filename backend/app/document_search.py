@@ -131,6 +131,7 @@ def _manifest_identity(
     analysis_content_sha1: str = "",
     transcript_sha1: str = "",
     outline_identity: str = "",
+    section_notes_sha1: str = "",
     *,
     embedding_fields: Mapping[str, object] | None = None,
 ) -> dict:
@@ -147,6 +148,8 @@ def _manifest_identity(
         identity["transcript_sha1"] = transcript_sha1
     if outline_identity:
         identity["outline_identity"] = outline_identity
+    if section_notes_sha1:
+        identity["section_notes_sha1"] = section_notes_sha1
     return identity
 
 
@@ -155,13 +158,18 @@ def index_identity(
     analysis_content_sha1: str = "",
     transcript_sha1: str = "",
     outline_identity: str = "",
+    section_notes_sha1: str = "",
     *,
     embedding_fields: Mapping[str, object] | None = None,
 ) -> str:
     return hashlib.sha1(
         json.dumps(
             _manifest_identity(
-                text_sha1, analysis_content_sha1, transcript_sha1, outline_identity,
+                text_sha1,
+                analysis_content_sha1,
+                transcript_sha1,
+                outline_identity,
+                section_notes_sha1,
                 embedding_fields=embedding_fields,
             ),
             sort_keys=True,
@@ -518,11 +526,510 @@ def search_chunks(
     return output
 
 
+_NOTE_CITATION_MARKER_RE = re.compile(r"\[([A-Za-z0-9][A-Za-z0-9._:-]{0,31})\]")
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+_DEFAULT_EMPTY_NOTE_PREFIX = (
+    "no specific drafting or control-design observations were identified"
+)
+
+
+def _normalize_citation_ids(
+    raw_ids: object, citations_by_ci: Mapping[str, str]
+) -> list[str]:
+    if isinstance(raw_ids, str):
+        items = [raw_ids]
+    elif isinstance(raw_ids, Sequence):
+        items = list(raw_ids)
+    else:
+        items = []
+    out: list[str] = []
+    for raw in items:
+        key = str(raw or "").strip().casefold()
+        canonical = citations_by_ci.get(key)
+        if canonical and canonical not in out:
+            out.append(canonical)
+    return out
+
+
+def _extract_inline_citations(
+    text: str, citations_by_ci: Mapping[str, str]
+) -> tuple[str, list[str]]:
+    found: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        canonical = citations_by_ci.get(match.group(1).strip().casefold())
+        if not canonical:
+            return match.group(0)
+        if canonical not in found:
+            found.append(canonical)
+        return ""
+
+    stripped = _NOTE_CITATION_MARKER_RE.sub(_replace, str(text or ""))
+    cleaned = re.sub(r"[ \t]+", " ", stripped)
+    cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned).strip()
+    return cleaned, found
+
+
+def _merge_citation_ids(*groups: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for group in groups:
+        for cid in group:
+            if cid and cid not in out:
+                out.append(cid)
+    return out
+
+
+def _split_note_blocks(raw_notes: str) -> list[str]:
+    blocks: list[str] = []
+    for paragraph in re.split(r"\n\s*\n", str(raw_notes or "").strip()):
+        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+        if not lines:
+            continue
+        if len(lines) > 1 and all(_BULLET_LINE_RE.match(line) for line in lines):
+            for line in lines:
+                blocks.append(_BULLET_LINE_RE.sub("", line).strip())
+        else:
+            joined = " ".join(_BULLET_LINE_RE.sub("", line).strip() for line in lines)
+            if joined:
+                blocks.append(joined)
+    return blocks
+
+
+def _section_note_entries(
+    note: Mapping[str, object], citations_by_ci: Mapping[str, str]
+) -> list[tuple[str, str, list[str]]]:
+    """Extract indexable ``(note_kind, text, citation_ids)`` items from one section note."""
+    entries: list[tuple[str, str, list[str]]] = []
+    all_citation_ids = list(dict.fromkeys(citations_by_ci.values()))
+
+    for req in note.get("requirements") or []:
+        if not isinstance(req, Mapping):
+            continue
+        actor_clean, actor_inline = _extract_inline_citations(
+            str(req.get("actor") or ""), citations_by_ci
+        )
+        action_clean, action_inline = _extract_inline_citations(
+            str(req.get("action") or ""), citations_by_ci
+        )
+        if not action_clean:
+            continue
+        lead = f"{actor_clean}: {action_clean}" if actor_clean else action_clean
+        parts = [lead]
+        detail_inline: list[str] = []
+        for field_key, label in (
+            ("timing_or_frequency", "Timing"),
+            ("threshold", "Threshold"),
+            ("evidence_expected", "Evidence"),
+        ):
+            val_clean, val_inline = _extract_inline_citations(
+                str(req.get(field_key) or ""), citations_by_ci
+            )
+            if val_clean:
+                parts.append(f"{label}: {val_clean}")
+            detail_inline.extend(val_inline)
+        cids = _merge_citation_ids(
+            _normalize_citation_ids(req.get("citation_ids"), citations_by_ci),
+            _normalize_citation_ids(req.get("citation_id"), citations_by_ci),
+            action_inline,
+            actor_inline,
+            detail_inline,
+        )
+        entries.append(("requirement", "; ".join(parts), cids))
+
+    raw_notes = str(note.get("notes") or "").strip()
+    if raw_notes and not raw_notes.casefold().startswith(_DEFAULT_EMPTY_NOTE_PREFIX):
+        _, note_wide_cids = _extract_inline_citations(raw_notes, citations_by_ci)
+        for block in _split_note_blocks(raw_notes):
+            cleaned, block_cids = _extract_inline_citations(block, citations_by_ci)
+            if not cleaned or cleaned.casefold().startswith(_DEFAULT_EMPTY_NOTE_PREFIX):
+                continue
+            cids = _merge_citation_ids(block_cids, note_wide_cids, all_citation_ids[:1])
+            entries.append(("note", cleaned, cids))
+
+    raw_purpose = str(note.get("purpose") or "").strip()
+    if raw_purpose:
+        purpose_clean, purpose_cids = _extract_inline_citations(
+            raw_purpose, citations_by_ci
+        )
+        if purpose_clean:
+            cids = _merge_citation_ids(purpose_cids, all_citation_ids[:1])
+            entries.append(("purpose", purpose_clean, cids))
+
+    for exc in note.get("exceptions") or []:
+        if not isinstance(exc, Mapping):
+            continue
+        cond, cond_cids = _extract_inline_citations(
+            str(exc.get("condition") or ""), citations_by_ci
+        )
+        handling, handling_cids = _extract_inline_citations(
+            str(exc.get("approval_or_handling") or ""), citations_by_ci
+        )
+        body = f"{cond} — {handling}" if cond and handling else (cond or handling)
+        if not body:
+            continue
+        cids = _merge_citation_ids(
+            _normalize_citation_ids(exc.get("citation_ids"), citations_by_ci),
+            _normalize_citation_ids(exc.get("citation_id"), citations_by_ci),
+            cond_cids,
+            handling_cids,
+        )
+        entries.append(("exception", body, cids))
+
+    for role_item in note.get("roles") or []:
+        if not isinstance(role_item, Mapping):
+            continue
+        role, role_cids = _extract_inline_citations(
+            str(role_item.get("role") or ""), citations_by_ci
+        )
+        resp, resp_cids = _extract_inline_citations(
+            str(role_item.get("responsibilities") or ""), citations_by_ci
+        )
+        body = f"{role}: {resp}" if role and resp else (role or resp)
+        if not body:
+            continue
+        cids = _merge_citation_ids(
+            _normalize_citation_ids(role_item.get("citation_ids"), citations_by_ci),
+            _normalize_citation_ids(role_item.get("citation_id"), citations_by_ci),
+            role_cids,
+            resp_cids,
+        )
+        entries.append(("role", body, cids))
+
+    for term_item in note.get("defined_terms") or []:
+        if not isinstance(term_item, Mapping):
+            continue
+        term, term_cids = _extract_inline_citations(
+            str(term_item.get("term") or ""), citations_by_ci
+        )
+        defn, defn_cids = _extract_inline_citations(
+            str(term_item.get("definition") or ""), citations_by_ci
+        )
+        body = f"{term}: {defn}" if term and defn else (term or defn)
+        if not body:
+            continue
+        cids = _merge_citation_ids(
+            _normalize_citation_ids(term_item.get("citation_ids"), citations_by_ci),
+            _normalize_citation_ids(term_item.get("citation_id"), citations_by_ci),
+            term_cids,
+            defn_cids,
+        )
+        entries.append(("defined_term", body, cids))
+
+    for xref in note.get("cross_references") or []:
+        if not isinstance(xref, Mapping):
+            continue
+        target, target_cids = _extract_inline_citations(
+            str(xref.get("target") or ""), citations_by_ci
+        )
+        context, ctx_cids = _extract_inline_citations(
+            str(xref.get("context") or ""), citations_by_ci
+        )
+        body = f"{target}: {context}" if target and context else (target or context)
+        if not body:
+            continue
+        cids = _merge_citation_ids(
+            _normalize_citation_ids(xref.get("citation_ids"), citations_by_ci),
+            _normalize_citation_ids(xref.get("citation_id"), citations_by_ci),
+            target_cids,
+            ctx_cids,
+        )
+        entries.append(("cross_reference", body, cids))
+
+    return entries
+
+
+def _resolve_citation_span(
+    citation: Mapping[str, object],
+    pages_by_key: Mapping[tuple[int, str], tuple[str, str | None]],
+    pages_by_no: Mapping[int, list[tuple[str, str, str | None]]],
+) -> tuple[int, int, int, str, str, str | None] | None:
+    """Resolve a section-note citation back to an exact span in ``indexed_payload``."""
+    from . import document_analysis
+
+    try:
+        page_no = int(citation.get("page") or 0)
+    except (TypeError, ValueError):
+        return None
+    if page_no < 1 or page_no not in pages_by_no:
+        return None
+
+    cit_origin = str(citation.get("origin") or "").strip()
+    if cit_origin == "structured_markdown":
+        preferred = ("structured_markdown", "extracted_text", "model_transcript")
+    elif str(citation.get("evidence_kind") or "") == "model_generated_transcription":
+        preferred = ("model_transcript", "structured_markdown", "extracted_text")
+    else:
+        preferred = ("extracted_text", "structured_markdown", "model_transcript")
+
+    candidates: list[tuple[str, str, str | None]] = []
+    seen_origins: set[str] = set()
+    for origin in preferred:
+        hit = pages_by_key.get((page_no, origin))
+        if hit is not None:
+            candidates.append((origin, hit[0], hit[1]))
+            seen_origins.add(origin)
+    for origin, text, analysis_id in pages_by_no.get(page_no, ()):
+        if origin not in seen_origins:
+            candidates.append((origin, text, analysis_id))
+            seen_origins.add(origin)
+
+    raw_start = citation.get("start_character")
+    raw_end = citation.get("end_character")
+    stored_hash = str(citation.get("stored_excerpt_hash") or "").strip()
+    excerpt_hash = str(citation.get("excerpt_hash") or "").strip()
+    excerpt = str(citation.get("excerpt") or "").strip()
+
+    if raw_start is not None and raw_end is not None:
+        try:
+            start = int(raw_start)
+            end = int(raw_end)
+        except (TypeError, ValueError):
+            start, end = -1, -1
+        if 0 <= start < end:
+            for origin, page_text, analysis_id in candidates:
+                if end > len(page_text):
+                    continue
+                stored = page_text[start:end]
+                if not stored.strip():
+                    continue
+                digest = hashlib.sha1(stored.encode()).hexdigest()
+                if (
+                    (not stored_hash and not excerpt_hash)
+                    or (stored_hash and digest == stored_hash)
+                    or (excerpt_hash and digest == excerpt_hash)
+                    or (
+                        origin == "structured_markdown"
+                        and excerpt_hash
+                        and hashlib.sha1(
+                            document_analysis.markdown_plain_text(stored).encode()
+                        ).hexdigest()
+                        == excerpt_hash
+                    )
+                ):
+                    return page_no, start, end, stored, origin, analysis_id
+
+    if not excerpt:
+        return None
+    for origin, page_text, analysis_id in candidates:
+        idx = page_text.find(excerpt)
+        if idx >= 0:
+            end = idx + len(excerpt)
+            return page_no, idx, end, page_text[idx:end], origin, analysis_id
+    for origin, page_text, analysis_id in candidates:
+        if origin != "structured_markdown":
+            continue
+        needle, _ = document_analysis.normalized_index(excerpt, markdown=True)
+        if len(needle) < 6:
+            continue
+        haystack, positions = document_analysis.normalized_index(
+            page_text, markdown=True
+        )
+        idx = haystack.find(needle)
+        if idx >= 0:
+            start = positions[idx]
+            end = positions[idx + len(needle) - 1] + 1
+            stored = page_text[start:end]
+            if stored.strip():
+                return page_no, start, end, stored, origin, analysis_id
+    return None
+
+
+def _outline_lookup_by_page(
+    outline: Mapping[str, object] | None,
+    pages_by_no: Mapping[int, list[tuple[str, str, str | None]]],
+) -> dict[int, list[tuple[int, int, list[str], str | None]]]:
+    if not isinstance(outline, Mapping) or outline.get("fallback"):
+        return {}
+    by_page: dict[int, list[tuple[int, int, list[str], str | None]]] = {}
+    for index, raw_sec in enumerate(outline.get("sections") or [], start=1):
+        if not isinstance(raw_sec, Mapping):
+            continue
+        if raw_sec.get("fallback") or raw_sec.get("front_matter"):
+            continue
+        start_page = int(raw_sec.get("start_page") or 0)
+        end_page = int(raw_sec.get("end_page") or start_page)
+        if start_page < 1 or end_page < start_page:
+            continue
+        title = str(raw_sec.get("title") or "").strip()
+        heading_path = [
+            str(part).strip()
+            for part in (raw_sec.get("heading_path") or ([title] if title else []))
+            if str(part).strip()
+        ]
+        if not heading_path:
+            continue
+        section_id = str(raw_sec.get("id") or f"S-{index:04d}").strip() or None
+        start_off = raw_sec.get("start_offset")
+        end_off = raw_sec.get("end_offset")
+        for pno in range(start_page, end_page + 1):
+            page_entries = pages_by_no.get(pno) or []
+            if not page_entries:
+                continue
+            page_len = max(len(text) for _, text, _ in page_entries)
+            lo = (
+                max(0, min(page_len, int(start_off)))
+                if pno == start_page and start_off is not None
+                else 0
+            )
+            hi = (
+                max(lo, min(page_len, int(end_off)))
+                if pno == end_page and end_off is not None
+                else page_len
+            )
+            if hi > lo:
+                by_page.setdefault(pno, []).append((lo, hi, heading_path, section_id))
+    return by_page
+
+
+def _heading_for_span(
+    outline_by_page: Mapping[int, list[tuple[int, int, list[str], str | None]]],
+    page_no: int,
+    start: int,
+    end: int,
+    fallback_heading_path: Sequence[str],
+    fallback_section_id: str | None,
+) -> tuple[list[str], str | None]:
+    best_score: tuple[int, int, int] | None = None
+    best_result: tuple[list[str], str | None] | None = None
+    for lo, hi, heading_path, section_id in outline_by_page.get(page_no, ()):
+        overlap = min(hi, end) - max(lo, start)
+        if overlap <= 0:
+            continue
+        # Prefer deeper, tighter outline sections covering the cited span.
+        score = (len(heading_path), overlap, -(hi - lo))
+        if best_score is None or score > best_score:
+            best_score = score
+            best_result = (list(heading_path), section_id)
+    if best_result is not None:
+        return best_result
+    cleaned_fallback = [
+        str(part).strip() for part in fallback_heading_path if str(part).strip()
+    ]
+    return cleaned_fallback, fallback_section_id
+
+
+def section_note_chunks(
+    extracted: Mapping[str, object],
+    section_notes: Sequence[Mapping[str, object]],
+    *,
+    outline: Mapping[str, object] | None = None,
+) -> list[dict]:
+    """Build ``origin: "section_note"`` search chunks anchored to cited source spans.
+
+    Each indexed requirement, note, purpose, exception, role, defined term, or
+    cross-reference from a durable section note is matched by its own note text
+    (with its section heading path prepended for matching only), while its
+    ``page``, ``start_character``, ``end_character``, ``text_sha1``, and
+    ``source_origin`` point back to the verbatim source span of the citation it
+    carries.
+    """
+    if not section_notes:
+        return []
+    entries = _normalized_index_pages(extracted)
+    if not entries:
+        return []
+    pages_by_key: dict[tuple[int, str], tuple[str, str | None]] = {}
+    pages_by_no: dict[int, list[tuple[str, str, str | None]]] = {}
+    for page_no, text, origin, analysis_id in entries:
+        pages_by_key.setdefault((page_no, origin), (text, analysis_id))
+        pages_by_no.setdefault(page_no, []).append((origin, text, analysis_id))
+    outline_by_page = _outline_lookup_by_page(outline, pages_by_no)
+
+    output: list[dict] = []
+    seen_keys: set[tuple[str, int, int, int, str]] = set()
+    for note in section_notes:
+        if not isinstance(note, Mapping):
+            continue
+        citations_by_id: dict[str, Mapping[str, object]] = {}
+        citations_by_ci: dict[str, str] = {}
+        for cit in note.get("citations") or []:
+            if not isinstance(cit, Mapping):
+                continue
+            cid = str(cit.get("id") or "").strip()
+            if cid and cid not in citations_by_id:
+                citations_by_id[cid] = cit
+                citations_by_ci[cid.casefold()] = cid
+        if not citations_by_id:
+            continue
+        note_heading_path = [
+            str(part).strip()
+            for part in (note.get("heading_path") or [])
+            if str(part).strip()
+        ]
+        note_section_ids = [
+            str(sid).strip()
+            for sid in (note.get("section_ids") or [])
+            if str(sid).strip()
+        ]
+        fallback_section_id = (
+            note_section_ids[0] if len(note_section_ids) == 1 else None
+        )
+        unit_text_sha = str(note.get("unit_text_sha") or "").strip()
+
+        for note_kind, note_text, candidate_cids in _section_note_entries(
+            note, citations_by_ci
+        ):
+            if not note_text.strip() or not candidate_cids:
+                continue
+            resolved: tuple[str, int, int, int, str, str, str | None] | None = None
+            for cid in candidate_cids:
+                cit = citations_by_id.get(cid)
+                if cit is None:
+                    continue
+                span = _resolve_citation_span(cit, pages_by_key, pages_by_no)
+                if span is not None:
+                    resolved = (cid, *span)
+                    break
+            if resolved is None:
+                continue
+            resolved_cid, page_no, start, end, stored, source_origin, analysis_id = (
+                resolved
+            )
+            dedup_key = (note_kind, page_no, start, end, note_text.casefold())
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            heading_path, section_id = _heading_for_span(
+                outline_by_page,
+                page_no,
+                start,
+                end,
+                note_heading_path,
+                fallback_section_id,
+            )
+            terms = _tokens(_matching_text(note_text, heading_path))
+            if not terms:
+                continue
+            chunk: dict[str, object] = {
+                "chunk_id": f"DN-{len(output) + 1:06d}",
+                "page": page_no,
+                "start_character": start,
+                "end_character": end,
+                "text_sha1": hashlib.sha1(stored.encode()).hexdigest(),
+                "token_count": len(terms),
+                "term_frequencies": dict(Counter(terms)),
+                "origin": "section_note",
+                "source_origin": source_origin,
+                "analysis_id": analysis_id,
+                "heading_path": heading_path,
+                "note_unit_sha": unit_text_sha,
+                "note_kind": note_kind,
+                "note_citation_id": resolved_cid,
+                "note_text": note_text,
+            }
+            if section_id:
+                chunk["section_id"] = section_id
+            output.append(chunk)
+    return output
+
+
 def _resolve(extracted: Mapping[str, object], chunk: Mapping[str, object]) -> str | None:
     from . import documents
 
     target_page = int(chunk["page"])
-    target_origin = str(chunk.get("origin") or "extracted_text")
+    target_origin = str(
+        chunk.get("source_origin") or chunk.get("origin") or "extracted_text"
+    )
     for value in extracted.get("pages") or []:
         if not isinstance(value, Mapping) or int(value.get("page") or 0) != target_page:
             continue
@@ -683,20 +1190,32 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
         t_sha1 = documents.transcript_sha1(extracted)
         outline = _resolve_outline(workspace, document_id, extracted)
         outline_id = document_outline.outline_identity(extracted)
+        section_notes = document_analysis.current_section_notes(workspace, document_id)
+        notes_sha1 = document_analysis.section_notes_index_sha(workspace, document_id)
         indexed_payload = _index_payload(extracted, analysis)
-        chunks = search_chunks(indexed_payload, outline=outline)
+        source_chunks = search_chunks(indexed_payload, outline=outline)
+        note_chunks = section_note_chunks(
+            indexed_payload, section_notes, outline=outline
+        )
+        chunks = [*source_chunks, *note_chunks]
         if not chunks:
             manifest = {"schema_version": 1, "document_id": document_id,
                         "source_sha1": document.get("sha1"),
-                        **_manifest_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
-                        "identity": index_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
+                        **_manifest_identity(text_sha, analysis_content_sha1, t_sha1, outline_id, notes_sha1),
+                        "identity": index_identity(text_sha, analysis_content_sha1, t_sha1, outline_id, notes_sha1),
                         "state": "unsupported",
-                        "chunk_count": 0, "error": "The document contains no searchable text."}
+                        "chunk_count": 0, "section_note_chunk_count": 0,
+                        "error": "The document contains no searchable text."}
             write_json_atomic(_manifest_path(workspace, document_id), manifest)
             document_analysis.update_status(workspace, document_id, search_index_state="unsupported")
             return manifest
         texts = [
-            _matching_text(_resolve(indexed_payload, chunk) or "", chunk.get("heading_path"))
+            _matching_text(
+                str(chunk.get("note_text") or "")
+                if chunk.get("origin") == "section_note"
+                else (_resolve(indexed_payload, chunk) or ""),
+                chunk.get("heading_path"),
+            )
             for chunk in chunks
         ]
         backend = embedding.get_backend()
@@ -722,10 +1241,12 @@ def build_index(workspace: Workspace, document_id: str) -> dict:
         vector_tmp.replace(_vectors_path(workspace, document_id))
         manifest = {"schema_version": 1, "document_id": document_id,
                     "source_sha1": document.get("sha1"),
-                    **_manifest_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
-                    "identity": index_identity(text_sha, analysis_content_sha1, t_sha1, outline_id),
+                    **_manifest_identity(text_sha, analysis_content_sha1, t_sha1, outline_id, notes_sha1),
+                    "identity": index_identity(text_sha, analysis_content_sha1, t_sha1, outline_id, notes_sha1),
                     "state": "ready",
-                    "chunk_count": len(chunks), "vector_count": len(vectors),
+                    "chunk_count": len(chunks),
+                    "section_note_chunk_count": len(note_chunks),
+                    "vector_count": len(vectors),
                     "created_at": documents.utcnow(), "error": vector_error,
                     "lexical_only": not bool(vectors)}
         write_json_atomic(_manifest_path(workspace, document_id), manifest)
@@ -758,6 +1279,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
     analysis = _current_analysis(workspace, document)
     derived_sha = document_analysis.derived_text_index_sha(analysis)
     t_sha1 = documents.transcript_sha1(extracted)
+    notes_sha1 = document_analysis.section_notes_index_sha(workspace, document_id)
     state = manifest.get("state") or "pending"
     if state == "unsupported" and not manifest.get("identity"):
         if (
@@ -765,6 +1287,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
             or document.get("text_state") != "image_only"
             or bool(derived_sha)
             or bool(t_sha1)
+            or bool(notes_sha1)
         ):
             state = "stale"
         return {**manifest, "state": state}
@@ -774,6 +1297,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
         derived_sha,
         t_sha1,
         outline_id,
+        notes_sha1,
     )
     if manifest.get("source_sha1") != document.get("sha1"):
         return {**manifest, "state": "stale"}
@@ -786,6 +1310,7 @@ def manifest_state(workspace: Workspace, document_id: str) -> dict:
             derived_sha,
             t_sha1,
             outline_id,
+            notes_sha1,
             embedding_fields=manifest,
         )
         reason = "embedding_model" if manifest.get("identity") == built_with else "content"
@@ -875,7 +1400,12 @@ def fuse_rankings(candidates: list[dict], *, vector_weight: float = 1.0) -> list
 
 
 def _position(item: Mapping) -> tuple:
-    return (item["document_id"], item["page"], item["start_character"])
+    return (
+        item["document_id"],
+        item["page"],
+        item["start_character"],
+        1 if item.get("origin") == "section_note" else 0,
+    )
 
 
 def search(workspace: Workspace, query: str, *, document_ids: list[str] | None = None,
@@ -922,7 +1452,13 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
     all_chunks = [chunk for _, _, chunks in indexes for chunk in chunks]
     query_terms = _tokens(query)
     document_frequencies = Counter(term for chunk in all_chunks for term in set((chunk.get("term_frequencies") or {}).keys()))
-    average_length = sum(int(chunk.get("token_count") or 0) for chunk in all_chunks) / max(1, len(all_chunks))
+    # Keep BM25 length normalization calibrated per layer so short typed
+    # section notes (~30 tokens) neither receive an artificial length boost
+    # over 200-token source chunks nor skew source-chunk scores.
+    source_layer_chunks = [c for c in all_chunks if c.get("origin") != "section_note"]
+    note_layer_chunks = [c for c in all_chunks if c.get("origin") == "section_note"]
+    source_average_length = sum(int(chunk.get("token_count") or 0) for chunk in source_layer_chunks) / max(1, len(source_layer_chunks))
+    note_average_length = sum(int(chunk.get("token_count") or 0) for chunk in note_layer_chunks) / max(1, len(note_layer_chunks))
     backend = embedding.get_backend()
     query_vector = _normalized(embedding.encode_query(backend, query)) if backend else None
     candidates = []
@@ -940,21 +1476,32 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
             if stored is None:
                 continue
             origin = str(chunk.get("origin") or "extracted_text")
+            source_origin = str(chunk.get("source_origin") or origin)
             # Offsets address the stored layer; the excerpt is shown to the
             # auditor and carried into anchors, so a Markdown span is given as
             # the text it reads as (stage C), not as ``|**CFO**|<br>``.
             excerpt = (
                 document_analysis.markdown_plain_text(stored)
-                if origin == "structured_markdown"
+                if source_origin == "structured_markdown"
                 else stored
             )
             if not excerpt.strip():
                 continue
             heading_path = list(chunk.get("heading_path") or [])
+            average_length = (
+                note_average_length
+                if origin == "section_note"
+                else source_average_length
+            )
             lexical = _bm25(query_terms, chunk.get("term_frequencies") or {}, int(chunk.get("token_count") or 0),
                             document_frequencies, len(all_chunks), average_length)
             vector_score = sum(a * b for a, b in zip(query_vector, vectors[index])) if query_vector and index < len(vectors) else 0.0
-            folded = _matching_text(excerpt, heading_path).casefold()
+            match_text = (
+                str(chunk.get("note_text") or "")
+                if origin == "section_note"
+                else excerpt
+            )
+            folded = _matching_text(match_text, heading_path).casefold()
             exact_match = query.casefold() in folded
             identifiers = [term for term in query_terms if any(char.isdigit() for char in term) or len(term) >= 8]
             identifier_boost = .35 * sum(term in folded for term in identifiers)
@@ -970,22 +1517,31 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
                              "vector_score": vector_score,
                              "exact_match": exact_match,
                              "origin": origin,
+                             "source_origin": source_origin,
                              "analysis_id": chunk.get("analysis_id"),
                              "heading_path": heading_path,
                              "_stored": stored}
                 if chunk.get("section_id"):
                     candidate["section_id"] = chunk["section_id"]
+                if origin == "section_note":
+                    candidate["note_text"] = str(chunk.get("note_text") or "")
+                    if chunk.get("note_kind"):
+                        candidate["note_kind"] = chunk["note_kind"]
+                    if chunk.get("note_citation_id"):
+                        candidate["note_citation_id"] = chunk["note_citation_id"]
+                    if chunk.get("note_unit_sha"):
+                        candidate["note_unit_sha"] = chunk["note_unit_sha"]
                 candidates.append(candidate)
     candidates = fuse_rankings(
         candidates,
         vector_weight=float(getattr(backend, "rank_fusion_weight", 1.0)) if backend else 0.0,
     )
-    selected, used, total = [], set(), 0
+    selected, used, total, trimmed = [], set(), 0, False
     for result in candidates:
         overlap_key = (
             result["document_id"],
             result["page"],
-            result["origin"],
+            result.get("source_origin") or result["origin"],
         )
         ranges = [
             item
@@ -993,7 +1549,7 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
             if (
                 item["document_id"],
                 item["page"],
-                item["origin"],
+                item.get("source_origin") or item["origin"],
             )
             == overlap_key
         ]
@@ -1001,21 +1557,24 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
             continue
         remaining = max_characters - total
         if remaining <= 0 or len(selected) >= min(20, max(1, int(top_k))):
+            trimmed = True
             break
         stored = result.pop("_stored")
+        effective_source_origin = str(result.get("source_origin") or result["origin"])
         if len(result["excerpt"]) > remaining:
+            trimmed = True
             # Truncate the stored span so the offsets keep addressing it; a
             # Markdown span's readable text is never longer than the span.
             stored = stored[:remaining]
             result["end_character"] = result["start_character"] + len(stored)
             result["excerpt"] = (
                 document_analysis.markdown_plain_text(stored)
-                if result["origin"] == "structured_markdown"
+                if effective_source_origin == "structured_markdown"
                 else stored
             )
         document = known[result["document_id"]]
         anchor = document_anchor(document, result["page"], result["excerpt"], generated_by="document-search")
-        if result["origin"] in {"vision_transcript", "model_transcript"}:
+        if effective_source_origin in {"vision_transcript", "model_transcript"}:
             anchor.update(
                 evidence_kind="model_generated_transcription",
                 analysis_id=result.get("analysis_id"),
@@ -1027,7 +1586,7 @@ def search(workspace: Workspace, query: str, *, document_ids: list[str] | None =
             )
         result.update(title=document.get("title") or document.get("source"), citation_id=anchor["id"], citation=anchor)
         selected.append(result); total += len(result["excerpt"]); used.add(result["document_id"])
-    return {"results": selected, "trimmed": len(selected) < len(candidates),
+    return {"results": selected, "trimmed": trimmed,
             "query_scope": scope, "indexed_documents": len(indexes),
             "vectors_pending": vectors_pending,
             "characters": total, "duration_ms": round((time.monotonic() - started) * 1000, 2),

@@ -212,7 +212,9 @@ backend/app/
 |                                the structured-record representation the
 |                                chat and the steering loop read readings
 |                                through
-|- document_search.py          - retrieval helpers over extracted docs
+|- document_search.py          - retrieval helpers over extracted docs and
+|                                durable section notes (hybrid BM25 + vectors,
+|                                reciprocal rank fusion)
 |- document_outline.py         - deterministic document outlines (headings,
 |                                sections, embedded documents, bookmark
 |                                cross-check) persisted under Documents/.outline/
