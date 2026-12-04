@@ -96,6 +96,7 @@ def _planning_relevant(document: Mapping[str, object], curated: bool) -> bool:
 
 
 PARTIAL_ANALYSIS_EXCERPT_CHARACTERS = 4_000
+PLANNING_SEARCHED_NOTES_CHARACTERS = 4_000
 
 
 def _document_excerpts(
@@ -128,14 +129,20 @@ def apm_document_candidates(
     document_ids: Iterable[str] | None = None,
     excerpt_query: str | None = None,
     include_audit_notes: bool = True,
+    use_abstract_with_notes: bool = False,
 ) -> tuple[ContextCandidate, ...]:
     """Expose bounded document material as planning candidates.
 
     A document with a current analysis contributes that analysis' bounded
-    ``summary``. When ``excerpt_query`` is supplied, one without a current
-    analysis is still a candidate through locally retrieved ``excerpt`` passages,
-    so an imported document informs planning without a durable analysis having
-    been generated first. Nothing here generates one.
+    ``summary``. When ``use_abstract_with_notes`` is enabled and the document
+    carries both a persisted ``abstract_markdown`` and durable current section
+    notes alongside an ``excerpt_query``, the candidate supplies the concise
+    abstract plus locally retrieved section notes and clauses so multi-document
+    engagements fit within planning budgets without losing clause precision.
+    When ``excerpt_query`` is supplied, one without a current analysis is still
+    a candidate through locally retrieved ``excerpt`` passages, so an imported
+    document informs planning without a durable analysis having been generated
+    first. Nothing here generates one.
 
     Each candidate also carries the ``planning_relevant`` flag the planning
     presets constrain their selectors on, so a transaction voucher or raw
@@ -151,14 +158,33 @@ def apm_document_candidates(
     candidates = []
     for document_id in _normalized_document_ids(workspace, document_ids):
         document = documents_by_id[document_id]
+        has_section_notes = bool(
+            use_abstract_with_notes
+            and excerpt_query
+            and document_analysis.current_section_notes(workspace, document_id)
+        )
         context = document_context.apm_document_context(
             workspace,
             document_id,
             include_audit_notes=include_audit_notes,
+            prefer_abstract=has_section_notes,
         )
         representations: dict[str, object] = {}
         if context.get("outcome") == "supplied" and context.get("content"):
             summary_text = str(context["content"])
+            if has_section_notes and context.get("has_abstract") and excerpt_query:
+                searched_notes = _document_excerpts(
+                    workspace,
+                    document_id,
+                    excerpt_query,
+                    purpose="apm_context",
+                    max_characters=PLANNING_SEARCHED_NOTES_CHARACTERS,
+                )
+                if searched_notes:
+                    summary_text = (
+                        f"{summary_text}\n\n"
+                        f"Relevant section notes and clauses\n{searched_notes}"
+                    )
             omitted_pages = [int(p) for p in context.get("omitted_pages") or []]
             if (
                 context.get("coverage_state") == "partial"
@@ -690,6 +716,7 @@ def apm_document_methodology_scope(
                 workspace,
                 document_ids=document_ids,
                 excerpt_query=apm_query,
+                use_abstract_with_notes=True,
             ),
             APM_METHODOLOGY_SOURCE_ID: apm_methodology_candidates(workspace),
             INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
@@ -860,6 +887,7 @@ def planning_context_document_candidates(
         analysis = document_context.apm_document_context(
             workspace,
             document_id,
+            include_audit_notes=False,
             prefer_abstract=True,
         )
         if analysis.get("outcome") == "supplied" and analysis.get("content"):
@@ -1232,6 +1260,7 @@ def rcm_scope(
                 # process risk set; the process description alone is what a
                 # risk-and-control matrix is built from.
                 include_audit_notes=False,
+                use_abstract_with_notes=True,
             ),
             RCM_METHODOLOGY_SOURCE_ID: apm_methodology_candidates(workspace),
             RCM_REQUIREMENT_MAPPINGS_SOURCE_ID: rcm_requirement_mapping_candidates(

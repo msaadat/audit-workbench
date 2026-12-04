@@ -1632,3 +1632,122 @@ def test_partial_analysis_appends_uncovered_page_excerpts_to_planning_summary(
     )
     complete_summary = str(complete_candidates[0].representations["summary"])
     assert "Pages not covered by the analysis" not in complete_summary
+
+
+def test_apm_and_rcm_switch_to_abstract_plus_searched_section_notes():
+    """APM and RCM supply abstract + searched section notes when durable notes exist,
+    and fall back to the full summary for older analyses without section notes."""
+    from app import document_search
+
+    ws = workspaces.create_workspace("Step 3.5 APM and RCM abstract + notes")
+    ws.update_planning(
+        {
+            "context": {
+                "objective": "Assess cloud service provider due diligence and SOC 2 verification",
+                "scope": "Outsourcing risk management and cloud onboarding controls",
+            }
+        }
+    )
+
+    sop_text = (
+        "4.7.1 Due Diligence of Cloud Service Provider\n"
+        "Before engaging an external hosting provider, Information Security performs "
+        "a technical security evaluation and reviews SOC 2 attestation."
+    )
+    sop = documents.add_document(ws, "outsourcing-sop.txt", sop_text.encode(), category="policy")
+    sop_extracted = documents.extract_document(ws, sop["id"])
+    document_analysis.save_section_note(
+        ws,
+        sop["id"],
+        {
+            "document_id": sop["id"],
+            "source_sha1": sop["sha1"],
+            "chunk_id": "AC-0001",
+            "unit_text_sha": "1" * 40,
+            "cache_key": "2" * 64,
+            "worker_id": "documents.analysis_chunk",
+            "pages": [1],
+            "heading_path": ["4. Procedures", "4.7.1 Due Diligence of Cloud Service Provider"],
+            "purpose": "Defines pre-onboarding checks for cloud service providers.",
+            "requirements": [
+                {
+                    "actor": "Information Security",
+                    "action": "Perform technical security evaluation and verify SOC 2 attestation before hiring a cloud vendor",
+                    "timing_or_frequency": "Prior to onboarding",
+                    "threshold": "All cloud hosting providers",
+                    "evidence_expected": "Security evaluation report and SOC 2 attestation",
+                    "citation_ids": ["ac01-c1"],
+                }
+            ],
+            "notes": "Cloud onboarding control checks.",
+            "citations": [
+                {
+                    "id": "ac01-c1",
+                    "page": 1,
+                    "excerpt": "Before engaging an external hosting provider, Information Security performs a technical security evaluation and reviews SOC 2 attestation.",
+                }
+            ],
+        },
+    )
+    document_search.build_index(ws, sop["id"])
+    document_analysis.persist_analysis(
+        ws,
+        sop,
+        sop_extracted,
+        {
+            "abstract_markdown": "SOP concise abstract: governs outsourcing lifecycle and cloud vendor onboarding.",
+            "summary_markdown": "SOP-FULL-SUMMARY " + ("Verbose narrative. " * 700),
+            "audit_notes_markdown": "SOP audit note: check SOC 2 evidence.",
+            "citations": [],
+        },
+        provider="local",
+        model="test",
+        coverage={"state": "complete", "analyzed_pages": [1], "omitted_pages": [], "omissions": []},
+    )
+
+    legacy = documents.add_document(
+        ws, "legacy-policy.txt", b"Legacy policy reviewed annually by the Board.", category="policy"
+    )
+    legacy_extracted = documents.extract_document(ws, legacy["id"])
+    document_analysis.persist_analysis(
+        ws,
+        legacy,
+        legacy_extracted,
+        {
+            "abstract_markdown": "Legacy concise abstract.",
+            "summary_markdown": "LEGACY-FULL-SUMMARY Board reviews policy annually.",
+            "audit_notes_markdown": "Legacy audit note.",
+            "citations": [],
+        },
+        provider="local",
+        model="test",
+        coverage={"state": "complete", "analyzed_pages": [1], "omitted_pages": [], "omissions": []},
+    )
+
+    loaded = workspaces.load_workspace(ws.id)
+    apm_scope = context_adapters.apm_document_methodology_scope(loaded)
+    apm_by_id = {
+        cand.metadata["document_id"]: str(cand.representations["summary"])
+        for cand in apm_scope.candidates[context_adapters.APM_DOCUMENT_SOURCE_ID]
+    }
+    # SOP has abstract + durable section notes -> concise abstract + searched notes, NOT full summary.
+    assert "SOP concise abstract" in apm_by_id[sop["id"]]
+    assert "SOP-FULL-SUMMARY" not in apm_by_id[sop["id"]]
+    assert "Relevant section notes and clauses" in apm_by_id[sop["id"]]
+    assert "SOC 2" in apm_by_id[sop["id"]]
+    assert "SOP audit note" in apm_by_id[sop["id"]]
+    # Legacy doc has no durable section notes -> keeps full summary with zero regression.
+    assert "LEGACY-FULL-SUMMARY" in apm_by_id[legacy["id"]]
+
+    rcm = context_adapters.rcm_scope(loaded)
+    rcm_by_id = {
+        cand.metadata["document_id"]: str(cand.representations["summary"])
+        for cand in rcm.candidates[context_adapters.RCM_DOCUMENT_SOURCE_ID]
+    }
+    assert "SOP concise abstract" in rcm_by_id[sop["id"]]
+    assert "SOP-FULL-SUMMARY" not in rcm_by_id[sop["id"]]
+    assert "Relevant section notes and clauses" in rcm_by_id[sop["id"]]
+    assert "SOC 2" in rcm_by_id[sop["id"]]
+    # RCM still excludes audit notes.
+    assert "SOP audit note" not in rcm_by_id[sop["id"]]
+    assert "LEGACY-FULL-SUMMARY" in rcm_by_id[legacy["id"]]

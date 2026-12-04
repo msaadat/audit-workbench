@@ -689,7 +689,10 @@ def test_planning_generates_document_analyses_as_a_declared_dependency(monkeypat
     # Synthesis then consumed those generated analyses rather than raw text.
     context_call = next(call for call in fake.calls if call["tag"] == "agent:document_context")
     supplied = context_call["messages"][-1]["content"]
-    assert "The requirements need operating evidence" in supplied
+    # Planning context reads each document's abstract (stage 3.5) and no
+    # longer its audit notes, which the APM still receives.
+    assert "The document describes requirements and responsibilities" in supplied
+    assert "The requirements need operating evidence" not in supplied
     assert reloaded.planning["context"]["scope"] == "Procurement policy governance"
 
 
@@ -904,7 +907,10 @@ def test_planning_update_includes_selected_imported_documents(monkeypatch):
     context_call = next(call for call in fake.calls if call["tag"] == "agent:document_context")
     supplied = context_call["messages"][-1]["content"]
     assert document_analysis.compact_artifact(reloaded, policy["id"]) is not None
-    assert "The requirements need operating evidence" in supplied
+    # Planning context reads each document's abstract (stage 3.5) and no
+    # longer its audit notes, which the APM still receives.
+    assert "The document describes requirements and responsibilities" in supplied
+    assert "The requirements need operating evidence" not in supplied
     activity = documents.activities(reloaded, limit=250)["items"]
     assert any(policy["id"] in item.get("document_ids", []) for item in activity)
 

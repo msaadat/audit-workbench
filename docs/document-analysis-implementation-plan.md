@@ -64,6 +64,14 @@ acceptance:
   compact `document_outline` source (headings, page count, embedded documents)
   to both `documents.analysis_group_merge` and `documents.analysis_reduction`
   presets and prompts.
+- **Step 3.5 (Stage G)** completes planning document outputs: reduced analyses
+  persist a concise ~2k `abstract_markdown`; `planning.context` takes abstracts
+  alone (`include_audit_notes=False`) so multi-document engagements fit its 40k
+  budget with room to spare; and `planning.apm` / `planning.rcm` switch to
+  `abstract_markdown` plus searched section notes & clauses (`document_search`
+  over section chunks and Step 4.2 section notes, bounded to 4k per doc) when
+  durable section notes exist, falling back cleanly to full summaries for older
+  analyses.
 - **Step 4.1 (Stage H)** builds search chunks from outline sections
   (`SEARCH_CHUNKER_VERSION = "outline-section-v1"`), prepending `heading_path`
   for matching only while keeping stored excerpts and offsets unchanged, and
@@ -1237,7 +1245,7 @@ key to outline parent; merge presets gain an `outline` source.
   OUTLINE` in every level-1 merge and level-2 reduction prompt and context
   manifest, and bounded omission reporting on 300-heading outlines.
 
-### 3.5 Outputs for planning (1.5 days) — stage G (may move earlier)
+### 3.5 Outputs for planning (1.5 days) — stage G — **Done**
 **Change.** The final analysis also produces a **short abstract** of about 2k
 characters. In phase 3, only `planning.context` switches to the abstract so
 multiple documents fit its 40k budget without cutting off detail in
@@ -1253,6 +1261,30 @@ notes (eval §2.6, §5.7).
 **Tests.** `tests/test_agent_planning_context_worker.py`: three documents fit
 `planning.context`'s 40k budget with room to spare while `planning.apm` retains
 full summaries until phase 4.2.
+
+**Status: done.**
+- **Abstract persistence & boundary:** `REDUCTION_SYSTEM`,
+  `validate_reduction_proposal`, `document_analysis.persist_analysis`, and
+  `document_context.get_document_context(..., "abstract")` persist and serve
+  `abstract_markdown` (falling back to `summary_markdown` when absent) and
+  expose `has_abstract`. `search_excerpts` surfaces `Section note: <note_text>`
+  above the cited source excerpt when a hit comes from `origin="section_note"`.
+- **Planning context:** `planning_context_document_candidates` passes
+  `prefer_abstract=True, include_audit_notes=False` so three (or up to eight)
+  planning documents fit well inside `planning.context`'s 40k budget.
+- **APM & RCM:** `apm_document_candidates(..., use_abstract_with_notes=True)`
+  (enabled for both `apm_document_methodology_scope` and `rcm_scope`) supplies
+  `abstract_markdown` plus up to `PLANNING_SEARCHED_NOTES_CHARACTERS` (4,000)
+  of `Relevant section notes and clauses` from `document_search.search` whenever
+  a document has both `abstract_markdown` and current durable section notes
+  (while preserving `Pages not covered by the analysis` for `partial` analyses
+  and falling back transparently to full `summary_markdown` when no durable
+  section notes exist).
+- **Tests:** `tests/test_agent_planning_context_worker.py` verifies three
+  documents with 16k summaries + 10k audit notes fit `planning.context`'s 40k
+  budget cleanly via their abstracts; `tests/test_agent_context_adapters.py`
+  verifies `planning.apm` and `planning.rcm` switch to abstract + searched
+  section notes when durable notes exist and retain full summaries otherwise.
 
 ### Phase 3 acceptance
 - **Outlines:** all three Test PDFs get outlines that match their contents

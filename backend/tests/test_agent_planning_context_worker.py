@@ -164,3 +164,63 @@ def test_planning_context_worker_drops_undeclared_and_blank_fields():
     )
 
     assert proposal == {"context": {"objective": "Assess approvals"}}
+
+
+def test_three_documents_with_abstracts_fit_planning_context_40k_budget_with_room_to_spare():
+    from app import document_analysis
+
+    ws = workspaces.create_workspace("Three planning documents")
+    for idx, (filename, category) in enumerate(
+        (
+            ("sbp-c6-annex-ii.txt", "regulation"),
+            ("outsourcing-policy.txt", "policy"),
+            ("outsourcing-sop.txt", "policy"),
+        ),
+        start=1,
+    ):
+        doc = documents.add_document(
+            ws,
+            filename,
+            f"Source text for document {idx} covering outsourcing controls.".encode(),
+            category=category,
+        )
+        extracted = documents.extract_document(ws, doc["id"])
+        document_analysis.persist_analysis(
+            ws,
+            doc,
+            extracted,
+            {
+                "abstract_markdown": (
+                    f"Document {idx} concise abstract: covers governance, risk assessment, "
+                    "and cloud vendor approvals. "
+                    + ("Core obligation overview. " * 40)
+                ),
+                "summary_markdown": f"FULL-SUMMARY-{idx} " + ("Long prose section. " * 800),
+                "audit_notes_markdown": f"FULL-AUDIT-NOTES-{idx} " + ("Deficiency note. " * 600),
+                "citations": [],
+            },
+            provider="fake",
+            model="fake",
+        )
+
+    loaded = workspaces.load_workspace(ws.id)
+    capability = type(
+        "_Capability",
+        (),
+        {"id": CAPABILITY_ID, "context": "planning.context"},
+    )()
+    manifest, bundle = ContextResolver().resolve(
+        loaded, capability, {"id": "planning_context"}, planning_context_scope(loaded)
+    )
+    doc_items = [
+        item for item in bundle.items if item.source_id == "planning_documents"
+    ]
+    assert len(doc_items) == 3
+    assert not [o for o in manifest.omissions if o.source_id == "planning_documents"]
+    total_chars = sum(len(str(item.content)) for item in doc_items)
+    assert total_chars < 15_000
+    combined = "\n".join(str(item.content) for item in doc_items)
+    for idx in (1, 2, 3):
+        assert f"Document {idx} concise abstract" in combined
+        assert f"FULL-SUMMARY-{idx}" not in combined
+        assert f"FULL-AUDIT-NOTES-{idx}" not in combined

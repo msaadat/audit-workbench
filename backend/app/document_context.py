@@ -104,6 +104,7 @@ def apm_document_context(
         "coverage_state": (
             summary.get("coverage_state") or audit_notes.get("coverage_state")
         ),
+        "has_abstract": bool(summary.get("has_abstract")),
         "omitted_pages": list(
             summary.get("omitted_pages") or audit_notes.get("omitted_pages") or []
         ),
@@ -132,6 +133,7 @@ def get_document_context(workspace: Workspace, document_id: str, mode: str, *,
     if mode in {"abstract", "summary", "audit_notes", "derived_text", "vision_transcript"}:
         analysis = document_analysis.load_analysis(workspace, document_id, document=document)
         if analysis["effective"]:
+            has_abstract = bool(str(analysis["effective"].get("abstract_markdown") or "").strip())
             if mode == "abstract":
                 content = str(
                     analysis["effective"].get("abstract_markdown")
@@ -154,6 +156,7 @@ def get_document_context(workspace: Workspace, document_id: str, mode: str, *,
                           outcome="trimmed" if len(content) > max_chars else "supplied",
                           trimmed=len(content) > max_chars, analysis_id=analysis["effective"]["id"],
                           analysis_validity_state=analysis["status"]["analysis_validity_state"],
+                          has_abstract=has_abstract,
                           coverage_state=coverage_state,
                           omitted_pages=omitted_pages,
                           citations=analysis["effective"].get("citations") or [])
@@ -167,14 +170,21 @@ def get_document_context(workspace: Workspace, document_id: str, mode: str, *,
             pages=pages,
             max_characters=min(max_chars, MAX_EXCERPT_CHARACTERS),
         )
-        content = "\n\n".join(
-            (
-                f"[Page {item['page']}] {' > '.join(item['heading_path'])}\n{item['excerpt']}"
+        blocks: list[str] = []
+        for item in found["results"]:
+            header = (
+                f"[Page {item['page']}] {' > '.join(item['heading_path'])}"
                 if item.get("heading_path")
-                else f"[Page {item['page']}]\n{item['excerpt']}"
+                else f"[Page {item['page']}]"
             )
-            for item in found["results"]
-        )
+            note_text = str(item.get("note_text") or "").strip()
+            body = (
+                f"Section note: {note_text}\n{item['excerpt']}"
+                if item.get("origin") == "section_note" and note_text
+                else str(item["excerpt"])
+            )
+            blocks.append(f"{header}\n{body}")
+        content = "\n\n".join(blocks)
         result.update(content=content, characters=len(content), outcome="trimmed" if found["trimmed"] else ("supplied" if content else "unavailable"),
                       trimmed=found["trimmed"], pages=sorted({item["page"] for item in found["results"]}),
                       citations=[item["citation"] for item in found["results"]])
