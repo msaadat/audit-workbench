@@ -201,12 +201,15 @@ KINDS: tuple[ArtifactKind, ...] = (
     ),
     ArtifactKind(
         "requirement_mapping", "Requirement mapping", "bundle", "derived", "record",
-        storage=("Documents/.requirements",),
+        storage=("Files/Requirement mappings", "Documents/.requirements"),
         bundle_label="Requirement mappings",
         viewer="documents",
         note=(
             "Cross-document regulation -> policy -> procedure mappings keyed by "
-            "source and target section-note hashes."
+            "source and target section-note hashes. One native file per basis: "
+            "a row in the workspace database and its verdicts under "
+            "Files/Requirement mappings; Documents/.requirements, where they "
+            "lived before, migrates on first read."
         ),
     ),
     ArtifactKind(
@@ -350,7 +353,8 @@ FILE_MODES: dict[str, FileMode] = {
     "document": FileMode("projected", "item"),
     "document_analysis": FileMode("member", of="document"),
     "requirement_mapping": FileMode(
-        "projected", "item", note="Native after 4a's projection; already one per basis."
+        "projected", "item",
+        note="Stored natively (the files table, Files/Requirement mappings), one per basis.",
     ),
     "document_schema": FileMode(
         "internal", note="Induced vocabulary the pipeline reads; nobody signs a schema off."

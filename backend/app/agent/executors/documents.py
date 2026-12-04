@@ -1827,7 +1827,7 @@ EXECUTORS.register(SECTION_NOTE_EXECUTOR)
 # --------------------------------------------------------------------------- #
 @dataclass
 class DocumentRequirementMappingExecutorTarget:
-    """Mutable target for committing one requirement verdict into Documents/.requirements/<basis>.json."""
+    """Mutable target for committing one requirement verdict into its basis' mapping file."""
 
     workspace: Workspace
     run_id: str
@@ -1958,7 +1958,7 @@ def _requirement_mapping_result(
 def execute_document_requirement_mapping(
     request: ExecutorRequest, raw_target: object
 ) -> ExecutorResult:
-    """Commit one requirement verdict into ``Documents/.requirements/<basis>.json``."""
+    """Commit one requirement verdict into its basis' mapping, with the revision."""
     target, verdict_entry = _validated_requirement_mapping(request, raw_target)
     state: dict[str, object] = {}
 
@@ -1991,7 +1991,7 @@ def execute_document_requirement_mapping(
 def reconcile_document_requirement_mapping(
     request: ExecutorRequest, raw_target: object
 ) -> ExecutorReconciliation:
-    """Prove whether this requirement verdict already landed on disk for this run."""
+    """Prove whether this requirement verdict was already committed for this run."""
     target, verdict_entry = _validated_requirement_mapping(request, raw_target)
     current = Workspace(target.workspace.root)
     basis = str(target.basis_meta["basis"])

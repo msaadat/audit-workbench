@@ -507,7 +507,12 @@ def test_end_to_end_requirement_mapping_reuse_rcm_feed_and_api(monkeypatch):
     assert summary["complete"] is True
     assert summary["total_requirements"] == 3
     assert summary["counts"] == {"covered": 2, "partly_covered": 0, "not_found": 1}
-    assert document_requirements.mapping_path(loaded_ws, summary["basis"]).exists()
+    # A native file: a row in the workspace database, its verdicts at a
+    # readable path named for the source and its targets.
+    assert summary["path"].startswith("Files/Requirement mappings/")
+    stored = json.loads((loaded_ws.root / summary["path"]).read_text())
+    assert len(stored) == 3 and {row["verdict"] for row in stored.values()} == {"covered", "not_found"}
+    assert not (loaded_ws.root / "Documents" / ".requirements").exists()
 
     # Second run against unchanged documents makes ZERO requirement-mapping calls!
     run2 = wait_run(
@@ -654,10 +659,8 @@ def test_rcm_feed_keeps_one_mapping_per_pairing_and_counts_what_the_budget_left_
     older = file_mapping("sha256:model-a", "not_found")
     # Timestamps have one-second resolution; date the first mapping back so
     # "newest" is unambiguous.
-    record = document_requirements.load_mapping(ws, older)
-    workspaces.write_json_atomic(
-        document_requirements.mapping_path(ws, older),
-        {**record, "updated_at": "2000-01-01T00:00:00+00:00"},
+    next(item for item in ws.requirement_mappings if item["id"] == older)["updated_at"] = (
+        "2000-01-01T00:00:00+00:00"
     )
     newer = file_mapping("sha256:model-b", "covered")
     feed = document_requirements.rcm_mapping_criteria_summary(ws)

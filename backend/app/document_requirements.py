@@ -4,11 +4,18 @@ Stage I (Phase 5) of ``docs/document-analysis-implementation-plan.md``.
 
 Each mapping compares every extracted requirement from a source document's
 durable section notes (Phase 3) against retrieved clauses in selected target
-policy/procedure documents (Phase 4). Verdicts persist incrementally under
-``Documents/.requirements/<basis>.json``, keyed by the source and target
-section-note/content hashes plus worker/prompt/profile identity, so an
-interrupted run resumes from the remaining requirements and a repeat request
-against unchanged inputs answers from disk with zero model calls.
+policy/procedure documents (Phase 4). Verdicts persist incrementally, one
+mapping per basis — the source and target section-note/content hashes plus
+worker/prompt/profile identity — so an interrupted run resumes from the
+remaining requirements and a repeat request against unchanged inputs answers
+from disk with zero model calls.
+
+Each mapping is a native file (framework 4a′): ``workspace.requirement_mappings``,
+a row in the workspace database whose id is the basis, and its verdicts at
+``Files/Requirement mappings/<source> against <targets>.json``. Writing one
+changes the workspace in memory; the caller's save commits it with the
+revision. ``Documents/.requirements/<basis>.json``, where mappings used to
+live, migrates on first read.
 """
 
 from __future__ import annotations
@@ -16,12 +23,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import threading
-from collections.abc import Iterable, Mapping, Sequence
-from pathlib import Path
+from collections.abc import Mapping, Sequence
 
 from . import document_analysis, document_outline, document_search, documents
-from .workspaces import Workspace, WorkspaceError, read_text_with_retry, write_json_atomic
+from .workspaces import Workspace, WorkspaceError, requirement_mapping_title
 
 REQUIREMENT_MAPPING_SCHEMA_VERSION = 1
 VERDICTS: tuple[str, ...] = ("covered", "partly_covered", "not_found")
@@ -29,18 +34,8 @@ DEFAULT_TOP_K_PER_DOCUMENT = 4
 DEFAULT_MAX_CHARACTERS_PER_DOCUMENT = 3_500
 _BASIS_RE = re.compile(r"^[0-9a-f]{12,64}$")
 
-_locks: dict[str, threading.RLock] = {}
-_locks_guard = threading.Lock()
-
-
-def _mapping_lock(workspace: Workspace, basis: str) -> threading.RLock:
-    key = f"{workspace.root.resolve()}:{basis}"
-    with _locks_guard:
-        return _locks.setdefault(key, threading.RLock())
-
-
-def requirements_dir(workspace: Workspace) -> Path:
-    return workspace.root / "Documents" / ".requirements"
+#: Fields of a stored mapping that belong to the file rather than the mapping.
+_FILE_FIELDS = ("id", "title", "path", "content_type", "created", "updated")
 
 
 def _validated_basis(basis: str) -> str:
@@ -50,18 +45,25 @@ def _validated_basis(basis: str) -> str:
     return cleaned
 
 
-def mapping_path(workspace: Workspace, basis: str) -> Path:
-    return requirements_dir(workspace) / f"{_validated_basis(basis)}.json"
+def _stored(workspace: Workspace, basis: str) -> dict | None:
+    return next(
+        (item for item in workspace.requirement_mappings if str(item.get("id")) == basis), None
+    )
 
 
-def _read_json(path: Path) -> dict | None:
-    if not path.exists():
-        return None
-    try:
-        value = json.loads(read_text_with_retry(path))
-        return value if isinstance(value, dict) else None
-    except (OSError, json.JSONDecodeError):
-        return None
+def _as_mapping(stored: Mapping) -> dict:
+    """A stored mapping as callers know it: the mapping, its file aside."""
+
+    record = {key: value for key, value in stored.items() if key not in _FILE_FIELDS}
+    record["path"] = stored.get("path")
+    return record
+
+
+def _current_schema(record: Mapping | None) -> bool:
+    return (
+        record is not None
+        and int(record.get("schema_version") or 0) == REQUIREMENT_MAPPING_SCHEMA_VERSION
+    )
 
 
 def _document_by_id(workspace: Workspace, document_id: str) -> dict | None:
@@ -468,16 +470,11 @@ def retrieve_candidates_for_requirement(
 
 def load_mapping(workspace: Workspace, basis: str) -> dict | None:
     try:
-        path = mapping_path(workspace, basis)
+        cleaned = _validated_basis(basis)
     except WorkspaceError:
         return None
-    record = _read_json(path)
-    if (
-        record is None
-        or int(record.get("schema_version") or 0) != REQUIREMENT_MAPPING_SCHEMA_VERSION
-    ):
-        return None
-    return record
+    stored = _stored(workspace, cleaned)
+    return _as_mapping(stored) if _current_schema(stored) else None
 
 
 def save_verdict(
@@ -487,58 +484,66 @@ def save_verdict(
     *,
     total_requirements: int | None = None,
 ) -> dict:
-    """Atomically upsert one requirement verdict inside ``Documents/.requirements/<basis>.json``."""
+    """Upsert one requirement verdict into its basis' mapping, in memory.
+
+    The caller's save commits it — the executor's ``mutate`` does, under the
+    workspace write lock, so two verdicts of one mapping never race.
+    """
     basis = _validated_basis(str(basis_meta.get("basis") or ""))
     req_key = str(verdict_entry.get("requirement_key") or "").strip()
     if not req_key:
         raise WorkspaceError("Requirement verdict requires a requirement_key.")
-    path = mapping_path(workspace, basis)
-    with _mapping_lock(workspace, basis):
-        existing = _read_json(path) or {}
-        verdicts = dict(existing.get("verdicts") or {})
-        verdicts[req_key] = dict(verdict_entry)
-        record = {
-            **dict(basis_meta),
-            "schema_version": REQUIREMENT_MAPPING_SCHEMA_VERSION,
-            "basis": basis,
-            "total_requirements": int(
-                total_requirements
-                if total_requirements is not None
-                else (existing.get("total_requirements") or len(verdicts))
-            ),
-            "updated_at": documents.utcnow(),
-            "verdicts": verdicts,
-        }
-        write_json_atomic(path, record)
-        return record
+    existing = _stored(workspace, basis)
+    verdicts = dict((existing or {}).get("verdicts") or {})
+    verdicts[req_key] = dict(verdict_entry)
+    record = {
+        **{key: value for key, value in basis_meta.items() if key not in _FILE_FIELDS},
+        "schema_version": REQUIREMENT_MAPPING_SCHEMA_VERSION,
+        "basis": basis,
+        "total_requirements": int(
+            total_requirements
+            if total_requirements is not None
+            else ((existing or {}).get("total_requirements") or len(verdicts))
+        ),
+        "updated_at": documents.utcnow(),
+        "verdicts": verdicts,
+    }
+    if existing is None:
+        stored = {"id": basis, "title": requirement_mapping_title(record), **record}
+        workspace.requirement_mappings.append(stored)
+    else:
+        # The file keeps its title and path: the title names what the mapping
+        # was first written against, and a basis never changes its documents.
+        kept = {key: existing[key] for key in _FILE_FIELDS if key in existing}
+        existing.clear()
+        existing.update({**record, **kept})
+        stored = existing
+    return _as_mapping(stored)
 
 
 def delete_mapping(workspace: Workspace, basis: str) -> bool:
-    path = mapping_path(workspace, basis)
-    with _mapping_lock(workspace, basis):
-        if not path.exists():
-            return False
-        path.unlink(missing_ok=True)
-        return True
+    """Remove a mapping and save; whether there was one."""
+    stored = _stored(workspace, _validated_basis(basis))
+    if stored is None:
+        return False
+    workspace.requirement_mappings.remove(stored)
+    workspace.save()
+    return True
 
 
 def remove_mappings_for_document(workspace: Workspace, document_id: str) -> int:
-    """Remove stored mappings whose source or target document was deleted."""
-    directory = requirements_dir(workspace)
-    if not directory.exists():
-        return 0
+    """Remove, in memory, the mappings whose source or target document was
+    deleted; the caller saves."""
     doc_id = str(document_id)
-    removed = 0
-    for path in list(directory.glob("*.json")):
-        record = _read_json(path)
-        if record is None:
-            continue
-        source_id = str(record.get("source_document_id") or "")
-        target_ids = {str(item) for item in (record.get("target_document_ids") or [])}
-        if doc_id == source_id or doc_id in target_ids:
-            path.unlink(missing_ok=True)
-            removed += 1
-    return removed
+    doomed = [
+        item
+        for item in workspace.requirement_mappings
+        if doc_id == str(item.get("source_document_id") or "")
+        or doc_id in {str(target) for target in item.get("target_document_ids") or []}
+    ]
+    for item in doomed:
+        workspace.requirement_mappings.remove(item)
+    return len(doomed)
 
 
 def is_mapping_current(workspace: Workspace, record: Mapping[str, object]) -> bool:
@@ -607,6 +612,7 @@ def mapping_summary(
             if isinstance(item, Mapping)
         ],
         "model": str(record.get("model") or ""),
+        "path": record.get("path"),
         "updated_at": str(record.get("updated_at") or ""),
         "current": is_mapping_current(workspace, record),
         "total_requirements": total,
@@ -627,17 +633,11 @@ def list_mappings(
     current_only: bool = False,
     include_rows: bool = False,
 ) -> list[dict]:
-    directory = requirements_dir(workspace)
-    if not directory.exists():
-        return []
     items: list[dict] = []
-    for path in sorted(directory.glob("*.json")):
-        record = _read_json(path)
-        if (
-            record is None
-            or int(record.get("schema_version") or 0) != REQUIREMENT_MAPPING_SCHEMA_VERSION
-        ):
+    for stored in sorted(workspace.requirement_mappings, key=lambda item: str(item.get("id"))):
+        if not _current_schema(stored):
             continue
+        record = _as_mapping(stored)
         if source_document_id and str(record.get("source_document_id") or "") != str(
             source_document_id
         ):

@@ -252,9 +252,12 @@ backend/app/
 |                                notes (Documents/.analysis/<id>/sections/),
 |                                and conflict model
 |- document_requirements.py    - regulation -> policy -> procedure requirement
-|                                mapping (Documents/.requirements/<basis>.json),
-|                                per-target retrieval, basis-keyed caching, and
-|                                RCM criteria summaries
+|                                mapping, one native file per basis (a
+|                                ``files`` row, its verdicts under
+|                                ``Files/Requirement mappings/``; the old
+|                                ``Documents/.requirements`` migrates on
+|                                read), per-target retrieval, basis-keyed
+|                                caching, and RCM criteria summaries
 |- doc_tests.py                - durable document test definitions and runs
 |- document_population.py      - a document step's typed record population: the
 |                                type and schema fields it is written against,

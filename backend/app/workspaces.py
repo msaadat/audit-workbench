@@ -392,6 +392,13 @@ _NATIVE_STORES: dict[str, _NativeStore] = {
     "analysis_memos": _NativeStore(
         "analysis_memos", "analysis_summary", "Analysis", ".md", "markdown", True
     ),
+    # The requirement mappings, one per basis (the source, its targets and the
+    # worker that judged them); the file holds the verdicts by requirement.
+    # ``Documents/.requirements/<basis>.json`` migrates on first read.
+    "requirement_mappings": _NativeStore(
+        "requirement_mappings", "requirement_mapping", "Requirement mappings", ".json",
+        "verdicts", False,
+    ),
 }
 #: Record fields stored as the row's own columns; the rest go to ``meta``.
 _FILE_ROW_FIELDS = ("id", "title", "content_type", "created", "updated")
@@ -713,6 +720,64 @@ def _migrate_memo(root: Path) -> None:
     clear_artifact_cache(root)
 
 
+#: Where the requirement mappings lived before they were files, one per basis.
+_LEGACY_REQUIREMENTS_DIR = "Documents/.requirements"
+
+
+def requirement_mapping_title(record: dict) -> str:
+    """A mapping's title, and so its file name: the source and what it was
+    read against."""
+
+    source = str(record.get("source_title") or record.get("source_document_id") or "Requirements")
+    targets = [
+        str(item.get("title") or item.get("document_id") or "")
+        for item in record.get("target_documents") or []
+        if isinstance(item, dict)
+    ] or [str(item) for item in record.get("target_document_ids") or []]
+    targets = [item for item in targets if item]
+    return f"{source} against {', '.join(targets)}" if targets else source
+
+
+def _migrate_requirement_mappings(root: Path) -> None:
+    """Move ``Documents/.requirements/*.json`` into the mapping store, once.
+
+    A record that cannot be read is left where it is, as the old reader
+    skipped it; every other is moved and its old file removed.
+    """
+
+    folder = root / _LEGACY_REQUIREMENTS_DIR
+    if not folder.is_dir() or not any(folder.glob("*.json")):
+        return
+    with workspace_write_lock(root):
+        legacy = sorted(folder.glob("*.json")) if folder.is_dir() else []
+        records: list[dict] = []
+        moved: list[Path] = []
+        for path in legacy:
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            basis = str((record or {}).get("basis") or path.stem) if isinstance(record, dict) else ""
+            if not basis or not _ARTIFACT_ID_RE.fullmatch(basis):
+                continue
+            records.append({
+                **record,
+                "id": basis,
+                "title": requirement_mapping_title(record),
+                "verdicts": dict(record.get("verdicts") or {}),
+            })
+            moved.append(path)
+        if records:
+            _migrate_records(root, _NATIVE_STORES["requirement_mappings"], records)
+        for path in moved:
+            path.unlink(missing_ok=True)
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+    clear_artifact_cache(root)
+
+
 def _prune_emptied(root: Path, paths: list[Path]) -> None:
     """Remove the folders deleted or moved files leave empty; best effort."""
 
@@ -821,6 +886,8 @@ def _read_artifact(root: Path, name: str) -> tuple[object, object]:
             _migrate_files(root)
         elif name == "analysis_memos":
             _migrate_memo(root)
+        elif name == "requirement_mappings":
+            _migrate_requirement_mappings(root)
         value = _canonical_artifact([
             _file_record(root, store, row) for row in _store_rows(root, store)
         ])

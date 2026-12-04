@@ -1356,7 +1356,30 @@ paths an auditor would recognise.
   passes, and the frontend build and its tests (bar `AppHeader`, failing
   before this change for want of a Toast provider).
 
-Next in 4a′: the requirement mapping as a native kind, one file per basis.
+**4a′, fourth part done (5 December 2026): the requirement mapping.** The
+last of the first native kinds.
+
+- **One native file per basis.** `workspace.requirement_mappings` (kind
+  `requirement_mapping`) is the third store on the `files` table. The row's id
+  is the basis; its meta holds what the basis was computed from (the source,
+  its targets, the worker and model identity, `total_requirements`,
+  `updated_at`), and the content file holds only the verdicts, keyed by
+  requirement, at `Files/Requirement mappings/<source> against <targets>.json`.
+  The title is fixed when the mapping is first written: a basis never changes
+  its documents.
+- **A verdict commits with the revision.** `save_verdict` now changes the
+  workspace in memory, and the executor's `mutate` saves it under the write
+  lock, so the per-basis locks and the out-of-band file write are gone.
+  Deleting a mapping saves; removing a document drops its mappings in the
+  save that removes it.
+- **`Documents/.requirements/<basis>.json` migrates on first read**, without
+  moving the revision. A file that cannot be read is left where it is, as the
+  old reader skipped it.
+- No local workspace held a mapping, so the migration is proven by
+  `test_requirement_mapping_files` rather than on a copy of real data.
+  The backend suite passes.
+
+Next in 4a′: the artifact-index cache in the workspace database.
 
 4a is done. 4a′ (the workspace database and native files) and 4b (the needs
 declarations and their test) can start now, alongside step 2. 4e must not come
