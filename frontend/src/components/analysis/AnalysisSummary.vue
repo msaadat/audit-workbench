@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
+import Select from 'primevue/select'
 
 import { api } from '../../api'
-import type { AnalysisMemo, SavedAnalysis, WorkspaceSummary } from '../../types'
+import type { AnalysisMemo, AnalysisMemoSummary, SavedAnalysis, WorkspaceSummary } from '../../types'
 import { plural } from '../../format'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import MemoView from './MemoView.vue'
@@ -32,11 +33,16 @@ import { classificationTone, foundSummary, holdsExceptions } from './analysisSta
  * screen, and a wall of charts is a worse answer to "what did the analysis
  * find" than four paragraphs that say so. Nothing is recomputed to draw this
  * page except the handful of results the memo actually embeds.
+ *
+ * An engagement may hold several memos, one per scope of tables. The page
+ * shows one at a time — the engagement-wide memo first — and offers the rest
+ * in a picker; regenerating a scoped memo regenerates it over its own tables.
  */
 const props = defineProps<{ workspace: WorkspaceSummary; analyses: SavedAnalysis[] }>()
 const emit = defineEmits<{
   open: [analysisId: string]
-  regenerate: []
+  /** The memo's tables: empty for the engagement-wide memo. */
+  regenerate: [tables: string[]]
   /** The header owns the primary, so it has to be told whether one exists. */
   loaded: [hasMemo: boolean]
   /** Something this page tried failed; the tab says so, as it does for its own. */
@@ -45,13 +51,22 @@ const emit = defineEmits<{
 
 const nav = useWorkspaceNav()
 const memo = ref<AnalysisMemo | null>(null)
+const memos = ref<AnalysisMemoSummary[]>([])
+const selected = ref('current')
 const loading = ref(false)
 
 async function load() {
   loading.value = true
   try {
+    const listed = await api.get<{ items: AnalysisMemoSummary[] }>(
+      `/api/workspaces/${props.workspace.id}/analyses/memos`,
+    )
+    memos.value = listed.items ?? []
+    if (memos.value.length && !memos.value.some(item => item.id === selected.value)) {
+      selected.value = memos.value[0].id
+    }
     memo.value = await api.get<AnalysisMemo>(
-      `/api/workspaces/${props.workspace.id}/analyses/memo`,
+      `/api/workspaces/${props.workspace.id}/analyses/memo?id=${encodeURIComponent(selected.value)}`,
     )
   } catch {
     memo.value = null
@@ -60,7 +75,24 @@ async function load() {
     emit('loaded', hasMemo.value)
   }
 }
-watch(() => [props.workspace.id, props.analyses.length], () => void load(), { immediate: true })
+watch(() => [props.workspace.id, props.analyses.length, selected.value], () => void load(), { immediate: true })
+
+/** The picker, shown only when there is more than one memo to pick. */
+const memoOptions = computed(() => memos.value.map(item => ({
+  value: item.id,
+  label: item.stale ? `${item.title} · stale` : item.title,
+})))
+const scopedTables = computed(() => memo.value?.tables ?? [])
+/**
+ * The procedures this memo is about. A memo over some of the tables answers
+ * for the procedures resting on them, not for the whole engagement.
+ */
+const scoped = computed(() => {
+  const ids = memo.value?.analysis_ids
+  if (!ids) return props.analyses
+  const keep = new Set(ids)
+  return props.analyses.filter(item => keep.has(item.id))
+})
 
 const hasMemo = computed(() => Boolean(memo.value?.markdown?.trim()))
 const markdown = computed(() => memo.value?.markdown ?? '')
@@ -73,7 +105,7 @@ const sections = computed(() => entries.value.filter(entry => entry.level <= 2).
 
 const byId = computed(() => {
   const map: Record<string, SavedAnalysis> = {}
-  for (const item of props.analyses) map[item.id] = item
+  for (const item of scoped.value) map[item.id] = item
   return map
 })
 const cited = computed(() =>
@@ -87,7 +119,7 @@ const cited = computed(() =>
  */
 const uncited = computed(() => {
   const seen = new Set(memo.value?.cited_analysis_ids ?? [])
-  return props.analyses.filter(item => !seen.has(item.id))
+  return scoped.value.filter(item => !seen.has(item.id))
 })
 const uncitedFlagging = computed(() => uncited.value.filter(holdsExceptions))
 
@@ -124,13 +156,14 @@ const marks = computed(() => {
 const exhibits = computed(() => (markdown.value.match(/^```embed/gm) ?? []).length)
 const cover = computed<DocumentCover>(() => ({
   eyebrow: `Exploratory data analysis · ${props.workspace.name}`,
-  title: 'Data analysis summary',
+  title: scopedTables.value.length ? `Data analysis summary – ${scopedTables.value.join(', ')}` : 'Data analysis summary',
   fields: [
     { label: 'Written', value: 'Assistant', note: documentDate(memo.value?.generated_at), tone: 'agent' },
     memo.value?.stale
       ? { label: 'Basis', value: 'Stale', note: 'results have changed since', tone: 'warn' }
       : { label: 'Basis', value: 'Current', note: 'no conclusion has changed since', tone: 'ok' },
-    { label: 'Cites', value: `${cited.value.length} of ${plural(props.analyses.length, 'procedure')}`, note: `${plural(exhibits.value, 'exhibit')}` },
+    { label: 'Cites', value: `${cited.value.length} of ${plural(scoped.value.length, 'procedure')}`, note: `${plural(exhibits.value, 'exhibit')}` },
+    ...(scopedTables.value.length ? [{ label: 'Tables', value: scopedTables.value.join(', ') }] : []),
     ...(memo.value?.run_id ? [{ label: 'Run', value: memo.value.run_id }] : []),
   ],
 }))
@@ -150,7 +183,10 @@ const memoView = ref<InstanceType<typeof MemoView> | null>(null)
 const exporting = ref(false)
 async function exportWord() {
   exporting.value = true
-  try { await memoView.value?.exportWord(`${props.workspace.name} - Data analysis summary.docx`) }
+  const name = scopedTables.value.length
+    ? `Data analysis summary - ${scopedTables.value.join(', ')}`
+    : 'Data analysis summary'
+  try { await memoView.value?.exportWord(`${props.workspace.name} - ${name}.docx`) }
   catch (error) { emit('failed', 'Could not export the summary to Word', error) }
   finally { exporting.value = false }
 }
@@ -159,7 +195,7 @@ const exportItems = computed(() => [
   { label: 'Print or save as PDF', icon: 'aw-icon aw-icon-printer', command: () => print() },
 ])
 
-const outstanding = computed(() => props.analyses.filter(item => item.state !== 'current').length)
+const outstanding = computed(() => scoped.value.filter(item => item.state !== 'current').length)
 const staleSentence = computed(() => {
   if (memo.value?.stale) {
     return 'The procedures have changed since this was written. Regenerate it to describe '
@@ -182,7 +218,7 @@ const staleSentence = computed(() => {
         <span>Written by the assistant {{ written }}</span>
         <span class="meta aw-figure">
           · {{ words.toLocaleString() }} words in {{ plural(sections, 'section') }}
-          · cites {{ cited.length }} of {{ analyses.length }} procedures
+          · cites {{ cited.length }} of {{ scoped.length }} procedures
         </span>
       </template>
       <template #recorded>
@@ -199,6 +235,16 @@ const staleSentence = computed(() => {
         <template v-else>Every procedure is cited.</template>
       </template>
       <template #actions>
+        <Select
+          v-if="memoOptions.length > 1"
+          v-model="selected"
+          :options="memoOptions"
+          option-label="label"
+          option-value="value"
+          size="small"
+          class="memo-picker"
+          aria-label="Analysis memo"
+        />
         <UiExportMenu :items="exportItems" :loading="exporting" />
         <Button
           label="Regenerate"
@@ -206,7 +252,7 @@ const staleSentence = computed(() => {
           size="small"
           outlined
           severity="secondary"
-          @click="emit('regenerate')"
+          @click="emit('regenerate', scopedTables)"
         />
       </template>
     </UiVerdictBar>
@@ -309,7 +355,7 @@ const staleSentence = computed(() => {
     title="No analysis summary yet"
     description="Once the procedures have run, the assistant can write up what the analysis found — the population, the exceptions, and the work still outstanding — and cite each result where it uses it."
   >
-    <Button label="Write the summary" icon="aw-icon aw-icon-sparkles" @click="emit('regenerate')" />
+    <Button label="Write the summary" icon="aw-icon aw-icon-sparkles" @click="emit('regenerate', [])" />
   </UiEmptyState>
 </template>
 
@@ -318,6 +364,7 @@ const staleSentence = computed(() => {
 /* Only a handle for Print to find the sheet by: it takes no part in the
    layout, so the document page still fills the tab as it did. */
 .memo-page { display: contents; }
+.memo-picker { max-width: 22rem; }
 .meta { color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 500; }
 
 .card { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }

@@ -6,6 +6,7 @@ import pytest
 
 from app import (
     analysis_memo,
+    analysis_memos,
     assistant,
     cycle_vouching,
     data_tests,
@@ -1235,7 +1236,7 @@ MEMO = (
 
 def _memo_workspace(name: str = "APM analysis basis"):
     ws = workspaces.create_workspace(name)
-    ws.analysis_summary.update(
+    analysis_memos.put(ws, 
         {
             "markdown": MEMO,
             "cited_analysis_ids": ["A-0DAB063C"],

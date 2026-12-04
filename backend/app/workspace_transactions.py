@@ -86,7 +86,11 @@ def prepare_artifact_writes(
         target = target.resolve()
         if root not in target.parents or kind not in {"json", "text", "delete"}:
             raise WorkspaceError("Linked transaction target is invalid.")
-        restore_kind = "json" if kind in {"json", "delete"} else "text"
+        # A deleted file is restored as what it was: a native file's content
+        # may be Markdown as well as JSON.
+        restore_kind = (
+            "text" if kind == "text" or (kind == "delete" and target.suffix != ".json") else "json"
+        )
         before_exists = target.is_file()
         before: object = None
         if before_exists:

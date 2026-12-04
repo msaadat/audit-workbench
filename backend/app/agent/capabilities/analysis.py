@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import combinations
 
-from ... import analytics
+from ... import analysis_memos, analytics
 from ...text import counted, verb
 from ...analysis_results import analysis_result_state, summary_basis_digest
 from ...workspaces import Workspace, WorkspaceError
@@ -1001,32 +1001,49 @@ def _analysis_executed() -> Capability:
 # --------------------------------------------------------------------------- #
 # analysis.summarized
 # --------------------------------------------------------------------------- #
-# The memo covers every saved analysis, not only the workflow's own and not only
-# the requested scope. An auditor reading "what did the EDA find" is asking
-# about the engagement, and a procedure they wrote by hand is part of that
-# answer exactly as much as one the workflow proposed. Scope governs what a run
-# *does*; it does not narrow what the memo is about.
+# A memo covers a scope of tables, and an engagement may hold several
+# (``app/analysis_memos``). A run that names its tables writes the memo for
+# exactly those; a run that names none, or every one, writes the default memo,
+# which covers every saved analysis — not only the workflow's own, because a
+# procedure the auditor wrote by hand is part of what the EDA found. Within a
+# scope the same holds: every analysis resting on those tables, whoever wrote it.
+def memo_scope(workspace: Workspace, scope: dict) -> tuple[str, ...] | None:
+    """The tables of the memo a run writes: its explicit ones, else none."""
+
+    if not _requested_names(scope):
+        return None
+    return analysis_memos.scope_of(workspace, resolve_table_scope(workspace, scope).tables)
+
+
 def _summarized_ready(workspace: Workspace, scope: dict) -> Readiness:
     table_scope = resolve_table_scope(workspace, scope)
     blocked = _no_tables(table_scope)
     if blocked is not None:
         return blocked
+    tables = memo_scope(workspace, scope)
+    memo_id = analysis_memos.memo_id(tables)
+    in_scope = analysis_memos.analyses_in_scope(workspace, tables)
     executed = [
         item
-        for item in workspace.analyses
+        for item in in_scope
         if analysis_result_state(workspace, item) == "current"
     ]
-    details = {"analyses": len(workspace.analyses), "executed": len(executed)}
+    details = {
+        "memo": memo_id,
+        "tables": list(tables or ()),
+        "analyses": len(in_scope),
+        "executed": len(executed),
+    }
     if not executed:
         return Readiness(
             "missing",
             ("no executed analysis has a current result to summarize",),
             details=details,
         )
-    memo = workspace.analysis_summary or {}
+    memo = analysis_memos.get(workspace, memo_id) or {}
     if not str(memo.get("markdown") or "").strip():
         return Readiness("missing", ("no analysis summary has been written",), details=details)
-    if str(memo.get("basis_sha1") or "") != summary_basis_digest(workspace):
+    if str(memo.get("basis_sha1") or "") != summary_basis_digest(workspace, tables=tables):
         # Results moved after the memo was written, so its prose describes a
         # state that no longer holds. Nothing is wrong with the memo; it is
         # simply out of date, which is a missing outcome rather than a failure.
@@ -1039,15 +1056,29 @@ def _summarized_ready(workspace: Workspace, scope: dict) -> Readiness:
 
 
 def _summary_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
-    # Exactly one unit: the memo reads across every frame at once, which is the
-    # whole reason it can say anything a per-procedure card cannot.
+    # Exactly one unit: the memo reads across every frame in its scope at once,
+    # which is the whole reason it can say anything a per-procedure card cannot.
+    # The default memo's unit keeps the id and payload it always had, so a
+    # proposal sidecar written before there were several still resumes.
+    tables = memo_scope(workspace, scope)
+    memo_id = analysis_memos.memo_id(tables)
+    if tables is None:
+        return [
+            UnitSpec(
+                semantic_unit_id("analysis_summary"),
+                "analysis_summary",
+                "Summarize the analysis",
+                (ANALYSIS_SUMMARY_REF,),
+                {},
+            )
+        ]
     return [
         UnitSpec(
-            semantic_unit_id("analysis_summary"),
+            semantic_unit_id("analysis_summary", memo_id),
             "analysis_summary",
-            "Summarize the analysis",
-            (ANALYSIS_SUMMARY_REF,),
-            {},
+            f"Summarize the analysis of {', '.join(tables)}",
+            (analysis_memos.ref(memo_id),),
+            {"memo_id": memo_id, "tables": list(tables)},
         )
     ]
 
@@ -1112,6 +1143,7 @@ __all__ = [
     "ANALYSIS_REGISTER_REF",
     "ANALYSIS_SCOPE_CHECKPOINT",
     "ANALYSIS_SUMMARY_REF",
+    "memo_scope",
     "definable_targets",
     "STAGE_CHECKPOINTS",
     "CAPABILITY_IDS",

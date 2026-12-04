@@ -465,8 +465,10 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
                 "instruction": "optional: what the auditor wants this time",
             },
         }
-    if kind == "analysis_summary" and item_id == "current":
-        return copy.deepcopy(workspace.analysis_summary) or None
+    if kind == "analysis_summary":
+        from .. import analysis_memos
+
+        return copy.deepcopy(analysis_memos.get(workspace, item_id))
     return None
 
 

@@ -4,7 +4,8 @@ File model step 1f, built only as far as skills need it (framework slices
 S2–S3). A free file is one record of ``workspace.files`` — revisioned,
 hydrated and checkpointed like every artifact. Since framework 4a′ it is
 stored natively: a row in the workspace database's ``files`` table and its
-content in ``Files/<id>/content.json`` (see ``workspaces._file_row``). The
+content at a readable path under ``Files/Skill outputs/`` (see
+``workspaces._NATIVE_STORES``). The
 record holds:
 
 - ``title`` and ``output_kind``, the kind its producer says it is

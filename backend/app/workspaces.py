@@ -33,6 +33,7 @@ import uuid
 import threading
 from collections import OrderedDict
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -359,22 +360,46 @@ _ARTIFACT_COLLECTIONS: dict[str, tuple[str, str]] = {
     "findings": ("Findings", "id"),
 }
 # Native files (framework 4a′): one row each in the workspace database's
-# ``files`` table, with the content as a real file under ``Files/<id>/``. The
-# row and the revision commit together; the content is written first, through
-# the same journal as every sidecar, so a crash between them rolls it back.
-# Hydrated as ``workspace.files`` in the shape the free-file records always had.
-# ``Files/*.json`` — the collection they used to be — is migrated on first read.
+# ``files`` table, the content a real file under ``Files/<folder>/<title>``.
+# The row holds the path, so a path is presentation only: renaming a file moves
+# its content and changes no reference. The row and the revision commit
+# together; the content is written first, through the same journal as every
+# sidecar, so a crash between them rolls it back. Each store below is one
+# kind's files, hydrated as a list of records under its attribute.
 _FILES_DIRNAME = "Files"
-_FILE_CONTENT_NAME = "content.json"
+
+
+@dataclass(frozen=True)
+class _NativeStore:
+    attribute: str
+    #: The ``kind`` its rows carry.
+    kind: str
+    #: Its folder under ``Files/``, named as an auditor would.
+    folder: str
+    extension: str
+    #: The record field holding the content.
+    content_key: str
+    #: Markdown or other text, written as it is; otherwise any JSON value.
+    text: bool
+
+
+_NATIVE_STORES: dict[str, _NativeStore] = {
+    # Free files: work products of no built-in kind, written first by skills.
+    # ``Files/*.json``, the collection they used to be, migrates on first read.
+    "files": _NativeStore("files", "free", "Skill outputs", ".json", "content", False),
+    # The EDA memos, one per scope of tables; ``current`` is the engagement-wide
+    # one. ``Analyses/.summary.json``, the single memo, migrates on first read.
+    "analysis_memos": _NativeStore(
+        "analysis_memos", "analysis_summary", "Analysis", ".md", "markdown", True
+    ),
+}
 #: Record fields stored as the row's own columns; the rest go to ``meta``.
 _FILE_ROW_FIELDS = ("id", "title", "content_type", "created", "updated")
+#: Characters a file name may not hold on any of the platforms we run on.
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+_MAX_NAME = 80
 _ARTIFACT_OBJECTS: dict[str, str] = {
     "report": "Reports/current.json",
-    # The exploratory-analysis memo. A single derived artifact, read-only to
-    # the auditor and regenerated from the results rather than edited, so
-    # unlike the APM it needs no separate ``.md`` file to edit and no
-    # ownership flip — the markdown rides inside the object.
-    "analysis_summary": "Analyses/.summary.json",
     # The RCM rows removed from the matrix, and why. Read by the matrix's own
     # redraft so a risk someone retired is not proposed again; outside
     # ``Planning/RCM`` so the collection's ``*.json`` glob never reads it as a row.
@@ -473,51 +498,134 @@ def _load_artifact_directory(root: Path, directory: str, identity_key: str) -> l
     return [by_id.pop(item_id) for item_id in ordered_ids] + list(by_id.values())
 
 
-def _file_content_path(root: Path, file_id: str) -> Path:
-    file_id = str(file_id or "")
-    if not _ARTIFACT_ID_RE.fullmatch(file_id):
-        raise WorkspaceError("Invalid files artifact ID.")
-    return root / _FILES_DIRNAME / file_id / _FILE_CONTENT_NAME
+def _file_name(title: str, fallback: str) -> str:
+    name = _UNSAFE_NAME.sub(" ", str(title or "")).strip()
+    name = re.sub(r"\s+", " ", name)[:_MAX_NAME].rstrip(" .")
+    return name or fallback
 
 
-def _file_row(root: Path, record: dict) -> dict:
-    """A free-file record as its ``files`` row. The content is not in it."""
+def _place_files(store: _NativeStore, records: list[dict], prior: dict[str, dict]) -> None:
+    """Give each record that needs one a path: a new file, or one retitled.
 
-    encoded = json.dumps(record.get("content"), sort_keys=True, default=str).encode("utf-8")
-    path = _file_content_path(root, record.get("id"))
+    A path is ``Files/<folder>/<title><extension>``, made unique within the
+    store by a counted suffix. A record whose title has not changed keeps the
+    path it has, whatever it is — an older id-named one included.
+    """
+
+    taken = {
+        str(record.get("path") or "").lower()
+        for record in records
+        if record.get("path")
+        and not (
+            str(record["id"]) in prior
+            and prior[str(record["id"])].get("title") != record.get("title")
+        )
+    }
+    for record in records:
+        before = prior.get(str(record["id"]))
+        if record.get("path") and (before is None or before.get("title") == record.get("title")):
+            continue
+        stem = _file_name(record.get("title"), str(record["id"]))
+        candidate = f"{_FILES_DIRNAME}/{store.folder}/{stem}{store.extension}"
+        counter = 2
+        while candidate.lower() in taken:
+            candidate = f"{_FILES_DIRNAME}/{store.folder}/{stem} ({counter}){store.extension}"
+            counter += 1
+        record["path"] = candidate
+        taken.add(candidate.lower())
+
+
+def _native_path(root: Path, relative: object) -> Path:
+    """A row's content path, refused if it leaves ``Files/``."""
+
+    folder = (root / _FILES_DIRNAME).resolve()
+    path = (root / str(relative or "")).resolve()
+    if folder not in path.parents:
+        raise WorkspaceError(f"A file's content path '{relative}' is outside {_FILES_DIRNAME}/.")
+    return path
+
+
+def _encoded_content(store: _NativeStore, record: dict) -> bytes:
+    value = record.get(store.content_key)
+    if store.text:
+        return str(value or "").encode("utf-8")
+    return json.dumps(value, sort_keys=True, default=str).encode("utf-8")
+
+
+def _file_row(store: _NativeStore, record: dict) -> dict:
+    """A record as its ``files`` row. The content is not in it."""
+
+    if not _ARTIFACT_ID_RE.fullmatch(str(record.get("id") or "")):
+        raise WorkspaceError(f"Invalid {store.attribute} artifact ID.")
+    encoded = _encoded_content(store, record)
     return {
         **{key: record.get(key) for key in _FILE_ROW_FIELDS},
         "id": str(record["id"]),
-        "kind": "free",
+        "kind": store.kind,
         "title": str(record.get("title") or ""),
-        "content_type": str(record.get("content_type") or "json"),
-        "content_path": path.relative_to(root).as_posix(),
+        "content_type": str(record.get("content_type") or ("markdown" if store.text else "json")),
+        "content_path": str(record["path"]),
         "content_sha1": hashlib.sha1(encoded).hexdigest(),
         "size": len(encoded),
         "meta": {
             key: value
             for key, value in record.items()
-            if key not in _FILE_ROW_FIELDS and key != "content"
+            if key not in _FILE_ROW_FIELDS and key not in (store.content_key, "path")
         },
     }
 
 
-def _file_record(root: Path, row: dict) -> dict:
+def _file_record(root: Path, store: _NativeStore, row: dict) -> dict:
     """A ``files`` row and its content file, as the record callers know."""
 
-    path = _file_content_path(root, row.get("id"))
+    path = _native_path(root, row.get("content_path"))
     try:
-        content = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8")
+        content = raw if store.text else json.loads(raw)
     except (OSError, json.JSONDecodeError) as error:
         raise WorkspaceError(
-            f"The content of file '{row.get('id')}' ({path.relative_to(root).as_posix()}) is unreadable."
+            f"The content of file '{row.get('id')}' ({row.get('content_path')}) is unreadable."
         ) from error
     record = dict(row.get("meta") or {})
     for key in _FILE_ROW_FIELDS:
-        if row.get(key) is not None or key in ("id", "title", "content_type"):
+        if key in ("id", "title") or row.get(key) is not None:
             record[key] = row.get(key)
-    record["content"] = content
+    if store.text:
+        record.pop("content_type", None)
+    record[store.content_key] = content
+    record["path"] = str(row.get("content_path"))
     return record
+
+
+def _content_write(root: Path, store: _NativeStore, record: dict) -> tuple[Path, str, object]:
+    path = _native_path(root, record["path"])
+    if store.text:
+        return path, "text", str(record.get(store.content_key) or "")
+    return path, "json", record.get(store.content_key)
+
+
+def _replace_store_rows(root: Path, store: _NativeStore, rows: list[dict]) -> None:
+    """Swap one kind's rows, leaving every other kind's; the revision untouched."""
+
+    existing = workspace_manifest.read_files(root)
+    workspace_manifest.write_files(
+        root, _merged_rows(existing, {store.kind: rows})
+    )
+
+
+def _merged_rows(existing: list[dict], replaced: dict[str, list[dict]]) -> list[dict]:
+    """Every file row: the replaced kinds' new rows, the rest as they were, in
+    the stores' order and then any kind no store declares."""
+
+    order = [store.kind for store in _NATIVE_STORES.values()]
+    kinds = order + sorted({row["kind"] for row in existing} - set(order))
+    merged: list[dict] = []
+    for kind in kinds:
+        if kind in replaced:
+            merged.extend(replaced[kind])
+        else:
+            merged.extend(row for row in existing if row["kind"] == kind)
+    return merged
 
 
 def _legacy_file_records(root: Path) -> list[Path]:
@@ -527,12 +635,39 @@ def _legacy_file_records(root: Path) -> list[Path]:
     return [path for path in folder.glob("*.json") if not path.name.startswith(".")]
 
 
-def _migrate_files(root: Path) -> None:
-    """Move the ``Files/*.json`` collection onto rows and content files, once.
+def _store_rows(root: Path, store: _NativeStore) -> list[dict]:
+    return [row for row in workspace_manifest.read_files(root) if row["kind"] == store.kind]
 
-    Content files first, then the rows in one transaction, then the old records
-    removed — so an interruption at any point leaves the old records to migrate
-    again, never neither. No revision moves: the files hold what they held.
+
+def _migrate_records(root: Path, store: _NativeStore, records: list[dict]) -> None:
+    """Add records from an older storage to a store: content files first, then
+    the rows in one transaction. A record already there is replaced."""
+
+    moved = {str(record["id"]) for record in records}
+    current = [
+        _file_record(root, store, row) for row in _store_rows(root, store) if row["id"] not in moved
+    ]
+    records = [{**record, "path": None} for record in records]
+    _place_files(store, current + records, {})
+    for record in records:
+        path, kind, value = _content_write(root, store, record)
+        if kind == "text":
+            from .workspace_transactions import _write_text_atomic
+
+            _write_text_atomic(path, str(value))
+        else:
+            write_json_atomic(path, value)
+    _replace_store_rows(
+        root, store, [_file_row(store, record) for record in current + records]
+    )
+
+
+def _migrate_files(root: Path) -> None:
+    """Move the ``Files/*.json`` collection into the files store, once.
+
+    Content files first, then the rows, then the old records removed — so an
+    interruption at any point leaves the old records to migrate again, never
+    neither. No revision moves: the files hold what they held.
     """
 
     if not _legacy_file_records(root):
@@ -542,30 +677,54 @@ def _migrate_files(root: Path) -> None:
         if not legacy:
             return
         records = _load_artifact_directory(root, _FILES_DIRNAME, "id")
-        moved = {str(record["id"]) for record in records}
-        rows = [row for row in workspace_manifest.read_files(root) if row["id"] not in moved]
-        for record in records:
-            write_json_atomic(_file_content_path(root, record["id"]), record.get("content"))
-            rows.append(_file_row(root, record))
-        workspace_manifest.write_files(root, rows)
+        _migrate_records(root, _NATIVE_STORES["files"], records)
         for path in legacy:
             path.unlink(missing_ok=True)
         (root / _FILES_DIRNAME / ".index.json").unlink(missing_ok=True)
     clear_artifact_cache(root)
 
 
-def _prune_file_folders(root: Path, kept: set[str]) -> None:
-    """Remove the emptied folder a deleted file leaves; best effort."""
+#: Where the single memo lived before memos were files.
+_LEGACY_MEMO_PATH = "Analyses/.summary.json"
+#: The engagement-wide memo's id, and its title when it came from the old object.
+DEFAULT_MEMO_ID = "current"
 
-    folder = root / _FILES_DIRNAME
-    if not folder.is_dir():
+
+def _migrate_memo(root: Path) -> None:
+    """Move ``Analyses/.summary.json`` into the memo store as the default memo."""
+
+    legacy = root / _LEGACY_MEMO_PATH
+    if not legacy.is_file():
         return
-    for entry in folder.iterdir():
-        if entry.is_dir() and entry.name not in kept:
+    with workspace_write_lock(root):
+        if not legacy.is_file():
+            return
+        try:
+            memo = json.loads(legacy.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise WorkspaceError(f"Artifact '{_LEGACY_MEMO_PATH}' is unreadable.") from error
+        if isinstance(memo, dict) and str(memo.get("markdown") or "").strip():
+            _migrate_records(
+                root,
+                _NATIVE_STORES["analysis_memos"],
+                [{**memo, "id": DEFAULT_MEMO_ID, "title": memo.get("title") or "EDA memo", "tables": None}],
+            )
+        legacy.unlink(missing_ok=True)
+    clear_artifact_cache(root)
+
+
+def _prune_emptied(root: Path, paths: list[Path]) -> None:
+    """Remove the folders deleted or moved files leave empty; best effort."""
+
+    stop = (root / _FILES_DIRNAME).resolve()
+    for path in paths:
+        folder = path.parent
+        while folder != stop and stop in folder.parents:
             try:
-                entry.rmdir()
+                folder.rmdir()
             except OSError:
-                pass
+                break
+            folder = folder.parent
 
 
 def _load_artifact_object(root: Path, name: str) -> dict:
@@ -607,7 +766,7 @@ def _write_planning_artifact(root: Path, planning: dict) -> None:
 
 # Every artifact hydrated on first access rather than at construction.  See
 # ``Workspace.__getattr__``.
-_LAZY_ARTIFACTS = frozenset({"planning", "files", *_ARTIFACT_COLLECTIONS, *_ARTIFACT_OBJECTS})
+_LAZY_ARTIFACTS = frozenset({"planning", *_NATIVE_STORES, *_ARTIFACT_COLLECTIONS, *_ARTIFACT_OBJECTS})
 
 # Parsed artifacts keyed by ``(root, revision, name)``.  Artifacts cannot change
 # without the manifest revision changing with them: ``_save_locked`` writes the
@@ -656,10 +815,14 @@ def _read_artifact(root: Path, name: str) -> tuple[object, object]:
         status = value.pop("status", None)
         return value, (value if status is None else {**copy.deepcopy(value), "status": status})
 
-    if name == "files":
-        _migrate_files(root)
+    if name in _NATIVE_STORES:
+        store = _NATIVE_STORES[name]
+        if name == "files":
+            _migrate_files(root)
+        elif name == "analysis_memos":
+            _migrate_memo(root)
         value = _canonical_artifact([
-            _file_record(root, row) for row in workspace_manifest.read_files(root)
+            _file_record(root, store, row) for row in _store_rows(root, store)
         ])
         return value, value
 
@@ -836,7 +999,7 @@ def sync_workspace(target: "Workspace", source: "Workspace") -> "Workspace":
     list_keys = {
         "tables": "name", "joins": "name",
         **{name: key for name, (_, key) in _ARTIFACT_COLLECTIONS.items()},
-        "files": "id",
+        **{name: "id" for name in _NATIVE_STORES},
     }
     object_keys = ("planning", *_ARTIFACT_OBJECTS)
     # Only artifacts the target actually hydrated are merged.  Anything it never
@@ -1324,11 +1487,17 @@ class Workspace:
         }
         before = on_disk if isinstance(on_disk, dict) else None
         before_artifacts = self._artifact_snapshot
+        self._place_native_files(before_artifacts)
         after_artifacts = self._artifact_state()
         writes = self._changed_artifact_writes(before_artifacts, after_artifacts)
+        changed_stores = {
+            store.kind: [_file_row(store, item) for item in after_artifacts.get(name) or []]
+            for name, store in _NATIVE_STORES.items()
+            if name in self._loaded and before_artifacts.get(name) != after_artifacts.get(name)
+        }
         file_rows = (
-            [_file_row(self.root, item) for item in after_artifacts.get("files") or []]
-            if "files" in self._loaded and before_artifacts.get("files") != after_artifacts.get("files")
+            _merged_rows(workspace_manifest.read_files(self.root), changed_stores)
+            if changed_stores
             else None
         )
         transaction = None
@@ -1349,8 +1518,7 @@ class Workspace:
             from .workspace_transactions import complete_artifact_writes
 
             complete_artifact_writes(transaction)
-        if file_rows is not None:
-            _prune_file_folders(self.root, {row["id"] for row in file_rows})
+        _prune_emptied(self.root, [target for target, kind, _ in writes if kind == "delete"])
         self.revision = current + 1
         self.schema_version = SCHEMA_VERSION
         self._artifact_snapshot = after_artifacts
@@ -1376,6 +1544,14 @@ class Workspace:
             {name: self.__dict__[name] for name in sorted(self._loaded)}
         )
 
+    def _place_native_files(self, before: dict) -> None:
+        """Give every new or retitled native file its path before the diff."""
+
+        for name, store in _NATIVE_STORES.items():
+            if name in self._loaded:
+                prior = {str(item["id"]): item for item in before.get(name) or []}
+                _place_files(store, self.__dict__[name], prior)
+
     def _changed_artifact_writes(self, before: dict, after: dict) -> list[tuple[Path, str, object]]:
         writes: list[tuple[Path, str, object]] = []
         if "planning" in self._loaded and before.get("planning") != after.get("planning"):
@@ -1400,14 +1576,20 @@ class Workspace:
                 writes.append((_artifact_index_path(self.root, collection), "json", {
                     "ids": [str(item[identity_key]) for item in after.get(collection, [])],
                 }))
-        if "files" in self._loaded and before.get("files") != after.get("files"):
-            prior = {str(item["id"]): item for item in before.get("files") or []}
-            current = {str(item["id"]): item for item in after.get("files") or []}
+        for name, store in _NATIVE_STORES.items():
+            if name not in self._loaded or before.get(name) == after.get(name):
+                continue
+            prior = {str(item["id"]): item for item in before.get(name) or []}
+            current = {str(item["id"]): item for item in after.get(name) or []}
             for item_id in prior.keys() - current.keys():
-                writes.append((_file_content_path(self.root, item_id), "delete", None))
+                writes.append((_native_path(self.root, prior[item_id].get("path")), "delete", None))
             for item_id, item in current.items():
-                if item_id not in prior or prior[item_id].get("content") != item.get("content"):
-                    writes.append((_file_content_path(self.root, item_id), "json", item.get("content")))
+                old = prior.get(item_id)
+                moved = old is not None and old.get("path") != item.get("path")
+                if moved:
+                    writes.append((_native_path(self.root, old.get("path")), "delete", None))
+                if old is None or moved or old.get(store.content_key) != item.get(store.content_key):
+                    writes.append(_content_write(self.root, store, item))
         for name in _ARTIFACT_OBJECTS:
             if name in self._loaded and before.get(name) != after.get(name):
                 writes.append((_artifact_object_path(self.root, name), "json", getattr(self, name)))

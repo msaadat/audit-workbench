@@ -226,7 +226,7 @@ _TOOL_SCHEMAS = [
             "title, status, linked refs. Kinds are rcm, procedure, datatest, "
             "doctest, doctest_item, observation, consolidation, finding, "
             "analysis, ruleset, document, report, table, cycle_ruleset, "
-            "document_schema, working_paper, analysis_summary (the EDA memo), "
+            "document_schema, working_paper, analysis_summary (the EDA memos, one per scope of tables), "
             "skill, file and evidence_request. A consolidation is a "
             "suggested group of exceptions to report as one finding; its status "
             "is undecided, accepted or dismissed. kind_counts totals every kind, including "
@@ -252,7 +252,8 @@ _TOOL_SCHEMAS = [
         (
             "Find lines in a long written audit work product — the memorandum "
             "(planning:apm), a finding's narrative (finding:<id>), the report "
-            "(report:working) or the analysis memo (analysis_summary:current). "
+            "(report:working) or an analysis memo (analysis_summary:<id>; current is the "
+            "engagement-wide one). "
             "Returns each matching line with its line number and section, and "
             "the document's sha1 that an edit must name."
         ),

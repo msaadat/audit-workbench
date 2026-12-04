@@ -704,7 +704,7 @@ def execute_and_record(workspace: Workspace, analysis_id: str) -> ExecutedAnalys
     return ExecutedAnalysis(analysis=recorded, result=result, payload=payload)
 
 
-def summary_basis_digest(workspace: Workspace) -> str:
+def summary_basis_digest(workspace: Workspace, *, tables: tuple[str, ...] | None = None) -> str:
     """Fingerprint the result set an analysis summary would be written from.
 
     A memo is only as current as the conclusions it read. The digest covers
@@ -713,14 +713,19 @@ def summary_basis_digest(workspace: Workspace) -> str:
     drops its result) all move the digest and mark the memo stale. Definition
     text is deliberately absent: retitling a procedure does not change what the
     analysis found.
+
+    ``tables`` narrows it to one memo's scope (``analysis_memos``): the
+    analyses whose frames all rest on those tables. ``None`` is every analysis.
     """
+    from .analysis_memos import analyses_in_scope
+
     return _sha1(
         sorted(
             (
                 str(item.get("id") or ""),
                 str((item.get("last_result") or {}).get("result_sha1") or ""),
             )
-            for item in workspace.analyses
+            for item in analyses_in_scope(workspace, tables)
         )
     )
 

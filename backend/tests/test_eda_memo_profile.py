@@ -13,7 +13,7 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
-from app import analysis_results, workspaces
+from app import analysis_memos, analysis_results, workspaces
 from app.agent.context.adapters import (
     SUMMARY_AGGREGATES_SOURCE_ID,
     SUMMARY_RESULTS_SOURCE_ID,
@@ -279,7 +279,7 @@ def test_the_committed_memo_keeps_the_faults_it_was_committed_with(regional):
     from app.agent.executors.model import ExecutorRequest
     from app.workspace_transactions import parent_hashes
 
-    ref = executors.ANALYSIS_SUMMARY_REF
+    ref = analysis_memos.ref(analysis_memos.DEFAULT_ID)
     request = ExecutorRequest(
         executor_id=executors.SUMMARY_EXECUTOR_ID, capability_id="analysis.summarized", unit_id="analysis_summary",
         proposal={"markdown": "Memo.", "cited_analysis_ids": [], "unrepaired": ["[#1] is argued twice"]},
@@ -287,4 +287,4 @@ def test_the_committed_memo_keeps_the_faults_it_was_committed_with(regional):
     )
     result = executors.execute_analysis_summary(request, executors.AnalysisSummaryExecutorTarget(regional, "run-1"))
     assert list(result.output["unrepaired"]) == ["[#1] is argued twice"]
-    assert workspaces.load_workspace(regional.id).analysis_summary["unrepaired"] == ["[#1] is argued twice"]
+    assert analysis_memos.default(workspaces.load_workspace(regional.id))["unrepaired"] == ["[#1] is argued twice"]

@@ -524,11 +524,12 @@ procedures under items, not files.
 
 **Several EDA memos.** A memo is written over a scope of tables, and an
 engagement may want more than one: one per cycle's data, or a second after new
-extracts arrive. Today the memo is one object (`Analyses/.summary.json`, the
+extracts arrive. The memo used to be one object (`Analyses/.summary.json`, the
 `analysis_summary` kind with the single id `current`), and the memorandum's
-*Data analytics performed* section splices "the memo" in. With several, each
-memo records the scope it covers, and the memorandum draws on the memos in
-scope rather than on one.
+*Data analytics performed* section spliced "the memo" in. With several, each
+memo records the scope it covers, and the memorandum draws on the memos
+rather than on one. Built in 4a′ (below): a run's tables pick its memo, and
+the memorandum takes every memo, one subsection each.
 
 #### Building it incrementally: generic files first, then each kind
 
@@ -1281,11 +1282,11 @@ file, not a record in a collection:
   type, the content's path and sha1 and size, created and updated, and every
   other field of the record — skill, input refs, coverage, provenance, run
   key — in `meta`.
-- **The content** is `Files/<id>/content.json`, written first through the
-  same journal as every sidecar; the rows are replaced in the same
-  transaction as the manifest and its revision, so a file and the revision
-  that publishes it commit together, and a failed commit rolls the content
-  back. Renaming a file touches only its row.
+- **The content** is a real file, written first through the same journal as
+  every sidecar; the rows are replaced in the same transaction as the
+  manifest and its revision, so a file and the revision that publishes it
+  commit together, and a failed commit rolls the content back. (First built
+  as `Files/<id>/content.json`; readable paths came with the EDA memo, below.)
 - **Callers did not change.** `workspace.files` hydrates the rows and their
   content into the records free files always were, cached against the
   revision like every artifact; skills, the index, the hashes and `/files`
@@ -1302,8 +1303,60 @@ file, not a record in a collection:
   commit, the exact preimage, the migration, checkpoint restore and the
   schema upgrade. The suite passes.
 
-Next in 4a′: the EDA memo as a native kind, several per engagement each
-recording the tables it covers, and then the requirement mapping.
+**4a′, third part done (5 December 2026): readable paths, and several EDA
+memos.** Decided with the auditor: a run's tables pick its memo, the
+memorandum takes every memo one subsection each, and native content lives at
+paths an auditor would recognise.
+
+- **Readable paths.** A native file's content is `Files/<folder>/<title><ext>`
+  — free files under `Files/Skill outputs/` as `.json`, memos under
+  `Files/Analysis/` as `.md` — made safe for every platform and unique within
+  its folder by a counted suffix (`Checklist (2).json`). The row holds the
+  path, so the id stays the reference: retitling a file moves its content
+  through the journal, and a row keeps whatever path it has until then, an
+  id-named one from the second part included.
+- **Several stores, one table.** `workspaces._NATIVE_STORES` declares each
+  native kind's attribute, row kind, folder, extension and content field;
+  `workspace.files` (kind `free`) and `workspace.analysis_memos` (kind
+  `analysis_summary`) are hydrated from the same `files` table, and a save
+  replaces only the changed kinds' rows. Deleting Markdown restores as text
+  on rollback.
+- **The memo is several native files.** `app/analysis_memos.py` owns them.
+  The default memo keeps the id `current` and covers every analysis, so
+  `analysis_summary:current` names what it named; a scoped memo's id is
+  derived from its table set (`M-…`), so a run names the memo it will write
+  before writing it. A memo covers the analyses whose frames all rest on its
+  tables (joins and alignments resolved to their tables), and is current while
+  the results in that scope are the ones it was written from — a new analysis
+  on another table stales the default memo and not the scoped one.
+  `Analyses/.summary.json` migrates into the default memo on first read,
+  without moving the revision; the `_ARTIFACT_OBJECTS` entry is gone.
+- **A run's tables pick the memo.** `analysis.summarized` reads the run's
+  explicit tables (`memo_scope`); naming none, or every one, is the default
+  memo, whose unit keeps its old id and payload so an earlier proposal still
+  resumes. The writer's context is narrowed to the memo's scope: results,
+  flagged rows, aggregates, joins, table profiles and coverage gaps.
+- **The memorandum takes every memo.** `apm_analytics.splice` takes one memo
+  exactly as before, or several as a `### <title>` subsection each with its
+  sections a level deeper; its state is `current` only while every memo is
+  the one taken, and the model's digest reads each block. Planning's
+  `analysis_summary` source supplies several memos as one candidate, the
+  engagement-wide memo first, so the budget's cut falls on the narrowest
+  memo's tail.
+- **Reached everywhere.** The index lists each memo
+  (`analysis_summary:<id>`, a file `analysis_summary.<id>`);
+  `GET /analyses/memos` lists them and `GET /analyses/memo?id=` reads one,
+  with the analyses it is about; the Summary screen shows a picker when there
+  is more than one and regenerates a scoped memo over its own tables; the
+  memorandum's card counts the memos.
+- **Measured** on copies of the four local workspaces: each memo migrated
+  byte-for-byte to `Files/Analysis/EDA memo.md`, still current, the
+  memorandum's section still `current`, the revision unmoved, in 1–6 ms.
+  `test_analysis_memos` and `test_native_files` cover it; the backend suite
+  passes, and the frontend build and its tests (bar `AppHeader`, failing
+  before this change for want of a Toast provider).
+
+Next in 4a′: the requirement mapping as a native kind, one file per basis.
 
 4a is done. 4a′ (the workspace database and native files) and 4b (the needs
 declarations and their test) can start now, alongside step 2. 4e must not come

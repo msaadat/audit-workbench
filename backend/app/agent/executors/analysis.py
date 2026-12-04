@@ -24,13 +24,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from ... import analysis_promotion, analysis_results, artifact_provenance, data_tests, sandbox
+from ... import analysis_memos, analysis_promotion, analysis_results, artifact_provenance, data_tests, sandbox
 from ...analysis_inputs import for_analysis, source_refs, validate_input, execution_frames
 from ...workspace_transactions import ParentConflict, mutate, parent_hashes
 from ...workspaces import Workspace, WorkspaceError, slugify
 from .. import joins as join_diagnostics
 from ..analysis_identity import analysis_semantic_id
-from ..capabilities.analysis import ANALYSIS_SUMMARY_REF, frame_ref
+from ..capabilities.analysis import frame_ref
 from .model import (
     EXECUTORS,
     ExecutorConcurrency,
@@ -1185,10 +1185,18 @@ class AnalysisSummaryExecutorTarget:
 
     workspace: Workspace
     run_id: str
+    #: The memo this commit writes: ``current``, the engagement-wide one, or a
+    #: scoped memo's id, with the tables it covers (``None`` for every table).
+    memo_id: str = analysis_memos.DEFAULT_ID
+    tables: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not str(self.run_id or "").strip():
             raise ValueError("Analysis summary target requires a run_id.")
+
+    @property
+    def ref(self) -> str:
+        return analysis_memos.ref(self.memo_id)
 
 
 def _validated_summary(
@@ -1198,9 +1206,9 @@ def _validated_summary(
         raise WorkspaceError(
             "Analysis summary executor requires an AnalysisSummaryExecutorTarget."
         )
-    if set(request.expected_parents) != {ANALYSIS_SUMMARY_REF}:
+    if set(request.expected_parents) != {target.ref}:
         raise WorkspaceError(
-            "Analysis summary executor requires exactly its summary parent hash."
+            "Analysis summary executor requires exactly its memo's parent hash."
         )
     markdown = str(request.proposal.get("markdown") or "").strip()
     if not markdown:
@@ -1236,10 +1244,13 @@ def execute_analysis_summary(
         state["revision_before"] = fresh.revision
         summary = {
             **proposal,
+            "id": target.memo_id,
+            "title": analysis_memos.title_for(target.tables),
+            "tables": list(target.tables) if target.tables else None,
             # Stamped with the exact result set it was written from, so the
             # capability can tell "written and current" from "written, then the
             # results moved" without re-reading the prose.
-            "basis_sha1": analysis_results.summary_basis_digest(fresh),
+            "basis_sha1": analysis_results.summary_basis_digest(fresh, tables=target.tables),
             "generated_at": _utcnow(),
             "run_id": target.run_id,
             # Its guard is the memo itself, which is not what it was written
@@ -1250,15 +1261,13 @@ def execute_analysis_summary(
                 request, run_id=target.run_id, derived_from={}
             ),
         }
-        fresh.analysis_summary.clear()
-        fresh.analysis_summary.update(summary)
-        return summary
+        return analysis_memos.put(fresh, summary)
 
     committed = mutate(
         target.workspace, commit, expected_parents=request.expected_parents
     )
     target.workspace = committed.workspace
-    refs = [ANALYSIS_SUMMARY_REF]
+    refs = [target.ref]
     return ExecutorResult(
         executor_id=request.executor_id,
         capability_id=request.capability_id,
@@ -1289,16 +1298,16 @@ def reconcile_analysis_summary(
     """
     target, proposal = _validated_summary(request, raw_target)
     current = Workspace(target.workspace.root)
-    actual = parent_hashes(current, [ANALYSIS_SUMMARY_REF])[ANALYSIS_SUMMARY_REF]
-    if actual == request.expected_parents[ANALYSIS_SUMMARY_REF]:
+    actual = parent_hashes(current, [target.ref])[target.ref]
+    if actual == request.expected_parents[target.ref]:
         return ExecutorReconciliation("not_applied")
-    stored = current.analysis_summary or {}
+    stored = analysis_memos.get(current, target.memo_id) or {}
     if (
         str(stored.get("markdown") or "") == proposal["markdown"]
         and str(stored.get("run_id") or "") == target.run_id
     ):
         target.workspace = current
-        refs = [ANALYSIS_SUMMARY_REF]
+        refs = [target.ref]
         return ExecutorReconciliation(
             "already_applied",
             result=ExecutorResult(
@@ -1325,8 +1334,8 @@ def reconcile_analysis_summary(
         "conflict",
         reason=str(
             ParentConflict(
-                ANALYSIS_SUMMARY_REF,
-                request.expected_parents[ANALYSIS_SUMMARY_REF],
+                target.ref,
+                request.expected_parents[target.ref],
                 actual,
                 current.revision,
             )

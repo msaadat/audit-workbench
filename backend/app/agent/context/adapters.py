@@ -369,27 +369,50 @@ def apm_analysis_summary_candidates(
     results. A memo written from slightly older results still describes this
     engagement's data far better than nothing; the Summary screen is where its
     freshness is reported and acted on.
+
+    With several memos (one per scope of tables) they are supplied as one
+    candidate, each under its own title and the engagement-wide memo first, so
+    the budget's cut falls on the narrowest memo's tail rather than on
+    whichever memo's id sorts last. With one, the candidate is what it always
+    was.
     """
-    summary = dict(workspace.analysis_summary or {})
-    markdown = str(summary.get("markdown") or "").strip()
-    if not markdown:
+    from ... import analysis_memos
+
+    memos = analysis_memos.written(workspace)
+    if not memos:
         return ()
     titles = {
         str(item.get("id") or ""): str(item.get("title") or "")
         for item in workspace.analyses
     }
-    flattened = flatten_embeds(markdown, titles)
+    if len(memos) == 1:
+        (memo,) = memos
+        flattened = flatten_embeds(analysis_memos.markdown(memo).strip(), titles)
+    else:
+        flattened = "\n\n".join(
+            f"# {memo.get('title') or analysis_memos.DEFAULT_TITLE}\n\n"
+            + (f"_Tables: {', '.join(memo.get('tables') or [])}_\n\n" if memo.get("tables") else "")
+            + flatten_embeds(analysis_memos.markdown(memo).strip(), titles)
+            for memo in memos
+        )
     content = {
         "markdown": flattened,
-        "generated_at": summary.get("generated_at"),
-        "cited_analysis_ids": list(summary.get("cited_analysis_ids") or []),
+        "generated_at": max(str(memo.get("generated_at") or "") for memo in memos) or None,
+        "cited_analysis_ids": list(
+            dict.fromkeys(
+                str(value) for memo in memos for value in memo.get("cited_analysis_ids") or []
+            )
+        ),
     }
     return (
         ContextCandidate(
-            source_ref="analysis_summary:current",
+            source_ref=analysis_memos.ref(str(memos[0]["id"])),
             source=content,
             representations={"analysis_summary": content},
-            metadata={"artifact": "analysis_summary"},
+            metadata={
+                "artifact": "analysis_summary",
+                **({"memos": [analysis_memos.ref(str(memo["id"])) for memo in memos]} if len(memos) > 1 else {}),
+            },
             lexical_text=flattened,
         ),
     )
@@ -4114,18 +4137,25 @@ def analysis_join_candidates(workspace: Workspace) -> tuple[ContextCandidate, ..
     return tuple(candidates)
 
 
-def analysis_coverage_gaps(workspace: Workspace) -> dict[str, object]:
+def analysis_coverage_gaps(
+    workspace: Workspace,
+    *,
+    analyses: list[dict] | None = None,
+    tables: tuple[str, ...] | None = None,
+) -> dict[str, object]:
     """Locally computed inventory of what the analysis has not established.
 
     Supplied as fact rather than left to the model's imagination: an auditor's
     "further work" section is only trustworthy if the plainly outstanding items
-    are in it, and those are knowable without a model.
+    are in it, and those are knowable without a model. ``analyses`` and
+    ``tables`` narrow it to one memo's scope.
     """
     from ...analysis_results import analysis_state
 
+    analyses = list(workspace.analyses) if analyses is None else analyses
     outstanding: list[dict[str, object]] = []
     errored: list[dict[str, object]] = []
-    for item in workspace.analyses:
+    for item in analyses:
         state = analysis_state(workspace, item)
         entry = {
             "analysis_id": str(item.get("id") or ""),
@@ -4139,14 +4169,25 @@ def analysis_coverage_gaps(workspace: Workspace) -> dict[str, object]:
             entry["error"] = (item.get("last_result") or {}).get("error")
             errored.append(entry)
 
-    covered = {str(item.get("table") or "") for item in workspace.analyses}
+    covered = {str(item.get("table") or "") for item in analyses}
     frames = list(workspace.table_names())
+    if tables is not None:
+        from ... import analysis_memos
+
+        frames = [
+            name for name in frames
+            if (found := analysis_memos.base_tables(workspace, name)) and found <= set(tables)
+        ]
     uncovered = sorted(name for name in frames if name not in covered)
 
     joined: set[frozenset[str]] = set()
     for join in workspace.joins:
         joined.add(frozenset({str(join.get("left")), str(join.get("right"))}))
-    base = sorted(str(item.get("name") or "") for item in workspace.tables)
+    base = sorted(
+        str(item.get("name") or "")
+        for item in workspace.tables
+        if tables is None or str(item.get("name") or "") in tables
+    )
     unjoined = sorted(
         f"{left} + {right}"
         for index, left in enumerate(base)
@@ -4159,7 +4200,7 @@ def analysis_coverage_gaps(workspace: Workspace) -> dict[str, object]:
         "frames_without_any_procedure": uncovered,
         "table_pairs_never_joined": unjoined,
         "totals": {
-            "analyses": len(workspace.analyses),
+            "analyses": len(analyses),
             "outstanding": len(outstanding),
             "errored": len(errored),
             "frames": len(frames),
@@ -4191,10 +4232,23 @@ def analysis_summary_reading_candidates(workspace: Workspace) -> tuple[ContextCa
 
 
 def analysis_summary_scope(
-    workspace: Workspace, *, instruction: str | None = None
+    workspace: Workspace,
+    *,
+    instruction: str | None = None,
+    tables: tuple[str, ...] | None = None,
 ) -> ContextScope:
-    """Build the local candidate scope for the one analysis-summary unit."""
-    gaps = analysis_coverage_gaps(workspace)
+    """Build the local candidate scope for one memo's summary unit.
+
+    ``tables`` is the memo's scope (``app/analysis_memos``): only the analyses
+    resting on those tables, the joins between them and their own profiles are
+    supplied, so a scoped memo is written about its data and nothing else.
+    ``None``, the default memo, is every table and every analysis.
+    """
+    from ... import analysis_memos
+
+    in_scope = analysis_memos.analyses_in_scope(workspace, tables)
+    analysis_ids = {str(item.get("id") or "") for item in in_scope}
+    gaps = analysis_coverage_gaps(workspace, analyses=in_scope, tables=tables)
     planning_context = dict(workspace.planning.get("context") or {})
     # Base tables only. A join is a view over its sides, so its profile restates
     # populations already described and — because deterministic selectors order
@@ -4202,17 +4256,39 @@ def analysis_summary_scope(
     # entirely. The memo describes the data received; the joins built over it
     # are their own section.
     base_tables = {str(item.get("name") or "") for item in workspace.tables}
+    if tables is not None:
+        base_tables &= set(tables)
+
+    def scoped(candidates: tuple[ContextCandidate, ...]) -> tuple[ContextCandidate, ...]:
+        if tables is None:
+            return candidates
+        return tuple(
+            candidate
+            for candidate in candidates
+            if str(candidate.metadata.get("analysis_id") or "") in analysis_ids
+        )
+
+    def scoped_joins(candidates: tuple[ContextCandidate, ...]) -> tuple[ContextCandidate, ...]:
+        if tables is None:
+            return candidates
+        return tuple(
+            candidate
+            for candidate in candidates
+            if analysis_memos.base_tables(workspace, str(candidate.metadata.get("join") or ""))
+            <= set(tables)
+        )
+
     return ContextScope(
         candidates={
             INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
-            SUMMARY_RESULTS_SOURCE_ID: analysis_summary_result_candidates(workspace),
-            SUMMARY_EXCEPTIONS_SOURCE_ID: analysis_summary_exception_candidates(
-                workspace, failures=True
+            SUMMARY_RESULTS_SOURCE_ID: scoped(analysis_summary_result_candidates(workspace)),
+            SUMMARY_EXCEPTIONS_SOURCE_ID: scoped(
+                analysis_summary_exception_candidates(workspace, failures=True)
             ),
-            SUMMARY_ANOMALIES_SOURCE_ID: analysis_summary_exception_candidates(
-                workspace, failures=False
+            SUMMARY_ANOMALIES_SOURCE_ID: scoped(
+                analysis_summary_exception_candidates(workspace, failures=False)
             ),
-            SUMMARY_AGGREGATES_SOURCE_ID: analysis_summary_aggregate_candidates(workspace),
+            SUMMARY_AGGREGATES_SOURCE_ID: scoped(analysis_summary_aggregate_candidates(workspace)),
             SUMMARY_READING_SOURCE_ID: analysis_summary_reading_candidates(workspace),
             SUMMARY_GAPS_SOURCE_ID: (
                 ContextCandidate(
@@ -4222,7 +4298,7 @@ def analysis_summary_scope(
                     metadata={"kind": "coverage_gaps"},
                 ),
             ),
-            SUMMARY_JOINS_SOURCE_ID: analysis_join_candidates(workspace),
+            SUMMARY_JOINS_SOURCE_ID: scoped_joins(analysis_join_candidates(workspace)),
             SUMMARY_TABLE_METADATA_SOURCE_ID: tuple(
                 candidate
                 for candidate in apm_table_metadata_candidates(workspace)

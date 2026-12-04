@@ -23,13 +23,15 @@ import uuid
 from ..analysis_inputs import InputWorkspace, for_analysis, saved_input, source_refs
 from ..text import counted, verb
 from ..workspace_transactions import parent_hashes
-from ..workspaces import Workspace, WorkspaceConflict
+from .. import analysis_memos
+from ..workspaces import Workspace, WorkspaceConflict, WorkspaceError
 from . import alignment_catalog, data_map, joins as join_diagnostics, narration, probes, register, store, workflow
 from .base import BaseRunner
 from .capabilities.analysis import (
     ANALYSIS_SCOPE_CHECKPOINT,
     ANALYSIS_SUMMARY_REF,
     STAGE_CHECKPOINTS,
+    memo_scope,
     MAX_SCOPE_TABLES,
     TableScope,
     agent_analyses,
@@ -1496,14 +1498,35 @@ class AnalysisWorkflowExecution(BaseRunner):
     ) -> BoundUnitPipeline:
         """Bind the one analysis-summary unit to the shared pipeline.
 
-        Unlike every other unit in this graph the memo is workspace-wide, not
-        frame-scoped: it is the one place the results are read together, which
-        is the only vantage from which the engagement-level statements in it
-        can be made at all.
+        Unlike every other unit in this graph the memo is not frame-scoped: it
+        is the one place the results in its scope — every table, for the
+        default memo — are read together, which is the only vantage from which
+        the statements in it can be made at all. The unit's parent names the
+        memo it writes; its tables are the run's, as the capability read them.
         """
         self.ws = subject
-        expected = parent_hashes(self.ws, [ANALYSIS_SUMMARY_REF])
-        target = AnalysisSummaryExecutorTarget(self.ws, self.run["id"])
+        memo_ref = next(
+            (
+                str(ref)
+                for ref in unit.get("parent_refs") or []
+                if str(ref).startswith(f"{analysis_memos.KIND}:")
+            ),
+            ANALYSIS_SUMMARY_REF,
+        )
+        memo_id = memo_ref.split(":", 1)[1]
+        tables = (
+            None
+            if memo_id == analysis_memos.DEFAULT_ID
+            else memo_scope(self.ws, workflow_scope(self.run))
+        )
+        if analysis_memos.memo_id(tables) != memo_id:
+            raise WorkspaceError(
+                f"The run's tables no longer name the memo '{memo_id}' this unit writes."
+            )
+        expected = parent_hashes(self.ws, [memo_ref])
+        target = AnalysisSummaryExecutorTarget(
+            self.ws, self.run["id"], memo_id=memo_id, tables=tables
+        )
         task = self.add_task(
             "analysis_summary", "workflow:analysis_summary", "Analysis summary"
         )
@@ -1514,7 +1537,9 @@ class AnalysisWorkflowExecution(BaseRunner):
                 capability,
                 unit,
                 analysis_summary_scope(
-                    self.ws, instruction=workflow_scope(self.run).get("instruction")
+                    self.ws,
+                    instruction=workflow_scope(self.run).get("instruction"),
+                    tables=tables,
                 ),
             )
 
@@ -1538,7 +1563,7 @@ class AnalysisWorkflowExecution(BaseRunner):
                 return
             output = outcome.receipt.output
             self.record_artifact(
-                "analysis_summary", "current", "analysis_summary:current",
+                "analysis_summary", memo_id, memo_ref,
                 str(output.get("action") or "summarized"), task,
             )
             self.task_detail(
@@ -1557,7 +1582,7 @@ class AnalysisWorkflowExecution(BaseRunner):
             self.task_status(task, "completed")
             self.emit(
                 "workspace_changed",
-                {"kind": "analysis_summary", "id": "current", "action": "summarized"},
+                {"kind": "analysis_summary", "id": memo_id, "action": "summarized"},
             )
 
         return BoundUnitPipeline(
@@ -1572,7 +1597,7 @@ class AnalysisWorkflowExecution(BaseRunner):
                     "parent_refs": list(unit.get("parent_refs") or []),
                 },
                 activity={
-                    "artifact_refs": [ANALYSIS_SUMMARY_REF],
+                    "artifact_refs": [memo_ref],
                     "task_id": task["id"],
                 },
                 expected_revision=self.ws.revision,

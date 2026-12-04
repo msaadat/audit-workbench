@@ -8,6 +8,7 @@ import re
 from difflib import SequenceMatcher
 
 from .. import (
+    analysis_memos,
     artifact_kinds,
     artifact_provenance,
     cycle_rulesets,
@@ -181,9 +182,12 @@ def build(workspace: Workspace) -> dict:
             "working_paper", rcm_id, f"Working paper — {rcm_id}",
             {**paper, "updated": paper.get("generated_at")}, linked=[f"rcm:{rcm_id}"],
         ))
-    if workspace.analysis_summary:
+    for memo in analysis_memos.memos(workspace):
         entries.append(_entry(
-            "analysis_summary", "current", "EDA memo", workspace.analysis_summary,
+            "analysis_summary", str(memo["id"]), str(memo.get("title") or "EDA memo"),
+            {**memo, "updated": memo.get("generated_at")},
+            body=", ".join(memo.get("tables") or ()) or "every table",
+            status="written" if str(memo.get("markdown") or "").strip() else "empty",
         ))
     for meta in skills.list_skills(workspace):
         entries.append(_entry(

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, File, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from .. import (
+    analysis_memos,
     apm_analytics,
     doc_tests,
     findings,
@@ -54,18 +55,24 @@ def _planning(ws) -> dict:
     only if it is given both strings — the hash is computed here rather than in
     the browser because ``planning_apm_sha1`` decides what the identity covers.
     """
-    memo = dict(ws.analysis_summary or {})
+    memos = analysis_memos.written(ws)
     return {
         **ws.planning,
         "apm_sha1": workspaces.planning_apm_sha1(ws),
-        # Whether the data-analytics section is the analysis memo's, and still
-        # the current memo's: ``none`` (written prose), ``current``, ``stale``
-        # or ``orphaned`` (the memo it came from is gone).
+        # Whether the data-analytics section is the analysis memos', and still
+        # the current memos': ``none`` (written prose), ``current``, ``stale``
+        # (a memo was rewritten or added since) or ``orphaned`` (no memo left).
         "apm_analytics": {
             "state": apm_analytics.state(
-                str(ws.planning.get("apm_markdown") or ""), str(memo.get("markdown") or "")
+                str(ws.planning.get("apm_markdown") or ""), analysis_memos.splice_inputs(ws)
             ),
-            "memo_generated_at": memo.get("generated_at"),
+            "memo_generated_at": max(
+                (str(memo.get("generated_at") or "") for memo in memos), default=None
+            ) or None,
+            "memos": [
+                {"id": memo.get("id"), "title": memo.get("title"), "generated_at": memo.get("generated_at")}
+                for memo in memos
+            ],
         },
     }
 
@@ -140,14 +147,14 @@ def refresh_apm_analytics(workspace_id: str):
     the memorandum — and every other line stays as it was.
     """
     ws = _ws(workspace_id)
-    memo = str((ws.analysis_summary or {}).get("markdown") or "")
-    if not memo.strip():
+    memos = analysis_memos.splice_inputs(ws)
+    if not memos:
         raise workspaces.WorkspaceError("There is no analysis memo to take the section from.")
     current = str(ws.planning.get("apm_markdown") or "")
     if not current.strip():
         raise workspaces.WorkspaceError("There is no memorandum yet.")
-    refreshed = apm_analytics.splice(current, memo)
-    if refreshed == current and apm_analytics.state(current, memo) != "current":
+    refreshed = apm_analytics.splice(current, memos)
+    if refreshed == current and apm_analytics.state(current, memos) != "current":
         raise workspaces.WorkspaceError(
             f"The memorandum has no '{apm_analytics.SECTION}' section to take the memo into."
         )

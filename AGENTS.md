@@ -207,14 +207,20 @@ backend/app/
 |                                on first open, without a revision bump
 |- analysis_results.py         - the saved-analysis execution contract: run it,
 |                                bound it, record it, classify it
+|- analysis_memos.py           - the EDA memos, several per engagement: each a
+|                                native file over a scope of tables
+|                                (``current`` covers every table), its id
+|                                derived from that scope; which analyses a
+|                                memo covers, and whether it is current
 |- analysis_memo.py            - the EDA memo's embed grammar: parsing and
 |                                flattening, shared by the worker that writes
 |                                the memo and the context adapter that hands it
 |                                to planning (neither may import the other)
 |- apm_analytics.py            - the memorandum's Data analytics performed
-|                                section taken from the memo: splice, state
-|                                against the current memo, and the digest a
-|                                model reads in its place
+|                                section taken from the memos (one subsection
+|                                each when several): splice, state against the
+|                                current memos, and the digest a model reads in
+|                                its place
 |- assistant.py                - read-only NL assistant tool loop
 |- assistant_chats.py          - durable workspace-scoped chats, artifacts,
 |                                ask/act routing, chat-run projections
@@ -276,7 +282,7 @@ backend/app/
 |                                skill outputs land, JSON answers or capped
 |                                result tables, each a row in the workspace
 |                                database's ``files`` table and a content file
-|                                at ``Files/<id>/content.json``; a skill
+|                                under ``Files/Skill outputs/``; a skill
 |                                output carries ``coverage`` (pages held,
 |                                supplied and withheld per document) and
 |                                ``complete``, so part of a document never
@@ -1141,11 +1147,14 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   it before planning reads it — while still not being a planning *dependency*.
   `analysis_execution` deliberately stops at `analysis.executed`: it exists to
   spend no model turn, and summarising is one.
-  The memo is a **derived, read-only artifact** (`Analyses/.summary.json`, one
-  `_ARTIFACT_OBJECTS` entry): there is no editor, no `PUT`, and no
-  `created_by` ownership flip, so regenerating always replaces it and it cannot
-  drift from the results it cites. The worker/executor contract is the modern
-  one for this shape.
+  The memo is a **derived, read-only artifact**: there is no editor, no `PUT`,
+  and no `created_by` ownership flip, so regenerating always replaces it and
+  it cannot drift from the results it cites. The worker/executor contract is
+  the modern one for this shape. There may be **several**, one per scope of
+  tables (`app/analysis_memos.py`), each a native file under `Files/Analysis/`:
+  a run's explicit tables pick the memo it writes, and naming none or every one
+  is the engagement-wide memo, `analysis_summary:current`, into which the old
+  `Analyses/.summary.json` migrates on first read.
   Its structure is fixed in code (`workers.analysis.SUMMARY_SECTIONS`, the
   required core, with `PROFILE_SECTIONS` — where the value is, how the process
   runs, people and authority — drawn between the data received and the

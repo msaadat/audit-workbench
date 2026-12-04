@@ -17,7 +17,7 @@ import re
 import polars as pl
 import pytest
 
-from app import analysis_payloads, analysis_results, analytics, llm, workspaces
+from app import analysis_memos, analysis_payloads, analysis_results, analytics, llm, workspaces
 from app.agent import narration, runner, store, workflow
 from app.agent import capabilities as capability_registries
 from app.agent import joins as join_diagnostics
@@ -1960,7 +1960,7 @@ def test_full_analysis_run_completes_then_repeats_without_duplicating_work(
     fresh = workspaces.load_workspace(ws.id)
     # The run's answer is the memo, written over the results it just recorded
     # and current against them.
-    memo = fresh.analysis_summary
+    memo = analysis_memos.default(fresh)
     # It opens on what the analysis concluded, not on a heading: a reader who
     # stops after the first paragraph should still have the answer.
     assert not memo["markdown"].startswith("#")
@@ -3351,7 +3351,7 @@ def test_the_summary_goes_stale_when_the_result_set_moves(workspace_with_data):
     fresh = workspaces.load_workspace(ws.id)
     assert capability.readiness(fresh, {}).state == "missing"
 
-    fresh.analysis_summary.update(
+    analysis_memos.put(fresh, 
         {
             "markdown": "## Data received and population characteristics\nText.\n",
             "basis_sha1": analysis_results.summary_basis_digest(fresh),
@@ -3380,7 +3380,7 @@ def test_the_memo_endpoint_reports_staleness(workspace_with_data):
     ws = workspace_with_data
     analysis = _saved(ws, "Duplicates", DUPLICATES)
     fresh = workspaces.load_workspace(ws.id)
-    fresh.analysis_summary.update(
+    analysis_memos.put(fresh, 
         {
             "markdown": "## Data received and population characteristics\nText.\n",
             "cited_analysis_ids": [analysis["id"]],

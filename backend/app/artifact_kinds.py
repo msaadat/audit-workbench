@@ -164,10 +164,16 @@ KINDS: tuple[ArtifactKind, ...] = (
         note="Flagged rows live in Analyses/.results, beside the definitions.",
     ),
     ArtifactKind(
-        "analysis_summary", "EDA memo", "single", "derived", "text",
-        storage=("Analyses/.summary.json",),
+        "analysis_summary", "EDA memo", "bundle", "derived", "text",
+        storage=("Files/Analysis", "Analyses/.summary.json"),
+        bundle_label="EDA memos",
         viewer="analysis",
-        fixed_ids=("current",),
+        note=(
+            "One per scope of tables, each a native file: a row in the "
+            "workspace database and its Markdown under Files/Analysis. "
+            "``current`` is the engagement-wide memo; Analyses/.summary.json, "
+            "the single memo it replaced, migrates on first read."
+        ),
     ),
     ArtifactKind(
         "ruleset", "Validation ruleset", "bundle", "work_product", "record",
@@ -249,7 +255,7 @@ KINDS: tuple[ArtifactKind, ...] = (
             "output. Each carries its own output kind (``generic`` unless the "
             "producer names one) and its provenance. Each is a row in the "
             "workspace database's ``files`` table and its content a real file, "
-            "``Files/<id>/content.json``."
+            "under ``Files/Skill outputs/``."
         ),
     ),
     ArtifactKind(
@@ -334,7 +340,11 @@ FILE_MODES: dict[str, FileMode] = {
     "working_paper": FileMode("projected", "bundle"),
     "analysis": FileMode("projected", "bundle"),
     "analysis_summary": FileMode(
-        "projected", "item", note="Native, with several per engagement, after 4a's projection."
+        "projected", "item",
+        note=(
+            "Stored natively (the files table, Files/Analysis), several per "
+            "engagement; presented one file per memo as analysis_summary.<id>."
+        ),
     ),
     "ruleset": FileMode("projected", "bundle"),
     "document": FileMode("projected", "item"),

@@ -328,13 +328,17 @@ async function analyzeWithAssistant() {
  * ask for. It goes through the same assistant path as any other workflow
  * request, so the run is visible and budgeted like the rest.
  */
-async function writeSummary() {
+async function writeSummary(tables: string[] = []) {
   try {
     await assistantChat.createChat()
+    // A memo over some of the tables is regenerated over exactly those: the
+    // run's tables are what pick the memo it writes.
     await assistantChat.send(
-      'Summarise the data analysis performed in this workspace.',
+      tables.length
+        ? `Summarise the data analysis performed on ${tables.join(', ')}.`
+        : 'Summarise the data analysis performed in this workspace.',
       'act', agent.launchMode.value,
-      { command: 'analyze_data', source: 'tab_button' },
+      { command: 'analyze_data', source: 'tab_button', ...(tables.length ? { runContext: { tables } } : {}) },
     )
     agent.openPanel()
     toast.add({
@@ -393,7 +397,7 @@ function fail(summaryText: string, error: unknown) {
           icon="aw-icon aw-icon-sparkles"
           size="small"
           :disabled="assistantUnavailable"
-          @click="writeSummary"
+          @click="writeSummary()"
         />
         <Button
           v-else

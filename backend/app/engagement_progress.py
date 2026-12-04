@@ -36,7 +36,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from . import analysis_results, data_tests, doc_tests, rcm_execution, report
+from . import analysis_memos, data_tests, doc_tests, rcm_execution, report
 from .agent import capabilities as audit_capabilities
 from .workspaces import TERMINAL_TEST_STATUSES, Workspace
 from .text import counted, verb
@@ -162,16 +162,24 @@ def _engagement_state_uncached(workspace: Workspace) -> dict:
     }
     broken_analyses = []
 
-    analysis_memo = workspace.analysis_summary or {}
-    eda_markdown = str(analysis_memo.get("markdown") or "").strip()
-    eda_started = bool(workspace.analyses) or bool(eda_markdown)
+    written_memos = [
+        memo for memo in analysis_memos.memos(workspace) if analysis_memos.markdown(memo).strip()
+    ]
+    eda_started = bool(workspace.analyses) or bool(written_memos)
     eda_issues = []
+    stale_memos = [memo for memo in written_memos if not analysis_memos.is_current(workspace, memo)]
     if not workspace.analyses:
         eda_issues.append("No analyses have been run yet.")
-    elif not eda_markdown:
+    elif not written_memos:
         eda_issues.append("The analysis summary has not been written yet.")
-    elif str(analysis_memo.get("basis_sha1") or "") != analysis_results.summary_basis_digest(workspace):
-        eda_issues.append("The analysis summary is stale.")
+    elif stale_memos:
+        eda_issues.append(
+            "The analysis summary is stale."
+            if len(written_memos) == 1
+            else f"{len(stale_memos)} of {len(written_memos)} analysis memos are stale: "
+            + ", ".join(str(memo.get("title") or memo.get("id")) for memo in stale_memos)
+            + "."
+        )
 
     started_apm = apm_started(workspace)
     issues_apm = apm_issues(workspace)

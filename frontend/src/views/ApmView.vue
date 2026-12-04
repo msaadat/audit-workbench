@@ -173,6 +173,8 @@ async function reload() {
  */
 const analytics = computed(() => planning.value?.apm_analytics ?? null)
 const memoWritten = computed(() => Boolean(analytics.value?.memo_generated_at))
+/** How many memos the section is taken from: one subsection each when several. */
+const memoCount = computed(() => analytics.value?.memos?.length ?? (memoWritten.value ? 1 : 0))
 async function takeMemo() {
   if (!data.value) return
   takingMemo.value = true
@@ -545,11 +547,16 @@ const exportItems = computed(() => [
 
           <section v-if="analytics && (analytics.state !== 'none' || memoWritten)" class="card">
             <h3 class="aw-label">Data analytics</h3>
-            <p v-if="analytics.state === 'current'" class="line">
+            <p v-if="analytics.state === 'current' && memoCount > 1" class="line">
+              The section is the {{ memoCount }} analysis memos' own text and exhibits, one subsection each{{ analytics.memo_generated_at ? `, the latest written ${stamp(analytics.memo_generated_at)}` : '' }}.
+            </p>
+            <p v-else-if="analytics.state === 'current'" class="line">
               The section is the analysis memo's own text and exhibits{{ analytics.memo_generated_at ? `, as written ${stamp(analytics.memo_generated_at)}` : '' }}.
             </p>
             <p v-else-if="analytics.state === 'stale'" class="line">
-              The analysis memo has been rewritten since this section was taken from it.
+              {{ memoCount > 1
+                ? 'An analysis memo has been written or rewritten since this section was taken from them.'
+                : 'The analysis memo has been rewritten since this section was taken from it.' }}
             </p>
             <p v-else-if="analytics.state === 'orphaned'" class="line">
               The memo this section was taken from is gone; the section stands as it was.
@@ -559,7 +566,9 @@ const exportItems = computed(() => [
             </p>
             <Button
               v-if="analytics.state === 'stale' || (analytics.state === 'none' && memoWritten)"
-              :label="analytics.state === 'stale' ? 'Update from the memo' : 'Take from the memo'"
+              :label="analytics.state === 'stale'
+                ? (memoCount > 1 ? 'Update from the memos' : 'Update from the memo')
+                : (memoCount > 1 ? 'Take from the memos' : 'Take from the memo')"
               icon="aw-icon aw-icon-refresh-cw"
               size="small"
               outlined

@@ -11,6 +11,7 @@ from difflib import SequenceMatcher
 
 from ...workspace_transactions import ParentConflict, mutate, parent_hashes
 from ... import (
+    analysis_memos,
     apm_analytics,
     artifact_provenance,
     cycle_rulesets,
@@ -102,14 +103,14 @@ def _result(
 
 
 def _with_analytics(workspace: Workspace, markdown: str) -> str:
-    """The memorandum with its data-analytics section taken from the memo.
+    """The memorandum with its data-analytics section taken from the memos.
 
-    Spliced at commit, from the memo as it stands then, so the section the
-    memorandum carries is the memo's own text and exhibits rather than a
-    model's paraphrase of it. With no memo the writer's own section stands.
+    Spliced at commit, from the memos as they stand then — one subsection each
+    when there are several — so the section the memorandum carries is the
+    memos' own text and exhibits rather than a model's paraphrase of them.
+    With no memo the writer's own section stands.
     """
-    memo = str((workspace.analysis_summary or {}).get("markdown") or "")
-    return apm_analytics.splice(markdown, memo)
+    return apm_analytics.splice(markdown, analysis_memos.splice_inputs(workspace))
 
 
 def execute_apm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:

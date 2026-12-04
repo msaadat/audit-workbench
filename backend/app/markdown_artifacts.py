@@ -40,7 +40,7 @@ def _split(ref: str) -> tuple[str, str]:
     if not separator or not item_id:
         raise WorkspaceError(
             "Name a document as planning:apm, finding:<id>, report:working or "
-            "analysis_summary:current."
+            "analysis_summary:<id> (current is the engagement-wide memo)."
         )
     return kind, item_id
 
@@ -62,8 +62,13 @@ def document_text(workspace: Workspace, ref: str) -> tuple[str, str]:
         from . import report
 
         return str(report.hydrate(workspace).get("markdown") or ""), "Report working draft"
-    if kind == "analysis_summary" and item_id == "current":
-        return str((workspace.analysis_summary or {}).get("markdown") or ""), "Analysis memo"
+    if kind == "analysis_summary":
+        from . import analysis_memos
+
+        memo = analysis_memos.get(workspace, item_id)
+        if memo is None and item_id != analysis_memos.DEFAULT_ID:
+            raise WorkspaceError(f"Analysis memo '{item_id}' was not found.")
+        return analysis_memos.markdown(memo), str((memo or {}).get("title") or "Analysis memo")
     raise WorkspaceError(f"'{ref}' is not a document that can be read this way.")
 
 

@@ -21,44 +21,82 @@ def _add(ws, title="Checklist", content=None):
     return free_files.add(ws, record)
 
 
-def test_a_free_file_is_a_row_and_a_content_file():
+def test_a_free_file_is_a_row_and_a_content_file_at_a_readable_path():
     ws = workspaces.create_workspace("Native files")
     item = _add(ws)
 
-    content = ws.root / "Files" / item["id"] / "content.json"
-    assert json.loads(content.read_text()) == {"items": [1, 2]}
-    assert not (ws.root / "Files" / f"{item['id']}.json").exists()
+    assert item["path"] == "Files/Skill outputs/Checklist.json"
+    assert json.loads((ws.root / item["path"]).read_text()) == {"items": [1, 2]}
     (row,) = workspace_manifest.read_files(ws.root)
     assert row["id"] == item["id"] and row["kind"] == "free"
-    assert row["title"] == "Checklist" and row["content_path"] == f"Files/{item['id']}/content.json"
+    assert row["title"] == "Checklist" and row["content_path"] == item["path"]
     assert row["meta"]["skill"]["name"] == "checklist"
-    assert "content" not in row["meta"]
+    assert "content" not in row["meta"] and "path" not in row["meta"]
     # Read back in exactly the shape it was written.
     assert ws.reload().files == [item]
 
 
-def test_renaming_a_file_moves_its_row_and_not_its_content():
+def test_two_files_of_one_title_get_distinct_paths():
+    ws = workspaces.create_workspace("Same title")
+    first = _add(ws)
+    second = _add(ws.reload(), content={"other": True})
+
+    assert first["path"] == "Files/Skill outputs/Checklist.json"
+    assert second["path"] == "Files/Skill outputs/Checklist (2).json"
+    assert json.loads((ws.root / second["path"]).read_text()) == {"other": True}
+
+
+def test_a_title_is_made_safe_for_a_file_name():
+    ws = workspaces.create_workspace("Unsafe title")
+    item = _add(ws, title='SBP C6: "limits" / exceptions?')
+
+    assert item["path"] == "Files/Skill outputs/SBP C6 limits exceptions.json"
+    assert (ws.root / item["path"]).is_file()
+
+
+def test_renaming_a_file_moves_its_content_and_keeps_its_id():
     ws = workspaces.create_workspace("Rename")
     item = _add(ws)
-    content = ws.root / "Files" / item["id"] / "content.json"
-    before = content.stat().st_mtime_ns
+    old = ws.root / item["path"]
 
-    free_files.rename(ws.reload(), item["id"], "Renamed")
+    renamed = free_files.rename(ws.reload(), item["id"], "Renamed")
 
-    assert workspace_manifest.read_files(ws.root)[0]["title"] == "Renamed"
-    assert content.stat().st_mtime_ns == before
+    assert renamed["id"] == item["id"]
+    assert renamed["path"] == "Files/Skill outputs/Renamed.json"
+    assert not old.exists()
+    assert json.loads((ws.root / renamed["path"]).read_text()) == {"items": [1, 2]}
+    assert workspace_manifest.read_files(ws.root)[0]["content_path"] == renamed["path"]
     assert ws.reload().files[0]["title"] == "Renamed"
 
 
-def test_removing_a_file_removes_its_row_content_and_folder():
+def test_removing_a_file_removes_its_row_content_and_emptied_folder():
     ws = workspaces.create_workspace("Remove")
     item = _add(ws)
 
     free_files.remove(ws.reload(), item["id"])
 
     assert workspace_manifest.read_files(ws.root) == []
-    assert not (ws.root / "Files" / item["id"]).exists()
+    assert not (ws.root / item["path"]).exists()
+    assert not (ws.root / "Files" / "Skill outputs").exists()
     assert ws.reload().files == []
+
+
+def test_a_row_keeps_whatever_path_it_has_until_retitled():
+    """The path is presentation: an older id-named path still reads."""
+    ws = workspaces.create_workspace("Old path")
+    item = _add(ws)
+    old_path = f"Files/{item['id']}/content.json"
+    (ws.root / old_path).parent.mkdir(parents=True)
+    (ws.root / item["path"]).rename(ws.root / old_path)
+    (row,) = workspace_manifest.read_files(ws.root)
+    workspace_manifest.write_files(ws.root, [{**row, "content_path": old_path}])
+    workspaces.clear_artifact_cache(ws.root)
+
+    fresh = ws.reload()
+    assert fresh.files[0]["path"] == old_path and fresh.files[0]["content"] == {"items": [1, 2]}
+    fresh.files[0]["input_refs"] = ["document:DOC-2"]
+    fresh.save()
+    assert workspace_manifest.read_files(ws.root)[0]["content_path"] == old_path
 
 
 def test_a_failed_commit_leaves_neither_row_nor_content(monkeypatch):
@@ -73,7 +111,7 @@ def test_a_failed_commit_leaves_neither_row_nor_content(monkeypatch):
             _add(ws)
 
     assert workspace_manifest.read_files(ws.root) == []
-    assert not list(ws.root.glob("Files/*/content.json"))
+    assert not list(ws.root.glob("Files/**/*.json"))
     assert workspaces.load_workspace(ws.id).files == []
 
 
@@ -91,8 +129,7 @@ def test_any_json_value_is_restored_exactly_on_rollback(monkeypatch):
         with pytest.raises(OSError):
             fresh.save()
 
-    path = ws.root / "Files" / item["id"] / "content.json"
-    assert json.loads(path.read_text()) == []
+    assert json.loads((ws.root / item["path"]).read_text()) == []
 
 
 def test_the_old_collection_is_migrated_on_first_read():
@@ -115,11 +152,13 @@ def test_the_old_collection_is_migrated_on_first_read():
     loaded = workspaces.load_workspace(ws.id).files
 
     assert [item["id"] for item in loaded] == ["FILE-B", "FILE-A"]
+    assert [item.pop("path") for item in loaded] == [
+        "Files/Skill outputs/Second.json", "Files/Skill outputs/First.json",
+    ]
     assert loaded == [json.loads(json.dumps(record, sort_keys=True)) for record in records]
     assert not list(folder.glob("*.json")) and not (folder / ".index.json").exists()
-    assert (folder / "FILE-A" / "content.json").is_file()
     assert workspace_manifest.read_revision(ws.root) == revision
-    assert workspaces.load_workspace(ws.id).files == loaded
+    assert [{k: v for k, v in item.items() if k != "path"} for item in workspaces.load_workspace(ws.id).files] == loaded
 
 
 def test_checkpoints_restore_the_rows_with_the_content():

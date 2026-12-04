@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from app import apm_analytics, workspaces
+from app import analysis_memos, apm_analytics, workspaces
 from app.agent.executors import EXECUTORS, ExecutorRequest
 from app.agent.executors.planning import APM_PARENT_REF, ApmExecutorTarget
 from app.main import create_app
@@ -121,7 +121,7 @@ def test_a_model_reads_a_digest_never_the_exhibits_or_the_memo_whole():
 def _with_memo(name: str) -> workspaces.Workspace:
     ws = workspaces.create_workspace(name)
     ws.update_planning({"context": {"objective": "Assess procurement"}})
-    ws.analysis_summary.update({"markdown": MEMO, "cited_analysis_ids": [], "basis_sha1": "x"})
+    analysis_memos.put(ws, {"markdown": MEMO, "cited_analysis_ids": [], "basis_sha1": "x"})
     ws.save()
     return workspaces.load_workspace(ws.id)
 
@@ -144,7 +144,7 @@ def test_the_section_is_taken_from_a_new_memo_only_when_asked():
     ws = _with_memo("APM refresh")
     ws.update_planning({"apm_markdown": apm_analytics.splice(APM, MEMO)}, agent=True)
     ws.update_planning({"created_by": "agent"}, agent=True)
-    ws.analysis_summary.update({"markdown": MEMO.replace("Three invoices", "Rewritten. Three invoices")})
+    analysis_memos.put(ws, {"markdown": MEMO.replace("Three invoices", "Rewritten. Three invoices")})
     ws.save()
     client = TestClient(create_app())
     planning = client.get(f"/api/workspaces/{ws.id}/planning").json()["planning"]

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from . import artifact_kinds
 from .workspaces import Workspace, WorkspaceError
@@ -245,14 +246,16 @@ def _report(workspace: Workspace, item_id: str, ref: str) -> object:
 
 
 def _analysis_summary(workspace: Workspace, item_id: str, ref: str) -> object:
-    # The EDA memo is a single derived artifact, so the only reference it
-    # takes is ``analysis_summary:current``. Its material projection
-    # deliberately excludes the generation stamp: what makes a memo the same
-    # memo is its prose and the result basis it was written against, not
-    # which run produced it.
-    if item_id != "current":
+    # One EDA memo per scope of tables; ``current`` is the engagement-wide one,
+    # and a memo not yet written hashes as empty, so a run can guard on the
+    # memo it is about to write. The material projection deliberately excludes
+    # the generation stamp: what makes a memo the same memo is its prose and
+    # the result basis it was written against, not which run produced it.
+    from . import analysis_memos
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", str(item_id)):
         raise _unsupported(ref)
-    summary = workspace.analysis_summary or {}
+    summary = analysis_memos.get(workspace, item_id) or {}
     return material_projection(
         {
             "markdown": summary.get("markdown") or "",

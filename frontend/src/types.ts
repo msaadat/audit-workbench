@@ -1348,7 +1348,12 @@ export interface PlanningRecord {
    * text and exhibits (`current`), taken from a memo rewritten since
    * (`stale`), from one since deleted (`orphaned`), or written prose (`none`).
    */
-  apm_analytics?: { state: 'none' | 'current' | 'stale' | 'orphaned'; memo_generated_at: string | null }
+  apm_analytics?: {
+    state: 'none' | 'current' | 'stale' | 'orphaned'
+    memo_generated_at: string | null
+    /** The written memos the section is taken from, the engagement-wide one first. */
+    memos?: { id: string; title: string; generated_at: string | null }[]
+  }
   /** The shape of the process: steps, their document roles and populations. */
   cycle: CycleShape | null
   created_by: 'agent' | 'user'
@@ -2465,7 +2470,29 @@ export interface AnalysisLastResult {
  * the recorded results rather than edited, which is why it always agrees with
  * the procedures it cites. `stale` means the results moved after it was written.
  */
+/** One EDA memo as a listing shows it: what it covers, not its prose. */
+export interface AnalysisMemoSummary {
+  id: string
+  ref: string
+  title: string
+  /** The tables it covers; empty for the engagement-wide memo. */
+  tables: string[]
+  path: string | null
+  generated_at: string | null
+  run_id: string | null
+  cited: number
+  stale: boolean
+  unrepaired: string[]
+}
+
 export interface AnalysisMemo {
+  /** ``current`` is the engagement-wide memo; a scoped one is ``M-…``. */
+  id: string
+  title: string
+  tables: string[]
+  path?: string | null
+  /** The procedures the memo is about: those resting on its tables. */
+  analysis_ids?: string[]
   markdown: string
   cited_analysis_ids: string[]
   generated_at: string | null
