@@ -333,7 +333,8 @@ FILE_MODES: dict[str, FileMode] = {
     # One file each: the memorandum (planning:apm) and the planning context.
     # The cycle is a member of the RCM file — see ``engagement_files``.
     "planning": FileMode("projected", "item"),
-    # The RCM file is the cycle, its rulesets and its rows together.
+    # An RCM file is the cycle, its rulesets and its rows together; one per
+    # matrix (``rcm.default``, and ``rcm.<MTX-id>`` for each in ``rcm_files``).
     "rcm": FileMode("projected", "bundle"),
     "cycle_ruleset": FileMode("member", of="rcm"),
     "procedure": FileMode("projected", "bundle"),

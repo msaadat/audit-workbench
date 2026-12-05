@@ -399,6 +399,13 @@ _NATIVE_STORES: dict[str, _NativeStore] = {
         "requirement_registers", "requirement_register", "Requirement registers", ".json",
         "content", False,
     ),
+    # Risk and control matrices other than the default (framework 4f): the
+    # matrix's own record. Its rows stay in ``Planning/RCM`` and carry its id
+    # as ``file_id``; a row without one is in the default matrix, which has no
+    # record (``rcm_files``).
+    "rcm_files": _NativeStore(
+        "rcm_files", "rcm", "Risk and control matrices", ".json", "content", False,
+    ),
 }
 #: Where the requirement mappings were stored between framework 4a′ and 4d:
 #: one native file per basis, the verdicts by requirement. Read only to be
@@ -1163,6 +1170,12 @@ def _normalize_rcm_row(row: dict, *, now: str, strict: bool = True) -> dict:
 
 
 def _rcm_row_defaults(item: dict, *, now: str) -> dict:
+    # The matrix the row is in (``rcm_files``); none is the default matrix.
+    matrix = str(item.get("file_id") or "").strip()
+    if matrix and matrix != "default":
+        item["file_id"] = matrix
+    else:
+        item.pop("file_id", None)
     item.setdefault("criteria", "")
     item.setdefault("criteria_refs", [])
     item.setdefault("control_owner", "")
@@ -2498,7 +2511,7 @@ class Workspace:
             raise WorkspaceError(f"{label} '{item_id}' not found.")
         return item
 
-    def add_rcm(self, payload: dict) -> dict:
+    def add_rcm(self, payload: dict, *, save: bool = True) -> dict:
         process = str(payload.get("process") or "").strip()
         risk = str(payload.get("risk") or "").strip()
         if not risk:
@@ -2545,12 +2558,20 @@ class Workspace:
             )
         if item["risk_rating"] not in ("low", "medium", "high", "critical"):
             raise WorkspaceError("Risk rating must be low, medium, high, or critical.")
+        matrix = str(payload.get("file_id") or "").strip()
+        if matrix and matrix != "default":
+            if not any(record.get("id") == matrix for record in self.rcm_files):
+                raise WorkspaceError(f"Risk and control matrix '{matrix}' was not found.")
+            item["file_id"] = matrix
+        if any(row.get("id") == item["id"] for row in self.rcm):
+            raise WorkspaceError(f"RCM row '{item['id']}' already exists.")
         item = _normalize_rcm_row(item, now=now)
         if not payload.get("agent_run_id"):
             # An auditor adding a risk back is the decision that un-retires it.
             self.lift_rcm_retirements({item["semantic_id"]})
         self.rcm.append(item)
-        self.save()
+        if save:
+            self.save()
         return item
 
     def update_rcm(

@@ -8,7 +8,7 @@ import Textarea from 'primevue/textarea'
 import ToggleSwitch from 'primevue/toggleswitch'
 
 import { plural, sentenceCase } from '../../format'
-import type { FindingSummary, RcmRow, TestRollup } from '../../types'
+import type { FindingSummary, RcmMatrix, RcmRow, TestRollup } from '../../types'
 
 /**
  * One row, quickly — read and sign off first, edit on click.
@@ -26,12 +26,15 @@ const props = defineProps<{
   saving?: boolean
   /** Where the row sits in the matrix as drawn, for previous and next. */
   position?: { at: number; of: number } | null
+  /** The engagement's matrices; with more than one the row can be moved. */
+  matrices?: RcmMatrix[]
 }>()
 const emit = defineEmits<{
   save: [changes: Partial<RcmRow>]
   approve: []
   close: []
   remove: []
+  move: [matrix: string]
   paper: []
   openRow: [tab?: string]
   openTest: [rollup: TestRollup]
@@ -153,6 +156,15 @@ function saveEdit() {
           <span class="id">{{ row.id }}</span> · {{ sentenceCase(row.risk_rating) }} risk<i class="aw-icon aw-icon-arrow-up-right" />
         </button>
       </span>
+      <select
+        v-if="(matrices?.length ?? 0) > 1"
+        class="matrix-select"
+        aria-label="Matrix"
+        :value="row.file_id || 'default'"
+        @change="emit('move', ($event.target as HTMLSelectElement).value)"
+      >
+        <option v-for="entry in matrices" :key="entry.id" :value="entry.id">{{ entry.title }}</option>
+      </select>
       <button type="button" class="link" @click="emit('paper')">Working paper</button>
       <button type="button" class="close" aria-label="Close" @click="emit('close')">
         <i class="aw-icon aw-icon-x" />
@@ -440,6 +452,17 @@ label :deep(.p-inputtext), label :deep(.p-textarea), label :deep(.p-select) { wi
 .group-head { display: flex; align-items: center; gap: .5rem; }
 .link { padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap; cursor: pointer; }
 .link:hover { text-decoration: underline; }
+.matrix-select {
+  max-width: 11rem;
+  height: 1.75rem;
+  padding: 0 .375rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-panel);
+  color: var(--aw-ink);
+  font: inherit;
+  font-size: var(--aw-text-xs);
+}
 .link .aw-icon { margin-left: .25rem; font-size: var(--aw-text-2xs); }
 .muted { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-sm); }
 

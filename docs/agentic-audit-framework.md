@@ -1828,6 +1828,110 @@ the design above.
   missing on an engagement without a matrix, and stages with nothing to do
   run and say so.
 
+**4f design (5 December 2026): the RCM native, and several of them.** Three
+slices, each leaving the controls audit as it is.
+
+- **(1) Matrices as native files.** A matrix other than the default is a
+  native file (`rcm_files`, a row in the `files` table and its content under
+  `Files/Risk and control matrices/`), named `rcm.<MTX-id>`; its rows stay
+  rows in `Planning/RCM/` and carry `file_id`, and a row without one is in
+  the default matrix, `rcm.default`, which needs no record. A matrix is
+  created, renamed, imported into, and deleted once empty; a row moves
+  between matrices. The criteria items, the file listing, the declaration and
+  the report already speak file ids, so they read each matrix as its own
+  file. **Drafting stays in the default matrix**: `planning.rcm_ready` reads,
+  matches and redrafts only default rows, so a second matrix is imported or
+  written by hand and is never revised by a draft of the first. Tests,
+  fieldwork, roll-up and findings run over every matrix's rows, as they run
+  over every row today.
+- **(2) A cycle per matrix.** The cycle and its rulesets move into their
+  matrix (the default's from `planning["cycle"]`), `planning.cycle_ready` and
+  `planning.rcm_ready` expand one unit per matrix, and a row's tests read its
+  own matrix's cycle and effective ruleset. This is where several matrices
+  become drafted rather than imported.
+- **(3) Scope.** A matrix records the tables, documents and memos it covers,
+  and the memorandum's analytics section draws on the memos in scope.
+
+**4f slice 1 built (5 December 2026).** `app/rcm_files.py` holds the
+matrices: `instances` (the default first, each with its row count),
+`create` / `update` / `delete` (the default can be neither renamed nor
+deleted, and another only once empty), `move` (a row keeps its id, tests and
+findings), and `import_rows` (a workbook row whose id is known is updated where
+it stands, as a re-imported export always was; any other row with a risk is
+added to the matrix, unstamped). The store is `workspace.rcm_files`;
+`add_rcm` takes a `file_id` and refuses one that names no matrix.
+
+- **Files and criteria.** The artifact index carries a non-default row's
+  matrix (`file_instance`, `file_title`), so `engagement_files` lists
+  `rcm.<MTX-id>` beside `rcm.default` with its own members and title.
+  `RcmProvider` stamps each item with its matrix's file id, `present_sources`
+  names every matrix that holds rows, and the declaration accepts any matrix,
+  so a report can be written over the client's matrix alone. Declaring only a
+  second matrix still declares the `rcm` kind, so nothing is excluded.
+- **Drafting reads the default matrix only.** `rcm_files.drafted_rows` is what
+  `planning.rcm_ready` and `planning.rcm_revised` count and expand over, what
+  `match_rcm_revision` matches against (by id or semantically), what the
+  `rcm_current_row` context candidates are, and what the coverage warnings
+  (`unowned_themes`, `weakly_owned_themes`, `untested_population_rows`) read.
+  `file_graph` answers a request for another matrix with a note that nothing
+  in a workflow drafts it, and runs nothing.
+- **Routes.** `GET /rcm?file=`, `GET`/`POST /rcm/files`,
+  `PATCH`/`DELETE /rcm/files/{id}`, `POST /rcm/files/{id}/rows`,
+  `GET /rcm/export?file=` (named after the matrix), and `POST /rcm/import?matrix=`
+  (needs a `risk` column; without `matrix` the import updates known rows only,
+  as before).
+- **The page.** `planning/RcmMatrices.vue` draws a switcher on the RCM page
+  once there is a second matrix, with a note that the agent drafts only the
+  default, and a menu to import into, rename, delete or add one ("New matrix"
+  is also in the page's menu). The strip, the stages, the filters and the list
+  read the matrix on screen; the row drawer moves a row between matrices.
+  Tested in `tests/test_rcm_files.py`.
+- Not done: the cycle is still the engagement's one cycle, so a second
+  matrix's stages are the default's step names (slice 2); a matrix records no
+  scope (slice 3); the record's RCM row and the home card count every matrix
+  as one.
+
+**4f slice 2 split (5 December 2026).** The cycle is not one field: the
+shape names the steps a row's `process` is chosen from, and the ruleset
+written with it binds document types to those steps for linking, vouching and
+the evidence the tests are written against — `cycle_rulesets.effective` alone
+has two dozen readers. Moving all of it into the matrix at once would move
+the evidence pipeline with it, so slice 2 is three steps, each leaving the
+default matrix exactly as it is:
+
+- **(2a) A matrix's own shape.** A matrix other than the default holds its
+  cycle shape in its record (the default's stays `planning["cycle"]`),
+  validated by the same `validate_cycle` and stamped as the auditor's. A
+  workbook imported into a matrix with no shape gives it one, the rows'
+  processes in the order they appear; the page reads the matrix's own steps
+  for its stages and ordering, and the steps are edited from the matrix's
+  menu. Steps only: no roles, so no rules and nothing for linking to read.
+- **(2b) Drafting per matrix.** A matrix may be created to be drafted, with
+  its title and description as the focus; `planning.cycle_ready` and
+  `planning.rcm_ready` expand one unit per drafted matrix, the default's unit
+  ids unchanged, and its rows land with its `file_id`. Its cycle turn
+  proposes no rules until 2c, so its tests are document questions.
+- **(2c) Rulesets per matrix.** A ruleset records its matrix (absent: the
+  default), approval supersedes within it, `effective(ws, matrix)` keeps the
+  default for every reader that does not name one, and the paths that serve
+  one row — test generation, a cycle test's execution, the gate — pass the
+  row's matrix.
+
+**4f slice 2a built (5 December 2026).** `rcm_files.cycle(ws, matrix)` is a
+matrix's shape — `planning["cycle"]` for the default, `content.cycle` on
+another's record — and each matrix summary carries it. `set_cycle` writes
+another's steps through `validate_cycle`, refuses the default (designed on the
+cycle page, with its rules) and any role or population, and stamps the shape
+as the auditor's; `PUT /rcm/files/{id}/cycle` is its route. `import_rows`
+gives a matrix with no shape one from the rows it added (`cycle_from_rows`:
+the processes in the order they appear, `None` past twelve steps or a
+sixty-character name, since a step cut short is no longer its rows' process)
+and says how many steps it took (`cycle_steps`). On the page the stages list
+and the grid's order read `matrixCycle`, and a non-default matrix's menu has
+"Edit stages" (one step per line, prefilled from its steps or its rows'
+processes). Tested in `tests/test_rcm_files.py`. Nothing drafts, links or
+vouches against another matrix's steps yet: that is 2b and 2c.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

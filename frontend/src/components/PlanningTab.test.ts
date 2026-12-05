@@ -132,6 +132,7 @@ function mountTab(rows: RcmRow[], query: Record<string, string> = {}) {
     if (url.endsWith('/planning')) return Promise.resolve(payload(rows) as never)
     if (url.endsWith('/documents')) return Promise.resolve({ items: [] } as never)
     if (url.endsWith('/doc-tests/meta')) return Promise.resolve({ cycle_vouch: {} } as never)
+    if (url.endsWith('/rcm/files')) return Promise.resolve({ items: [{ id: 'default', file_id: 'rcm.default', title: 'Risk and control matrix', description: '', default: true, rows: rows.length, updated: null }] } as never)
     if (url.endsWith('/working-paper')) {
       return Promise.resolve({ rcm_id: 'R1', markdown: '# Paper', html: '<h1>Paper</h1>' } as never)
     }

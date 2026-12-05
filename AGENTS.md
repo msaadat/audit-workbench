@@ -176,7 +176,8 @@ backend/app/
 |                                kind declares how it joins
 |                                (artifact_kinds.FILE_MODES: native, projected,
 |                                member or internal); projected files —
-|                                ``rcm.default`` (cycle, rulesets and rows),
+|                                ``rcm.default`` (cycle, rulesets and rows;
+|                                ``rcm.<MTX-id>`` for each further matrix),
 |                                ``planning.apm``, ``document.<id>`` — are
 |                                derived from the artifact index's entries and
 |                                listed there as ``file`` entries beside the
@@ -311,6 +312,18 @@ backend/app/
 |                                overwritten), the old requirement mappings
 |                                folded in on hydration, and the matrix's
 |                                ``planning_summary``
+|- rcm_files.py                - several risk and control matrices (framework
+|                                4f): the default needs no record (a row with
+|                                no ``file_id`` is in it); another is a native
+|                                file whose rows carry its id. Create, rename,
+|                                delete once empty, move rows, import a
+|                                workbook into one. Drafting reads only
+|                                ``drafted_rows`` (the default's), so a second
+|                                matrix is never revised by a draft. Each has
+|                                its own cycle (``cycle``): the default's is
+|                                ``planning["cycle"]``, another's is steps
+|                                only, in its record, written by hand or taken
+|                                from an imported workbook's processes
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- criteria.py                 - the criteria interface (framework 4c): items
 |                                with a typed ref (``rcm:<id>``), criterion,
@@ -381,8 +394,9 @@ backend/app/
 |  |- agent_routes.py          - durable run CRUD, SSE, approvals,
 |  |                             interactions, continue/retry, action coverage
 |  |- intake_routes.py         - folder intake manifests and apply flow
-|  |- planning_routes.py       - planning, templates, RCM, observations,
-|  |                             and working papers
+|  |- planning_routes.py       - planning, templates, RCM (and its matrices,
+|  |                             ``/rcm/files``), observations, and working
+|  |                             papers
 |  |- document_routes.py       - document CRUD, extraction, QA, and activity
 |  |- doc_test_routes.py       - document test CRUD and execution
 |  |- report_routes.py         - findings/report endpoints and reconciliation
@@ -542,6 +556,9 @@ frontend/src/
    |- ReportReconcileDialog.vue - prevents silent report overwrites
    |- ChartView.vue / FrameTable.vue / PinDialog.vue / JoinDialog.vue
    |- planning/RcmGrid.vue     - RCM grid
+   |- planning/RcmMatrices.vue - the matrix switcher, drawn once there is a
+   |                             second; create, rename, import, delete, and
+   |                             edit a non-default matrix's stages
    |- registers/*              - requirement registers (under planning for
    |                             now): the rail, the grid of requirements and
    |                             answer columns, gap assessments started and

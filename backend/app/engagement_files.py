@@ -23,7 +23,9 @@ and can never disagree with what the index lists. A projected bundle file's
 currency is its members': current when they are, stale when any is.
 
 Which instance a record belongs to is the one place a kind with several files
-per engagement will differ; today every bundle kind has one, its ``default``.
+per engagement differs: an index entry names it (``file_instance``), and
+without one a record is in its kind's ``default`` file. The RCM is the one
+bundle kind with several (``rcm_files``).
 """
 
 from __future__ import annotations
@@ -67,11 +69,20 @@ def _bundle_title(kind: str) -> str:
     return declared.bundle_label or declared.label
 
 
-def file_of(kind: str, item_id: str, title: str = "") -> tuple[str, str, str] | None:
+def file_of(
+    kind: str,
+    item_id: str,
+    title: str = "",
+    *,
+    instance: str = "",
+    instance_title: str = "",
+) -> tuple[str, str, str] | None:
     """The projected file one record belongs to: ``(file id, kind, title)``.
 
     ``None`` for a native file's own record (it *is* the file) and for an
-    internal kind's record (no file holds it).
+    internal kind's record (no file holds it). ``instance`` names the file of
+    a bundle kind with several (a row's matrix, ``rcm.<MTX-id>``); none is the
+    kind's default.
     """
 
     if kind == "planning":
@@ -93,6 +104,8 @@ def file_of(kind: str, item_id: str, title: str = "") -> tuple[str, str, str] | 
         return f"{holder}.{DEFAULT_INSTANCE}", holder, _bundle_title(holder)
     if mode.grain == "item":
         return f"{kind}.{item_id}", kind, str(title or item_id)
+    if instance and instance != DEFAULT_INSTANCE:
+        return f"{kind}.{instance}", kind, str(instance_title or instance)
     return f"{kind}.{DEFAULT_INSTANCE}", kind, _bundle_title(kind)
 
 
@@ -147,7 +160,13 @@ def project(workspace: Workspace, entries: Iterable[Mapping]) -> list[dict]:
         kind = str(entry.get("kind") or "")
         if kind == FILE_KIND:
             continue
-        owner = file_of(kind, str(entry.get("id") or ""), str(entry.get("title") or ""))
+        owner = file_of(
+            kind,
+            str(entry.get("id") or ""),
+            str(entry.get("title") or ""),
+            instance=str(entry.get("file_instance") or ""),
+            instance_title=str(entry.get("file_title") or ""),
+        )
         if owner is None:
             continue
         add(*owner, str(entry["ref"]), str(entry.get("sha1") or ""), entry.get("updated"))

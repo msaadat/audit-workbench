@@ -105,10 +105,18 @@ def _build(workspace: Workspace) -> dict:
     planning = workspace.planning
     entries.append(_entry("planning", "apm", "Audit planning memorandum", planning,
                           body=" ".join((planning.get("context") or {}).values()) if all(isinstance(v, str) for v in (planning.get("context") or {}).values()) else ""))
+    from .. import rcm_files
+
+    matrix_titles = {record["id"]: record.get("title") for record in workspace.rcm_files}
     for item in workspace.rcm:
         entries.append(_entry("rcm", item["id"], item.get("risk") or item.get("process") or item["id"], item,
                               body=" ".join(str(item.get(k) or "") for k in ("process", "control", "criteria")),
                               linked=list(item.get("test_refs") or [])))
+        # The matrix the row is in (framework 4f): its file is rcm.<matrix>.
+        matrix = rcm_files.instance_of(item)
+        if matrix != rcm_files.DEFAULT:
+            entries[-1]["file_instance"] = matrix
+            entries[-1]["file_title"] = str(matrix_titles.get(matrix) or matrix)
     for item in workspace.work_program:
         entries.append(_entry("procedure", item["id"], item.get("objective") or item["id"], item,
                               body=" ".join(str(item.get(k) or "") for k in ("criteria", "method", "expected_evidence")),

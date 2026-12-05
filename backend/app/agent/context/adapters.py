@@ -1159,9 +1159,12 @@ def document_requirement_mapping_scope(
 
 
 def rcm_current_row_candidates(workspace: Workspace) -> tuple[ContextCandidate, ...]:
-    """Expose each current RCM row as one bounded revision candidate."""
+    """Expose each current RCM row as one bounded revision candidate: the
+    default matrix's, the one drafting owns (framework 4f)."""
+    from ... import rcm_files
+
     candidates = []
-    for row in workspace.rcm:
+    for row in rcm_files.drafted_rows(workspace):
         projection = {key: row.get(key) for key in _RCM_ROW_CONTEXT_FIELDS}
         candidates.append(
             ContextCandidate(

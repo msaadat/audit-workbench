@@ -1414,8 +1414,24 @@ export interface CycleEdge {
   label: string
 }
 
+/** One risk and control matrix (framework 4f). `default` is the matrix every
+ * engagement has; another is a file its rows name by `file_id`. */
+export interface RcmMatrix {
+  id: string
+  file_id: string
+  title: string
+  description: string
+  default: boolean
+  rows: number
+  updated: string | null
+  /** The matrix's cycle: the designed one for the default, steps only for another. */
+  cycle: CycleShape | null
+}
+
 export interface RcmRow {
   id: string
+  /** The matrix the row is in; absent for the default matrix. */
+  file_id?: string
   semantic_id: string
   created_by: 'agent' | 'user'
   agent_run_id: string | null

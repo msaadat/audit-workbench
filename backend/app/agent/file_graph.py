@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from .. import artifact_kinds, criteria, engagement_files, file_types, requirement_registers
+from .. import artifact_kinds, criteria, engagement_files, file_types, rcm_files, requirement_registers
 from ..workspaces import Workspace, WorkspaceError
 from . import capabilities as audit_capabilities
 from . import routing, workflow
@@ -133,6 +133,14 @@ def _one(workspace: Workspace, file_id: str) -> FilePlan | str:
         return f"{file_id} is brought in, not produced: import it again to replace it."
     if kind == requirement_registers.KIND:
         return _register_plan(workspace, instance)
+    if kind == rcm_files.KIND and instance != rcm_files.DEFAULT:
+        if not rcm_files.exists(workspace, instance):
+            raise WorkspaceError(f"'{file_id}' is not a file of this engagement.")
+        # Drafting writes the default matrix only (framework 4f, slice 1).
+        return (
+            f"'{rcm_files.title_of(workspace, instance)}' is imported or written by "
+            "hand: nothing in a workflow drafts it yet."
+        )
     if kind == "document":
         return FilePlan(
             documents_workflow.WORKFLOW_ID,

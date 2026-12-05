@@ -6,7 +6,7 @@ import io
 import re
 
 import polars as pl
-from fastapi import APIRouter, Body, File, UploadFile
+from fastapi import APIRouter, Body, File, Query, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from .. import (
@@ -18,6 +18,7 @@ from .. import (
     planning_cycle_graph,
     projection_cache,
     rcm_execution,
+    rcm_files,
     templates_store,
     uploads,
     workspaces,
@@ -177,8 +178,51 @@ async def import_apm(workspace_id: str, file: UploadFile = File(...)):
 
 
 @router.get("/rcm")
-def list_rcm(workspace_id: str):
-    return {"items": _ws(workspace_id).rcm}
+def list_rcm(workspace_id: str, file: str | None = Query(None)):
+    """The matrix's rows: every matrix's, or one's (``file`` = its id)."""
+    ws = _ws(workspace_id)
+    return {"items": rcm_files.rows(ws, file) if file else ws.rcm}
+
+
+# -- the engagement's matrices (framework 4f) ---------------------------------
+@router.get("/rcm/files")
+def list_rcm_files(workspace_id: str):
+    return {"items": rcm_files.instances(_ws(workspace_id))}
+
+
+@router.post("/rcm/files")
+def create_rcm_file(workspace_id: str, payload: dict = Body(...)):
+    return rcm_files.create(
+        _ws(workspace_id), title=payload.get("title"), description=payload.get("description") or ""
+    )
+
+
+@router.patch("/rcm/files/{matrix_id}")
+def update_rcm_file(workspace_id: str, matrix_id: str, payload: dict = Body(...)):
+    return rcm_files.update(
+        _ws(workspace_id), matrix_id, title=payload.get("title"), description=payload.get("description")
+    )
+
+
+@router.delete("/rcm/files/{matrix_id}")
+def delete_rcm_file(workspace_id: str, matrix_id: str):
+    rcm_files.delete(_ws(workspace_id), matrix_id)
+    return {"ok": True}
+
+
+@router.put("/rcm/files/{matrix_id}/cycle")
+def put_rcm_file_cycle(workspace_id: str, matrix_id: str, payload: dict = Body(...)):
+    """The steps of a matrix other than the default; the default's cycle is
+    designed with its rules on the cycle page."""
+    return rcm_files.set_cycle(_ws(workspace_id), matrix_id, payload)
+
+
+@router.post("/rcm/files/{matrix_id}/rows")
+def move_rcm_rows(workspace_id: str, matrix_id: str, payload: dict = Body(...)):
+    """Move rows into this matrix; each keeps its id, tests and findings."""
+    ws = _ws(workspace_id)
+    moved = rcm_files.move(ws, list(payload.get("row_ids") or []), matrix_id)
+    return {"moved": [row["id"] for row in moved], "items": rcm_files.instances(ws)}
 
 
 @router.post("/rcm")
@@ -199,16 +243,20 @@ def delete_rcm(workspace_id: str, row_id: str):
 
 
 @router.get("/rcm/export")
-def export_rcm(workspace_id: str):
+def export_rcm(workspace_id: str, file: str | None = Query(None)):
     ws = _ws(workspace_id)
     rows = ws.export_rcm_rows()
+    if file:
+        held = {row["id"] for row in rcm_files.rows(ws, file)}
+        rows = [row for row in rows if row["id"] in held]
     columns = ("id", *workspaces.RCM_IMPORT_FIELDS)
     schema = {column: pl.Utf8 for column in columns}
     df = pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)
     buffer = io.BytesIO()
     df.write_excel(buffer)
     buffer.seek(0)
-    filename = _safe_filename(f"{ws.name}_RCM.xlsx")
+    title = rcm_files.title_of(ws, file) if file and file != rcm_files.DEFAULT else "RCM"
+    filename = _safe_filename(f"{ws.name}_{title}.xlsx")
     return StreamingResponse(
         buffer,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -217,7 +265,12 @@ def export_rcm(workspace_id: str):
 
 
 @router.post("/rcm/import")
-async def import_rcm(workspace_id: str, file: UploadFile = File(...)):
+async def import_rcm(
+    workspace_id: str, file: UploadFile = File(...), matrix: str | None = Query(None)
+):
+    """Re-import an export (rows matched by id, none added), or, naming a
+    ``matrix``, bring a workbook's rows into it: known ids updated, the rest
+    added there."""
     ws = _ws(workspace_id)
     content = await uploads.read_upload(file)
     suffix = (file.filename or "").lower()
@@ -228,6 +281,11 @@ async def import_rcm(workspace_id: str, file: UploadFile = File(...)):
         df = pl.read_csv(buffer, separator="\t")
     else:
         df = pl.read_excel(buffer)
+    if matrix:
+        if "risk" not in df.columns:
+            raise workspaces.WorkspaceError("The workbook needs a 'risk' column.")
+        result = rcm_files.import_rows(ws, matrix, df.to_dicts())
+        return {**result, "rcm": ws.rcm}
     if "id" not in df.columns:
         raise workspaces.WorkspaceError("The import file must include the 'id' column from the export.")
     result = ws.import_rcm(df.to_dicts())

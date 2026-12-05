@@ -35,6 +35,7 @@ from ... import (
     cycle_rulesets,
     planning_delta,
     planning_revision,
+    rcm_files,
 )
 from ...text import counted, verb
 from ...workspaces import Workspace
@@ -234,8 +235,16 @@ def _planning_cycle_ready() -> Capability:
 # --------------------------------------------------------------------------- #
 # planning.rcm_ready (P7C)
 # --------------------------------------------------------------------------- #
+def _drafted(workspace: Workspace, scope: dict) -> list[dict]:
+    """The rows in scope that drafting owns: the default matrix's (4f). A row
+    in another matrix was imported or written there, and is never redrafted
+    or revised from the memorandum."""
+
+    return [row for row in _rows(workspace, scope) if rcm_files.in_default(row)]
+
+
 def _rcm_ready(workspace: Workspace, scope: dict) -> Readiness:
-    rows = _rows(workspace, scope)
+    rows = _drafted(workspace, scope)
     if not rows:
         return Readiness(
             "missing",
@@ -442,14 +451,14 @@ def _rcm_revised(workspace: Workspace, scope: dict) -> Readiness:
     instruction, assessment, key = revision_request(scope, "rcm")
     if not instruction and not _assessment_names_changes(workspace, assessment, "rcm"):
         return Readiness("blocked", ("say what should change in the matrix",))
-    rows = _rows(workspace, scope)
+    rows = _drafted(workspace, scope)
     record = planning_revision.load(workspace, "rcm", key)
     if record is not None and record.get("applied_sha1") == planning_revision.rcm_scope_sha1(rows):
         return Readiness(
             "satisfied",
             details={"artifact_count": len(rows), "revised_by_run": record.get("run_id")},
         )
-    if not workspace.rcm:
+    if not rcm_files.drafted_rows(workspace):
         return Readiness("blocked", ("there is no matrix to revise; draft it first",))
     if not rows:
         return Readiness("blocked", ("none of the named rows is in the matrix",))
@@ -470,7 +479,7 @@ def _rcm_revised(workspace: Workspace, scope: dict) -> Readiness:
 
 def _rcm_revision_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
     _instruction, _assessment, key = revision_request(scope, "rcm")
-    rows = _rows(workspace, scope)
+    rows = _drafted(workspace, scope)
     if not rows:
         return []
     if _rcm_revised(workspace, scope).state != "missing":

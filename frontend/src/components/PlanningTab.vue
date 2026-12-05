@@ -13,7 +13,7 @@ import { api, ApiError } from '../api'
 import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
-import type { CycleVouchMetadata, DocumentSchemaCatalogEntry, FindingSummary, PlanningPayload, RcmCompletion, RcmRow, TestRollup, WorkspaceSummary } from '../types'
+import type { CycleShape, CycleVouchMetadata, DocumentSchemaCatalogEntry, FindingSummary, PlanningPayload, RcmCompletion, RcmMatrix, RcmRow, TestRollup, WorkspaceSummary } from '../types'
 import { RCM_CHIPS, filterRows, rcmStatus } from './planning/rcmStatus'
 import type { RcmFilter } from './planning/rcmStatus'
 import RcmCycleMap from './planning/RcmCycleMap.vue'
@@ -22,6 +22,7 @@ import LinkTestDialog from './planning/LinkTestDialog.vue'
 import RcmRowDrawer from './planning/RcmRowDrawer.vue'
 import { removeRcmRowPrompt } from './planning/rcmRemoval'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
+import RcmMatrices from './planning/RcmMatrices.vue'
 import { plural } from '../format'
 
 const props = defineProps<{ workspace: WorkspaceSummary }>()
@@ -62,6 +63,24 @@ const completion = ref<RcmCompletion | null>(null)
 // never disagree.
 const rcmFilter = ref<RcmFilter[]>([])
 const selectedProcess = ref<string | null>(null)
+// The engagement's matrices (framework 4f) and the one on screen. With only
+// the default there is nothing to choose and every row is in it.
+const matrices = ref<RcmMatrix[]>([])
+const matricesPanel = ref<InstanceType<typeof RcmMatrices> | null>(null)
+const matrix = ref('default')
+const matrixOf = (row: RcmRow) => row.file_id || 'default'
+const matrixRows = computed(() => (data.value?.rcm ?? []).filter(row => matrixOf(row) === matrix.value))
+const currentMatrix = computed(() => matrices.value.find(entry => entry.id === matrix.value) ?? null)
+// The cycle the matrix on screen is read through: the default's is the
+// engagement's designed cycle, another's the steps its own record holds.
+const matrixCycle = computed<CycleShape | null>(() => (
+  currentMatrix.value && !currentMatrix.value.default
+    ? currentMatrix.value.cycle ?? null
+    : data.value?.planning?.cycle ?? null
+))
+const matrixProcesses = computed(() => [...new Set(
+  matrixRows.value.map(row => String(row.process ?? '').trim()).filter(Boolean),
+)])
 // Open by default. What the memorandum was drafted from is the first thing a
 // reviewer asks about it, and a panel behind a button is a panel nobody opens.
 const selectedRcm = computed(() => data.value?.rcm.find(item => item.id === selectedRcmId.value) ?? null)
@@ -69,7 +88,7 @@ const selectedRcm = computed(() => data.value?.rcm.find(item => item.id === sele
 // what the last one left, so the filters compose without a second code path.
 const filteredByChips = computed(() => rcmFilter.value.reduce(
   (rows, key) => filterRows(rows, key, data.value?.finding_rollups, completion.value),
-  data.value?.rcm ?? [],
+  matrixRows.value,
 ))
 const search = ref('')
 const visibleRcm = computed(() => {
@@ -80,7 +99,7 @@ const visibleRcm = computed(() => {
   })
 })
 const cycleOrder = computed(() => {
-  const cycle = data.value?.planning?.cycle
+  const cycle = matrixCycle.value
   if (!cycle?.steps?.length) return []
   const names = cycle.steps.map(step => String(step.name ?? '').trim()).filter(Boolean)
   const cross = String(cycle.cross_cutting?.name ?? '').trim()
@@ -88,7 +107,7 @@ const cycleOrder = computed(() => {
   return names
 })
 const aiRcmSummary = computed(() => {
-  const rows = data.value?.rcm ?? []
+  const rows = matrixRows.value
   if (!rows.length) return null
   const aiCount = rows.filter(row => row.created_by === 'agent').length
   const policyCited = rows.filter(row => (row.criteria_refs?.length ?? 0) > 0).length
@@ -122,7 +141,7 @@ const aiRcmSummary = computed(() => {
   }
 })
 const rcmStatusModel = computed(() => rcmStatus(
-  data.value?.rcm ?? [], data.value?.finding_rollups, completion.value,
+  matrixRows.value, data.value?.finding_rollups, completion.value,
 ))
 /**
  * The matrix's filters, as one segmented choice over the rows. The page used
@@ -151,7 +170,7 @@ function setRcmFilter(key: RcmFilter | null) {
 const selectedFindings = computed(
   () => data.value?.finding_rollups.by_rcm[selectedRcmId.value ?? ''] ?? [],
 )
-const rowsWithoutTests = computed(() => (data.value?.rcm ?? []).filter(row => (row.execution_rollup.tests ?? row.test_refs.length) === 0))
+const rowsWithoutTests = computed(() => matrixRows.value.filter(row => (row.execution_rollup.tests ?? row.test_refs.length) === 0))
 const linkedDataTestCount = computed(() => (data.value?.data_tests ?? []).filter(test => test.rcm_id).length)
 const linkedDocumentTestIds = computed(() => (data.value?.document_tests ?? [])
   .filter(test => Boolean(test.rcm_id || test.rcm_refs?.length))
@@ -160,8 +179,21 @@ const linkedDocumentTestIds = computed(() => (data.value?.document_tests ?? [])
 function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
 }
+async function loadMatrices() {
+  try {
+    matrices.value = (await api.get<{ items: RcmMatrix[] }>(`/api/workspaces/${props.workspace.id}/rcm/files`)).items ?? []
+  } catch {
+    matrices.value = []
+  }
+  if (!matrices.value.some(entry => entry.id === matrix.value)) matrix.value = 'default'
+}
+async function onMatricesChanged() {
+  await reload()
+  emit('changed')
+}
 async function reload() {
   data.value = await api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`)
+  void loadMatrices()
   // The gates only feed the bar's disclosures. A matrix that loads is more use
   // than an error toast, so losing them costs the disclosures and nothing else.
   api.get<RcmCompletion>(`/api/workspaces/${props.workspace.id}/rcm/completion`)
@@ -239,6 +271,7 @@ async function addRcm() {
   try {
     const row = await api.post<RcmRow>(`/api/workspaces/${props.workspace.id}/rcm`, {
       process: 'New process', risk: 'Describe the audit risk', risk_rating: 'medium',
+      ...(matrix.value !== 'default' ? { file_id: matrix.value } : {}),
       control_attributes: [{ key: 'manual_inspection', assertion: 'Operational', requirement: 'Describe the control requirement', evidence_kind: 'manual_inspection' }],
     })
     // A new row rarely matches the filter that was on, and a risk that is added
@@ -261,7 +294,10 @@ async function updateRcm(id: string, changes: Partial<RcmRow>): Promise<boolean>
 }
 async function exportRcm() {
   rcmExporting.value = true
-  try { await api.downloadGet(`/api/workspaces/${props.workspace.id}/rcm/export`, `${props.workspace.name}_RCM.xlsx`) }
+  const scoped = matrices.value.length > 1
+  const query = scoped ? `?file=${encodeURIComponent(matrix.value)}` : ''
+  const name = scoped ? currentMatrix.value?.title ?? 'RCM' : 'RCM'
+  try { await api.downloadGet(`/api/workspaces/${props.workspace.id}/rcm/export${query}`, `${props.workspace.name}_${name}.xlsx`) }
   catch (error) { fail('Could not export the RCM', error) }
   finally { rcmExporting.value = false }
 }
@@ -289,8 +325,19 @@ async function importRcm(event: Event) {
   } catch (error) { fail('Could not import the RCM', error) }
   finally { rcmImporting.value = false }
 }
+async function moveRcmRow(target: string) {
+  const row = selectedRcm.value
+  if (!row) return
+  try {
+    await api.post(`/api/workspaces/${props.workspace.id}/rcm/files/${encodeURIComponent(target)}/rows`, { row_ids: [row.id] })
+    matrix.value = target
+    await reload()
+    emit('changed')
+  } catch (error) { fail('Could not move the row', error) }
+}
 function openRcm(row: RcmRow) {
   const current = data.value?.rcm.find(item => item.id === row.id) ?? row
+  matrix.value = matrixOf(current)
   selectedRcmId.value = current.id
   detailOpen.value = true
   void nav.replace('rcm', { rcm: current.id })
@@ -583,13 +630,13 @@ const rcmBusy = computed(() => isActive.value
  * page that is both outstanding and closable from here. With none, the page's
  * ordinary next act — adding a risk — takes the slot.
  */
-const findingsPending = computed(() => (data.value?.rcm ?? []).filter(row => {
+const findingsPending = computed(() => matrixRows.value.filter(row => {
   const conclusion = String(row.execution_rollup.control_conclusion ?? '')
   return (conclusion === 'ineffective' || conclusion === 'partially_effective')
     && !(data.value?.finding_rollups.by_rcm[row.id]?.length)
 }))
 const unreviewedRows = computed(
-  () => (data.value?.rcm ?? []).filter(row => row.review_status !== 'reviewed').map(row => row.id),
+  () => matrixRows.value.filter(row => row.review_status !== 'reviewed').map(row => row.id),
 )
 /** Running is one act with three scopes, so it is one split button. */
 const runOptions = computed(() => [
@@ -664,6 +711,12 @@ const rcmActions = computed(() => [
     disabled: rcmImporting.value,
     command: () => triggerRcmImport(),
   },
+  { separator: true },
+  {
+    label: 'New matrix',
+    icon: 'aw-icon aw-icon-table-properties',
+    command: () => matricesPanel.value?.openCreate(),
+  },
 ])
 </script>
 
@@ -729,24 +782,33 @@ const rcmActions = computed(() => [
       />
       <UiOverflowMenu :items="rcmActions" tooltip="More RCM actions" />
     </header>
-    <section class="rcm-view" :class="{ solo: !data.rcm.length }">
+    <RcmMatrices
+      v-if="matrices.length"
+      ref="matricesPanel"
+      v-model="matrix"
+      :workspace-id="workspace.id"
+      :matrices="matrices"
+      :processes="matrixProcesses"
+      @changed="onMatricesChanged"
+    />
+    <section class="rcm-view" :class="{ solo: !matrixRows.length }">
       <input ref="rcmImportInput" type="file" accept=".xlsx,.xls,.csv,.tsv" hidden @change="importRcm"/>
 
       <!-- The cycle once, beside the matrix, as the way through it. -->
       <RcmCycleMap
-        v-if="data.rcm.length"
+        v-if="matrixRows.length"
         class="rcm-stages"
-        :cycle="data.planning.cycle ?? null"
+        :cycle="matrixCycle"
         :rows="filteredByChips"
         :selectedProcess="selectedProcess"
         @select="selectedProcess = $event"
       />
 
       <div class="rcm-main">
-        <div v-if="data.rcm.length" class="rcm-toolbar">
+        <div v-if="matrixRows.length" class="rcm-toolbar">
           <div class="aw-segmented" role="group" aria-label="Show">
             <button type="button" :class="{ on: !rcmFilter.length }" :aria-pressed="!rcmFilter.length" @click="setRcmFilter(null)">
-              All <span class="aw-figure">{{ data.rcm.length }}</span>
+              All <span class="aw-figure">{{ matrixRows.length }}</span>
             </button>
             <button
               v-for="segment in filterSegments"
@@ -792,7 +854,7 @@ const rcmActions = computed(() => [
           @finding="openFinding"
         />
         <!-- A filter that hides every row would otherwise read as an empty RCM. -->
-        <p v-if="data.rcm.length && !visibleRcm.length" class="empty">
+        <p v-if="matrixRows.length && !visibleRcm.length" class="empty">
           No row matches this filter. It was counted against the whole matrix, which may have moved since.
         </p>
       </div>
@@ -813,6 +875,7 @@ const rcmActions = computed(() => [
         v-if="selectedRcm"
         :key="selectedRcm.id"
         :row="selectedRcm"
+        :matrices="matrices"
         :findings="selectedFindings"
         :saving="saving"
         :position="drawerPosition"
@@ -820,6 +883,7 @@ const rcmActions = computed(() => [
         @approve="approveRcmRow"
         @close="closeRcm"
         @remove="removeRcmRow"
+        @move="moveRcmRow"
         @paper="openRcmRow('paper')"
         @openRow="openRcmRow"
         @openTest="openTest"

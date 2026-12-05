@@ -19,6 +19,7 @@ from ... import (
     markdown_sections,
     planning_delta,
     planning_revision,
+    rcm_files,
 )
 from ...workspaces import Workspace, WorkspaceError, slugify, validate_cycle
 from ..capabilities import _shared as audit_hashes
@@ -880,7 +881,9 @@ def _ranked_rcm_matches(
                 ),
                 row,
             )
-            for row in workspace.rcm
+            # Drafting matches the default matrix's rows only (framework 4f):
+            # a row another matrix holds is never what a draft revises.
+            for row in rcm_files.drafted_rows(workspace)
             if str(row.get("id")) not in exclude
         ),
         key=lambda item: (-item[0], str(item[1].get("id"))),
@@ -907,11 +910,11 @@ def match_rcm_revision(
     explicit = canonical_id(spec.get("rcm_id") or spec.get("id"), "rcm")
     if explicit:
         return (
-            next((row for row in workspace.rcm if row.get("id") == explicit), None),
+            next((row for row in rcm_files.drafted_rows(workspace) if row.get("id") == explicit), None),
             False,
         )
     exact = workspace.find_semantic("rcm", semantic)
-    if exact:
+    if exact and rcm_files.in_default(exact):
         return exact, False
     ranked = _ranked_rcm_matches(workspace, spec, exclude)
     if not ranked or ranked[0][0] < 0.72:

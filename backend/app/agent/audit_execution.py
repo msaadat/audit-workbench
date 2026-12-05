@@ -33,6 +33,7 @@ from .. import (
     document_analysis,
     document_classification,
     rcm_execution,
+    rcm_files,
     report,
 )
 from ..text import counted, verb
@@ -2231,7 +2232,7 @@ class AuditWorkflowExecution(ActionExecution):
             # — see :func:`unowned_themes`. Reported first because it is the
             # stronger of the two coverage signals.
             for theme in planning_workers.unowned_themes(
-                str(self.ws.planning.get("apm_markdown") or ""), self.ws.rcm
+                str(self.ws.planning.get("apm_markdown") or ""), rcm_files.drafted_rows(self.ws)
             ):
                 if planning_workers.answered_by_considered(theme, considered):
                     continue
@@ -2246,7 +2247,7 @@ class AuditWorkflowExecution(ActionExecution):
             # a theme nothing in the matrix discusses is exactly how a planned
             # response becomes no procedure. The auditor decides.
             for theme in planning_workers.weakly_owned_themes(
-                str(self.ws.planning.get("apm_markdown") or ""), self.ws.rcm
+                str(self.ws.planning.get("apm_markdown") or ""), rcm_files.drafted_rows(self.ws)
             ):
                 if planning_workers.answered_by_considered(theme, considered):
                     continue
@@ -2265,7 +2266,7 @@ class AuditWorkflowExecution(ActionExecution):
                 )
             ]
             for row in planning_workers.untested_population_rows(
-                profiles, self.ws.rcm
+                profiles, rcm_files.drafted_rows(self.ws)
             ):
                 self.warn(
                     f"Check that no population test applies to '{row}': the row "

@@ -36,7 +36,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from . import doc_tests, engagement_files, requirement_registers
+from . import doc_tests, engagement_files, rcm_files, requirement_registers
 from .workspaces import Workspace, WorkspaceError
 
 #: The result vocabulary every provider maps onto.
@@ -298,12 +298,12 @@ class RcmProvider:
     def item(self, row: Mapping, tests: Tests) -> Item:
         row_id = str(row["id"])
         item_ref = ref(self.kind, row_id)
-        located = engagement_files.file_of(self.kind, row_id)
         return Item(
             ref=item_ref,
             kind=self.kind,
             id=row_id,
-            file_id=located[0] if located else "",
+            # Its matrix (framework 4f): ``rcm.default`` unless it was put in another.
+            file_id=rcm_files.file_id(rcm_files.instance_of(row)),
             criterion=str(row.get("criteria") or row.get("control") or "").strip(),
             # What an auditor calls a row by: its risk ("link to a risk").
             title=str(row.get("risk") or row.get("control") or "").strip(),
@@ -610,7 +610,7 @@ RCM_FILE = f"{LEGACY_KIND}.{engagement_files.DEFAULT_INSTANCE}"
 def present_sources(workspace: Workspace) -> list[str]:
     """The criteria files that hold at least one item, RCM first."""
 
-    held = [RCM_FILE] if PROVIDERS[LEGACY_KIND].ids(workspace) else []
+    held = [matrix["file_id"] for matrix in rcm_files.instances(workspace) if matrix["rows"]]
     return held + [
         f"{requirement_registers.KIND}.{record['id']}"
         for record in requirement_registers.registers(workspace)
@@ -620,8 +620,8 @@ def present_sources(workspace: Workspace) -> list[str]:
 
 def _exists(workspace: Workspace, file_id: str) -> bool:
     kind, _, instance = file_id.partition(".")
-    if file_id == RCM_FILE:
-        return True
+    if kind == rcm_files.KIND:
+        return rcm_files.exists(workspace, instance)
     return kind == requirement_registers.KIND and requirement_registers.find(workspace, instance) is not None
 
 
@@ -650,8 +650,10 @@ def sources_payload(workspace: Workspace) -> dict:
     and every criteria file that could be."""
 
     used = sources(workspace)
-    files = [{"id": RCM_FILE, "kind": LEGACY_KIND, "title": "Risk and control matrix",
-              "items": len(PROVIDERS[LEGACY_KIND].ids(workspace))}]
+    files = [
+        {"id": matrix["file_id"], "kind": rcm_files.KIND, "title": matrix["title"], "items": matrix["rows"]}
+        for matrix in rcm_files.instances(workspace)
+    ]
     files += [
         {
             "id": f"{requirement_registers.KIND}.{record['id']}",
