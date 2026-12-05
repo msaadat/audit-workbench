@@ -11,8 +11,11 @@ register can carry a design-level gap assessment and the on-field verification
 that follows it side by side.
 
 What the profession calls a *checklist* is a register filled in by hand, and a
-*gap assessment* is a register a model fills against a policy or SOP (slice 2).
-Neither is a separate kind.
+*gap assessment* is a coverage column a model fills against the policies and
+procedures the auditor names (``documents.requirements_mapped``). Neither is a
+separate kind. A register can be made from a regulation's extracted
+requirements (:func:`from_document`); the requirement mappings that came before
+registers migrate into such registers.
 
 A register is a native file (``workspace.requirement_registers``): a row in the
 workspace database's ``files`` table and its content under
@@ -22,7 +25,7 @@ workspace database's ``files`` table and its content under
      items: [{id, requirement, actor, timing, threshold, evidence_expected,
               section, citation, cells: {<column id>: cell}, execution_rollup?}]}
 
-and a cell is ``{value, state?, note, support, by, user, at}``. A result
+and a cell is ``{value, state?, note, support, detail?, by, user, at}``. A result
 cell's ``state`` is its value read into the shared criteria vocabulary
 (``criteria.RESULT_STATES``), written when the value is set, so reading an
 item's result never needs its columns.
@@ -325,12 +328,17 @@ def _column(spec: Mapping, taken: set[str]) -> dict:
         scale = str(spec.get("scale") or "response")
         if scale not in SCALES:
             raise WorkspaceError(f"A result column's scale is one of {', '.join(SCALES)}.")
-    return {
+    column = {
         "id": _column_slug(title, taken),
         "title": title,
         "type": column_type,
         "scale": scale,
     }
+    if isinstance(spec.get("assessment"), Mapping):
+        if column_type != "result":
+            raise WorkspaceError("Only a result column can be filled by an assessment.")
+        column["assessment"] = dict(spec["assessment"])
+    return column
 
 
 def _item_fields(values: Mapping, *, partial: bool = False) -> dict:
@@ -346,8 +354,20 @@ def _item_fields(values: Mapping, *, partial: bool = False) -> dict:
     return fields
 
 
-def _cell(column: Mapping, values: Mapping, *, by: str, prior: Mapping | None = None) -> dict | None:
-    """A cell as it is stored, or ``None`` when it is left empty."""
+def _cell(
+    column: Mapping,
+    values: Mapping,
+    *,
+    by: str,
+    prior: Mapping | None = None,
+    at: str | None = None,
+) -> dict | None:
+    """A cell as it is stored, or ``None`` when it is left empty.
+
+    ``detail`` is what a model left beside its answer (its rationale, the
+    passages it cited, what it judged against); it stays with the cell when a
+    person corrects the value, so the correction can be read against it.
+    """
 
     if by not in CELL_AUTHORS:
         raise WorkspaceError(f"A cell is filled by one of {', '.join(CELL_AUTHORS)}.")
@@ -377,7 +397,10 @@ def _cell(column: Mapping, values: Mapping, *, by: str, prior: Mapping | None = 
         cell["support"] = support
     if not cell:
         return None
-    cell.update({"by": by, "user": _editor_id(), "at": utcnow()})
+    detail = values["detail"] if "detail" in values else prior.get("detail")
+    if isinstance(detail, Mapping) and detail:
+        cell["detail"] = dict(detail)
+    cell.update({"by": by, "user": _editor_id() if by == "auditor" else None, "at": at or utcnow()})
     return cell
 
 
@@ -418,12 +441,21 @@ def build(
     built_items: list[dict] = []
     for index, spec in enumerate(specs, start=1):
         item = {"id": given[index - 1] if keep_ids else f"R-{index}", **_item_fields(spec)}
+        if isinstance(spec.get("origin"), Mapping):
+            # Where a requirement was read from: its document, its key there,
+            # the pages and passages that state it.
+            item["origin"] = dict(spec["origin"])
         cells: dict[str, dict] = {}
         for column_title, values in dict(spec.get("cells") or {}).items():
             column = by_title.get(str(column_title))
             if column is None:
                 continue
-            cell = _cell(column, values if isinstance(values, Mapping) else {"value": values}, by="auditor")
+            values = values if isinstance(values, Mapping) else {"value": values}
+            cell = _cell(
+                column, values,
+                by=str(values.get("by") or "auditor"),
+                at=str(values["at"]) if values.get("at") else None,
+            )
             if cell is not None:
                 cells[column["id"]] = cell
         item["cells"] = cells
@@ -609,6 +641,575 @@ def set_cell(
     _touch(record)
     workspace.save()
     return cell
+
+
+# -- gap assessment ---------------------------------------------------------------
+#
+# A gap assessment is a task, not a kind: the model reads each requirement
+# against the policies and procedures the auditor names and fills one coverage
+# column, citing the passages it relied on. The column says what it was filled
+# against (``assessment``), and each cell what it was judged on (its
+# ``detail.basis``: those documents as they stood, and the requirement as it
+# was worded), so a changed policy or a reworded requirement is assessed again
+# and nothing else is. A cell an auditor filled is never overwritten.
+
+GAP_KIND = "gap"
+GAP_COLUMN_TITLE = "Design coverage"
+#: The fields of a requirement its assessment depends on.
+_ASSESSED_FIELDS = ("requirement", "actor", "timing", "threshold", "evidence_expected", "section")
+
+
+def _document(workspace: Workspace, document_id: str) -> dict | None:
+    return next(
+        (doc for doc in workspace.documents if str(doc.get("id")) == str(document_id)), None
+    )
+
+
+def _document_title(document: Mapping) -> str:
+    return str(document.get("title") or document.get("source") or document.get("id") or "")
+
+
+def document_register(workspace: Workspace, document_id: str) -> dict | None:
+    """The register made from a document's requirements, if there is one."""
+
+    return next(
+        (
+            record for record in workspace.requirement_registers
+            if str((record.get("source") or {}).get("document_id") or "") == str(document_id)
+        ),
+        None,
+    )
+
+
+def item_from_extracted(requirement: Mapping, document_id: str) -> dict:
+    """One requirement the document analysis extracted, as a register item."""
+
+    heading = [str(part).strip() for part in requirement.get("heading_path") or () if str(part).strip()]
+    pages = [int(page) for page in requirement.get("pages") or () if int(page or 0) >= 1]
+    return {
+        "requirement": requirement.get("action"),
+        "actor": requirement.get("actor"),
+        "timing": requirement.get("timing_or_frequency"),
+        "threshold": requirement.get("threshold"),
+        "evidence_expected": requirement.get("evidence_expected"),
+        "section": " › ".join(heading),
+        "citation": f"p. {', '.join(str(page) for page in pages)}" if pages else "",
+        "origin": {
+            "document_id": str(document_id),
+            "requirement_key": str(requirement.get("requirement_key") or ""),
+            "heading_path": heading,
+            "pages": pages,
+            "citations": [dict(value) for value in requirement.get("source_citations") or ()],
+        },
+    }
+
+
+def from_document(workspace: Workspace, document_id: str) -> dict:
+    """The register of a document's extracted requirements, made once.
+
+    Requirements are stored: a register made from a regulation keeps what it
+    was made with, and a changed regulation is a new register. The one
+    exception is a register migrated from a mapping that never finished
+    (``source.complete`` false), which takes the requirements it was missing
+    the first time it is asked for.
+    """
+
+    from . import document_requirements
+
+    document = _document(workspace, document_id)
+    if document is None:
+        raise WorkspaceError(f"Document '{document_id}' not found.")
+    existing = document_register(workspace, document_id)
+    if existing is not None and (existing.get("source") or {}).get("complete", True):
+        return existing
+    extracted = document_requirements.requirements_from_section_notes(workspace, str(document_id))
+    title = _document_title(document)
+    if existing is None:
+        if not extracted:
+            raise WorkspaceError(
+                f"No requirements have been extracted from '{title}' yet; analyse the document first."
+            )
+        return create(
+            workspace,
+            title=f"{title} — requirements",
+            columns=[],
+            items=[item_from_extracted(value, str(document_id)) for value in extracted],
+            source={"kind": "document", "document_id": str(document_id), "title": title, "complete": True},
+        )
+    entries = content(existing).setdefault("items", [])
+    held = {str((item.get("origin") or {}).get("requirement_key") or "") for item in entries}
+    taken = {str(item.get("id")) for item in entries}
+    counter = len(entries)
+    for value in extracted:
+        if str(value.get("requirement_key") or "") in held:
+            continue
+        counter += 1
+        while f"R-{counter}" in taken:
+            counter += 1
+        spec = item_from_extracted(value, str(document_id))
+        entries.append({
+            "id": f"R-{counter}", **_item_fields(spec), "origin": spec["origin"], "cells": {},
+        })
+        taken.add(f"R-{counter}")
+    existing["source"] = {**dict(existing.get("source") or {}), "complete": True}
+    _touch(existing)
+    workspace.save()
+    return existing
+
+
+def gap_columns(record: Mapping) -> list[dict]:
+    return [
+        column for column in columns(record)
+        if (column.get("assessment") or {}).get("kind") == GAP_KIND
+    ]
+
+
+def find_gap_column(record: Mapping, target_document_ids: Iterable[str]) -> dict | None:
+    targets = sorted({str(value) for value in target_document_ids if str(value).strip()})
+    return next(
+        (
+            column for column in gap_columns(record)
+            if sorted(column["assessment"].get("target_document_ids") or ()) == targets
+        ),
+        None,
+    )
+
+
+def gap_column(workspace: Workspace, register_id: str, target_document_ids: Iterable[str]) -> dict:
+    """The register's coverage column for these targets, added if it has none."""
+
+    record = get(workspace, register_id)
+    targets = sorted({str(value) for value in target_document_ids if str(value).strip()})
+    if not targets:
+        raise WorkspaceError("Select at least one policy or procedure to assess against.")
+    found = find_gap_column(record, targets)
+    if found is not None:
+        return found
+    titles = []
+    for target in targets:
+        document = _document(workspace, target)
+        if document is None:
+            raise WorkspaceError(f"Document '{target}' not found.")
+        titles.append(_document_title(document))
+    held = {str(column.get("title")) for column in columns(record)}
+    title = GAP_COLUMN_TITLE if GAP_COLUMN_TITLE not in held else f"{GAP_COLUMN_TITLE} — {', '.join(titles)}"
+    return add_column(workspace, register_id, {
+        "title": title[:MAX_TITLE],
+        "type": "result",
+        "scale": "coverage",
+        "assessment": {"kind": GAP_KIND, "target_document_ids": targets, "target_titles": titles},
+    })
+
+
+def assessment_requirement(item: Mapping, index: int) -> dict:
+    """A register item as the gap-assessment worker reads a requirement."""
+
+    origin = dict(item.get("origin") or {})
+    section = str(item.get("section") or "")
+    return {
+        "requirement_key": str(item.get("id") or ""),
+        "requirement_index": int(index),
+        "unit_text_sha": "",
+        "heading_path": list(origin.get("heading_path") or ([section] if section else [])),
+        "pages": list(origin.get("pages") or []),
+        "actor": str(item.get("actor") or ""),
+        "action": str(item.get("requirement") or ""),
+        "timing_or_frequency": str(item.get("timing") or ""),
+        "threshold": str(item.get("threshold") or ""),
+        "evidence_expected": str(item.get("evidence_expected") or ""),
+        "source_citations": list(origin.get("citations") or []),
+    }
+
+
+def assessment_basis(targets_digest: str | None, item: Mapping) -> str | None:
+    """What one cell is judged on: the targets as they stand and the
+    requirement as it is worded. ``None`` when a target is gone."""
+
+    if not targets_digest:
+        return None
+    import hashlib
+    import json
+
+    payload = {
+        "targets": targets_digest,
+        "requirement": {key: " ".join(str(item.get(key) or "").split()) for key in _ASSESSED_FIELDS},
+    }
+    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def targets_digest(workspace: Workspace, column: Mapping) -> str | None:
+    from . import document_requirements
+
+    return document_requirements.targets_digest(
+        workspace, (column.get("assessment") or {}).get("target_document_ids") or ()
+    )
+
+
+def cell_state(item: Mapping, column_id: str, basis: str | None) -> str:
+    """``open`` (nothing in it), ``auditor`` (a person's answer, which stands),
+    ``current`` or ``stale`` (a model's, against today's basis or not)."""
+
+    cell = dict(item.get("cells") or {}).get(column_id)
+    if not cell or not cell.get("value"):
+        return "open"
+    if cell.get("by") != "model":
+        return "auditor"
+    held = (cell.get("detail") or {}).get("basis")
+    return "current" if basis and held == basis else "stale"
+
+
+def items_to_assess(
+    workspace: Workspace, record: Mapping, column: Mapping, *, force: bool = False
+) -> list[tuple[int, dict, str | None]]:
+    """``(position, item, basis)`` for every requirement the assessment owes:
+    open or stale cells, or every model cell when ``force``. An auditor's
+    answer is never in it."""
+
+    digest = targets_digest(workspace, column)
+    owed = []
+    for index, item in enumerate(items(record), start=1):
+        basis = assessment_basis(digest, item)
+        state = cell_state(item, column["id"], basis)
+        if state == "open" or state == "stale" or (force and state == "current"):
+            owed.append((index, item, basis))
+    return owed
+
+
+def record_assessment(
+    record: dict,
+    item_id: str,
+    column_id: str,
+    *,
+    verdict: str,
+    note: str,
+    support: Iterable[str],
+    detail: Mapping,
+) -> str:
+    """Write a model's answer into one cell, in memory (the caller's save
+    commits it). ``kept`` when an auditor answered the cell first."""
+
+    item = get_item(record, item_id)
+    column = get_column(record, column_id)
+    cells = item.setdefault("cells", {})
+    prior = cells.get(column_id)
+    if prior and prior.get("value") and prior.get("by") != "model":
+        return "kept"
+    cell = _cell(
+        column,
+        {"value": verdict, "note": note, "support": list(support), "detail": dict(detail)},
+        by="model",
+    )
+    if cell is None:
+        cells.pop(column_id, None)
+    else:
+        cells[column_id] = cell
+    record["updated"] = utcnow()
+    return "recorded"
+
+
+def assessment_summary(workspace: Workspace, record: Mapping, column: Mapping) -> dict:
+    """Where one gap assessment stands: answered, owed, stale, by value."""
+
+    digest = targets_digest(workspace, column)
+    counts = {value: 0 for value in SCALES["coverage"]}
+    states = {"open": 0, "auditor": 0, "current": 0, "stale": 0}
+    entries = items(record)
+    for item in entries:
+        state = cell_state(item, column["id"], assessment_basis(digest, item))
+        states[state] += 1
+        value = str((dict(item.get("cells") or {}).get(column["id"]) or {}).get("value") or "")
+        if state != "open" and value in counts:
+            counts[value] += 1
+    judged = len(entries) - states["open"]
+    return {
+        "total": len(entries),
+        "judged": judged,
+        "pending": states["open"],
+        "stale": states["stale"],
+        "by_auditor": states["auditor"],
+        "complete": bool(entries) and states["open"] == 0,
+        # Every answer stands against the documents as they are now.
+        "current": digest is not None and states["stale"] == 0,
+        "counts": counts,
+    }
+
+
+def registers_from_mappings(mappings: Iterable[Mapping]) -> list[dict]:
+    """The registers the requirement mappings migrate into (framework 4d).
+
+    One register per source document, its id derived from the document so a
+    migration that is interrupted and run again writes the same registers.
+    Its requirements are every requirement any mapping judged, in the
+    source's order. Each set of targets becomes a coverage column, filled from
+    the best mapping of that set — finished before unfinished, then the
+    newest — with the model's verdicts as model cells. Each cell's basis is
+    computed from what the mapping recorded of its targets, so a migrated
+    answer that is still current is not asked again.
+    """
+
+    import hashlib
+
+    from .document_requirements import stored_targets_digest
+
+    by_source: dict[str, list[Mapping]] = {}
+    for mapping in mappings:
+        source = str(mapping.get("source_document_id") or "")
+        if source:
+            by_source.setdefault(source, []).append(mapping)
+    records: list[dict] = []
+    for source_id, group in sorted(by_source.items()):
+        best: dict[tuple[str, ...], Mapping] = {}
+        for mapping in group:
+            targets = tuple(sorted(str(value) for value in mapping.get("target_document_ids") or ()))
+            verdicts = dict(mapping.get("verdicts") or {})
+            rank = (
+                len(verdicts) >= int(mapping.get("total_requirements") or 0),
+                str(mapping.get("updated_at") or ""),
+            )
+            held = best.get(targets)
+            if held is None or rank > (
+                len(dict(held.get("verdicts") or {})) >= int(held.get("total_requirements") or 0),
+                str(held.get("updated_at") or ""),
+            ):
+                best[targets] = mapping
+        rows: dict[str, Mapping] = {}
+        for mapping in best.values():
+            for key, row in dict(mapping.get("verdicts") or {}).items():
+                if isinstance(row, Mapping) and str(row.get("action") or "").strip():
+                    rows.setdefault(str(key), row)
+        ordered = sorted(rows.items(), key=lambda pair: (int(pair[1].get("requirement_index") or 0), pair[0]))
+        item_ids = {key: f"R-{index}" for index, (key, _row) in enumerate(ordered, start=1)}
+        column_specs: list[dict] = []
+        cell_values: dict[str, dict[str, dict]] = {}
+        for position, (targets, mapping) in enumerate(sorted(best.items())):
+            titles = [
+                str(entry.get("title") or entry.get("document_id") or "")
+                for entry in mapping.get("target_documents") or ()
+                if isinstance(entry, Mapping)
+            ] or list(targets)
+            title = GAP_COLUMN_TITLE if position == 0 else f"{GAP_COLUMN_TITLE} — {', '.join(titles)}"
+            column_specs.append({
+                "title": title[:MAX_TITLE], "type": "result", "scale": "coverage",
+                "assessment": {
+                    "kind": GAP_KIND, "target_document_ids": list(targets), "target_titles": titles,
+                },
+            })
+            digest = stored_targets_digest(mapping.get("target_documents") or ())
+            for key, row in dict(mapping.get("verdicts") or {}).items():
+                if str(key) not in item_ids or row.get("verdict") not in SCALES["coverage"]:
+                    continue
+                spec = item_from_extracted({**row, "requirement_key": key}, source_id)
+                cell_values.setdefault(str(key), {})[title[:MAX_TITLE]] = {
+                    "value": row["verdict"],
+                    "note": row.get("gap") or "",
+                    "support": [
+                        f"document:{citation.get('document_id')}"
+                        for citation in row.get("target_citations") or ()
+                        if isinstance(citation, Mapping) and citation.get("document_id")
+                    ],
+                    "by": "model",
+                    "at": row.get("judged_at"),
+                    "detail": {
+                        "basis": assessment_basis(digest, _item_fields(spec)),
+                        "rationale": str(row.get("rationale") or ""),
+                        "gap": str(row.get("gap") or ""),
+                        "target_citations": list(row.get("target_citations") or []),
+                        "target_coverage": dict(row.get("target_coverage") or {}),
+                        "candidates_considered": int(row.get("candidates_considered") or 0),
+                        "agent_run_id": row.get("agent_run_id"),
+                        "unit_id": row.get("unit_id"),
+                        "model": str(mapping.get("model") or ""),
+                        "migrated_from": str(mapping.get("basis") or mapping.get("id") or ""),
+                    },
+                }
+        item_specs = [
+            {
+                **item_from_extracted({**row, "requirement_key": key}, source_id),
+                "id": item_ids[key],
+                "cells": cell_values.get(key, {}),
+            }
+            for key, row in ordered
+        ]
+        first = group[0]
+        source_title = str(first.get("source_title") or source_id)
+        record = build(
+            title=f"{source_title} — requirements",
+            columns=column_specs,
+            items=item_specs,
+            source={
+                "kind": "document",
+                "document_id": source_id,
+                "title": source_title,
+                "complete": all(
+                    len(dict(mapping.get("verdicts") or {})) >= int(mapping.get("total_requirements") or 0)
+                    for mapping in best.values()
+                ),
+                "migrated_from": sorted(str(mapping.get("basis") or mapping.get("id") or "") for mapping in group),
+            },
+            register_id="REG-" + hashlib.sha1(source_id.encode("utf-8")).hexdigest()[:10].upper(),
+        )
+        record["provenance"] = artifact_provenance.authored_by_person(user_id=None)
+        records.append(record)
+    return records
+
+
+def gap_view(workspace: Workspace, record: Mapping, column: Mapping) -> dict:
+    """One gap assessment in the shape the Documents tab's mapping panel
+    reads. Transitional: the register page (4d slice 3) replaces the panel,
+    and this with it."""
+
+    source = dict(record.get("source") or {})
+    assessment = dict(column.get("assessment") or {})
+    summary = assessment_summary(workspace, record, column)
+    targets = list(assessment.get("target_document_ids") or [])
+    target_documents = []
+    for position, target in enumerate(targets):
+        document = _document(workspace, target) or {}
+        titles = list(assessment.get("target_titles") or [])
+        target_documents.append({
+            "document_id": target,
+            "title": _document_title(document) if document else (titles[position] if position < len(titles) else target),
+            "category": str(document.get("category") or ""),
+        })
+    rows = []
+    for index, item in enumerate(items(record), start=1):
+        cell = dict(dict(item.get("cells") or {}).get(column["id"]) or {})
+        if not cell.get("value"):
+            continue
+        detail = dict(cell.get("detail") or {})
+        requirement = assessment_requirement(item, index)
+        rows.append({
+            **requirement,
+            "verdict": cell["value"],
+            "rationale": str(detail.get("rationale") or ""),
+            "gap": str(cell.get("note") or detail.get("gap") or ""),
+            "target_citations": list(detail.get("target_citations") or []),
+            "target_coverage": dict(detail.get("target_coverage") or {}),
+            "candidates_considered": int(detail.get("candidates_considered") or 0),
+            "agent_run_id": detail.get("agent_run_id"),
+            "unit_id": detail.get("unit_id"),
+            "judged_at": cell.get("at"),
+            "by": cell.get("by"),
+        })
+    return {
+        "basis": f"{record['id']}.{column['id']}",
+        "register_id": record["id"],
+        "column_id": column["id"],
+        "source_document_id": str(source.get("document_id") or ""),
+        "source_title": str(source.get("title") or record.get("title") or ""),
+        "source_category": str((_document(workspace, source.get("document_id") or "") or {}).get("category") or ""),
+        "target_document_ids": targets,
+        "target_documents": target_documents,
+        "model": "",
+        "path": record.get("path"),
+        "updated_at": str(record.get("updated") or ""),
+        "current": summary["current"],
+        "total_requirements": summary["total"],
+        "judged": summary["judged"],
+        "pending": summary["pending"],
+        "complete": summary["complete"],
+        "counts": {key: summary["counts"][key] for key in ("covered", "partly_covered", "not_found")},
+        "rows": rows,
+    }
+
+
+def gap_views(workspace: Workspace, *, source_document_id: str | None = None) -> list[dict]:
+    views = [
+        gap_view(workspace, record, column)
+        for record in registers(workspace)
+        if not source_document_id
+        or str((record.get("source") or {}).get("document_id") or "") == str(source_document_id)
+        for column in gap_columns(record)
+    ]
+    # Current first, then the most recently changed.
+    return sorted(views, key=lambda view: (view["current"], view["updated_at"]), reverse=True)
+
+
+def planning_summary(workspace: Workspace, *, max_characters: int = 16_000) -> list[dict]:
+    """Answered requirements, gaps first, for the matrix's drafting
+    (``planning.rcm``'s ``requirement_mappings`` source).
+
+    An auditor's answer always counts; a model's only while it stands against
+    the documents as they are now. Within the budget each register reports
+    how many answered requirements it left out, so a cut list never reads as
+    the whole register.
+    """
+
+    import json
+
+    priority = {"not_met": 0, "partly_met": 1, "met": 2, "not_applicable": 3}
+    summaries: list[dict] = []
+    used = 0
+    for record in registers(workspace):
+        result_columns = [column for column in columns(record) if column.get("type") == "result"]
+        digests = {
+            column["id"]: targets_digest(workspace, column)
+            for column in result_columns if column.get("assessment")
+        }
+        answered: list[tuple[int, int, dict, dict]] = []
+        for index, item in enumerate(items(record), start=1):
+            standing: dict[str, dict] = {}
+            for column in result_columns:
+                cell = dict(item.get("cells") or {}).get(column["id"])
+                if not cell or not cell.get("state"):
+                    continue
+                if cell.get("by") == "model" and cell_state(
+                    item, column["id"], assessment_basis(digests.get(column["id"]), item)
+                ) != "current":
+                    continue
+                standing[column["title"]] = cell
+            if standing:
+                worst = min(priority.get(str(cell["state"]), 4) for cell in standing.values())
+                answered.append((worst, index, item, standing))
+        if not answered:
+            continue
+        answered.sort(key=lambda entry: (entry[0], entry[1]))
+        rows: list[dict] = []
+        omitted = 0
+        # Over budget already: the register is still named, with how much of
+        # it was left out, rather than dropped from the list unseen.
+        spent = used >= max_characters
+        for _worst, index, item, standing in answered:
+            if spent:
+                omitted += 1
+                continue
+            citations = [
+                f"{citation.get('title') or citation.get('document_id')} p.{int(citation.get('page') or 1)}"
+                for cell in standing.values()
+                for citation in ((cell.get("detail") or {}).get("target_citations") or [])[:3]
+                if isinstance(citation, Mapping)
+            ][:3]
+            entry = {
+                "requirement_id": str(item["id"]),
+                "requirement_index": index,
+                "section": str(item.get("section") or ""),
+                "actor": str(item.get("actor") or ""),
+                "requirement": str(item.get("requirement") or "")[:320],
+                "answers": {title: str(cell.get("value")) for title, cell in standing.items()},
+                "gap": next(
+                    (str(cell.get("note"))[:240] for cell in standing.values()
+                     if cell.get("note") and cell.get("state") != "met"),
+                    "",
+                ),
+                "source_pages": [f"p.{page}" for page in (item.get("origin") or {}).get("pages") or []][:3],
+                "target_references": citations,
+            }
+            size = len(json.dumps(entry, ensure_ascii=False))
+            if used + size > max_characters and rows:
+                omitted += 1
+                continue
+            rows.append(entry)
+            used += size
+        summaries.append({
+            "register_id": record["id"],
+            "title": str(record.get("title") or ""),
+            "source_document_id": str((record.get("source") or {}).get("document_id") or ""),
+            "total_requirements": len(items(record)),
+            "rows_included": len(rows),
+            "rows_omitted": omitted,
+            "requirements": rows,
+        })
+    return summaries
 
 
 # -- workbooks ------------------------------------------------------------------

@@ -31,6 +31,7 @@ from .. import (
     document_schemas,
     document_types,
     intake,
+    requirement_registers,
 )
 from .. import documents as document_service
 from ..text import counted
@@ -171,7 +172,7 @@ class DocumentWorkflowExecution(BaseRunner):
         "document_groups": "Document group consolidation",
         "document_analysis": "Document analysis",
         "document_review": "Document analysis review",
-        "document_requirements": "Requirement mapping",
+        "document_requirements": "Gap assessment",
     }
 
     def __init__(
@@ -2785,6 +2786,53 @@ class DocumentWorkflowExecution(BaseRunner):
             {"interaction_id": interaction["id"], "count": len(chosen)},
         )
 
+    # ------------------------------------- documents.requirements_registered
+    def _bind_requirement_register(
+        self,
+        subject: Workspace,
+        run: dict,
+        capability: workflow.Capability,
+        stage: dict,
+        unit: dict,
+    ) -> DeterministicUnitResult:
+        """Make the gap assessment's register and its coverage column (zero
+        model calls): the register named, else the one made from the source
+        regulation's extracted requirements."""
+        self.ws = subject
+        scope = workflow_scope(self.run)
+        task = self.add_task(
+            "requirement_register", "workflow:requirement_register", "Requirement register"
+        )
+        self.task_status(task, "running")
+        register, _column, target_ids, _error = resolve_requirement_mapping_scope(self.ws, scope)
+        if not target_ids:
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("blocked", (), "Select the policies to assess against.")
+        try:
+            if register is None or (register.get("source") or {}).get("complete", True) is False:
+                source_id = str(
+                    (register or {}).get("source", {}).get("document_id")
+                    or scope.get("source_document_id")
+                    or ""
+                )
+                if not source_id:
+                    source_id, _ = document_capabilities._regulation_source(self.ws, scope)
+                register = requirement_registers.from_document(self.ws, str(source_id or ""))
+            column = requirement_registers.gap_column(self.ws, register["id"], target_ids)
+        except WorkspaceError as error:
+            self.task_detail(task, str(error))
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("skipped", (), str(error))
+        self.ws = self.ws.reload()
+        self.task_detail(
+            task,
+            f"{register.get('title')}: "
+            f"{counted(len(requirement_registers.items(register)), 'requirement')}, "
+            f"assessed in '{column['title']}'.",
+        )
+        self.task_status(task, "completed")
+        return DeterministicUnitResult("succeeded", (f"requirement_register:{register['id']}",))
+
     # ------------------------------------------ documents.requirements_mapped
     def _requirement_mapping_identity(self) -> dict[str, str]:
         scope = workflow_scope(self.run)
@@ -2814,73 +2862,83 @@ class DocumentWorkflowExecution(BaseRunner):
         stage: dict,
         unit: dict,
     ) -> BoundUnitPipeline | DeterministicUnitResult:
-        """Bind one regulatory requirement to bounded retrieval + verdict commit."""
+        """Bind one register requirement to bounded retrieval and a cell commit."""
         self.ws = subject
         scope = workflow_scope(self.run)
-        resolved_source, resolved_targets, err = resolve_requirement_mapping_scope(
-            self.ws, scope
-        )
-        if err or not resolved_source or not resolved_targets:
-            return DeterministicUnitResult("blocked", (), err or "Invalid mapping scope.")
-        source_id, target_ids = resolved_source, resolved_targets
-        source_id, requirement = requirement_for_unit(self.ws, unit, source_id)
-        all_reqs = document_requirements.requirements_from_section_notes(self.ws, source_id)
-        req_key = str((requirement or {}).get("requirement_key") or "")
-        if requirement is None:
+        _register, _column, target_ids, err = resolve_requirement_mapping_scope(self.ws, scope)
+        if err or not target_ids:
+            return DeterministicUnitResult("blocked", (), err or "Invalid gap assessment scope.")
+        found = requirement_for_unit(self.ws, unit)
+        if found is None:
             return DeterministicUnitResult(
-                "skipped",
-                (),
-                "This regulatory requirement is no longer present in the source section notes.",
+                "skipped", (), "This requirement or its coverage column is no longer in the register."
             )
+        register, column, item, index = found
+        register_ref = f"requirement_register:{register['id']}"
         task = self.add_task(
             "document_requirements",
             "workflow:document_requirements",
-            "Requirement mapping",
+            "Gap assessment",
         )
-        identity = self._requirement_mapping_identity()
-        basis_meta = document_requirements.mapping_basis(
-            self.ws,
-            source_id,
-            target_ids,
-            worker_id=identity["worker_id"],
-            worker_hash=identity["worker_hash"],
-            prompt_hash=identity["prompt_hash"],
-            model_profile_hash=identity["model_profile_hash"],
-            model=identity["model"],
+        basis = requirement_registers.assessment_basis(
+            requirement_registers.targets_digest(self.ws, column), item
         )
-        basis = basis_meta["basis"]
-        forced = scope.get("generation_mode") == "force"
-        if not forced:
-            stored = document_requirements.load_mapping(self.ws, basis)
-            if stored and req_key in (stored.get("verdicts") or {}):
-                self.task_detail(
-                    task,
-                    f"Requirement #{requirement['requirement_index']}: reused cached verdict.",
-                )
-                self.task_status(task, "completed")
-                return DeterministicUnitResult(
-                    "succeeded", (f"requirement_mapping:{basis}",)
-                )
+        state = requirement_registers.cell_state(item, column["id"], basis)
+        if state == "auditor" or (
+            state == "current" and scope.get("generation_mode") != "force"
+        ):
+            self.task_detail(
+                task,
+                f"Requirement {item['id']}: "
+                + ("the auditor's answer stands." if state == "auditor" else "already assessed."),
+            )
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", (register_ref,))
 
+        requirement = requirement_registers.assessment_requirement(item, index)
         candidates = document_requirements.retrieve_candidates_for_requirement(
             self.ws, requirement, target_ids
         )
         candidates_by_id = {
-            str(item["candidate_id"]): item
-            for item in candidates
-            if str(item.get("candidate_id") or "")
+            str(entry["candidate_id"]): entry
+            for entry in candidates
+            if str(entry.get("candidate_id") or "")
         }
-        expected = parent_hashes(
-            self.ws,
-            [document_ref(source_id), *(document_ref(tid) for tid in target_ids)],
+        known = {str(doc.get("id")): doc for doc in self.ws.documents}
+        target_documents = [
+            {
+                "document_id": tid,
+                "title": str(known.get(tid, {}).get("title") or known.get(tid, {}).get("source") or tid),
+                "category": str(known.get(tid, {}).get("category") or ""),
+            }
+            for tid in target_ids
+        ]
+        source_id = str((register.get("source") or {}).get("document_id") or "")
+        source_document = (
+            {
+                "document_id": source_id,
+                "title": str(known[source_id].get("title") or known[source_id].get("source") or source_id),
+                "category": str(known[source_id].get("category") or ""),
+            }
+            if source_id in known
+            else {
+                "document_id": "",
+                "title": str(register.get("title") or register["id"]),
+                "category": "requirement register",
+            }
         )
+        expected = parent_hashes(self.ws, [document_ref(tid) for tid in target_ids])
+        identity = self._requirement_mapping_identity()
         target = DocumentRequirementMappingExecutorTarget(
             workspace=self.ws,
             run_id=self.run["id"],
-            basis_meta=basis_meta,
-            requirement=requirement,
+            register_id=str(register["id"]),
+            column_id=str(column["id"]),
+            item_id=str(item["id"]),
+            basis=basis,
+            target_document_ids=tuple(target_ids),
             candidates_by_id=candidates_by_id,
-            total_requirements=len(all_reqs),
+            model=identity["model"],
         )
 
         def context_provider():
@@ -2890,30 +2948,29 @@ class DocumentWorkflowExecution(BaseRunner):
                 capability,
                 unit,
                 document_requirement_mapping_scope(
-                    self.ws,
-                    source_id,
+                    source_document,
                     requirement,
-                    basis_meta.get("target_documents") or [],
+                    target_documents,
                     candidates,
+                    source_ref=requirement_registers.ref(register["id"], str(item["id"])),
                 ),
             )
 
         def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
             self.ws = target.workspace
-            verdict = str(
-                ((outcome.receipt.output if outcome and outcome.receipt else {}) or {}).get(
-                    "verdict"
-                )
-                or ""
-            )
+            output = (outcome.receipt.output if outcome and outcome.receipt else {}) or {}
+            verdict = str(output.get("verdict") or "")
             self.task_detail(
                 task,
-                f"Requirement #{requirement['requirement_index']}: {verdict or 'mapped'}.",
+                f"Requirement {item['id']}: "
+                + (
+                    "the auditor answered it meanwhile; their answer stands."
+                    if output.get("status") == "kept"
+                    else f"{verdict or 'assessed'}."
+                ),
             )
             self.task_status(task, "completed")
-            return DeterministicUnitResult(
-                "succeeded", (f"requirement_mapping:{basis}",)
-            )
+            return DeterministicUnitResult("succeeded", (register_ref,))
 
         return BoundUnitPipeline(
             request=UnitPipelineRequest(
@@ -2925,15 +2982,16 @@ class DocumentWorkflowExecution(BaseRunner):
                     "kind": unit.get("kind"),
                     "input_sha1": unit.get("input_sha1"),
                     "parent_refs": list(unit.get("parent_refs") or []),
+                    "register_id": register["id"],
+                    "column_id": column["id"],
+                    "item_id": str(item["id"]),
                     "basis": basis,
-                    "source_document_id": source_id,
                     "target_document_ids": target_ids,
-                    "requirement_key": req_key,
-                    "requirement_index": int(requirement["requirement_index"]),
+                    "requirement_index": index,
                 },
                 activity={
-                    "artifact_refs": list(unit.get("parent_refs") or []),
-                    "document_ids": [source_id, *target_ids],
+                    "artifact_refs": [register_ref, *(unit.get("parent_refs") or [])],
+                    "document_ids": [*([source_id] if source_id in known else []), *target_ids],
                     "task_id": task["id"],
                 },
                 expected_revision=self.ws.revision,
@@ -3063,7 +3121,8 @@ _PARTIAL_DEPENDENCIES = {
     "documents.analysis_groups_merged": {"documents.analysis_chunks_ready"},
     "documents.analysis_generated": {"documents.analysis_groups_merged"},
     "documents.analysis_reviewed": {"documents.analysis_generated"},
-    "documents.requirements_mapped": {"documents.analysis_chunks_ready"},
+    "documents.requirements_registered": {"documents.analysis_chunks_ready"},
+    "documents.requirements_mapped": {"documents.requirements_registered"},
 }
 
 _PIPELINE_BINDERS = {
@@ -3119,6 +3178,10 @@ _DETERMINISTIC_BINDERS = {
     "documents.analysis_reviewed": (
         "_bind_review",
         {"deterministic": "documents.review"},
+    ),
+    "documents.requirements_registered": (
+        "_bind_requirement_register",
+        {"deterministic": "documents.requirement_register"},
     ),
 }
 

@@ -746,13 +746,11 @@ def remove_document(workspace: Workspace, doc_id: str) -> None:
         document_analysis,
         document_classification,
         document_outline,
-        document_requirements,
         document_search,
     )
     document_analysis.remove_sidecars(workspace, doc_id)
     document_classification.remove_sidecars(workspace, doc_id)
     document_outline.remove_sidecars(workspace, doc_id)
-    document_requirements.remove_mappings_for_document(workspace, doc_id)
     document_search.remove_sidecars(workspace, doc_id)
     workspace.documents.remove(doc)
     workspace.save()

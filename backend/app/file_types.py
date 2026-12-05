@@ -255,19 +255,17 @@ FILE_TYPES: tuple[FileType, ...] = (
         note="A table's validation rules, written by the auditor.",
     ),
     FileType(
-        "requirement_mapping",
-        needs=(Need("document", many=True, note="the regulation and what it is read against"),),
-        produced_by=("documents.requirements_mapped",),
-        note="Migrates into a requirement register filled by gap assessment (4d slice 2).",
-    ),
-    FileType(
         "requirement_register",
         provides=("criteria",),
+        produced_by=("documents.requirements_registered",),
+        revised_by=("documents.requirements_mapped",),
         imported=True,
         authored=True,
         note=(
             "Requirements and the columns answering them: filled by hand it is "
-            "a checklist; a gap assessment fills it against a policy (4d slice 2)."
+            "a checklist; a gap assessment fills a coverage column against the "
+            "policies named. Made from a regulation's extracted requirements, "
+            "imported from a workbook, or written by hand."
         ),
     ),
     # ------------------------------------------------------- skills, free files

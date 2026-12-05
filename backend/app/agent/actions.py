@@ -426,11 +426,10 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
         return document_schemas.load_schema(workspace, item_id)
     if kind == "working_paper":
         return working_papers.stored_rcm_paper(workspace, item_id)
-    if kind == "requirement_mapping":
-        from .. import document_requirements
+    if kind == "requirement_register":
+        from .. import requirement_registers
 
-        record = document_requirements.load_mapping(workspace, item_id)
-        return document_requirements.mapping_summary(workspace, record) if record else None
+        return copy.deepcopy(requirement_registers.find(workspace, item_id))
     if kind == "file":
         from .. import engagement_files
 

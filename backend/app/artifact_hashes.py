@@ -197,22 +197,6 @@ def _document_analysis(workspace: Workspace, item_id: str, ref: str) -> object:
     return material_projection(generated_projection(workspace, item_id))
 
 
-def _requirement_mapping(workspace: Workspace, item_id: str, ref: str) -> object:
-    from . import document_requirements
-
-    record = document_requirements.load_mapping(workspace, item_id)
-    if record is None:
-        return None
-    return material_projection(
-        {
-            "basis": record.get("basis"),
-            "source_document_id": record.get("source_document_id"),
-            "target_document_ids": record.get("target_document_ids"),
-            "verdicts": record.get("verdicts"),
-        }
-    )
-
-
 def _requirement_register(workspace: Workspace, item_id: str, ref: str) -> object:
     from . import requirement_registers
 
@@ -401,7 +385,6 @@ _PROJECTORS = {
     "rcm": _rcm,
     "document": _document,
     "document_analysis": _document_analysis,
-    "requirement_mapping": _requirement_mapping,
     "requirement_register": _requirement_register,
     "datatest": _datatest,
     "doctest": _doctest,

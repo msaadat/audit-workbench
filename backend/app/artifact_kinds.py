@@ -200,28 +200,19 @@ KINDS: tuple[ArtifactKind, ...] = (
         note="Reached through its document rather than listed beside it.",
     ),
     ArtifactKind(
-        "requirement_mapping", "Requirement mapping", "bundle", "derived", "record",
-        storage=("Files/Requirement mappings", "Documents/.requirements"),
-        bundle_label="Requirement mappings",
-        viewer="documents",
-        note=(
-            "Cross-document regulation -> policy -> procedure mappings keyed by "
-            "source and target section-note hashes. One native file per basis: "
-            "a row in the workspace database and its verdicts under "
-            "Files/Requirement mappings; Documents/.requirements, where they "
-            "lived before, migrates on first read."
-        ),
-    ),
-    ArtifactKind(
         "requirement_register", "Requirement register", "bundle", "work_product", "record",
-        storage=("Files/Requirement registers",),
+        storage=(
+            "Files/Requirement registers", "Files/Requirement mappings", "Documents/.requirements",
+        ),
         bundle_label="Requirement registers",
         note=(
             "Requirements on the left, the columns that answer them on the "
             "right; a checklist and a gap assessment are both registers. One "
             "native file each: a row in the workspace database and its content "
             "under Files/Requirement registers. Each requirement is a criterion "
-            "(requirement:<register id>/<item id>)."
+            "(requirement:<register id>/<item id>). The requirement mappings "
+            "that came before (Files/Requirement mappings, and before that "
+            "Documents/.requirements) migrate into registers on first read."
         ),
     ),
     ArtifactKind(
@@ -364,10 +355,6 @@ FILE_MODES: dict[str, FileMode] = {
     "ruleset": FileMode("projected", "bundle"),
     "document": FileMode("projected", "item"),
     "document_analysis": FileMode("member", of="document"),
-    "requirement_mapping": FileMode(
-        "projected", "item",
-        note="Stored natively (the files table, Files/Requirement mappings), one per basis.",
-    ),
     "requirement_register": FileMode(
         "projected", "item",
         note="Stored natively (the files table, Files/Requirement registers), several per engagement.",

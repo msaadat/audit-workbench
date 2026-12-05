@@ -15,7 +15,6 @@ from .. import (
     criteria,
     cycle_rulesets,
     doc_tests,
-    document_requirements,
     requirement_registers,
     document_schemas,
     engagement_files,
@@ -242,23 +241,6 @@ def _build(workspace: Workspace) -> dict:
             linked=[
                 *([f"skill:{(item.get('skill') or {}).get('name')}"] if item.get("skill") else []),
                 *[str(ref) for ref in item.get("input_refs") or []],
-            ],
-        ))
-    for mapping in document_requirements.list_mappings(workspace):
-        basis = str(mapping.get("basis") or "")
-        if not basis:
-            continue
-        entries.append(_entry(
-            "requirement_mapping", basis,
-            f"Requirement mapping — {mapping.get('source_title') or mapping.get('source_document_id')}",
-            mapping,
-            status=(
-                f"{mapping.get('judged')} of {mapping.get('total_requirements')} judged"
-                + ("" if mapping.get("current") else " · out of date")
-            ),
-            linked=[
-                f"document:{mapping.get('source_document_id')}",
-                *[f"document:{value}" for value in mapping.get("target_document_ids") or []],
             ],
         ))
     for register in requirement_registers.registers(workspace):

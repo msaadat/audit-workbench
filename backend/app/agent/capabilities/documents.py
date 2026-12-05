@@ -36,6 +36,7 @@ from ... import (
     document_types,
     documents as document_service,
     intake,
+    requirement_registers,
 )
 from ...text import counted, verb
 from ...workspaces import Workspace, slugify
@@ -61,6 +62,7 @@ CAPABILITY_IDS: tuple[str, ...] = (
     "documents.analysis_groups_merged",
     "documents.analysis_generated",
     "documents.analysis_reviewed",
+    "documents.requirements_registered",
     "documents.requirements_mapped",
 )
 
@@ -2259,37 +2261,36 @@ STAGE_CHECKPOINTS: dict[str, str] = {
 
 
 # --------------------------------------------- documents.requirements_mapped
-def resolve_requirement_mapping_scope(
-    workspace: Workspace, scope: dict
-) -> tuple[str | None, list[str], str | None]:
-    """Resolve ``(source_document_id, target_document_ids, error)`` for requirement mapping."""
+#
+# The gap assessment (framework 4d): one requirement register's coverage
+# column, filled requirement by requirement against the policies and
+# procedures it names. The register and its column exist before the run — the
+# command that starts one makes them (``requirement_registers.from_document``
+# and ``gap_column``) — because a capability never persists; this stage only
+# fills cells, and never one an auditor filled.
+def _regulation_source(workspace: Workspace, scope: dict) -> tuple[str | None, str | None]:
+    """The source regulation a scope names, else the first in scope."""
     known = {str(item.get("id")): item for item in workspace.documents}
-    explicit_source = str(scope.get("source_document_id") or "").strip()
-    source_id: str | None = None
-    if explicit_source:
-        if explicit_source not in known:
-            return None, [], f"Source document '{explicit_source}' not found."
-        source_id = explicit_source
-    else:
-        doc_scope = resolve_document_scope(workspace, scope)
-        pool = list(doc_scope.document_ids) or sorted(known)
+    explicit = str(scope.get("source_document_id") or "").strip()
+    if explicit:
+        if explicit not in known:
+            return None, f"Source document '{explicit}' not found."
+        return explicit, None
+    doc_scope = resolve_document_scope(workspace, scope)
+    for pool in (list(doc_scope.document_ids) or sorted(known), sorted(known)):
         for doc_id in pool:
             doc = known.get(doc_id)
             if doc and str(doc.get("category") or "").lower() == "regulation":
-                source_id = doc_id
-                break
-        if source_id is None:
-            for doc_id in sorted(known):
-                if str(known[doc_id].get("category") or "").lower() == "regulation":
-                    source_id = doc_id
-                    break
-    if source_id is None:
-        return (
-            None,
-            [],
-            "Select a source regulation document (or categorize a document as 'regulation').",
-        )
+                return doc_id, None
+    return None, "Select a source regulation document (or categorize a document as 'regulation')."
 
+
+def _gap_targets(
+    workspace: Workspace, scope: dict, source_id: str | None
+) -> tuple[list[str], str | None]:
+    """The documents a gap assessment reads against: the ones named, else
+    every non-evidence document in scope but the source."""
+    known = {str(item.get("id")): item for item in workspace.documents}
     raw_targets = [
         str(value or "").strip()
         for value in (scope.get("target_document_ids") or [])
@@ -2298,7 +2299,7 @@ def resolve_requirement_mapping_scope(
     if raw_targets:
         unknown = [tid for tid in raw_targets if tid not in known]
         if unknown:
-            return source_id, [], f"Target document '{unknown[0]}' not found."
+            return [], f"Target document '{unknown[0]}' not found."
         target_ids = sorted({tid for tid in raw_targets if tid != source_id})
     else:
         doc_scope = resolve_document_scope(workspace, scope)
@@ -2314,192 +2315,251 @@ def resolve_requirement_mapping_scope(
             }
         )
     if not target_ids:
-        return (
-            source_id,
-            [],
-            "Select at least one target policy or procedure document to map against.",
-        )
-    return source_id, target_ids, None
+        return [], "Select at least one target policy or procedure document to map against."
+    return target_ids, None
 
 
-def _existing_requirement_mapping(
-    workspace: Workspace,
-    source_id: str,
-    target_ids: list[str],
-    scope: dict,
-) -> dict | None:
-    identity = scope.get("requirement_mapping_identity")
-    if isinstance(identity, dict) and identity:
-        basis_meta = document_requirements.mapping_basis(
-            workspace,
-            source_id,
-            target_ids,
-            worker_id=str(identity.get("worker_id") or "documents.requirement_mapping"),
-            worker_hash=str(identity.get("worker_hash") or ""),
-            prompt_hash=str(identity.get("prompt_hash") or ""),
-            model_profile_hash=str(identity.get("model_profile_hash") or ""),
-            model=str(identity.get("model") or ""),
+def resolve_requirement_mapping_scope(
+    workspace: Workspace, scope: dict
+) -> tuple[dict | None, dict | None, list[str], str | None]:
+    """Resolve ``(register, coverage column, target document ids, error)``.
+
+    The register is the one a scope names, else the one made from the source
+    regulation; the targets are the ones named, else every non-evidence
+    document in scope; the column is the register's coverage column for
+    exactly those targets. ``documents.requirements_registered`` makes the
+    register and the column; until it has, the error says which is missing.
+    """
+    register_id = str(scope.get("register_id") or "").strip()
+    if register_id:
+        register = requirement_registers.find(workspace, register_id)
+        if register is None:
+            return None, None, [], f"Requirement register '{register_id}' not found."
+        source_id = str((register.get("source") or {}).get("document_id") or "") or None
+    else:
+        source_id, error = _regulation_source(workspace, scope)
+        if error or not source_id:
+            return None, None, [], error
+        register = requirement_registers.document_register(workspace, source_id)
+    target_ids, error = _gap_targets(workspace, scope, source_id)
+    if error:
+        return register, None, [], error
+    if register is None:
+        return None, None, target_ids, "No requirement register has been made from the regulation yet."
+    column = requirement_registers.find_gap_column(register, target_ids)
+    if column is None:
+        return register, None, target_ids, (
+            f"Register '{register.get('title')}' has no coverage column for these documents yet."
         )
-        return document_requirements.load_mapping(workspace, basis_meta["basis"])
-    target_set = sorted(target_ids)
-    for summary in document_requirements.list_mappings(
-        workspace, source_document_id=source_id, current_only=True
-    ):
-        if sorted(summary.get("target_document_ids") or []) == target_set:
-            return document_requirements.load_mapping(workspace, summary["basis"])
-    return None
+    return register, column, target_ids, None
+
+
+def _gap_scope_state(workspace: Workspace, scope: dict) -> tuple[str, str, dict]:
+    """Where a gap assessment's register stands: ``ready`` (the register and
+    its column exist), ``owed`` (``documents.requirements_registered`` has
+    them to make), ``nothing`` (the regulation states no requirement) or
+    ``blocked`` (the scope names something that is not there)."""
+    register, column, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
+    details = {
+        "register_id": (register or {}).get("id"),
+        "column_id": (column or {}).get("id"),
+        "target_document_ids": target_ids,
+    }
+    if column is not None:
+        if (register.get("source") or {}).get("complete", True) is False:
+            return "owed", "The register has not taken every requirement of its regulation yet", details
+        return "ready", "", details
+    if not target_ids:
+        return "blocked", error or "Gap assessment scope is invalid.", details
+    if register is not None:
+        return "owed", error or "", details
+    source_id, source_error = _regulation_source(workspace, scope)
+    if source_error or not source_id:
+        return "blocked", source_error or "Gap assessment scope is invalid.", details
+    details["source_document_id"] = source_id
+    if not document_analysis.current_section_notes(workspace, source_id):
+        return "owed", "Source document section notes have not been generated yet", details
+    if not document_requirements.requirements_from_section_notes(workspace, source_id):
+        return "nothing", "", details
+    return "owed", error or "", details
+
+
+def _requirements_registered_ready(workspace: Workspace, scope: dict) -> Readiness:
+    state, reason, details = _gap_scope_state(workspace, scope)
+    if state == "blocked":
+        return Readiness("blocked", (reason,))
+    if state == "owed":
+        return Readiness("missing", (reason,), details=details)
+    return Readiness("satisfied", details=details)
+
+
+def _requirements_registered_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    state, _reason, details = _gap_scope_state(workspace, scope)
+    if state != "owed":
+        return []
+    subject = str(
+        details.get("register_id") or details.get("source_document_id") or ""
+    )
+    targets = list(details.get("target_document_ids") or [])
+    return [
+        UnitSpec(
+            semantic_unit_id("requirement_register", subject, *targets),
+            "requirement_register_prepared",
+            "Make the requirement register and its coverage column",
+            tuple(
+                f"document:{doc_id}"
+                for doc_id in dict.fromkeys(
+                    [*([details["source_document_id"]] if details.get("source_document_id") else []), *targets]
+                )
+            ),
+            {"register_id": details.get("register_id"), "target_document_ids": targets},
+        )
+    ]
+
+
+def _documents_requirements_registered() -> Capability:
+    return Capability(
+        "documents.requirements_registered",
+        "requirement_register",
+        "Requirement register",
+        "requirement_register_prepared",
+        documents_workflow.dependencies("documents.requirements_registered"),
+        _requirements_registered_ready,
+        _requirements_registered_units,
+        invalidate_on=("documents",),
+        produces=("requirement_register",),
+        accepts_refs=("document", "requirement_register"),
+    )
+
+
+def _owed_requirement_count(workspace: Workspace, scope: dict, *, force: bool) -> tuple[int, int]:
+    """``(total, owed)`` requirements of a gap assessment, counted before
+    its register exists from the regulation's extracted requirements."""
+    register, column, _targets, _error = resolve_requirement_mapping_scope(workspace, scope)
+    if register is not None and column is not None:
+        total = len(requirement_registers.items(register))
+        owed = requirement_registers.items_to_assess(workspace, register, column, force=force)
+        return total, len(owed)
+    if register is not None:
+        total = len(requirement_registers.items(register))
+        return total, total
+    source_id, error = _regulation_source(workspace, scope)
+    if error or not source_id:
+        return 0, 0
+    total = len(document_requirements.requirements_from_section_notes(workspace, source_id))
+    return total, total
 
 
 def requirement_mapping_unit_ceiling(workspace: Workspace, scope: dict) -> int:
-    """Per-stage unit ceiling required by a regulation's extracted requirements."""
-    source_id, _target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
-    if error or not source_id:
-        return 0
-    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
-    if not reqs:
-        return 0
-    return min(1_000, max(250, len(reqs) + 25))
+    """Per-stage unit ceiling required by the register's requirements."""
+    total, _owed = _owed_requirement_count(workspace, scope, force=False)
+    return min(1_000, max(250, total + 25)) if total else 0
 
 
 def requirement_mapping_model_turns(workspace: Workspace, scope: dict) -> int:
-    """Estimated model turns (1 judgment + up to 1 repair) for pending requirements."""
-    source_id, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
-    if error or not source_id:
-        return 0
-    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
-    if not reqs:
-        return 0
-    if _forced(scope):
-        pending_count = len(reqs)
-    else:
-        existing = _existing_requirement_mapping(workspace, source_id, target_ids, scope)
-        judged = set(((existing or {}).get("verdicts") or {}).keys())
-        pending_count = sum(1 for r in reqs if r["requirement_key"] not in judged)
-    return 2 * pending_count
+    """Estimated model turns (1 judgment + up to 1 repair) for owed requirements."""
+    _total, owed = _owed_requirement_count(workspace, scope, force=_forced(scope))
+    return 2 * owed
 
 
 def _requirements_mapped_ready(workspace: Workspace, scope: dict) -> Readiness:
-    source_id, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
-    if error or not source_id:
-        return Readiness("blocked", (error or "Requirement mapping scope is invalid.",))
-    notes = document_analysis.current_section_notes(workspace, source_id)
-    if not notes:
-        return Readiness(
-            "missing",
-            ("Source document section notes have not been generated yet",),
-            details={
-                "source_document_id": source_id,
-                "target_document_ids": target_ids,
-                "total_requirements": 0,
-                "mapped": 0,
-            },
-        )
-    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
-    if not reqs:
-        return Readiness(
-            "satisfied",
-            details={
-                "source_document_id": source_id,
-                "target_document_ids": target_ids,
-                "total_requirements": 0,
-                "mapped": 0,
-            },
-        )
-    existing = _existing_requirement_mapping(workspace, source_id, target_ids, scope)
-    judged = set(((existing or {}).get("verdicts") or {}).keys())
-    pending = [req for req in reqs if req["requirement_key"] not in judged]
+    state, reason, details = _gap_scope_state(workspace, scope)
+    if state == "blocked":
+        return Readiness("blocked", (reason,))
+    if state == "nothing":
+        return Readiness("satisfied", details={**details, "total_requirements": 0, "mapped": 0})
+    if state == "owed":
+        return Readiness("missing", (reason or "The requirement register is not made yet",), details=details)
+    register, column, target_ids, _error = resolve_requirement_mapping_scope(workspace, scope)
+    total = len(requirement_registers.items(register))
+    owed = requirement_registers.items_to_assess(workspace, register, column)
     details = {
-        "source_document_id": source_id,
+        "register_id": register["id"],
+        "column_id": column["id"],
         "target_document_ids": target_ids,
-        "total_requirements": len(reqs),
-        "mapped": len(reqs) - len(pending),
-        "pending": len(pending),
+        "total_requirements": total,
+        "mapped": total - len(owed),
+        "pending": len(owed),
     }
-    if not pending:
+    if not owed:
         return Readiness("satisfied", details=details)
     return Readiness(
         "missing",
         (
-            f"{counted(len(pending), 'regulatory requirement')} of {len(reqs)} "
-            f"{verb(len(pending), 'has', 'have')} not been mapped",
+            f"{counted(len(owed), 'requirement')} of {total} "
+            f"{verb(len(owed), 'has', 'have')} not been assessed against these documents",
         ),
         details=details,
     )
 
 
 def requirement_for_unit(
-    workspace: Workspace, unit: dict, default_source_id: str
-) -> tuple[str, dict | None]:
-    """The source document and requirement a mapping unit was expanded for.
+    workspace: Workspace, unit: dict
+) -> tuple[dict, dict, dict, int] | None:
+    """``(register, column, item, position)`` a gap-assessment unit was
+    expanded for, or ``None`` when any of them is gone.
 
-    The id is ``requirement_map:<source>:<key>`` with each part slugified
-    (``_2`` becomes ``-2``), and a unit's input payload never reaches its
-    binder. So the source is the parent document whose slug matches and the
-    requirement the one whose key slugifies to the id's last part — slugs are
-    compared, never the raw id text.
+    The id is ``gap_assessment:<register>:<column>:<item>`` with each part
+    slugified (``4.1`` becomes ``4-1``), and a unit's input payload never
+    reaches its binder, so slugs are compared, never the raw id text.
     """
     parts = str(unit.get("id") or "").split(":")
-    id_source, id_key = (parts[1], parts[-1]) if len(parts) >= 3 else ("", "")
-    source_id = next(
+    if len(parts) != 4:
+        return None
+    _kind, register_slug, column_slug, item_slug = parts
+    register = next(
         (
-            str(ref).split(":", 1)[1]
-            for ref in unit.get("parent_refs") or []
-            if str(ref).startswith("document:")
-            and slugify(str(ref).split(":", 1)[1]) == id_source
-        ),
-        default_source_id,
-    )
-    requirement = next(
-        (
-            item
-            for item in document_requirements.requirements_from_section_notes(
-                workspace, source_id
-            )
-            if slugify(str(item.get("requirement_key") or "")) == id_key
+            record for record in requirement_registers.registers(workspace)
+            if slugify(str(record.get("id"))) == register_slug
         ),
         None,
     )
-    return source_id, requirement
+    if register is None:
+        return None
+    column = next(
+        (
+            value for value in requirement_registers.gap_columns(register)
+            if slugify(str(value.get("id"))) == column_slug
+        ),
+        None,
+    )
+    found = next(
+        (
+            (position, item)
+            for position, item in enumerate(requirement_registers.items(register), start=1)
+            if slugify(str(item.get("id"))) == item_slug
+        ),
+        None,
+    )
+    if column is None or found is None:
+        return None
+    return register, column, found[1], found[0]
 
 
 def _requirements_mapped_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
-    source_id, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
-    if error or not source_id:
+    register, column, target_ids, error = resolve_requirement_mapping_scope(workspace, scope)
+    if error or register is None or column is None:
         return []
-    reqs = document_requirements.requirements_from_section_notes(workspace, source_id)
-    if not reqs:
-        return []
-    forced = _forced(scope)
-    existing = (
-        None
-        if forced
-        else _existing_requirement_mapping(workspace, source_id, target_ids, scope)
-    )
-    judged = set(((existing or {}).get("verdicts") or {}).keys())
-    parents = (
-        f"document:{source_id}",
-        *(f"document:{tid}" for tid in target_ids),
-    )
+    parents = tuple(f"document:{tid}" for tid in target_ids)
     units: list[UnitSpec] = []
-    for req in reqs:
-        req_key = str(req["requirement_key"])
-        if not forced and req_key in judged:
-            continue
-        short_action = str(req.get("action") or "").strip()
-        if len(short_action) > 72:
-            short_action = short_action[:69] + "..."
+    for index, item, _basis in requirement_registers.items_to_assess(
+        workspace, register, column, force=_forced(scope)
+    ):
+        short = str(item.get("requirement") or "").strip()
+        if len(short) > 72:
+            short = short[:69] + "..."
         units.append(
             UnitSpec(
-                semantic_unit_id("requirement_map", source_id, req_key),
+                semantic_unit_id("gap_assessment", register["id"], column["id"], item["id"]),
                 "document_requirement_mapping",
-                f"Map requirement #{req['requirement_index']} — {short_action}",
+                f"Assess requirement {item['id']} — {short}",
                 parents,
                 {
-                    "source_document_id": source_id,
+                    "register_id": register["id"],
+                    "column_id": column["id"],
+                    "item_id": str(item["id"]),
+                    "requirement_index": index,
                     "target_document_ids": target_ids,
-                    "requirement_key": req_key,
-                    "requirement_index": int(req["requirement_index"]),
-                    "unit_text_sha": str(req.get("unit_text_sha") or ""),
                 },
             )
         )
@@ -2510,7 +2570,7 @@ def _documents_requirements_mapped() -> Capability:
     return Capability(
         "documents.requirements_mapped",
         "document_requirements",
-        "Requirement mapping",
+        "Gap assessment",
         "document_requirement_mapping",
         documents_workflow.dependencies("documents.requirements_mapped"),
         _requirements_mapped_ready,
@@ -2518,8 +2578,8 @@ def _documents_requirements_mapped() -> Capability:
         context={"document_requirement_mapping": "documents.requirement_mapping"},
         barrier="all_settled_parallel",
         invalidate_on=("documents",),
-        produces=("requirement_mapping",),
-        accepts_refs=("document",),
+        produces=("requirement_register",),
+        accepts_refs=("document", "requirement_register"),
     )
 
 
@@ -2535,6 +2595,7 @@ _BUILDERS = {
     "documents.analysis_groups_merged": _documents_analysis_groups_merged,
     "documents.analysis_generated": _documents_analysis_generated,
     "documents.analysis_reviewed": _documents_analysis_reviewed,
+    "documents.requirements_registered": _documents_requirements_registered,
     "documents.requirements_mapped": _documents_requirements_mapped,
 }
 

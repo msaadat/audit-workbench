@@ -1,69 +1,36 @@
-"""Durable cross-document requirement mapping (regulation -> policy -> procedure).
+"""Requirements extracted from a document, and the passages that may answer them.
 
-Stage I (Phase 5) of ``docs/document-analysis-implementation-plan.md``.
+Stage I (Phase 5) of ``docs/document-analysis-implementation-plan.md``, as it
+stands since framework 4d. A regulation's requirements are read from its
+durable section notes (Phase 3) — :func:`requirements_from_section_notes` —
+and become the items of a requirement register
+(``requirement_registers.from_document``). A gap assessment then judges each
+against clauses retrieved from the policies and procedures the auditor names
+(:func:`retrieve_candidates_for_requirement`, Phase 4) and writes the verdict
+into a coverage column of that register.
 
-Each mapping compares every extracted requirement from a source document's
-durable section notes (Phase 3) against retrieved clauses in selected target
-policy/procedure documents (Phase 4). Verdicts persist incrementally, one
-mapping per basis — the source and target section-note/content hashes plus
-worker/prompt/profile identity — so an interrupted run resumes from the
-remaining requirements and a repeat request against unchanged inputs answers
-from disk with zero model calls.
+What a verdict was judged against is :func:`targets_digest`: the target
+documents' source, extracted text and section notes as they stand. A cell
+judged against another digest is stale and is assessed again.
 
-Each mapping is a native file (framework 4a′): ``workspace.requirement_mappings``,
-a row in the workspace database whose id is the basis, and its verdicts at
-``Files/Requirement mappings/<source> against <targets>.json``. Writing one
-changes the workspace in memory; the caller's save commits it with the
-revision. ``Documents/.requirements/<basis>.json``, where mappings used to
-live, migrates on first read.
+The requirement mappings that held verdicts before registers did — one file
+per basis, under ``Files/Requirement mappings`` and before that
+``Documents/.requirements`` — migrate into registers on first read
+(``workspaces._migrate_requirement_mappings``).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 
 from . import document_analysis, document_outline, document_search, documents
-from .workspaces import Workspace, WorkspaceError, requirement_mapping_title
+from .workspaces import Workspace, WorkspaceError
 
-REQUIREMENT_MAPPING_SCHEMA_VERSION = 1
 VERDICTS: tuple[str, ...] = ("covered", "partly_covered", "not_found")
 DEFAULT_TOP_K_PER_DOCUMENT = 4
 DEFAULT_MAX_CHARACTERS_PER_DOCUMENT = 3_500
-_BASIS_RE = re.compile(r"^[0-9a-f]{12,64}$")
-
-#: Fields of a stored mapping that belong to the file rather than the mapping.
-_FILE_FIELDS = ("id", "title", "path", "content_type", "created", "updated")
-
-
-def _validated_basis(basis: str) -> str:
-    cleaned = str(basis or "").strip().lower()
-    if not _BASIS_RE.fullmatch(cleaned):
-        raise WorkspaceError("Invalid requirement mapping basis.")
-    return cleaned
-
-
-def _stored(workspace: Workspace, basis: str) -> dict | None:
-    return next(
-        (item for item in workspace.requirement_mappings if str(item.get("id")) == basis), None
-    )
-
-
-def _as_mapping(stored: Mapping) -> dict:
-    """A stored mapping as callers know it: the mapping, its file aside."""
-
-    record = {key: value for key, value in stored.items() if key not in _FILE_FIELDS}
-    record["path"] = stored.get("path")
-    return record
-
-
-def _current_schema(record: Mapping | None) -> bool:
-    return (
-        record is not None
-        and int(record.get("schema_version") or 0) == REQUIREMENT_MAPPING_SCHEMA_VERSION
-    )
 
 
 def _document_by_id(workspace: Workspace, document_id: str) -> dict | None:
@@ -302,90 +269,57 @@ def _document_content_sha(workspace: Workspace, document_id: str) -> str:
     return document_analysis.extracted_text_sha(cached)
 
 
-def mapping_basis(
-    workspace: Workspace,
-    source_document_id: str,
-    target_document_ids: Sequence[str],
-    *,
-    worker_id: str = "documents.requirement_mapping",
-    worker_hash: str = "",
-    prompt_hash: str = "",
-    model_profile_hash: str = "",
-    model: str = "",
-) -> dict:
-    """Compute the deterministic storage basis for one regulator -> targets mapping."""
-    source_doc = _document_by_id(workspace, source_document_id)
-    if source_doc is None:
-        raise WorkspaceError(f"Source document '{source_document_id}' not found.")
-    unique_targets = sorted(
-        {
-            str(tid).strip()
-            for tid in target_document_ids
-            if str(tid).strip() and str(tid).strip() != str(source_document_id)
-        }
-    )
-    if not unique_targets:
-        raise WorkspaceError("Select at least one target policy or procedure document.")
-    target_entries: list[dict] = []
-    for tid in unique_targets:
-        tdoc = _document_by_id(workspace, tid)
-        if tdoc is None:
-            raise WorkspaceError(f"Target document '{tid}' not found.")
-        target_entries.append(
-            {
-                "document_id": tid,
-                "title": str(tdoc.get("title") or tdoc.get("source") or tid),
-                "category": str(tdoc.get("category") or ""),
-                "source_sha1": str(tdoc.get("sha1") or ""),
-                "extracted_text_sha1": _document_content_sha(workspace, tid),
-                "section_notes_sha1": document_analysis.section_notes_index_sha(
-                    workspace, tid
-                ),
-            }
-        )
-    source_notes_sha1 = document_analysis.section_notes_index_sha(
-        workspace, source_document_id
-    )
-    basis_input = {
-        "schema_version": REQUIREMENT_MAPPING_SCHEMA_VERSION,
-        "source_document_id": str(source_document_id),
-        "source_sha1": str(source_doc.get("sha1") or ""),
-        "source_section_notes_sha1": source_notes_sha1,
-        "targets": [
-            {
-                "document_id": item["document_id"],
-                "source_sha1": item["source_sha1"],
-                "extracted_text_sha1": item["extracted_text_sha1"],
-                "section_notes_sha1": item["section_notes_sha1"],
-            }
-            for item in target_entries
-        ],
-        "worker_id": str(worker_id or ""),
-        "worker_hash": str(worker_hash or ""),
-        "prompt_hash": str(prompt_hash or ""),
-        "model_profile_hash": str(model_profile_hash or ""),
-    }
-    basis = hashlib.sha1(
-        json.dumps(basis_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+def _target_entry(document_id: str, source_sha1: str, extracted: str, notes: str) -> dict:
     return {
-        "schema_version": REQUIREMENT_MAPPING_SCHEMA_VERSION,
-        "basis": basis,
-        "source_document_id": str(source_document_id),
-        "source_title": str(
-            source_doc.get("title") or source_doc.get("source") or source_document_id
-        ),
-        "source_category": str(source_doc.get("category") or ""),
-        "source_sha1": str(source_doc.get("sha1") or ""),
-        "source_section_notes_sha1": source_notes_sha1,
-        "target_document_ids": unique_targets,
-        "target_documents": target_entries,
-        "worker_id": str(worker_id or ""),
-        "worker_hash": str(worker_hash or ""),
-        "prompt_hash": str(prompt_hash or ""),
-        "model_profile_hash": str(model_profile_hash or ""),
-        "model": str(model or ""),
+        "document_id": str(document_id),
+        "source_sha1": str(source_sha1 or ""),
+        "extracted_text_sha1": str(extracted or ""),
+        "section_notes_sha1": str(notes or ""),
     }
+
+
+def _digest(entries: list[dict]) -> str | None:
+    if not entries:
+        return None
+    ordered = sorted(entries, key=lambda entry: entry["document_id"])
+    return hashlib.sha1(
+        json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def targets_digest(workspace: Workspace, target_document_ids: Sequence[str]) -> str | None:
+    """What a gap assessment's verdicts are judged against: each target's
+    source, extracted text and section notes as they stand. ``None`` when a
+    target is gone or none is named."""
+
+    entries = []
+    for target in sorted({str(value).strip() for value in target_document_ids if str(value).strip()}):
+        document = _document_by_id(workspace, target)
+        if document is None:
+            return None
+        entries.append(_target_entry(
+            target,
+            str(document.get("sha1") or ""),
+            _document_content_sha(workspace, target),
+            document_analysis.section_notes_index_sha(workspace, target),
+        ))
+    return _digest(entries)
+
+
+def stored_targets_digest(target_documents: Sequence[Mapping[str, object]]) -> str | None:
+    """:func:`targets_digest` from what a requirement mapping recorded of its
+    targets, so a migrated verdict that is still current stays current."""
+
+    return _digest([
+        _target_entry(
+            str(entry.get("document_id") or ""),
+            str(entry.get("source_sha1") or ""),
+            str(entry.get("extracted_text_sha1") or ""),
+            str(entry.get("section_notes_sha1") or ""),
+        )
+        for entry in target_documents
+        if isinstance(entry, Mapping) and entry.get("document_id")
+    ])
 
 
 def requirement_search_query(requirement: Mapping[str, object]) -> str:
@@ -466,293 +400,3 @@ def retrieve_candidates_for_requirement(
                 candidate["auditor_confirmed"] = bool(item.get("auditor_confirmed", False))
             candidates.append(candidate)
     return candidates
-
-
-def load_mapping(workspace: Workspace, basis: str) -> dict | None:
-    try:
-        cleaned = _validated_basis(basis)
-    except WorkspaceError:
-        return None
-    stored = _stored(workspace, cleaned)
-    return _as_mapping(stored) if _current_schema(stored) else None
-
-
-def save_verdict(
-    workspace: Workspace,
-    basis_meta: Mapping[str, object],
-    verdict_entry: Mapping[str, object],
-    *,
-    total_requirements: int | None = None,
-) -> dict:
-    """Upsert one requirement verdict into its basis' mapping, in memory.
-
-    The caller's save commits it — the executor's ``mutate`` does, under the
-    workspace write lock, so two verdicts of one mapping never race.
-    """
-    basis = _validated_basis(str(basis_meta.get("basis") or ""))
-    req_key = str(verdict_entry.get("requirement_key") or "").strip()
-    if not req_key:
-        raise WorkspaceError("Requirement verdict requires a requirement_key.")
-    existing = _stored(workspace, basis)
-    verdicts = dict((existing or {}).get("verdicts") or {})
-    verdicts[req_key] = dict(verdict_entry)
-    record = {
-        **{key: value for key, value in basis_meta.items() if key not in _FILE_FIELDS},
-        "schema_version": REQUIREMENT_MAPPING_SCHEMA_VERSION,
-        "basis": basis,
-        "total_requirements": int(
-            total_requirements
-            if total_requirements is not None
-            else ((existing or {}).get("total_requirements") or len(verdicts))
-        ),
-        "updated_at": documents.utcnow(),
-        "verdicts": verdicts,
-    }
-    if existing is None:
-        stored = {"id": basis, "title": requirement_mapping_title(record), **record}
-        workspace.requirement_mappings.append(stored)
-    else:
-        # The file keeps its title and path: the title names what the mapping
-        # was first written against, and a basis never changes its documents.
-        kept = {key: existing[key] for key in _FILE_FIELDS if key in existing}
-        existing.clear()
-        existing.update({**record, **kept})
-        stored = existing
-    return _as_mapping(stored)
-
-
-def delete_mapping(workspace: Workspace, basis: str) -> bool:
-    """Remove a mapping and save; whether there was one."""
-    stored = _stored(workspace, _validated_basis(basis))
-    if stored is None:
-        return False
-    workspace.requirement_mappings.remove(stored)
-    workspace.save()
-    return True
-
-
-def remove_mappings_for_document(workspace: Workspace, document_id: str) -> int:
-    """Remove, in memory, the mappings whose source or target document was
-    deleted; the caller saves."""
-    doc_id = str(document_id)
-    doomed = [
-        item
-        for item in workspace.requirement_mappings
-        if doc_id == str(item.get("source_document_id") or "")
-        or doc_id in {str(target) for target in item.get("target_document_ids") or []}
-    ]
-    for item in doomed:
-        workspace.requirement_mappings.remove(item)
-    return len(doomed)
-
-
-def is_mapping_current(workspace: Workspace, record: Mapping[str, object]) -> bool:
-    """Whether every document and section-note digest this mapping read is still live."""
-    source_id = str(record.get("source_document_id") or "")
-    source_doc = _document_by_id(workspace, source_id)
-    if source_doc is None:
-        return False
-    if str(source_doc.get("sha1") or "") != str(record.get("source_sha1") or ""):
-        return False
-    if document_analysis.section_notes_index_sha(workspace, source_id) != str(
-        record.get("source_section_notes_sha1") or ""
-    ):
-        return False
-    for target in record.get("target_documents") or []:
-        if not isinstance(target, Mapping):
-            continue
-        tid = str(target.get("document_id") or "")
-        tdoc = _document_by_id(workspace, tid)
-        if tdoc is None:
-            return False
-        if str(tdoc.get("sha1") or "") != str(target.get("source_sha1") or ""):
-            return False
-        if document_analysis.section_notes_index_sha(workspace, tid) != str(
-            target.get("section_notes_sha1") or ""
-        ):
-            return False
-    return True
-
-
-def mapping_summary(
-    workspace: Workspace,
-    record: Mapping[str, object],
-    *,
-    include_rows: bool = False,
-) -> dict:
-    verdicts_map = record.get("verdicts") or {}
-    rows = sorted(
-        (dict(item) for item in verdicts_map.values() if isinstance(item, Mapping)),
-        key=lambda item: (
-            int(item.get("requirement_index") or 0),
-            str(item.get("requirement_key") or ""),
-        ),
-    )
-    counts = {"covered": 0, "partly_covered": 0, "not_found": 0}
-    for row in rows:
-        verdict = str(row.get("verdict") or "")
-        if verdict in counts:
-            counts[verdict] += 1
-    total = max(int(record.get("total_requirements") or 0), len(rows))
-    judged = len(rows)
-    pending = max(0, total - judged)
-    payload: dict[str, object] = {
-        "basis": str(record.get("basis") or ""),
-        "source_document_id": str(record.get("source_document_id") or ""),
-        "source_title": str(record.get("source_title") or ""),
-        "source_category": str(record.get("source_category") or ""),
-        "target_document_ids": list(record.get("target_document_ids") or []),
-        "target_documents": [
-            {
-                "document_id": str(item.get("document_id") or ""),
-                "title": str(item.get("title") or ""),
-                "category": str(item.get("category") or ""),
-            }
-            for item in (record.get("target_documents") or [])
-            if isinstance(item, Mapping)
-        ],
-        "model": str(record.get("model") or ""),
-        "path": record.get("path"),
-        "updated_at": str(record.get("updated_at") or ""),
-        "current": is_mapping_current(workspace, record),
-        "total_requirements": total,
-        "judged": judged,
-        "pending": pending,
-        "complete": total > 0 and pending == 0,
-        "counts": counts,
-    }
-    if include_rows:
-        payload["rows"] = rows
-    return payload
-
-
-def list_mappings(
-    workspace: Workspace,
-    *,
-    source_document_id: str | None = None,
-    current_only: bool = False,
-    include_rows: bool = False,
-) -> list[dict]:
-    items: list[dict] = []
-    for stored in sorted(workspace.requirement_mappings, key=lambda item: str(item.get("id"))):
-        if not _current_schema(stored):
-            continue
-        record = _as_mapping(stored)
-        if source_document_id and str(record.get("source_document_id") or "") != str(
-            source_document_id
-        ):
-            continue
-        summary = mapping_summary(workspace, record, include_rows=include_rows)
-        if current_only and not summary["current"]:
-            continue
-        items.append(summary)
-    items.sort(
-        key=lambda item: (
-            not bool(item.get("current")),
-            str(item.get("updated_at") or ""),
-            str(item.get("basis") or ""),
-        ),
-        reverse=False,
-    )
-    # Sort current first, then newest updated_at first.
-    items.sort(
-        key=lambda item: (
-            1 if item.get("current") else 0,
-            str(item.get("updated_at") or ""),
-            str(item.get("basis") or ""),
-        ),
-        reverse=True,
-    )
-    return items
-
-
-def rcm_mapping_criteria_summary(
-    workspace: Workspace, *, max_characters: int = 16_000
-) -> list[dict]:
-    """Return compact, cited regulatory requirement mappings for ``planning.rcm``.
-
-    Prioritizes uncovered and partly-covered regulatory obligations first (the
-    highest-signal compliance gaps for the Risk & Control Matrix), followed by
-    covered obligations, each carrying both source regulation citations and
-    target policy/SOP citations within a strict character budget.
-    """
-    mappings = list_mappings(workspace, current_only=True, include_rows=True)
-    if not mappings:
-        return []
-    # A re-run under another model or prompt files a new basis beside the old
-    # one, and both stay current (only the documents are checked), so the same
-    # regulation against the same targets can appear twice. Keep one per
-    # pairing: a complete mapping before a partial one, then the newest.
-    chosen: dict[tuple[str, tuple[str, ...]], dict] = {}
-    for item in mappings:
-        key = (
-            str(item.get("source_document_id") or ""),
-            tuple(sorted(str(t) for t in item.get("target_document_ids") or [])),
-        )
-        rank = (bool(item.get("complete")), str(item.get("updated_at") or ""))
-        held = chosen.get(key)
-        if held is None or rank > (bool(held.get("complete")), str(held.get("updated_at") or "")):
-            chosen[key] = item
-    mappings = [item for item in mappings if chosen.get((
-        str(item.get("source_document_id") or ""),
-        tuple(sorted(str(t) for t in item.get("target_document_ids") or [])),
-    )) is item]
-    verdict_priority = {"not_found": 0, "partly_covered": 1, "covered": 2}
-    summaries: list[dict] = []
-    used_chars = 0
-    for item in mappings:
-        rows = sorted(
-            item.get("rows") or [],
-            key=lambda row: (
-                verdict_priority.get(str(row.get("verdict") or ""), 3),
-                int(row.get("requirement_index") or 0),
-            ),
-        )
-        compact_rows: list[dict] = []
-        omitted = 0
-        if used_chars >= max_characters:
-            # Over budget: still say the mapping exists and how much of it was
-            # left out, rather than dropping it from the list unseen.
-            omitted = len(rows)
-            rows = []
-        for row in rows:
-            src_cits = [
-                f"p.{int(c.get('page') or 1)}"
-                for c in (row.get("source_citations") or [])[:3]
-                if isinstance(c, Mapping)
-            ]
-            tgt_cits = [
-                f"{c.get('title') or c.get('document_id')} p.{int(c.get('page') or 1)}"
-                for c in (row.get("target_citations") or [])[:3]
-                if isinstance(c, Mapping)
-            ]
-            entry = {
-                "requirement_index": int(row.get("requirement_index") or 0),
-                "heading_path": list(row.get("heading_path") or []),
-                "actor": str(row.get("actor") or ""),
-                "action": str(row.get("action") or "")[:320],
-                "verdict": str(row.get("verdict") or ""),
-                "gap": str(row.get("gap") or "")[:240],
-                "source_pages": src_cits,
-                "target_references": tgt_cits,
-            }
-            size = len(json.dumps(entry, ensure_ascii=False))
-            if used_chars + size > max_characters and compact_rows:
-                omitted += 1
-                continue
-            compact_rows.append(entry)
-            used_chars += size
-        summaries.append(
-            {
-                "basis": item["basis"],
-                "source_document_id": item["source_document_id"],
-                "source_title": item["source_title"],
-                "target_documents": item["target_documents"],
-                "counts": item["counts"],
-                "total_requirements": item["total_requirements"],
-                "rows_included": len(compact_rows),
-                "rows_omitted": omitted,
-                "requirements": compact_rows,
-            }
-        )
-    return summaries

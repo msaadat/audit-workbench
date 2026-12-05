@@ -3,24 +3,23 @@
 from __future__ import annotations
 
 import hashlib
-import json
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import (
+    criteria,
     document_analysis,
     document_outline,
     document_requirements,
-    document_search,
     documents,
     llm,
+    requirement_registers,
     workspaces,
 )
-from app.agent import runner
 from app.agent.capabilities import AUDIT_REGISTRY, DOCUMENTS_REGISTRY
 from app.agent.context import ContextResolver, PRESETS, rcm_scope
-from app.agent.workers import WORKERS, WorkerRequest, WorkerResponseValidationError
+from app.agent.workers import WorkerRequest, WorkerResponseValidationError
 from app.agent.workers.documents import (
     REQUIREMENT_MAPPING_WORKER_ID,
     validate_requirement_mapping_proposal,
@@ -246,8 +245,7 @@ def test_requirement_mapping_worker_validation_enforces_grounded_citations():
     from app.agent.context import document_requirement_mapping_scope
 
     scope = document_requirement_mapping_scope(
-        ws,
-        reg["id"],
+        {"document_id": reg["id"], "title": reg["title"], "category": "regulation"},
         reqs[1],
         [
             {"document_id": pol["id"], "title": pol["title"], "category": "policy"},
@@ -475,90 +473,85 @@ def test_end_to_end_requirement_mapping_reuse_rcm_feed_and_api(monkeypatch):
     )
     monkeypatch.setattr(llm, "chat", fake)
 
-    # First run maps all 3 requirements in parallel and persists Documents/.requirements/<basis>.json.
-    run1 = wait_run(
-        ws,
-        runner.start_command_run(
-            ws,
-            "auto",
-            {
-                "source": "tab_button",
-                "text": "Map SBP requirements against Policy and SOP.",
-                "requested_outcomes": ["documents.requirements_mapped"],
-                "target_refs": [f"document:{reg['id']}", f"document:{pol['id']}", f"document:{sop['id']}"],
-            },
-            context={
-                "source_document_id": reg["id"],
-                "target_document_ids": [pol["id"], sop["id"]],
-            },
-        )["id"],
-    )
-    assert run1["status"] == "completed", run1.get("error")
-    map_calls_first = [
-        call for call in fake.calls if call["tag"] == "agent:document_requirement_mapping"
-    ]
-    assert len(map_calls_first) == 3
-
-    loaded_ws = workspaces.load_workspace(ws.id)
-    mappings = document_requirements.list_mappings(loaded_ws, include_rows=True)
-    assert len(mappings) == 1
-    summary = mappings[0]
-    assert summary["current"] is True
-    assert summary["complete"] is True
-    assert summary["total_requirements"] == 3
-    assert summary["counts"] == {"covered": 2, "partly_covered": 0, "not_found": 1}
-    # A native file: a row in the workspace database, its verdicts at a
-    # readable path named for the source and its targets.
-    assert summary["path"].startswith("Files/Requirement mappings/")
-    stored = json.loads((loaded_ws.root / summary["path"]).read_text())
-    assert len(stored) == 3 and {row["verdict"] for row in stored.values()} == {"covered", "not_found"}
-    assert not (loaded_ws.root / "Documents" / ".requirements").exists()
-
-    # Second run against unchanged documents makes ZERO requirement-mapping calls!
-    run2 = wait_run(
-        loaded_ws,
-        runner.start_command_run(
-            loaded_ws,
-            "auto",
-            {
-                "source": "tab_button",
-                "text": "Map SBP requirements against Policy and SOP.",
-                "requested_outcomes": ["documents.requirements_mapped"],
-                "target_refs": [f"document:{reg['id']}", f"document:{pol['id']}", f"document:{sop['id']}"],
-            },
-            context={
-                "source_document_id": reg["id"],
-                "target_document_ids": [pol["id"], sop["id"]],
-            },
-        )["id"],
-    )
-    assert run2["status"] == "completed"
-    map_calls_after = [
-        call for call in fake.calls if call["tag"] == "agent:document_requirement_mapping"
-    ]
-    assert len(map_calls_after) == 3
-
-    # RCM scope receives the current requirement mapping with gaps prioritized first!
-    scope_for_rcm = rcm_scope(loaded_ws)
-    req_candidates = scope_for_rcm.candidates["requirement_mappings"]
-    assert len(req_candidates) == 1
-    rcm_payload = req_candidates[0].source
-    assert rcm_payload["requirements"][0]["verdict"] == "not_found"
-    assert rcm_payload["source_document_id"] == reg["id"]
-
-    # HTTP API lists, fetches, and deletes the durable mapping cleanly.
     client = TestClient(create_app())
     base = f"/api/workspaces/{ws.id}"
-    listed = client.get(f"{base}/documents/requirement-mappings")
-    assert listed.status_code == 200
-    assert listed.json()["items"][0]["basis"] == summary["basis"]
-    assert len(listed.json()["items"][0]["rows"]) == 3
 
-    detail = client.get(f"{base}/documents/requirement-mappings/{summary['basis']}")
-    assert detail.status_code == 200
-    assert detail.json()["counts"]["not_found"] == 1
+    def assess(**extra):
+        response = client.post(f"{base}/documents/requirement-mappings/runs", json={
+            "source_document_id": reg["id"],
+            "target_document_ids": [pol["id"], sop["id"]],
+            **extra,
+        })
+        assert response.status_code == 200, response.text
+        return wait_run(ws, response.json()["id"])
 
-    # Replacing a target document marks the stored mapping stale and excludes it from RCM.
+    def map_calls():
+        return [call for call in fake.calls if call["tag"] == "agent:document_requirement_mapping"]
+
+    # Starting the assessment makes the register from the regulation's
+    # extracted requirements and adds the coverage column; the run fills it,
+    # one model call per requirement.
+    run1 = assess()
+    assert run1["status"] == "completed", run1.get("error")
+    assert len(map_calls()) == 3
+
+    loaded_ws = workspaces.load_workspace(ws.id)
+    (record,) = requirement_registers.registers(loaded_ws)
+    assert record["source"]["document_id"] == reg["id"]
+    assert record["path"].startswith("Files/Requirement registers/")
+    assert [item["requirement"] for item in requirement_registers.items(record)] == [
+        "Approve the Outsourcing Policy annually",
+        "Perform technical risk evaluation and verify SOC 2 attestation before onboarding a cloud service provider",
+        "Test exit plans for critical cloud providers every two years",
+    ]
+    (column,) = requirement_registers.gap_columns(record)
+    assert column["assessment"]["target_document_ids"] == sorted([pol["id"], sop["id"]])
+    exit_plan = requirement_registers.items(record)[2]["cells"][column["id"]]
+    assert exit_plan["value"] == "not_found" and exit_plan["by"] == "model"
+    assert exit_plan["note"].startswith("No requirement for testing")
+    assert exit_plan["detail"]["agent_run_id"] == run1["id"]
+    approval = requirement_registers.items(record)[0]["cells"][column["id"]]
+    assert approval["support"] and all(ref.startswith("document:") for ref in approval["support"])
+    summary = requirement_registers.assessment_summary(loaded_ws, record, column)
+    assert summary["complete"] and summary["current"]
+    assert summary["counts"] == {"covered": 2, "partly_covered": 0, "not_found": 1, "n/a": 0}
+    # Each requirement is a criterion, its answer the model's verdict.
+    answered = criteria.resolve(loaded_ws, requirement_registers.ref(record["id"], "R-3"))
+    assert answered.result.state == "not_met"
+
+    # Against unchanged documents a second run makes no model call at all.
+    run2 = assess()
+    assert run2["status"] == "completed"
+    assert len(map_calls()) == 3
+
+    # The matrix's drafting reads the answers, gaps first.
+    scope_for_rcm = rcm_scope(loaded_ws)
+    (req_candidate,) = scope_for_rcm.candidates["requirement_mappings"]
+    assert req_candidate.source_ref == f"requirement_register:{record['id']}"
+    assert req_candidate.source["requirements"][0]["answers"] == {column["title"]: "not_found"}
+    assert req_candidate.source["source_document_id"] == reg["id"]
+
+    # The Documents tab reads the assessment in the mapping shape it knows.
+    listed = client.get(f"{base}/documents/requirement-mappings").json()["items"]
+    (view,) = listed
+    assert view["basis"] == f"{record['id']}.{column['id']}" and len(view["rows"]) == 3
+    assert view["counts"] == {"covered": 2, "partly_covered": 0, "not_found": 1}
+    assert view["rows"][2]["action"].startswith("Test exit plans") and view["rows"][2]["gap"]
+    detail = client.get(f"{base}/documents/requirement-mappings/{view['basis']}")
+    assert detail.status_code == 200 and detail.json()["current"] is True
+
+    # An auditor's answer stands, even against a forced re-run.
+    requirement_registers.set_cell(loaded_ws, record["id"], "R-3", column["id"], {"value": "covered"})
+    run3 = assess(force=True)
+    assert run3["status"] == "completed"
+    assert len(map_calls()) == 5
+    forced = requirement_registers.get(workspaces.load_workspace(ws.id), record["id"])
+    kept = requirement_registers.get_item(forced, "R-3")["cells"][column["id"]]
+    assert kept["value"] == "covered" and kept["by"] == "auditor"
+    assert kept["detail"]["agent_run_id"] == run1["id"]
+
+    # Replacing a target makes the model's answers stale: the matrix no longer
+    # reads them, and the next run assesses them again. The auditor's stays.
     documents.replace_document(
         workspaces.load_workspace(ws.id),
         sop["id"],
@@ -566,20 +559,27 @@ def test_end_to_end_requirement_mapping_reuse_rcm_feed_and_api(monkeypatch):
         b"Updated SOP text without old clauses.",
     )
     stale_ws = workspaces.load_workspace(ws.id)
-    stale_items = document_requirements.list_mappings(stale_ws, include_rows=False)
-    assert stale_items[0]["current"] is False
-    assert rcm_scope(stale_ws).candidates["requirement_mappings"] == ()
+    stale = requirement_registers.get(stale_ws, record["id"])
+    assert requirement_registers.assessment_summary(stale_ws, stale, column)["stale"] == 2
+    assert client.get(f"{base}/documents/requirement-mappings").json()["items"][0]["current"] is False
+    (only_auditor,) = rcm_scope(stale_ws).candidates["requirement_mappings"]
+    assert [row["requirement_id"] for row in only_auditor.source["requirements"]] == ["R-3"]
+    assert [entry[1]["id"] for entry in requirement_registers.items_to_assess(stale_ws, stale, column)] == [
+        "R-1", "R-2",
+    ]
 
-    # Deleting the mapping via API works.
-    deleted = client.delete(f"{base}/documents/requirement-mappings/{summary['basis']}")
+    # Deleting the assessment removes its column; the register stays.
+    deleted = client.delete(f"{base}/documents/requirement-mappings/{view['basis']}")
     assert deleted.status_code == 200
-    assert document_requirements.list_mappings(workspaces.load_workspace(ws.id)) == []
+    left = requirement_registers.get(workspaces.load_workspace(ws.id), record["id"])
+    assert requirement_registers.gap_columns(left) == [] and len(requirement_registers.items(left)) == 3
 
 
-def test_a_requirement_whose_key_carries_a_suffix_is_found_from_its_unit():
-    """Duplicate wording in one unit gets the key ``<hash>_2``, which the unit
-    id slugifies to ``<hash>-2``; the binder's lookup must still find it rather
-    than skip the requirement as no longer present."""
+def test_each_unit_finds_its_requirement_and_an_auditors_answer_is_never_owed():
+    """A unit id slugifies its parts (``4.1`` becomes ``4-1``) and a unit's
+    payload never reaches its binder, so the binder finds the register, the
+    column and the requirement by slug. A requirement the auditor answered is
+    not owed, and twin wording in one note is two requirements."""
     from app.agent.capabilities import documents as document_capabilities
 
     ws, reg, pol, sop = _seed_regulation_and_targets()
@@ -598,20 +598,29 @@ def test_a_requirement_whose_key_carries_a_suffix_is_found_from_its_unit():
         citations=[{"id": "ac01-c1", "page": 1, "excerpt": excerpt, "source_sha1": reg["sha1"]}],
     )
     ws = workspaces.load_workspace(ws.id)
-    keys = [r["requirement_key"] for r in document_requirements.requirements_from_section_notes(ws, reg["id"])]
-    assert any(key.endswith("_2") for key in keys)
+    record = requirement_registers.from_document(ws, reg["id"])
+    assert len(requirement_registers.items(record)) == 5
+    column = requirement_registers.gap_column(ws, record["id"], [pol["id"], sop["id"]])
+    requirement_registers.set_cell(ws, record["id"], "R-2", column["id"], {"value": "covered"})
 
     scope = {"source_document_id": reg["id"], "target_document_ids": [pol["id"], sop["id"]]}
     units = document_capabilities._requirements_mapped_units(ws, scope)
-    assert len(units) == len(keys)
-    found = []
+    assert [spec.input_payload["item_id"] for spec in units] == ["R-1", "R-3", "R-4", "R-5"]
     for spec in units:
-        unit = {"id": spec.id, "parent_refs": list(spec.parent_refs)}
-        source_id, requirement = document_capabilities.requirement_for_unit(ws, unit, "")
-        assert source_id == reg["id"]
-        assert requirement is not None, spec.id
-        found.append(requirement["requirement_key"])
-    assert sorted(found) == sorted(keys)
+        found = document_capabilities.requirement_for_unit(ws, {"id": spec.id})
+        assert found is not None, spec.id
+        assert found[2]["id"] == spec.input_payload["item_id"] and found[1]["id"] == column["id"]
+
+    imported = requirement_registers.create(
+        ws, title="Contract terms", items=[{"id": "4.1", "requirement": "Invoices within 30 days."}],
+    )
+    dotted = requirement_registers.gap_column(ws, imported["id"], [pol["id"]])
+    (spec,) = document_capabilities._requirements_mapped_units(
+        ws, {"register_id": imported["id"], "target_document_ids": [pol["id"]]}
+    )
+    assert spec.id.endswith(":4-1")
+    found = document_capabilities.requirement_for_unit(ws, {"id": spec.id})
+    assert found[2]["id"] == "4.1" and found[1]["id"] == dotted["id"]
 
 
 def test_requirements_come_only_from_notes_confirmed_against_the_current_version():
@@ -641,30 +650,28 @@ def test_requirements_come_only_from_notes_confirmed_against_the_current_version
     assert all("dropped" not in r["action"] for r in reqs)
 
 
-def test_rcm_feed_keeps_one_mapping_per_pairing_and_counts_what_the_budget_left_out():
+def test_the_matrix_reads_gaps_first_and_counts_what_the_budget_left_out():
     ws, reg, pol, sop = _seed_regulation_and_targets()
-    reqs = document_requirements.requirements_from_section_notes(ws, reg["id"])
-
-    def file_mapping(profile_hash: str, verdict: str) -> str:
-        meta = document_requirements.mapping_basis(
-            ws, reg["id"], [pol["id"], sop["id"]], model_profile_hash=profile_hash
-        )
-        for req in reqs:
-            document_requirements.save_verdict(
-                ws, meta, {**req, "verdict": verdict, "gap": "", "target_citations": []},
-                total_requirements=len(reqs),
-            )
-        return meta["basis"]
-
-    older = file_mapping("sha256:model-a", "not_found")
-    # Timestamps have one-second resolution; date the first mapping back so
-    # "newest" is unambiguous.
-    next(item for item in ws.requirement_mappings if item["id"] == older)["updated_at"] = (
-        "2000-01-01T00:00:00+00:00"
+    record = requirement_registers.from_document(ws, reg["id"])
+    column = requirement_registers.gap_column(ws, record["id"], [pol["id"], sop["id"]])
+    verify = requirement_registers.add_column(ws, record["id"], {"title": "Field check", "type": "result"})
+    basis = requirement_registers.assessment_basis(
+        requirement_registers.targets_digest(ws, column), requirement_registers.get_item(record, "R-1")
     )
-    newer = file_mapping("sha256:model-b", "covered")
-    feed = document_requirements.rcm_mapping_criteria_summary(ws)
-    assert [item["basis"] for item in feed] == [newer]
+    requirement_registers.record_assessment(
+        record, "R-1", column["id"], verdict="covered", note="", support=[], detail={"basis": basis},
+    )
+    # A model verdict judged against other documents is not read.
+    requirement_registers.record_assessment(
+        record, "R-2", column["id"], verdict="not_found", note="Stale.", support=[], detail={"basis": "old"},
+    )
+    requirement_registers.set_cell(ws, record["id"], "R-3", verify["id"], {"value": "no", "note": "No test report."})
 
-    tight = document_requirements.rcm_mapping_criteria_summary(ws, max_characters=10)
-    assert tight[0]["rows_included"] + tight[0]["rows_omitted"] == len(reqs)
+    (feed,) = requirement_registers.planning_summary(ws)
+    assert [row["requirement_id"] for row in feed["requirements"]] == ["R-3", "R-1"]
+    assert feed["requirements"][0]["gap"] == "No test report."
+    assert feed["requirements"][0]["answers"] == {"Field check": "no"}
+    assert feed["rows_omitted"] == 0 and feed["total_requirements"] == 3
+
+    (tight,) = requirement_registers.planning_summary(ws, max_characters=10)
+    assert tight["rows_included"] + tight["rows_omitted"] == 2

@@ -709,6 +709,14 @@ def resolution_scope(
             )
             if str(value or "").strip()
         ]
+        register_id = str(
+            resolution.get("register_id")
+            or (run.get("context") or {}).get("register_id")
+            or ""
+        ).strip()
+        if register_id:
+            # A gap assessment of a register no document was read into.
+            scope["register_id"] = register_id
         if source_doc_id:
             scope["source_document_id"] = source_doc_id
         if target_doc_ids:

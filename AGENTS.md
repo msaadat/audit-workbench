@@ -259,13 +259,11 @@ backend/app/
 |- document_analysis.py        - document-analysis jobs, durable typed section
 |                                notes (Documents/.analysis/<id>/sections/),
 |                                and conflict model
-|- document_requirements.py    - regulation -> policy -> procedure requirement
-|                                mapping, one native file per basis (a
-|                                ``files`` row, its verdicts under
-|                                ``Files/Requirement mappings/``; the old
-|                                ``Documents/.requirements`` migrates on
-|                                read), per-target retrieval, basis-keyed
-|                                caching, and RCM criteria summaries
+|- document_requirements.py    - a regulation's requirements extracted from
+|                                its section notes, per-target retrieval for
+|                                the gap assessment, and the target-documents
+|                                digest its cells are judged against; the
+|                                verdicts live in requirement registers
 |- doc_tests.py                - durable document test definitions and runs
 |- document_population.py      - a document step's typed record population: the
 |                                type and schema fields it is written against,
@@ -305,7 +303,13 @@ backend/app/
 |                                filled by hand); cells, the answer (worst
 |                                answered cell), and workbook import/export.
 |                                Each item is a criterion,
-|                                ``requirement:<register>/<item>``
+|                                ``requirement:<register>/<item>``. Also the
+|                                gap assessment: a register made from a
+|                                regulation, the coverage column the model
+|                                fills (an auditor's cell never owed or
+|                                overwritten), the old requirement mappings
+|                                folded in on hydration, and the matrix's
+|                                ``planning_summary``
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- criteria.py                 - the criteria interface (framework 4c): items
 |                                with a typed ref (``rcm:<id>``), criterion,

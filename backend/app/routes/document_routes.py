@@ -14,7 +14,6 @@ from .. import (
     document_classification,
     document_masters,
     document_media,
-    document_requirements,
     document_schemas,
     document_search,
     document_types,
@@ -22,6 +21,7 @@ from .. import (
     embedding,
     intake,
     methodology,
+    requirement_registers,
     workspaces,
 )
 # Aliased: this module already binds the name ``uploads`` to a request's files.
@@ -253,10 +253,24 @@ def _requirement_mapping_command(
     source_document_id: str,
     target_document_ids: list[str],
     *,
+    register_id: str = "",
     force: bool = False,
     mode: str = "auto",
 ) -> dict:
+    """Start a gap assessment of the register named, else of the register made
+    from the source regulation (the run makes it, and the coverage column for
+    these targets, in ``documents.requirements_registered``)."""
+
     source_id = str(source_document_id or "").strip()
+    known = {str(item.get("id")): item for item in ws.documents}
+    if register_id:
+        record = requirement_registers.get(ws, register_id)
+        source_id = str((record.get("source") or {}).get("document_id") or "")
+        title = str(record.get("title") or register_id)
+    else:
+        if not source_id or source_id not in known:
+            raise workspaces.WorkspaceError("Select a valid source regulation document.")
+        title = str(known[source_id].get("title") or known[source_id].get("source") or source_id)
     targets = list(
         dict.fromkeys(
             str(item or "").strip()
@@ -264,9 +278,6 @@ def _requirement_mapping_command(
             if str(item or "").strip() and str(item or "").strip() != source_id
         )
     )
-    known = {str(item.get("id")): item for item in ws.documents}
-    if not source_id or source_id not in known:
-        raise workspaces.WorkspaceError("Select a valid source regulation document.")
     if not targets:
         raise workspaces.WorkspaceError(
             "Select at least one target policy or procedure document."
@@ -274,29 +285,45 @@ def _requirement_mapping_command(
     missing = [tid for tid in targets if tid not in known]
     if missing:
         raise workspaces.WorkspaceError(f"Target document '{missing[0]}' not found.")
-    source_title = str(
-        known[source_id].get("title") or known[source_id].get("source") or source_id
-    )
-    all_doc_ids = [source_id, *targets]
+    all_doc_ids = [*([source_id] if source_id in known else []), *targets]
     return runner.start_command_run(
         ws,
         mode if mode in {"auto", "permission"} else "auto",
         {
             "source": "tab_button",
             "text": (
-                f"Map regulatory requirements from '{source_title}' against "
+                f"Assess the requirements of '{title}' against "
                 f"{counted(len(targets), 'policy/procedure document')}."
             ),
             "requested_outcomes": ["documents.requirements_mapped"],
-            "target_refs": [f"document:{value}" for value in all_doc_ids],
+            "target_refs": [
+                *([f"requirement_register:{register_id}"] if register_id else []),
+                *(f"document:{value}" for value in all_doc_ids),
+            ],
             "generation_mode": "force" if force else "reuse_existing",
         },
         context={
             "document_ids": all_doc_ids,
-            "source_document_id": source_id,
+            **({"register_id": register_id} if register_id else {}),
+            **({"source_document_id": source_id} if source_id in known else {}),
             "target_document_ids": targets,
         },
     )
+
+
+# The gap assessments, in the shape the Documents tab's mapping panel reads:
+# one per register coverage column, addressed ``<register id>.<column id>``.
+# Transitional until the register page (framework 4d slice 3) replaces the panel.
+def _gap(ws, basis: str) -> tuple[dict, dict]:
+    register_id, _, column_id = str(basis).partition(".")
+    record = requirement_registers.find(ws, register_id)
+    column = next(
+        (value for value in requirement_registers.gap_columns(record) if value["id"] == column_id),
+        None,
+    ) if record else None
+    if record is None or column is None:
+        raise HTTPException(404, detail="Gap assessment not found.")
+    return record, column
 
 
 @router.get("/documents/requirement-mappings")
@@ -307,23 +334,19 @@ def list_requirement_mappings(
     include_rows: bool = True,
 ):
     ws = _ws(workspace_id)
-    return {
-        "items": document_requirements.list_mappings(
-            ws,
-            source_document_id=source_document_id,
-            current_only=current_only,
-            include_rows=include_rows,
-        )
-    }
+    items = requirement_registers.gap_views(ws, source_document_id=source_document_id)
+    if current_only:
+        items = [item for item in items if item["current"]]
+    if not include_rows:
+        items = [{key: value for key, value in item.items() if key != "rows"} for item in items]
+    return {"items": items}
 
 
 @router.get("/documents/requirement-mappings/{basis}")
 def get_requirement_mapping(workspace_id: str, basis: str):
     ws = _ws(workspace_id)
-    record = document_requirements.load_mapping(ws, basis)
-    if record is None:
-        raise HTTPException(404, detail="Requirement mapping not found.")
-    return document_requirements.mapping_summary(ws, record, include_rows=True)
+    record, column = _gap(ws, basis)
+    return requirement_registers.gap_view(ws, record, column)
 
 
 @router.post("/documents/requirement-mappings/runs")
@@ -335,6 +358,7 @@ async def create_requirement_mapping_run(workspace_id: str, payload: dict = Body
             ws,
             str(payload.get("source_document_id") or ""),
             list(payload.get("target_document_ids") or []),
+            register_id=str(payload.get("register_id") or ""),
             force=bool(payload.get("force")),
             mode=str(payload.get("mode") or "auto"),
         )
@@ -344,10 +368,11 @@ async def create_requirement_mapping_run(workspace_id: str, payload: dict = Body
 
 @router.delete("/documents/requirement-mappings/{basis}")
 def delete_requirement_mapping(workspace_id: str, basis: str):
+    """Remove the assessment's column from its register; the register and
+    its requirements stay."""
     ws = _ws(workspace_id)
-    deleted = document_requirements.delete_mapping(ws, basis)
-    if not deleted:
-        raise HTTPException(404, detail="Requirement mapping not found.")
+    record, column = _gap(ws, basis)
+    requirement_registers.remove_column(ws, record["id"], column["id"])
     return {"ok": True, "basis": basis}
 
 

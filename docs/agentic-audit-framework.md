@@ -1665,6 +1665,53 @@ workbooks.**
   `<column> — note` carries that column's notes. Export writes that layout
   back plus an About sheet, and re-imports to the same answers.
 
+**4d slice 2 (built 5 December 2026): gap assessment fills a column; the
+requirement mappings are registers.**
+
+- **Two stages, where there was one.** `documents.requirements_registered`
+  (deterministic) makes the regulation's register from its extracted
+  requirements — once; the register is stored from then on — and finds or
+  adds the coverage column for the targets named ("Design coverage", or
+  "Design coverage — <targets>" when that title is taken). It sits after
+  `documents.analysis_chunks_ready`, because a register made before the
+  section notes exist would be empty. `documents.requirements_mapped`, now
+  titled *Gap assessment*, depends on it and expands one unit per owed cell,
+  `gap_assessment:<register>:<column>:<item>`, through the same worker and
+  executor. The route no longer creates a register: a request that names a
+  regulation with no register gets one made inside the run. A request may
+  name an existing register (`register_id`) instead of a source document, so
+  an imported or hand-written register is assessed the same way.
+- **A cell is owed** when it is empty, or a model filled it against
+  documents or wording that have since changed. Its basis
+  (`assessment_basis`) is the target documents' material hashes and the
+  requirement as worded — not the worker's identity, so a prompt change does
+  not re-bill every cell. **An auditor's cell is never owed** and never
+  overwritten: a forced rerun keeps it (`record_assessment` returns `kept`).
+  The verdict's rationale, citations, coverage per target and run provenance
+  ride in the cell's `detail`.
+- **Migration.** Hydrating `requirement_registers` folds every mapping —
+  `Documents/.requirements/*.json` and the native store slice 1's predecessor
+  wrote — into one register per source document, `REG-<sha1(source)[:10]>`,
+  one coverage column per target set (the complete mapping winning, then the
+  newest), and deletes what it read. A migrated verdict whose documents are
+  unchanged stays current: `stored_targets_digest` rebuilds the digest from
+  the hashes the mapping stored. A source whose mapping never finished is
+  marked incomplete, and the next registration appends the requirements it
+  lacks. `requirement_mapping` is gone as a kind; `document_requirements` keeps
+  extraction, retrieval and the targets digest.
+- **The matrix reads registers.** `planning.rcm`'s `requirement_mappings`
+  source (the id is unchanged) is `requirement_registers.planning_summary`:
+  every register's answered requirements, gaps first, each with its answers
+  by column title. An auditor's cell always counts; a model's only while
+  current. Each register reports `rows_omitted` beside what it supplied.
+- **Transitional.** The Documents tab's mapping panel is served through
+  `gap_view`, the old summary shape, with `basis` now
+  `<register>.<column>`; deleting there removes the column. Slice 3's
+  register page replaces both.
+- `file_types`: `requirement_register` is produced by
+  `documents.requirements_registered` and revised by
+  `documents.requirements_mapped`.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

@@ -632,10 +632,18 @@ export interface RequirementMappingRow {
   agent_run_id?: string
   unit_id?: string
   judged_at?: string
+  /** Who filled the cell: the gap assessment, or the auditor on the register. */
+  by?: 'model' | 'auditor'
 }
 
+/**
+ * One gap assessment: a coverage column of a requirement register, read in
+ * the shape this panel predates. `basis` is `<register id>.<column id>`.
+ */
 export interface RequirementMappingSummary {
   basis: string
+  register_id?: string
+  column_id?: string
   source_document_id: string
   source_title: string
   source_category?: string

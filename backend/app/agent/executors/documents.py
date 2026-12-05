@@ -30,6 +30,7 @@ from ... import (
     document_requirements,
     document_schemas,
     documents as document_service,
+    requirement_registers,
 )
 from ..capabilities import documents as document_capabilities
 from ...workspace_transactions import ParentConflict, mutate, parent_hashes
@@ -1823,28 +1824,34 @@ EXECUTORS.register(SECTION_NOTE_EXECUTOR)
 
 
 # --------------------------------------------------------------------------- #
-# documents.requirement_mapping (Stage I / Phase 5)
+# documents.requirement_mapping (Stage I / Phase 5): the gap assessment, which
+# since framework 4d writes each verdict into a requirement register's
+# coverage column.
 # --------------------------------------------------------------------------- #
 @dataclass
 class DocumentRequirementMappingExecutorTarget:
-    """Mutable target for committing one requirement verdict into its basis' mapping file."""
+    """Mutable target for committing one verdict into one register cell."""
 
     workspace: Workspace
     run_id: str
-    basis_meta: Mapping[str, object]
-    requirement: Mapping[str, object]
+    register_id: str
+    column_id: str
+    item_id: str
+    #: What the verdict is judged on (``requirement_registers.assessment_basis``).
+    basis: str | None
+    target_document_ids: tuple[str, ...]
     candidates_by_id: Mapping[str, Mapping[str, object]]
-    total_requirements: int
+    model: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
-            raise ValueError("Requirement mapping target requires a Workspace.")
+            raise ValueError("Gap assessment target requires a Workspace.")
         if not str(self.run_id or "").strip():
-            raise ValueError("Requirement mapping target requires a run_id.")
-        if not str(self.basis_meta.get("basis") or "").strip():
-            raise ValueError("Requirement mapping target requires a basis.")
-        if not str(self.requirement.get("requirement_key") or "").strip():
-            raise ValueError("Requirement mapping target requires a requirement_key.")
+            raise ValueError("Gap assessment target requires a run_id.")
+        if not (self.register_id and self.column_id and self.item_id):
+            raise ValueError("Gap assessment target requires a register, column and requirement.")
+        if not self.target_document_ids:
+            raise ValueError("Gap assessment target requires the documents assessed against.")
 
 
 def _validated_requirement_mapping(
@@ -1854,14 +1861,10 @@ def _validated_requirement_mapping(
         raise WorkspaceError(
             "Requirement mapping executor requires a DocumentRequirementMappingExecutorTarget."
         )
-    source_id = str(raw_target.basis_meta.get("source_document_id") or "")
-    target_ids = [
-        str(tid) for tid in (raw_target.basis_meta.get("target_document_ids") or [])
-    ]
-    expected_refs = {document_ref(source_id), *(document_ref(tid) for tid in target_ids)}
+    expected_refs = {document_ref(tid) for tid in raw_target.target_document_ids}
     if set(request.expected_parents) != expected_refs:
         raise WorkspaceError(
-            "Requirement mapping executor requires the source and target document parent hashes."
+            "Gap assessment executor requires the target documents' parent hashes."
         )
     verdict = str(request.proposal.get("verdict") or "")
     if verdict not in document_requirements.VERDICTS:
@@ -1893,48 +1896,47 @@ def _validated_requirement_mapping(
                 if str(cid or "").strip() in raw_target.candidates_by_id
             ],
         }
-    req = raw_target.requirement
-    verdict_entry = {
-        "requirement_key": str(req.get("requirement_key") or ""),
-        "requirement_index": int(req.get("requirement_index") or 0),
-        "unit_text_sha": str(req.get("unit_text_sha") or ""),
-        "heading_path": list(req.get("heading_path") or []),
-        "pages": [int(p) for p in (req.get("pages") or [])],
-        "actor": str(req.get("actor") or ""),
-        "action": str(req.get("action") or ""),
-        "timing_or_frequency": str(req.get("timing_or_frequency") or ""),
-        "threshold": str(req.get("threshold") or ""),
-        "evidence_expected": str(req.get("evidence_expected") or ""),
-        "source_citations": _plain_json(req.get("source_citations") or []),
+    gap = "" if verdict == "covered" else str(request.proposal.get("gap") or "").strip()
+    cell = {
         "verdict": verdict,
-        "rationale": str(request.proposal.get("rationale") or "").strip(),
-        "gap": "" if verdict == "covered" else str(request.proposal.get("gap") or "").strip(),
-        "target_citations": target_citations,
-        "target_coverage": cov_map,
-        "candidates_considered": int(
-            request.proposal.get("candidates_considered")
-            or len(raw_target.candidates_by_id)
-        ),
-        "agent_run_id": raw_target.run_id,
-        "unit_id": str(request.unit_id or ""),
-        "judged_at": document_service.utcnow(),
+        "note": gap,
+        "support": list(dict.fromkeys(
+            f"document:{citation['document_id']}"
+            for citation in target_citations
+            if citation.get("document_id")
+        )),
+        "detail": {
+            "basis": raw_target.basis,
+            "rationale": str(request.proposal.get("rationale") or "").strip(),
+            "gap": gap,
+            "target_citations": target_citations,
+            "target_coverage": cov_map,
+            "candidates_considered": int(
+                request.proposal.get("candidates_considered")
+                or len(raw_target.candidates_by_id)
+            ),
+            "agent_run_id": raw_target.run_id,
+            "unit_id": str(request.unit_id or ""),
+            "model": raw_target.model,
+        },
     }
-    return raw_target, verdict_entry
+    return raw_target, cell
 
 
 def _requirement_mapping_result(
     request: ExecutorRequest,
     workspace: Workspace,
+    target: DocumentRequirementMappingExecutorTarget,
     *,
     revision_before: int,
-    basis: str,
-    requirement_key: str,
     verdict: str,
+    status: str,
     target_citations: int,
 ) -> ExecutorResult:
-    ref = f"requirement_mapping:{basis}"
+    ref = f"requirement_register:{target.register_id}"
     digest = hashlib.sha1(
-        f"{basis}:{requirement_key}:{verdict}:{target_citations}".encode("utf-8")
+        f"{target.register_id}:{target.column_id}:{target.item_id}:{verdict}:{status}:"
+        f"{target_citations}".encode("utf-8")
     ).hexdigest()
     return ExecutorResult(
         executor_id=request.executor_id,
@@ -1946,9 +1948,11 @@ def _requirement_mapping_result(
         applied_parents=dict(request.expected_parents),
         postcondition_hashes={ref: digest},
         output={
-            "status": "committed",
-            "basis": basis,
-            "requirement_key": requirement_key,
+            # ``kept``: an auditor answered the cell before the verdict landed.
+            "status": status,
+            "register_id": target.register_id,
+            "column_id": target.column_id,
+            "item_id": target.item_id,
             "verdict": verdict,
             "target_citations": target_citations,
         },
@@ -1958,18 +1962,24 @@ def _requirement_mapping_result(
 def execute_document_requirement_mapping(
     request: ExecutorRequest, raw_target: object
 ) -> ExecutorResult:
-    """Commit one requirement verdict into its basis' mapping, with the revision."""
-    target, verdict_entry = _validated_requirement_mapping(request, raw_target)
+    """Commit one verdict into its register cell, with the revision. A cell
+    the auditor answered meanwhile is left as they answered it."""
+    target, cell = _validated_requirement_mapping(request, raw_target)
     state: dict[str, object] = {}
 
-    def commit(fresh: Workspace) -> dict:
+    def commit(fresh: Workspace) -> str:
         state["revision_before"] = fresh.revision
-        return document_requirements.save_verdict(
-            fresh,
-            target.basis_meta,
-            verdict_entry,
-            total_requirements=target.total_requirements,
+        outcome = requirement_registers.record_assessment(
+            requirement_registers.get(fresh, target.register_id),
+            target.item_id,
+            target.column_id,
+            verdict=cell["verdict"],
+            note=cell["note"],
+            support=cell["support"],
+            detail=cell["detail"],
         )
+        state["status"] = "committed" if outcome == "recorded" else "kept"
+        return outcome
 
     committed = mutate(
         target.workspace,
@@ -1980,29 +1990,27 @@ def execute_document_requirement_mapping(
     return _requirement_mapping_result(
         request,
         committed.workspace,
+        target,
         revision_before=int(state["revision_before"]),
-        basis=str(target.basis_meta["basis"]),
-        requirement_key=str(verdict_entry["requirement_key"]),
-        verdict=str(verdict_entry["verdict"]),
-        target_citations=len(verdict_entry["target_citations"]),
+        verdict=str(cell["verdict"]),
+        status=str(state["status"]),
+        target_citations=len(cell["detail"]["target_citations"]),
     )
 
 
 def reconcile_document_requirement_mapping(
     request: ExecutorRequest, raw_target: object
 ) -> ExecutorReconciliation:
-    """Prove whether this requirement verdict was already committed for this run."""
-    target, verdict_entry = _validated_requirement_mapping(request, raw_target)
+    """Prove whether this verdict was already committed for this run."""
+    target, cell = _validated_requirement_mapping(request, raw_target)
     current = Workspace(target.workspace.root)
-    basis = str(target.basis_meta["basis"])
-    stored = document_requirements.load_mapping(current, basis)
-    entry = ((stored or {}).get("verdicts") or {}).get(
-        str(verdict_entry["requirement_key"])
-    )
+    record = requirement_registers.find(current, target.register_id)
+    item = requirement_registers.find_item(record, target.item_id) if record else None
+    stored = dict(((item or {}).get("cells") or {}).get(target.column_id) or {})
+    detail = dict(stored.get("detail") or {})
     if (
-        isinstance(entry, Mapping)
-        and str(entry.get("agent_run_id") or "") == target.run_id
-        and str(entry.get("unit_id") or "") == str(request.unit_id or "")
+        str(detail.get("agent_run_id") or "") == target.run_id
+        and str(detail.get("unit_id") or "") == str(request.unit_id or "")
     ):
         target.workspace = current
         return ExecutorReconciliation(
@@ -2010,13 +2018,13 @@ def reconcile_document_requirement_mapping(
             result=_requirement_mapping_result(
                 request,
                 current,
+                target,
                 revision_before=current.revision,
-                basis=basis,
-                requirement_key=str(verdict_entry["requirement_key"]),
-                verdict=str(entry.get("verdict") or ""),
-                target_citations=len(entry.get("target_citations") or []),
+                verdict=str(stored.get("value") or ""),
+                status="committed",
+                target_citations=len(detail.get("target_citations") or []),
             ),
-            reason="This requirement verdict already landed on disk.",
+            reason="This verdict already landed in the register.",
         )
     return ExecutorReconciliation("not_applied")
 

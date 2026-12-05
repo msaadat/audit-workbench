@@ -24,12 +24,12 @@ from ... import (
     document_context,
     document_outline,
     document_population,
-    document_requirements,
     document_schemas,
     documents,
     intake,
     methodology,
     model_context,
+    requirement_registers,
     templates_store,
 )
 from ... import apm_analytics
@@ -1029,16 +1029,18 @@ DOCUMENT_RETRIEVAL_CANDIDATES_SOURCE_ID = "retrieval_candidates"
 def rcm_requirement_mapping_candidates(
     workspace: Workspace,
 ) -> tuple[ContextCandidate, ...]:
-    """Current cross-document regulatory requirement mappings as cited RCM criteria."""
-    summaries = document_requirements.rcm_mapping_criteria_summary(workspace)
+    """Answered requirement registers as cited RCM criteria: each register's
+    gaps first, then what is met, with what the budget left out counted
+    (``requirement_registers.planning_summary``)."""
+    summaries = requirement_registers.planning_summary(workspace)
     return tuple(
         ContextCandidate(
-            source_ref=f"requirement_mapping:{item['basis']}",
+            source_ref=f"requirement_register:{item['register_id']}",
             source=item,
             representations={"current_artifact": item},
             metadata={
                 "source_document_id": item["source_document_id"],
-                "source_title": item["source_title"],
+                "title": item["title"],
                 "total_requirements": item["total_requirements"],
             },
         )
@@ -1047,26 +1049,28 @@ def rcm_requirement_mapping_candidates(
 
 
 def document_requirement_mapping_scope(
-    workspace: Workspace,
-    source_document_id: str,
+    source_document: Mapping[str, object],
     requirement: Mapping[str, object],
     target_documents: Iterable[Mapping[str, object]],
     retrieval_candidates: Iterable[Mapping[str, object]],
+    *,
+    source_ref: str = "",
 ) -> ContextScope:
-    """Build the local candidate scope for judging one regulatory requirement."""
-    source_doc = next(
-        (doc for doc in workspace.documents if str(doc.get("id")) == str(source_document_id)),
-        None,
-    )
-    if source_doc is None:
-        raise WorkspaceError(f"Document '{source_document_id}' not found.")
+    """Build the local candidate scope for judging one requirement.
+
+    ``source_document`` is where the requirement was read from — the
+    regulation a register was made from, or the register itself when it was
+    imported or written by hand. ``source_ref`` names the requirement in the
+    manifest (a register item's criteria ref); by default its place in the
+    source document.
+    """
+    source_document_id = str(source_document.get("document_id") or "")
+    source_ref = source_ref or f"document:{source_document_id}#req:{requirement.get('requirement_key')}"
     req_payload = {
         "source_document": {
-            "document_id": str(source_document_id),
-            "title": str(
-                source_doc.get("title") or source_doc.get("source") or source_document_id
-            ),
-            "category": str(source_doc.get("category") or ""),
+            "document_id": str(source_document.get("document_id") or ""),
+            "title": str(source_document.get("title") or ""),
+            "category": str(source_document.get("category") or ""),
         },
         "target_documents": [
             {
@@ -1136,7 +1140,7 @@ def document_requirement_mapping_scope(
         candidates={
             DOCUMENT_REQUIREMENT_SOURCE_ID: (
                 ContextCandidate(
-                    source_ref=f"document:{source_document_id}#req:{requirement.get('requirement_key')}",
+                    source_ref=source_ref,
                     source=req_payload,
                     representations={"current_artifact": req_payload},
                     metadata={

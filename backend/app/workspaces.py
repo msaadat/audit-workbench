@@ -392,20 +392,21 @@ _NATIVE_STORES: dict[str, _NativeStore] = {
     "analysis_memos": _NativeStore(
         "analysis_memos", "analysis_summary", "Analysis", ".md", "markdown", True
     ),
-    # The requirement mappings, one per basis (the source, its targets and the
-    # worker that judged them); the file holds the verdicts by requirement.
-    # ``Documents/.requirements/<basis>.json`` migrates on first read.
-    "requirement_mappings": _NativeStore(
-        "requirement_mappings", "requirement_mapping", "Requirement mappings", ".json",
-        "verdicts", False,
-    ),
     # Requirement registers (framework 4d): requirements on the left, the
-    # columns that answer them on the right. The file holds both.
+    # columns that answer them on the right. The file holds both. The
+    # requirement mappings they replaced migrate into them on first read.
     "requirement_registers": _NativeStore(
         "requirement_registers", "requirement_register", "Requirement registers", ".json",
         "content", False,
     ),
 }
+#: Where the requirement mappings were stored between framework 4a′ and 4d:
+#: one native file per basis, the verdicts by requirement. Read only to be
+#: migrated into requirement registers.
+_LEGACY_MAPPINGS = _NativeStore(
+    "requirement_mappings", "requirement_mapping", "Requirement mappings", ".json",
+    "verdicts", False,
+)
 #: Record fields stored as the row's own columns; the rest go to ``meta``.
 _FILE_ROW_FIELDS = ("id", "title", "content_type", "created", "updated")
 #: Characters a file name may not hold on any of the platforms we run on.
@@ -631,7 +632,7 @@ def _merged_rows(existing: list[dict], replaced: dict[str, list[dict]]) -> list[
     the stores' order and then any kind no store declares."""
 
     order = [store.kind for store in _NATIVE_STORES.values()]
-    kinds = order + sorted({row["kind"] for row in existing} - set(order))
+    kinds = order + sorted(({row["kind"] for row in existing} | set(replaced)) - set(order))
     merged: list[dict] = []
     for kind in kinds:
         if kind in replaced:
@@ -730,35 +731,27 @@ def _migrate_memo(root: Path) -> None:
 _LEGACY_REQUIREMENTS_DIR = "Documents/.requirements"
 
 
-def requirement_mapping_title(record: dict) -> str:
-    """A mapping's title, and so its file name: the source and what it was
-    read against."""
-
-    source = str(record.get("source_title") or record.get("source_document_id") or "Requirements")
-    targets = [
-        str(item.get("title") or item.get("document_id") or "")
-        for item in record.get("target_documents") or []
-        if isinstance(item, dict)
-    ] or [str(item) for item in record.get("target_document_ids") or []]
-    targets = [item for item in targets if item]
-    return f"{source} against {', '.join(targets)}" if targets else source
-
-
 def _migrate_requirement_mappings(root: Path) -> None:
-    """Move ``Documents/.requirements/*.json`` into the mapping store, once.
+    """Turn the requirement mappings into requirement registers, once.
 
-    A record that cannot be read is left where it is, as the old reader
-    skipped it; every other is moved and its old file removed.
+    Both places a mapping has lived are read: ``Documents/.requirements``
+    (before 4a′) and the mapping files (4a′ to 4d). Each source document's
+    mappings become one register, each set of targets a coverage column
+    (``requirement_registers.registers_from_mappings``). The registers are
+    written first, then the old records removed, so an interruption leaves
+    the mappings to migrate again — into the same registers, whose ids derive
+    from the source document. A legacy record that cannot be read is left
+    where it is, as the old reader skipped it. No revision moves.
     """
 
     folder = root / _LEGACY_REQUIREMENTS_DIR
-    if not folder.is_dir() or not any(folder.glob("*.json")):
+    has_folder = folder.is_dir() and any(folder.glob("*.json"))
+    if not has_folder and not _store_rows(root, _LEGACY_MAPPINGS):
         return
     with workspace_write_lock(root):
-        legacy = sorted(folder.glob("*.json")) if folder.is_dir() else []
-        records: list[dict] = []
+        mappings: list[dict] = []
         moved: list[Path] = []
-        for path in legacy:
+        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
@@ -766,17 +759,28 @@ def _migrate_requirement_mappings(root: Path) -> None:
             basis = str((record or {}).get("basis") or path.stem) if isinstance(record, dict) else ""
             if not basis or not _ARTIFACT_ID_RE.fullmatch(basis):
                 continue
-            records.append({
-                **record,
-                "id": basis,
-                "title": requirement_mapping_title(record),
-                "verdicts": dict(record.get("verdicts") or {}),
-            })
+            mappings.append({**record, "id": basis, "verdicts": dict(record.get("verdicts") or {})})
             moved.append(path)
-        if records:
-            _migrate_records(root, _NATIVE_STORES["requirement_mappings"], records)
+        rows = _store_rows(root, _LEGACY_MAPPINGS)
+        for row in rows:
+            try:
+                mappings.append(_file_record(root, _LEGACY_MAPPINGS, row))
+            except WorkspaceError:
+                continue
+        if mappings:
+            from .requirement_registers import registers_from_mappings
+
+            _migrate_records(
+                root, _NATIVE_STORES["requirement_registers"], registers_from_mappings(mappings)
+            )
         for path in moved:
             path.unlink(missing_ok=True)
+        if rows:
+            contents = [_native_path(root, row.get("content_path")) for row in rows]
+            _replace_store_rows(root, _LEGACY_MAPPINGS, [])
+            for path in contents:
+                path.unlink(missing_ok=True)
+            _prune_emptied(root, contents)
         try:
             folder.rmdir()
         except OSError:
@@ -892,7 +896,7 @@ def _read_artifact(root: Path, name: str) -> tuple[object, object]:
             _migrate_files(root)
         elif name == "analysis_memos":
             _migrate_memo(root)
-        elif name == "requirement_mappings":
+        elif name == "requirement_registers":
             _migrate_requirement_mappings(root)
         value = _canonical_artifact([
             _file_record(root, store, row) for row in _store_rows(root, store)
