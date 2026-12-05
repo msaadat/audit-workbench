@@ -75,7 +75,7 @@ The constraints this work set out to remove, and where each now stands:
 |---|---|
 | **The workspace layout was the data model.** A fixed set of typed directories, and nowhere for a file of a kind the code did not anticipate | Every work product is a file with a kind, provenance and currency, reached as `file:<id>`. Free files, EDA memos, requirement registers and further matrices are native files: a row in `workspace.sqlite` and a real content file under `Files/`. There is still no folder view (1g) and no generic viewer |
 | **Pages were per artifact type** | Still true. Requirement registers have a page of their own |
-| **The audit was one graph,** with the RCM row at its centre, so a checklist-only audit had no path through the product | Findings, the roll-up, observations and the report read criteria through `criteria.py`. The RCM and requirement registers both provide criteria. Once an engagement declares its criteria files, it plans, rolls up and reports over registers with no matrix. The end-to-end proof (step 5) has not been run |
+| **The audit was one graph,** with the RCM row at its centre, so a checklist-only audit had no path through the product | Findings, the roll-up, observations and the report read criteria through `criteria.py`. The RCM and requirement registers both provide criteria. Once an engagement declares its criteria files, it plans, rolls up and reports over registers with no matrix. The checklist half of step 5 has been run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); the gap-assessment half has not |
 | **Document analysis was hard-coded:** fixed map, merge and reduce prompts producing one cited narrative | The map step writes durable, typed section notes that other readers share; gap assessment reads them. Skills reading them (S4) are not built |
 | **The extension points were unused** | Skills exist (S1–S3). The knowledge-pack slot is still empty |
 | **The steering loop had no field record** | The step 0 spike passed 14 of 15 requests after one day of fixes |
@@ -844,7 +844,7 @@ built only as far as that path needs before it is widened.
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
 | 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` is not. A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026) | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
-| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | Registers, gap assessment and checklists from a document built; the end-to-end proof not run | 2, 3, 4 |
+| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); the gap assessment's end-to-end run is not done | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | In progress (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
 | 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Not started | 1–6 |
 
@@ -877,8 +877,9 @@ source. The arrow from an answered "No" to an observation was the last one
 missing, though earlier versions of this paragraph called it built: an answer
 set the requirement's result and raised nothing, and findings could only be
 drafted from a row and a test. It is built now
-([below](#a-checklist-answer-reaches-the-findings-6-december-2026)). What
-remains is running the whole path once end to end as step 5's proof.
+([below](#a-checklist-answer-reaches-the-findings-6-december-2026)). The
+whole path has now run once end to end on the real model
+([step 5 result](#step-5-result-a-branch-checklist-audit-6-december-2026)).
 
 ### Skills in chunks
 
@@ -930,9 +931,9 @@ assessing something.
   `requirement_register` was already produced by this capability.
 
 Tested in `tests/test_checklist_from_document.py`, including a run from the
-route that reads an unanalysed policy and lists its requirements. Not yet
-tried on a real model: whether the extracted list reads well enough as a
-branch-visit checklist is what the step 5 run will show.
+route that reads an unanalysed policy and lists its requirements. On the real
+model it made a usable branch-visit checklist, one item per clause (see the
+[step 5 result](#step-5-result-a-branch-checklist-audit-6-december-2026)).
 
 ### A checklist answer reaches the findings (6 December 2026)
 
@@ -982,8 +983,74 @@ is what the finding has to stand on.
   what the answer and its note say.
 
 Tested in `tests/test_register_answer_findings.py`, including a run naming a
-checklist that drafts its one finding in one model turn. Not yet tried on a
-real model.
+checklist that drafts its one finding in one model turn, and on the real model
+in the step 5 run below.
+
+### Step 5 result: a branch checklist audit (6 December 2026)
+
+The path, driven through the API as an auditor drives it, in
+`tests/test_step5_checklist_audit.py`: a policy document → **Checklist from a
+document** → the register declared the engagement's only criteria → the
+auditor answers it → **bring the report up to date**
+(`POST /engagement/current`, `report.default`). Once on the scripted model,
+which runs in the suite, and once on the configured model (`gpt6.1-sol-2`) by
+hand (`STEP5_LIVE=1`; the workspace is the test's own, under its temporary
+data root). The live run used a one-page branch cash management policy of 14
+numbered requirements and three answered exceptions: a "No" on witness
+signatures for the daily count, a "Partly" on quarterly surprise counts, and a
+"No" on the cash difference log.
+
+**It ran.** Both runs completed with no warnings, in 30 s and 102 s, about
+26k prompt tokens in all. No matrix, cycle, ruleset or test was drafted, and
+no stage that works per row was scheduled. The report run's stages were the
+document reading, planning context, memorandum, roll-up, consolidation, three
+finding drafts and the report. The roll-up raised three observations from the
+answers. Each finding cites its requirement as its criterion and its answer
+as its execution, with no test and no support issue. The report carries all
+three, marked as confirmed by an auto-mode run and not yet reviewed.
+
+**Found and fixed on the way.** On an engagement whose declared criteria hold
+no matrix, `tests.specified` read "0 RCM rows need a test" as missing work,
+and `tests.promoted_from_analysis` read the missing rows as blocked. Both are
+now satisfied with nothing to do (`_shared.matrix_unused`) and are not
+scheduled. An answer's observation summary doubled its full stop.
+
+**The checklist reads well.** It has one item per numbered clause, and the
+actor, timing, threshold and evidence expected are mostly where they belong.
+Two faults: "Not stated" is written as an actor rather than left blank, and
+one item's threshold repeats its actor ("Two authorised officers").
+
+**What is still wrong:**
+
+- **The report did not count answers as coverage** (fixed since). Its scope
+  limitations said "no completed control or test coverage is recorded" and
+  that "the supplied policy alone cannot establish whether controls
+  operated", over an engagement whose 14 requirements were all answered on
+  the visit: the opening and the conclusion were given matrix rows and tests
+  as their coverage, both zero, and the conclusion's list of what was
+  concluded held only rows. The report context now carries one coverage
+  reading over every criterion in scope (`report._coverage`): requirements,
+  how many were answered during fieldwork, how many were tested, and how they
+  came out. The opening's `coverage` carries it, and both prompts say an
+  answered requirement is performed work. The conclusion is given the
+  requirements' results, and those not met by name, capped at 25. The
+  statistics gain `criteria`, `criteria_concluded`, `requirements` and
+  `requirements_answered`, and the deterministic fallback says "answers to 14
+  of 14 requirements" where it said "0 tests over 0 controls". Held by the
+  scripted step 5 test; the live run has not been repeated since.
+- **The finding narratives speak of the mechanics.** They write "the
+  response", "the requirements register" and the file name
+  `branch-cash-policy.txt`, which the finding template forbids. One added a
+  currency ("Rs. 740") the answer did not state. The run attached the policy
+  itself as each answer's support, which a real visit would not, and which
+  invites citing it. The finding prompt's answer paragraph needs to say that
+  the condition is what was found, not who recorded it where.
+- **The memorandum and the report's introduction** have no engagement brief
+  to work from and say so ("the audited entity and branches are not
+  identified"). That is honest, and a real engagement would supply one.
+
+**Not run:** the gap-assessment half of step 5. It bills a model call per
+requirement and target, and it waits for a decision to run it.
 
 ### Step 4 in chunks: files define the graph
 
@@ -1003,8 +1070,13 @@ real model.
   outcomes.
 - The home card's phases (`engagement_progress`) do not come from the file
   graph.
-- `tests.specified` reads "0 RCM rows need…" as missing on an engagement
-  without a matrix, and stages with nothing to do run and say so.
+- ~~`tests.specified` reads "0 RCM rows need…" as missing on an engagement
+  without a matrix~~: fixed for an engagement that declared its criteria and
+  no matrix among them (`_shared.matrix_unused`), where `tests.specified` and
+  `tests.promoted_from_analysis` are satisfied with nothing to do and are not
+  scheduled. An undeclared engagement with no matrix still reads as one
+  part-way to drafting it. Stages with nothing to do elsewhere still run and
+  say so.
 - `GRAPH_MISFITS` and `PRODUCES_MISMATCHES` are recorded, not resolved.
 - The memorandum itself still takes every memo; only drafting a scoped matrix
   narrows it.

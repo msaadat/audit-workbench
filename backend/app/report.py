@@ -20,6 +20,7 @@ from . import (
     doc_tests,
     llm,
     rcm_execution,
+    requirement_registers,
     templates_store,
 )
 from .text import counted, verb
@@ -58,6 +59,47 @@ class _Criteria:
 
     def of_kind(self, kind: str) -> list[criteria.Item]:
         return [item for item in self.items if item.kind == kind]
+
+
+#: Requirements not met, or partly met, the conclusion call is shown by name.
+_CONCLUSION_REQUIREMENT_LIMIT = 25
+
+
+def _answered(workspace: Workspace, item: criteria.Item) -> bool:
+    """Whether a person answered this criterion during the work: a
+    requirement whose answer columns carry a result."""
+
+    if item.kind != requirement_registers.CRITERIA_KIND:
+        return False
+    record = criteria.PROVIDERS[item.kind].record(workspace, item.id)
+    return record is not None and requirement_registers.answer_state(record) is not None
+
+
+def _coverage(workspace: Workspace, in_scope: _Criteria) -> dict:
+    """What the work concluded on, whatever the criteria are and however each
+    was concluded: controls by their tests, requirements by the auditor's
+    answers or their tests.
+
+    The report used to count only matrix rows and tests. Over a checklist
+    audit — every requirement answered on the visit, no matrix, no test —
+    that read as an engagement with no operating evidence at all, and the
+    drafting calls said so.
+    """
+
+    requirements = in_scope.of_kind(requirement_registers.CRITERIA_KIND)
+    requirement_results = {state: 0 for state in criteria.RESULT_STATES}
+    for item in requirements:
+        if item.result.state in requirement_results:
+            requirement_results[item.result.state] += 1
+    return {
+        "criteria": len(in_scope.items),
+        "concluded": sum(item.result.concluded for item in in_scope.items),
+        "controls": len(in_scope.of_kind("rcm")),
+        "requirements": len(requirements),
+        "requirements_answered": sum(_answered(workspace, item) for item in requirements),
+        "requirements_tested": sum(bool(item.procedures) for item in requirements),
+        "requirement_results": requirement_results,
+    }
 
 _PLANNING_FIELDS = ("objective", "entity", "period", "scope", "materiality")
 
@@ -584,6 +626,7 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
     # Read after the roll-up, so each item's result is the one just computed.
     in_scope = _Criteria(workspace, document_tests)
     rcm_items = {item.id: item for item in in_scope.of_kind("rcm")}
+    coverage = _coverage(workspace, in_scope)
     return {
         "workspace": {"id": workspace.id, "name": workspace.name, "description": workspace.description},
         "planning": {
@@ -637,11 +680,16 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
         "completion": completion,
         "preliminary": completion["status"] != "completed",
         "incomplete_coverage": incomplete_coverage,
+        "coverage": coverage,
         "statistics": {
             "rcm_rows": len(workspace.rcm),
             "risk_distribution": risk_distribution,
             "tests": sum(len(in_scope.tests(item)) for item in in_scope.items),
             "data_tests": len(linked_data_tests), "findings": len(supported),
+            "criteria": coverage["criteria"],
+            "criteria_concluded": coverage["concluded"],
+            "requirements": coverage["requirements"],
+            "requirements_answered": coverage["requirements_answered"],
             "draft_findings": len(workspace.findings) - len(supported),
             "document_tests": len(document_tests.tests), **totals,
         },
@@ -1162,12 +1210,28 @@ def _scope_body(context: dict) -> str:
     return "\n".join(lines)
 
 
+def _recorded_work(stats: dict) -> str:
+    """What fieldwork did, in the terms the engagement's criteria call for."""
+
+    parts = []
+    if stats.get("rcm_rows") or stats.get("tests") or not stats.get("requirements"):
+        parts.append(
+            f"{counted(stats['tests'], 'test')} over {counted(stats['rcm_rows'], 'control')}"
+        )
+    if stats.get("requirements"):
+        parts.append(
+            f"answers to {stats.get('requirements_answered') or 0} of "
+            f"{counted(stats['requirements'], 'requirement')}"
+        )
+    return (
+        f"Fieldwork recorded {counted(stats['findings'], 'confirmed finding')} across "
+        + " and ".join(parts) + "."
+    )
+
+
 def _conclusion_body(context: dict, band: dict) -> str:
     stats = context["statistics"]
-    recorded = (
-        f"Fieldwork recorded {counted(stats['findings'], 'confirmed finding')} across "
-        f"{counted(stats['tests'], 'test')} over {counted(stats['rcm_rows'], 'control')}."
-    )
+    recorded = _recorded_work(stats)
     if not band["assignable"]:
         return (
             "No overall rating is assigned because "
@@ -1265,6 +1329,10 @@ OVERVIEW_SYSTEM = (
     "records, sourcing documentation, and so on — and say what each gap prevents "
     "the report from concluding. Reproducing the list is not a disclosure; a "
     "reader will not read twenty bullets.\n"
+    "`coverage` counts what the work concluded on: controls tested, and "
+    "requirements answered by the auditor during fieldwork. An answered "
+    "requirement is performed work with a result, and is coverage as a test "
+    "is; do not report it as missing operating evidence.\n"
     "Use only the supplied context. Do not preview the conclusion, do not assign "
     "a rating, do not name tests or other workbench identifiers, and do not "
     "invent an authority, a period, or a criterion the context lacks."
@@ -1282,7 +1350,9 @@ CONCLUSION_SYSTEM = (
     "control environment: what the pattern across control conclusions and "
     "findings shows about how well the process is controlled, and where the "
     "weight of the risk sits. Do not recount the findings one by one. Disclose "
-    "incomplete coverage.\n"
+    "incomplete coverage. `requirements`, where supplied, are the "
+    "requirements the auditor answered during fieldwork: conclusions on "
+    "criteria, as control conclusions are.\n"
     "Any figure you state must match `statistics` exactly — but state only the "
     "few that carry the conclusion. Reciting the set is not a conclusion, and a "
     "senior reader will not read past it.\n"
@@ -1353,6 +1423,10 @@ def _overview_call_context(workspace: Workspace, context: dict) -> dict:
         "coverage": {
             "controls": context["statistics"]["rcm_rows"],
             "tests": context["statistics"]["tests"],
+            "requirements": context["coverage"]["requirements"],
+            "requirements_answered_during_fieldwork": context["coverage"]["requirements_answered"],
+            "criteria_concluded": context["coverage"]["concluded"],
+            "criteria": context["coverage"]["criteria"],
         },
         "scope_limitations": _limitation_texts(context),
         "preliminary": context["preliminary"],
@@ -1379,6 +1453,27 @@ def _conclusion_call_context(context: dict, band: dict) -> dict:
             }
             for row in context["rcm"]
         ],
+        # The registers' requirements: how they came out, and by name the ones
+        # that were not met. Met ones are counted, not listed: a checklist of
+        # two hundred is a pattern to read, not a list to recount.
+        **(
+            {
+                "requirements": {
+                    "total": context["coverage"]["requirements"],
+                    "answered_during_fieldwork": context["coverage"]["requirements_answered"],
+                    "results": context["coverage"]["requirement_results"],
+                    "not_met_or_partly_met": [
+                        {"group": entry.get("group"), "requirement": entry.get("criterion"),
+                         "result": (entry.get("result") or {}).get("state")}
+                        for entry in context.get("criteria") or []
+                        if entry.get("kind") == requirement_registers.CRITERIA_KIND
+                        and (entry.get("result") or {}).get("state") in ("not_met", "partly_met")
+                    ][:_CONCLUSION_REQUIREMENT_LIMIT],
+                }
+            }
+            if context["coverage"]["requirements"]
+            else {}
+        ),
         "findings": [
             {
                 "id": item.get("id"),

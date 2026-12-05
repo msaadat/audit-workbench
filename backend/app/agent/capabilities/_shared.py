@@ -417,6 +417,23 @@ def scoped_observations(workspace: Workspace, scope: dict) -> list[dict]:
     ]
 
 
+def matrix_unused(workspace: Workspace) -> bool:
+    """Whether the engagement declared its criteria and no matrix is among them.
+
+    Then a stage that works per row has nothing it could ever do, which is
+    not the same as work it has not done yet. An engagement that declared
+    nothing may be part-way to a matrix it has not drafted, and is planned as
+    a controls audit, as it always was (``file_graph.excluded_outcomes``).
+    """
+
+    from ... import criteria, rcm_files
+
+    declared = criteria.declared_sources(workspace)
+    return bool(declared) and not any(
+        source.partition(".")[0] == rcm_files.KIND for source in declared
+    )
+
+
 def narrows_rows(workspace: Workspace, scope: dict) -> bool:
     """Whether the request named anything that selects rows of the matrix."""
 

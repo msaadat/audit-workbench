@@ -31,6 +31,7 @@ from ...text import counted, verb
 from ...workspaces import Workspace
 from ..workflow import Capability, Readiness, UnitSpec, semantic_unit_id
 from ..workflows import audit as audit_workflow
+from ._shared import matrix_unused as _matrix_unused
 from ._shared import named_test_ids_for_row as _named_test_ids_for_row
 from ._shared import rows as _rows
 from ._shared import target_rcm_ids as _target_rcm_ids
@@ -245,6 +246,10 @@ def _awaits_cycle_test(workspace: Workspace, row: dict, tests: list[dict]) -> bo
 
 
 def _specified_ready(workspace: Workspace, scope: dict) -> Readiness:
+    if _matrix_unused(workspace):
+        # Tests are written per row; an engagement whose declared criteria
+        # hold no matrix has none to write.
+        return Readiness("satisfied", details={"ready": 0, "total": 0, "no_matrix": True})
     rows = _rows(workspace, scope)
     total = len(rows)
     grouped = _by_row(_scoped_manifest(workspace, scope))
@@ -387,6 +392,10 @@ def _promotion_ready(workspace: Workspace, scope: dict) -> Readiness:
     base tables would leave the rest silently unanswered — which is the exact
     shape of the loss this capability exists to close.
     """
+    if _matrix_unused(workspace):
+        # A procedure is promoted into a row's tests; with no matrix among
+        # the declared criteria there is no row to fit it to, and nothing owed.
+        return Readiness("satisfied", details={"pending": 0, "no_matrix": True})
     if not workspace.rcm:
         return Readiness(
             "blocked",

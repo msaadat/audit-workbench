@@ -494,7 +494,7 @@ def _answer_evidence(
 
 
 def _answer_summary(material: Mapping) -> str:
-    requirement = str(material.get("requirement") or "").strip()
+    requirement = str(material.get("requirement") or "").strip().rstrip(".")
     note = str(material.get("note") or "").strip()
     text = (
         f"{material.get('column') or 'Answer'}: {material.get('value')} — "
