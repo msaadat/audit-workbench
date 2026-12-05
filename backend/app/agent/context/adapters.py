@@ -1915,7 +1915,9 @@ def _scored_document_types(
 
 
 def test_generate_schema_candidates(
-    workspace: Workspace, row: Mapping[str, object]
+    workspace: Workspace,
+    row: Mapping[str, object],
+    document_types: Iterable[str] | None = None,
 ) -> tuple[ContextCandidate, ...]:
     """The induced vocabulary one RCM row's tests may be written against.
 
@@ -1936,9 +1938,15 @@ def test_generate_schema_candidates(
     :func:`cycle_scope`: a budget that dropped one schema would leave a
     turn writing questions against a vocabulary with a hole in it and nothing
     saying where. Starved, the source reports as starved.
+
+    ``document_types`` bounds the catalog first: a row of a matrix covering
+    part of the engagement is written against the evidence it covers.
     """
 
     catalog = cycle_linking.schema_catalog(workspace)
+    if document_types is not None:
+        held = set(document_types)
+        catalog = [entry for entry in catalog if entry.get("document_type") in held]
     if not catalog:
         return ()
     by_type = {str(entry.get("document_type") or ""): entry for entry in catalog}
@@ -2177,6 +2185,42 @@ def test_generate_table_metadata_candidates(
     return tuple(candidates)
 
 
+def _covered(candidates, covered, key) -> tuple[ContextCandidate, ...]:
+    """The candidates whose key a matrix covers; all of them for ``None``."""
+
+    candidates = tuple(candidates or ())
+    if covered is None:
+        return candidates
+    held = set(covered)
+    return tuple(candidate for candidate in candidates if key(candidate) in held)
+
+
+def _covered_types(candidates, covered_types) -> tuple[ContextCandidate, ...]:
+    """The evidence-types item narrowed to the types a matrix covers."""
+
+    candidates = tuple(candidates or ())
+    if covered_types is None:
+        return candidates
+    narrowed = []
+    for candidate in candidates:
+        items = [
+            item for item in (candidate.source or {}).get("types") or []
+            if str(item.get("document_type") or "") in covered_types
+        ]
+        if not items:
+            continue
+        content = {"types": items}
+        narrowed.append(
+            replace(
+                candidate,
+                source=content,
+                representations={"cycle_schema": content},
+                metadata={"document_types": [str(item.get("document_type") or "") for item in items]},
+            )
+        )
+    return tuple(narrowed)
+
+
 def test_generate_shared_candidates(
     workspace: Workspace,
     *,
@@ -2281,6 +2325,34 @@ def test_generate_scope(
         if matrix == rcm_files.DEFAULT
         else cycle_linking.candidate(workspace, matrix)
     )
+    # What the row's matrix covers (slice 3). The shared candidates are the
+    # engagement's; a scoped row reads its matrix's tables, documents and the
+    # evidence types those documents hold. A type's count stays the
+    # engagement's: a step names a type, and runs over every document of it.
+    covered_tables, covered_documents = matrix_scope_names(workspace, matrix)
+    covered_types = (
+        None
+        if covered_documents is None
+        else {
+            str(entry["document_type"])
+            for entry in document_classification.evidence_type_counts(
+                workspace, covered_documents
+            )
+        }
+    )
+    tables = _covered(
+        workspace_candidates[TEST_GENERATE_TABLE_METADATA_SOURCE_ID],
+        covered_tables,
+        lambda candidate: str(candidate.metadata.get("table") or ""),
+    )
+    documents = _covered(
+        workspace_candidates[TEST_GENERATE_DOCUMENT_SOURCE_ID],
+        covered_documents,
+        lambda candidate: candidate.source_ref.partition(":")[2],
+    )
+    evidence_types = _covered_types(
+        workspace_candidates[TEST_GENERATE_EVIDENCE_TYPE_SOURCE_ID], covered_types
+    )
     return ContextScope(
         candidates={
             TEST_GENERATE_PLANNING_SOURCE_ID: (
@@ -2292,9 +2364,7 @@ def test_generate_scope(
                 ),
             ),
             TEST_GENERATE_ROW_SOURCE_ID: test_draft_row_candidates(workspace, rcm_id),
-            TEST_GENERATE_TABLE_METADATA_SOURCE_ID: workspace_candidates[
-                TEST_GENERATE_TABLE_METADATA_SOURCE_ID
-            ],
+            TEST_GENERATE_TABLE_METADATA_SOURCE_ID: tables,
             TEST_GENERATE_TRANSACTION_EVIDENCE_SOURCE_ID: (
                 ContextCandidate(
                     source_ref=f"transaction-evidence:{rcm_id}",
@@ -2303,14 +2373,10 @@ def test_generate_scope(
                     metadata={"rcm_id": str(rcm_id)},
                 ),
             ),
-            TEST_GENERATE_DOCUMENT_SOURCE_ID: workspace_candidates[
-                TEST_GENERATE_DOCUMENT_SOURCE_ID
-            ],
-            TEST_GENERATE_EVIDENCE_TYPE_SOURCE_ID: workspace_candidates[
-                TEST_GENERATE_EVIDENCE_TYPE_SOURCE_ID
-            ],
+            TEST_GENERATE_DOCUMENT_SOURCE_ID: documents,
+            TEST_GENERATE_EVIDENCE_TYPE_SOURCE_ID: evidence_types,
             TEST_GENERATE_SCHEMA_SOURCE_ID: test_generate_schema_candidates(
-                workspace, row
+                workspace, row, covered_types
             ),
             TEST_GENERATE_METHODOLOGY_SOURCE_ID: workspace_candidates[
                 TEST_GENERATE_METHODOLOGY_SOURCE_ID

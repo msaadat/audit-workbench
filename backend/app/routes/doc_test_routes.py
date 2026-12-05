@@ -16,6 +16,7 @@ from .. import (
     document_population,
     document_schemas,
     projection_cache,
+    rcm_files,
     working_papers,
     workspaces,
 )
@@ -56,6 +57,12 @@ def list_cycle_rulesets(workspace_id: str, matrix: str | None = Query(None)):
     effective = cycle_rulesets.effective(ws, named or cycle_rulesets.DEFAULT_MATRIX)
     return {
         "items": cycle_rulesets.list_rulesets(ws, named),
+        # Which matrix a ruleset is for, by title, once there are several.
+        "matrix_titles": (
+            {entry["id"]: entry["title"] for entry in rcm_files.instances(ws)}
+            if ws.rcm_files
+            else {}
+        ),
         "effective_ruleset_id": (effective or {}).get("ruleset_id"),
         # What a proposal can be written against at all.
         "schemas": document_schemas.list_schemas(ws),

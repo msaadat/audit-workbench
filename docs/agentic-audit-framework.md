@@ -2020,6 +2020,31 @@ Still engagement-wide: test generation's evidence documents for a scoped row,
 cycle), `planning.rcm_revised` and `planning.change_assessed`, and the
 record's RCM row and home card, which count every matrix as one.
 
+**4f leftovers closed (5 December 2026).** Four of the five gaps above; matrix
+revision stays default-only until an engagement needs it.
+
+- **A scoped row's tests.** `test_generate_scope` narrows the stage's shared
+  candidates to the row's matrix: its tables, its documents, and the evidence
+  types and schemas its documents hold. A type's count stays the engagement's,
+  since a document step names a type and runs over every document of it.
+- **The schema basis.** `cycle_rulesets.schema_basis(ws, matrix)` digests the
+  schemas of the types a matrix's documents hold, so a schema induced for
+  evidence outside its scope leaves its cycle current. Stamped and compared per
+  matrix; the default's is every type, as before.
+- **The record.** With several matrices the planning phase's issues name each:
+  one holding no rows yet, and each one's rows without a test. The summary says
+  how many matrices the rows are in, and the phase carries `matrices`. One
+  matrix reads exactly as before.
+- **The vouching cause.** `_unvouching_matrix` picks the matrix whose rules
+  name an unvouched type, else the first asking for transaction-cycle evidence,
+  else the default, and the cause is that matrix's own (its attributes, rules
+  and effective ruleset), named in the sentence and in `details["matrix"]`.
+- **The rules review.** `GET /cycle-rulesets` carries `matrix_titles` once
+  there are several matrices; the review on the Document Tests page labels each
+  ruleset with its matrix.
+
+Tested in `tests/test_rcm_files.py`.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

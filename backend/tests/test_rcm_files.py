@@ -627,4 +627,97 @@ async def test_the_cycle_page_draws_and_reviews_one_matrixs_cycle():
     assert engagement["ruleset"]["ruleset_id"] == default["ruleset_id"]
     assert [item["ruleset_id"] for item in listed["items"]] == [other["ruleset_id"]]
     assert len(every["items"]) == 2
+    # The review names each ruleset's matrix once there are several.
+    assert every["matrix_titles"] == {"default": "Risk and control matrix", matrix: "Settlement"}
     assert missing.status_code >= 400
+
+
+def test_a_scoped_rows_tests_are_written_against_what_its_matrix_covers(monkeypatch):
+    from app.agent.context import adapters
+
+    ws, deal, _confirmation = _scoped_engagement(monkeypatch)
+    matrix = rcm_files.create(
+        ws, title="Dealing", drafted=True, scope={"tables": ["payroll"], "documents": [deal]}
+    )["id"]
+    scoped = ws.add_rcm({"process": "Deal", "risk": "Unconfirmed deal", "file_id": matrix})
+    default = ws.add_rcm({"process": "Deal", "risk": "Unauthorised deal"})
+
+    def read(row):
+        scope = adapters.test_generate_scope(ws, row["id"])
+        tables = sorted(
+            c.metadata["table"]
+            for c in scope.candidates[adapters.TEST_GENERATE_TABLE_METADATA_SOURCE_ID]
+        )
+        evidence = [
+            t for c in scope.candidates[adapters.TEST_GENERATE_EVIDENCE_TYPE_SOURCE_ID]
+            for t in c.metadata["document_types"]
+        ]
+        schemas = [
+            t for c in scope.candidates[adapters.TEST_GENERATE_SCHEMA_SOURCE_ID]
+            for t in c.metadata["document_types"]
+        ]
+        return tables, sorted(evidence), sorted(schemas)
+
+    assert read(scoped) == (["payroll"], ["treasury_deal_ticket"], ["treasury_deal_ticket"])
+    tables, evidence, _schemas = read(default)
+    assert tables == ["invoices", "payroll"]
+    assert evidence == ["fx_contract", "treasury_deal_ticket"]
+
+
+def test_a_matrix_is_designed_against_the_schemas_of_what_it_covers(monkeypatch):
+    from app import cycle_rulesets, document_schemas
+
+    ws, deal, _confirmation = _scoped_engagement(monkeypatch)
+    matrix = rcm_files.create(ws, title="Dealing", drafted=True, scope={"documents": [deal]})["id"]
+    before = (cycle_rulesets.schema_basis(ws), cycle_rulesets.schema_basis(ws, matrix))
+
+    # A schema the matrix's documents do not hold moves the engagement's basis
+    # and leaves the matrix's standing.
+    document_schemas.save_schema(ws, "fx_contract", _CONFIRMATION_FIELDS[:1])
+    after = (cycle_rulesets.schema_basis(ws), cycle_rulesets.schema_basis(ws, matrix))
+    assert after[0] != before[0] and after[1] == before[1]
+    document_schemas.save_schema(ws, "treasury_deal_ticket", _DEAL_FIELDS[:1])
+    assert cycle_rulesets.schema_basis(ws, matrix) != before[1]
+
+
+def test_the_record_answers_for_each_matrix():
+    from app import engagement_progress
+
+    ws, matrix, drafted, imported = _engagement()
+    empty = rcm_files.create(ws, title="Treasury")
+
+    issues = engagement_progress.rcm_issues(ws, [drafted["id"]])
+    assert issues == [
+        "Risk and control matrix: 1 RCM row has no test.",
+        "Treasury: no risks or controls are recorded yet.",
+    ]
+    # One matrix, as before: no names.
+    lone = workspaces.create_workspace("One matrix")
+    row = lone.add_rcm({"process": "Pay", "risk": "Duplicate payments"})
+    assert engagement_progress.rcm_issues(lone, [row["id"]]) == ["1 RCM row has no test."]
+
+
+def test_the_unvouched_cause_is_asked_of_the_matrix_whose_rules_should_vouch():
+    from app import cycle_rulesets
+    from app.agent.capabilities import tests as test_capabilities
+
+    ws, matrix = _rules_engagement()
+    ws.add_rcm(
+        {
+            "process": "Settle",
+            "risk": "Unconfirmed settlement",
+            "file_id": matrix,
+            "control_attributes": [{
+                "key": "confirmed",
+                "assertion": "Existence",
+                "requirement": "Each settlement is confirmed by the counterparty.",
+                "evidence_kind": "transaction_cycle",
+            }],
+        }
+    )
+    pending = cycle_rulesets.save(ws, _rules("Settlement"), proposed_by="agent", matrix=matrix)
+
+    assert test_capabilities._unvouching_matrix(ws, ["fx_contract"]) == matrix
+    cause, sentence, ruleset_id = test_capabilities._unvouched_cause(ws, ["fx_contract"])
+    assert cause == "ruleset_unapproved" and ruleset_id == pending["ruleset_id"]
+    assert sentence.startswith("in Settlement, ")

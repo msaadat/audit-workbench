@@ -36,7 +36,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from . import analysis_memos, data_tests, doc_tests, rcm_execution, report
+from . import analysis_memos, data_tests, doc_tests, rcm_execution, rcm_files, report
 from .agent import capabilities as audit_capabilities
 from .workspaces import TERMINAL_TEST_STATUSES, Workspace
 from .text import counted, verb
@@ -125,15 +125,35 @@ def apm_issues(workspace: Workspace) -> list[str]:
 
 
 def rcm_issues(workspace: Workspace, rows_without_tests: list) -> list[str]:
-    """What holds the RCM back, given the coverage pass over its rows."""
+    """What holds the RCM back, given the coverage pass over its rows.
+
+    With several matrices (framework 4f) each is answered for by name: one
+    holding no rows yet, and the rows of each without a test, so a second
+    matrix still waiting is not hidden inside the first one's count.
+    """
+    if not workspace.rcm_files:
+        issues = []
+        if not workspace.rcm:
+            issues.append("No risks or controls are recorded in the RCM.")
+        if rows_without_tests:
+            issues.append(
+                f"{counted(len(rows_without_tests), 'RCM row')} "
+                f"{verb(len(rows_without_tests), 'has', 'have')} no test."
+            )
+        return issues
+    untested = {str(value) for value in rows_without_tests}
     issues = []
-    if not workspace.rcm:
-        issues.append("No risks or controls are recorded in the RCM.")
-    if rows_without_tests:
-        issues.append(
-            f"{counted(len(rows_without_tests), 'RCM row')} "
-            f"{verb(len(rows_without_tests), 'has', 'have')} no test."
-        )
+    for matrix in rcm_files.instances(workspace):
+        held = rcm_files.drafted_rows(workspace, matrix["id"])
+        if not held:
+            issues.append(f"{matrix['title']}: no risks or controls are recorded yet.")
+            continue
+        missing = sum(str(row.get("id")) in untested for row in held)
+        if missing:
+            issues.append(
+                f"{matrix['title']}: {counted(missing, 'RCM row')} "
+                f"{verb(missing, 'has', 'have')} no test."
+            )
     return issues
 
 
@@ -197,10 +217,13 @@ def _engagement_state_uncached(workspace: Workspace) -> dict:
         for item in [*workspace.data_tests, *tests]
         if item.get("rcm_id") in linked_rows
     ]
+    matrix_count = 1 + len(workspace.rcm_files)
     planning_summary = (
         "Planning context and RCM test coverage are complete."
         if planning_complete else (
-            f"{counted(len(workspace.rcm), 'RCM row')} and {counted(len(linked_tests), 'test')}."
+            f"{counted(len(workspace.rcm), 'RCM row')}"
+            + (f" in {matrix_count} matrices" if matrix_count > 1 else "")
+            + f" and {counted(len(linked_tests), 'test')}."
         )
     )
 
@@ -433,7 +456,8 @@ def _engagement_state_uncached(workspace: Workspace) -> dict:
 
     phases = [
         _phase("planning", phase_planning_state, planning_complete, planning_summary,
-               {"rcm_rows": len(workspace.rcm), "tests": len(linked_tests)}, planning_issues,
+               {"rcm_rows": len(workspace.rcm), "tests": len(linked_tests),
+                "matrices": matrix_count}, planning_issues,
                sub=[
                    _subphase("eda", "EDA", eda_started, eda_issues, _target("analysis")),
                    _subphase("apm", "APM", started_apm, issues_apm, _target("apm")),

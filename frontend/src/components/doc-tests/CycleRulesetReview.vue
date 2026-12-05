@@ -45,6 +45,18 @@ function roleType(name: string): string {
   return selected.value?.roles.find(role => role.name === name)?.document_type ?? name
 }
 
+/** The matrix a ruleset is for, by title, where the engagement has several. */
+function matrixTitle(item: { matrix?: string }): string {
+  const titles = listing.value?.matrix_titles ?? {}
+  return Object.keys(titles).length > 1 ? titles[item.matrix || 'default'] ?? '' : ''
+}
+
+function pickerLabel(item: CycleRuleset): string {
+  const label = item.cycle_label || item.ruleset_id
+  const title = props.matrix ? '' : matrixTitle(item)
+  return title ? `${label} · ${title}` : label
+}
+
 async function load(): Promise<void> {
   busy.value = true
   try {
@@ -119,12 +131,16 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
         <Button
           v-for="item in reviewable"
           :key="item.ruleset_id"
-          :label="item.cycle_label || item.ruleset_id"
+          :label="pickerLabel(item)"
           size="small"
           :outlined="item.ruleset_id !== selected.ruleset_id"
           @click="select(item.ruleset_id)"
         />
       </div>
+
+      <p v-if="!props.matrix && matrixTitle(selected)" class="aw-type-meta" data-testid="ruleset-matrix">
+        The cycle of the {{ matrixTitle(selected) }} matrix.
+      </p>
 
       <Message
         v-if="selected.concerns.length"

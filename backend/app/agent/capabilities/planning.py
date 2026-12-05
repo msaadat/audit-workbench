@@ -274,7 +274,7 @@ def matrix_cycle_readiness(workspace: Workspace, instance: str = rcm_files.DEFAU
     steps = cycle.get("steps") or []
     if not steps:
         return Readiness("missing", ("no cycle has been designed",))
-    current_basis = cycle_rulesets.schema_basis(workspace)
+    current_basis = cycle_rulesets.schema_basis(workspace, instance)
     stamped_basis = cycle.get("schema_basis")
     if (
         stamped_basis is None

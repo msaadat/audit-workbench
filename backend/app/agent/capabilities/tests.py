@@ -17,6 +17,8 @@ declared context. The dependency edges come from the authoritative graph in
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from ... import (
     analysis_promotion,
     cycle_measurement,
@@ -99,7 +101,51 @@ def _unvouched_types(workspace: Workspace) -> list[str]:
     })
 
 
-def _unvouched_cause(workspace: Workspace) -> tuple[str, str, str]:
+def _unvouching_matrix(workspace: Workspace, unvouched: Iterable[str] = ()) -> str:
+    """The matrix whose rules should have vouched these types (framework 4f).
+
+    Each matrix has its own cycle attributes and its own rules: the one whose
+    rules name an unvouched type, else the first asking for
+    transaction-cycle evidence, else the default.
+    """
+
+    matrices = [rcm_files.DEFAULT, *(str(record["id"]) for record in workspace.rcm_files)]
+    wanted = set(unvouched)
+
+    def names_unvouched(matrix: str) -> bool:
+        return any(
+            str(role.get("document_type") or "") in wanted
+            for record in cycle_rulesets.list_rulesets(workspace, matrix)
+            if str(record.get("status")) != "rejected"
+            for role in record.get("roles") or []
+        )
+
+    return next(
+        (matrix for matrix in matrices if names_unvouched(matrix)),
+        next(
+            (matrix for matrix in matrices if _cycle_attributes(workspace, matrix)),
+            rcm_files.DEFAULT,
+        ),
+    )
+
+
+def _unvouched_cause(
+    workspace: Workspace, unvouched: Iterable[str] = ()
+) -> tuple[str, str, str]:
+    """Why nothing vouches records that were extracted to be vouched, asked of
+    the matrix whose rules should have (:func:`_unvouching_matrix`); with
+    several matrices the sentence names it."""
+
+    matrix = _unvouching_matrix(workspace, unvouched)
+    cause, because, ruleset_id = _matrix_unvouched_cause(workspace, matrix)
+    if workspace.rcm_files:
+        because = f"in {rcm_files.title_of(workspace, matrix)}, {because}"
+    return cause, because, ruleset_id
+
+
+def _matrix_unvouched_cause(
+    workspace: Workspace, matrix: str = rcm_files.DEFAULT
+) -> tuple[str, str, str]:
     """Why nothing vouches records that were extracted to be vouched.
 
     ``_unvouched_types`` deliberately detects the gap from the records, so that
@@ -118,13 +164,13 @@ def _unvouched_cause(workspace: Workspace) -> tuple[str, str, str]:
     specific proposal is what the reader has to go and look at.
     """
 
-    if not _cycle_attributes(workspace):
+    if not _cycle_attributes(workspace, matrix):
         return (
             "no_cycle_attribute",
             "the matrix classified no control attribute as transaction_cycle",
             "",
         )
-    rulesets = cycle_rulesets.list_rulesets(workspace)
+    rulesets = cycle_rulesets.list_rulesets(workspace, matrix)
     if not rulesets:
         return (
             "no_ruleset",
@@ -132,7 +178,7 @@ def _unvouched_cause(workspace: Workspace) -> tuple[str, str, str]:
             "design proposed no rules linking the documents",
             "",
         )
-    approved = cycle_rulesets.effective(workspace)
+    approved = cycle_rulesets.effective(workspace, matrix)
     if approved is None:
         pending = [
             record for record in rulesets
@@ -236,13 +282,16 @@ def _specified_ready(workspace: Workspace, scope: dict) -> Readiness:
     if total and ready == total:
         unvouched = _unvouched_types(workspace)
         if unvouched:
-            cause, because, ruleset_id = _unvouched_cause(workspace)
+            cause, because, ruleset_id = _unvouched_cause(workspace, unvouched)
+            matrix = _unvouching_matrix(workspace, unvouched)
             details = {
                 "ready": ready,
                 "total": total,
                 "unvouched_types": unvouched,
                 "unvouched_cause": cause,
             }
+            if matrix != rcm_files.DEFAULT:
+                details["matrix"] = matrix
             if ruleset_id:
                 details["ruleset_id"] = ruleset_id
             return Readiness(

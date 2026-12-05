@@ -473,7 +473,7 @@ def execute_cycle(request: ExecutorRequest, raw_target: object) -> ExecutorResul
             # The vocabulary the rules were written in. Stamped even
             # where no rules were owed, so a cycle designed against
             # these schemas is current against them either way.
-            "schema_basis": cycle_rulesets.schema_basis(fresh),
+            "schema_basis": cycle_rulesets.schema_basis(fresh, target.matrix),
         }
         # Both writers re-validate the shape against what this workspace
         # actually holds. The drafting gate checked it against the lists the

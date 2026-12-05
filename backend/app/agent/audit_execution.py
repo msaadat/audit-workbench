@@ -2082,7 +2082,7 @@ class AuditWorkflowExecution(ActionExecution):
                     # a schema induced or re-derived since moves the unit's
                     # input hash, so a persisted design is never reused as one
                     # written against today's vocabulary.
-                    "schema_basis": cycle_rulesets.schema_basis(self.ws),
+                    "schema_basis": cycle_rulesets.schema_basis(self.ws, matrix),
                 },
                 activity={
                     "artifact_refs": [cycle_ref],

@@ -338,8 +338,9 @@ backend/app/
 |                                approval gate read the row's own matrix. A
 |                                matrix records its scope (``scope``: tables,
 |                                documents, memos; memos follow the tables
-|                                where none is named), and drafting it reads
-|                                only those, the memorandum's analytics
+|                                where none is named), and drafting it, and
+|                                writing its rows' tests, read only those, the
+|                                memorandum's analytics and the schema basis
 |                                included; a drafted cycle is stale once the
 |                                scope moves
 |- evidence.py                 - typed evidence anchors and provenance helpers

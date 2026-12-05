@@ -549,7 +549,7 @@ def validate(workspace: Workspace, payload: object, *, matrix: str = DEFAULT_MAT
     return record
 
 
-def schema_basis(workspace: Workspace) -> str:
+def schema_basis(workspace: Workspace, matrix: str = DEFAULT_MATRIX) -> str:
     """One digest over every induced schema, or empty where none exists.
 
     What the cycle design's rules were written against. The cycle records it
@@ -558,12 +558,26 @@ def schema_basis(workspace: Workspace) -> str:
     designed again rather than leaving an auditor approving rules against
     fields that have moved. Every type, not only the types the cycle's roles
     name — a type induced since may be the one a step had no role for.
+
+    A matrix covering some documents (framework 4f, slice 3) was designed
+    against the types those documents hold, so its basis is theirs: a schema
+    induced for evidence it does not cover leaves its cycle standing.
     """
 
+    from .document_classification import evidence_type_counts
+    from .rcm_files import scoped_documents
+
+    covered = scoped_documents(workspace, matrix)
+    held = (
+        None
+        if covered is None
+        else {str(entry["document_type"]) for entry in evidence_type_counts(workspace, covered)}
+    )
     items = sorted(
         (str(item.get("document_type") or ""), str(item.get("schema_hash") or ""))
         for item in document_schemas.list_schemas(workspace)
         if item.get("document_type")
+        and (held is None or str(item.get("document_type")) in held)
     )
     return canonical_sha256(items) if items else ""
 

@@ -290,6 +290,8 @@ export interface CycleRulesetConcern {
 export interface CycleRuleset {
   ruleset_id: string
   status: CycleRulesetStatus
+  /** The matrix whose cycle it links; absent for the default. */
+  matrix?: string
   cycle_label: string
   roles: CycleRole[]
   anchor: { table: string; column: string; role: string; field: string }
@@ -361,8 +363,10 @@ export interface CycleRulesetDefinition {
 
 export interface CycleRulesetListing {
   items: CycleRuleset[]
-  /** At most one ruleset is effective in a workspace. */
+  /** At most one ruleset is effective per matrix; this is the one listed or the default's. */
   effective_ruleset_id: string | null
+  /** Each matrix's title by id, once the engagement has several. */
+  matrix_titles?: Record<string, string>
   schemas: DocumentSchema[]
   types_present: string[]
 }
