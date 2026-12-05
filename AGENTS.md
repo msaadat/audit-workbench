@@ -866,7 +866,14 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   criterion with `link_test_to_criterion` (`rcm:<id>` or
   `requirement:<register>/<item>`), a gap assessment names its register as a
   `requirement_register:` ref, and a skill is run as its record's `run_with`
-  says (`skills.ran` with `skill:<name>` and its inputs).
+  says (`skills.ran` with `skill:<name>` and its inputs). Registers and
+  matrices are written by registered actions through `run_action`:
+  create a register, add, edit and remove its requirements, add a column,
+  answer a cell (`set_register_cell`, recorded as the model's; it refuses an
+  auditor's cell and a gap-assessment column), create and edit a matrix, move
+  rows into one, and declare the criteria sources. Each restamps what it
+  wrote as the run's (`artifact_provenance.authored_by_run` /
+  `edited_by_run`), since the stores stamp the editing person.
 - `max_read_turns` counts consecutive loop turns that only read. At the limit
   the loop is told to decide; at twice it the request ends saying it found
   nothing it could carry out. Reading always looks like progress and never

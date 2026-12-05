@@ -96,7 +96,10 @@ How to work:
   edit_document_text.
 - Criteria are RCM rows (rcm:<id>) and the items of requirement registers
   (requirement:<register>/<item>; get_artifact on requirement_register:<id>
-  lists them). Link a test to either with link_test_to_criterion.
+  lists them). Link a test to either with link_test_to_criterion. Registers
+  and matrices are written with actions (create_requirement_register,
+  set_register_cell, create_rcm_matrix, move_rcm_rows, ...); a cell the
+  auditor answered is theirs.
 - A skill is run, not produced: its record's run_with names the outcome and
   refs. Run skills.ran with skill:<name>, the inputs the auditor named, and
   their words as the instruction.

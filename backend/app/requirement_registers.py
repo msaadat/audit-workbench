@@ -41,6 +41,8 @@ tests' roll-up only where none is.
 
 from __future__ import annotations
 
+import copy
+
 import io
 import re
 import uuid
@@ -540,9 +542,9 @@ def delete(workspace: Workspace, register_id: str) -> None:
     workspace.save()
 
 
-def add_item(workspace: Workspace, register_id: str, values: Mapping) -> dict:
-    record = get(workspace, register_id)
-    entries = content(record).setdefault("items", [])
+def _new_item(entries: list[dict], values: Mapping) -> dict:
+    """One requirement appended to ``entries``, its id kept or numbered."""
+
     if len(entries) >= MAX_ITEMS:
         raise WorkspaceError(f"A register holds at most {MAX_ITEMS:,} requirements.")
     taken = {str(item.get("id")) for item in entries}
@@ -559,9 +561,27 @@ def add_item(workspace: Workspace, register_id: str, values: Mapping) -> dict:
         raise WorkspaceError("Invalid requirement ID.")
     item = {"id": item_id, **_item_fields(values), "cells": {}}
     entries.append(item)
+    return item
+
+
+def add_item(workspace: Workspace, register_id: str, values: Mapping) -> dict:
+    return add_items(workspace, register_id, [values])[0]
+
+
+def add_items(workspace: Workspace, register_id: str, values: Iterable[Mapping]) -> list[dict]:
+    """Add requirements in one save: every one is checked before any is kept,
+    so a list refused at its third item leaves the register as it was."""
+
+    record = get(workspace, register_id)
+    entries = content(record).setdefault("items", [])
+    staged = copy.deepcopy(entries)
+    added = [_new_item(staged, spec) for spec in values]
+    if not added:
+        raise WorkspaceError("Name at least one requirement to add.")
+    entries[:] = staged
     _touch(record)
     workspace.save()
-    return item
+    return added
 
 
 def update_item(workspace: Workspace, register_id: str, item_id: str, values: Mapping) -> dict:

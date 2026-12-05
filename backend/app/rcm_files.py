@@ -431,6 +431,13 @@ def _title(value: object) -> str:
     return text
 
 
+_MATRIX_ID = re.compile(r"MTX-[0-9A-F]{8}")
+
+
+def new_matrix_id() -> str:
+    return f"MTX-{uuid.uuid4().hex[:8].upper()}"
+
+
 def create(
     workspace: Workspace,
     *,
@@ -438,15 +445,23 @@ def create(
     description: object = "",
     drafted: bool = False,
     scope: object = None,
+    matrix_id: str | None = None,
 ) -> dict:
     """A new, empty matrix. A drafted one is written by the agent, for the
     focus its title and description name; another is imported or written by
-    hand. ``scope`` names the tables, documents and memos it covers."""
+    hand. ``scope`` names the tables, documents and memos it covers.
+    ``matrix_id`` is an id allocated beforehand (an agent action's, so a
+    retried action recognises what it made); absent, one is made here."""
 
     covers = _clean_scope(workspace, scope)
     now = utcnow()
+    identity = str(matrix_id or "").strip() or new_matrix_id()
+    if not _MATRIX_ID.fullmatch(identity):
+        raise WorkspaceError("Invalid matrix id.")
+    if find(workspace, identity) is not None:
+        raise WorkspaceError(f"Risk and control matrix '{identity}' already exists.")
     record = {
-        "id": f"MTX-{uuid.uuid4().hex[:8].upper()}",
+        "id": identity,
         "title": _title(title),
         "content_type": "application/json",
         "content": {

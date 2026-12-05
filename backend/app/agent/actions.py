@@ -47,10 +47,13 @@ from .. import (
     finding_consolidation,
     findings,
     intake,
+    artifact_provenance,
     markdown_artifacts,
     model_context,
     rcm_execution,
+    rcm_files,
     report,
+    requirement_registers,
     sandbox,
     validation,
     working_papers,
@@ -262,6 +265,10 @@ def allocate_create_id(action: dict) -> None:
     }
     if not args.get("id") and action["type"] in prefixes:
         args["id"] = prefixes[action["type"]] + uuid.uuid4().hex[:6].upper()
+    elif not args.get("id") and action["type"] == "create_requirement_register":
+        args["id"] = requirement_registers.new_register_id()
+    elif not args.get("id") and action["type"] == "create_rcm_matrix":
+        args["id"] = rcm_files.new_matrix_id()
     elif not args.get("id") and action["type"] in {"create_validation_rules", "create_custom_analysis"}:
         args["id"] = uuid.uuid4().hex[:10]
     if action["type"] == "create_document_test":
@@ -279,6 +286,7 @@ CREATE_TARGET_KINDS = {
     "create_document_test": "doctest",
     "create_finding": "finding",
     "draft_finding_from_observation": "finding",
+    "create_requirement_register": "requirement_register",
 }
 
 # Some mutation actions write to a stable singleton rather than allocating an
@@ -427,9 +435,9 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
     if kind == "working_paper":
         return working_papers.stored_rcm_paper(workspace, item_id)
     if kind == "requirement_register":
-        from .. import requirement_registers
-
         return copy.deepcopy(requirement_registers.find(workspace, item_id))
+    if kind == "rcm_matrix":
+        return copy.deepcopy(rcm_files.find(workspace, item_id))
     if kind == "file":
         from .. import engagement_files
 
@@ -472,6 +480,14 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
     return None
 
 
+#: Creating actions whose artifact is a file record, by the snapshot kind
+#: that reads it back.
+_FILE_CREATE_KINDS = {
+    "create_requirement_register": "requirement_register",
+    "create_rcm_matrix": "rcm_matrix",
+}
+
+
 def expected_postcondition(action: dict) -> dict:
     """Deterministic postcondition persisted before a mutation is called."""
     type_, args = action["type"], action.get("args") or {}
@@ -488,6 +504,13 @@ def expected_postcondition(action: dict) -> dict:
         item_id = args.get("name") if type_ == "create_join" else args.get("id")
         ignored = {"agent_run_id", "created_by", "created", "updated", "source", "sha1"}
         return {"kind": create_kinds[type_], "id": item_id, "fields": {k: v for k, v in args.items() if k not in ignored}}
+    if type_ in _FILE_CREATE_KINDS:
+        # A register or matrix keeps its parts under ``content``; its title is
+        # the field the record and the arguments both carry as given.
+        return {
+            "kind": _FILE_CREATE_KINDS[type_], "id": args.get("id"),
+            "fields": {"title": str(args.get("title") or "").strip()},
+        }
     if type_ == "update_planning_context":
         return {"fields": {"context": args.get("changes") or {}}}
     if type_ == "edit_apm":
@@ -841,6 +864,10 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
         return _receipt(
             action, item, refs=[ref, *([criteria.normalize(criterion)] if criterion else [])]
         )
+    if type_ in _REGISTER_ACTIONS:
+        return _REGISTER_ACTIONS[type_](workspace, action, run, target_id)
+    if type_ in _MATRIX_ACTIONS:
+        return _MATRIX_ACTIONS[type_](workspace, action, run)
     if type_ == "delete_custom_analysis":
         workspace.remove_analysis(target_id)
         return _receipt(action, refs=[f"analysis:{target_id}"])
@@ -1048,6 +1075,7 @@ def _reconcile(workspace: Workspace, action: dict) -> str:
     }
     if action["type"] == "create_join":
         create_kinds[action["type"]] = "table"
+    create_kinds.update(_FILE_CREATE_KINDS)
     if action["type"] in create_kinds:
         identity = args.get("name") if action["type"] == "create_join" else args.get("id")
         existing = artifact_snapshot(workspace, create_kinds[action["type"]], str(identity or ""))
@@ -1093,6 +1121,12 @@ def _restore_snapshot(workspace: Workspace, kind: str, item_id: str, before: dic
         test["items"][index] = copy.deepcopy(before); doc_tests.save_test(workspace, test); return test["items"][index]
     if kind == "report":
         workspace.report = copy.deepcopy(before); workspace.save(); return workspace.report
+    if kind == "requirement_register":
+        held = workspace.requirement_registers
+        index = next((position for position, item in enumerate(held) if str(item.get("id")) == item_id), None)
+        if index is None:
+            raise WorkspaceError("The register to restore no longer exists.")
+        held[index] = copy.deepcopy(before); workspace.save(); return held[index]
     if kind == "consolidation":
         # Only a dismissal is undone this way: an acceptance marked
         # observations or merged findings, which a group record cannot restore.
@@ -1167,9 +1201,12 @@ _register(
     model="draft",
 )
 _register(
-    "create_rcm_row", "Create one complete RCM row", "create", required=("risk",),
+    "create_rcm_row",
+    "Create one complete RCM row; file_id names the matrix it belongs in "
+    "(MTX-…), omitted for the default",
+    "create", required=("risk",),
     properties={
-        "process": STR, "risk": STR,
+        "file_id": STR, "process": STR, "risk": STR,
         "risk_rating": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
         "business_cycle": STR, "control_attributes": ARR,
         "control": STR, "control_type": STR, "test_procedure": STR,
@@ -1240,6 +1277,282 @@ _register(
     "reversible_mutation", ("datatest", "doctest"), ("criterion_ref",),
     {"criterion_ref": STR},
 )
+# -- requirement registers and matrices (framework step 6b) ------------------
+#
+# The loop's vocabulary for engagements that are not only a matrix. A register
+# is the action target, so its precondition, receipt and undo work as they do
+# for every artifact; a matrix and the criteria declaration take their ids as
+# arguments. Every write is stamped as the run's, never as a person's: the
+# stores stamp whoever is editing, and an agent thread has no editor.
+def _restamped(workspace: Workspace, record: dict, prior: dict | None, action: dict, run: dict) -> dict:
+    record["provenance"] = (
+        artifact_provenance.edited_by_run(prior, run_id=run["id"], action=action["type"])
+        if prior is not None
+        else artifact_provenance.authored_by_run(run_id=run["id"], action=action["type"])
+    )
+    workspace.save()
+    return record
+
+
+def _register_receipt(workspace, action, run, register_id, prior, item_ids=(), result=None) -> dict:
+    record = _restamped(workspace, requirement_registers.get(workspace, register_id), prior, action, run)
+    return _receipt(
+        action, record,
+        refs=[
+            f"requirement_register:{register_id}",
+            *(requirement_registers.ref(register_id, str(item_id)) for item_id in item_ids),
+        ],
+        result=result,
+    )
+
+
+def _register_column(record: dict, value: object) -> dict:
+    """A column by its id, else by its title as the page shows it."""
+
+    text = str(value or "").strip()
+    columns = requirement_registers.columns(record)
+    found = next((column for column in columns if column["id"] == text), None) or next(
+        (column for column in columns if column["title"].casefold() == text.casefold()), None
+    )
+    if found is None:
+        raise WorkspaceError(
+            f"The register has no column '{text}'; it has "
+            + ", ".join(f"{column['id']} ({column['title']})" for column in columns) + "."
+        )
+    return found
+
+
+def _create_requirement_register(workspace, action, run, _target_id) -> dict:
+    args = action.get("args") or {}
+    record = requirement_registers.create(
+        workspace,
+        title=args.get("title"),
+        description=args.get("description") or "",
+        columns=args.get("columns") or None,
+        items=args.get("items") or (),
+        register_id=args["id"],
+    )
+    _restamped(workspace, record, None, action, run)
+    return _receipt(
+        action, record, refs=[f"requirement_register:{record['id']}"],
+        result={"items": len(requirement_registers.items(record))},
+    )
+
+
+def _add_requirement_items(workspace, action, run, register_id) -> dict:
+    prior = copy.deepcopy(requirement_registers.get(workspace, register_id))
+    added = requirement_registers.add_items(workspace, register_id, (action.get("args") or {})["items"])
+    ids = [item["id"] for item in added]
+    return _register_receipt(workspace, action, run, register_id, prior, ids, result={"added": ids})
+
+
+def _edit_requirement_item(workspace, action, run, register_id) -> dict:
+    args = action.get("args") or {}
+    changes = dict(args.get("changes") or {})
+    unknown = sorted(set(changes) - set(requirement_registers.REQUIREMENT_FIELDS))
+    if unknown or not changes:
+        raise WorkspaceError(
+            "A requirement's changes name its fields: "
+            + ", ".join(requirement_registers.REQUIREMENT_FIELDS) + "."
+        )
+    prior = copy.deepcopy(requirement_registers.get(workspace, register_id))
+    requirement_registers.update_item(workspace, register_id, str(args["item_id"]), changes)
+    return _register_receipt(workspace, action, run, register_id, prior, [args["item_id"]])
+
+
+def _remove_requirement_item(workspace, action, run, register_id) -> dict:
+    item_id = str((action.get("args") or {})["item_id"])
+    prior = copy.deepcopy(requirement_registers.get(workspace, register_id))
+    requirement_registers.remove_item(workspace, register_id, item_id)
+    return _register_receipt(workspace, action, run, register_id, prior, result={"removed": item_id})
+
+
+def _add_register_column(workspace, action, run, register_id) -> dict:
+    args = action.get("args") or {}
+    prior = copy.deepcopy(requirement_registers.get(workspace, register_id))
+    # An assessment column is made by the gap assessment, never by hand.
+    column = requirement_registers.add_column(
+        workspace, register_id, {key: args[key] for key in ("title", "type", "scale") if key in args}
+    )
+    return _register_receipt(workspace, action, run, register_id, prior, result={"column": column})
+
+
+def _set_register_cell(workspace, action, run, register_id) -> dict:
+    args = action.get("args") or {}
+    record = requirement_registers.get(workspace, register_id)
+    column = _register_column(record, args.get("column"))
+    item_id = str(args["item_id"])
+    item = requirement_registers.get_item(record, item_id)
+    if column.get("assessment"):
+        raise WorkspaceError(
+            f"Column '{column['title']}' is filled by its gap assessment; run "
+            "documents.requirements_mapped on this register instead."
+        )
+    held = (item.get("cells") or {}).get(column["id"]) or {}
+    if held.get("by") == "auditor":
+        raise WorkspaceError(
+            f"The auditor answered '{column['title']}' for requirement '{item_id}'; "
+            "that answer is theirs to change."
+        )
+    prior = copy.deepcopy(record)
+    values = {key: args[key] for key in ("value", "note", "support") if key in args}
+    values["detail"] = {"run_id": run["id"]}
+    cell = requirement_registers.set_cell(
+        workspace, register_id, item_id, column["id"], values, by="model"
+    )
+    return _register_receipt(workspace, action, run, register_id, prior, [item_id], result={"cell": cell})
+
+
+_REGISTER_ACTIONS = {
+    "create_requirement_register": _create_requirement_register,
+    "add_requirement_items": _add_requirement_items,
+    "edit_requirement_item": _edit_requirement_item,
+    "remove_requirement_item": _remove_requirement_item,
+    "add_register_column": _add_register_column,
+    "set_register_cell": _set_register_cell,
+}
+
+
+def _matrix_receipt(workspace, action, run, matrix_id, prior) -> dict:
+    record = _restamped(workspace, rcm_files.find(workspace, matrix_id), prior, action, run)
+    summary = rcm_files._summary(workspace, matrix_id, record)
+    return _receipt(
+        action, record, refs=[f"file:{summary['file_id']}"],
+        result={key: summary[key] for key in ("id", "title", "rows", "drafted", "scope")},
+    )
+
+
+def _create_rcm_matrix(workspace, action, run) -> dict:
+    args = action.get("args") or {}
+    rcm_files.create(
+        workspace,
+        title=args.get("title"),
+        description=args.get("description") or "",
+        drafted=bool(args.get("drafted")),
+        scope=args.get("scope"),
+        matrix_id=args["id"],
+    )
+    return _matrix_receipt(workspace, action, run, args["id"], None)
+
+
+def _edit_rcm_matrix(workspace, action, run) -> dict:
+    args = action.get("args") or {}
+    matrix_id = str(args["matrix"])
+    record = rcm_files.find(workspace, matrix_id)
+    if record is None:
+        raise WorkspaceError(
+            "The default matrix is changed on the planning page."
+            if matrix_id == rcm_files.DEFAULT
+            else f"Risk and control matrix '{matrix_id}' was not found."
+        )
+    prior = copy.deepcopy(record)
+    rcm_files.update(
+        workspace, matrix_id,
+        **{key: args[key] for key in ("title", "description", "drafted", "scope") if key in args},
+    )
+    return _matrix_receipt(workspace, action, run, matrix_id, prior)
+
+
+def _move_rcm_rows(workspace, action, run) -> dict:
+    args = action.get("args") or {}
+    priors = {str(row.get("id")): copy.deepcopy(row) for row in workspace.rcm}
+    moved = rcm_files.move(workspace, args["row_ids"], str(args["matrix"]))
+    for row in moved:
+        row["provenance"] = artifact_provenance.edited_by_run(
+            priors.get(str(row.get("id"))), run_id=run["id"], action=action["type"]
+        )
+    workspace.save()
+    return _receipt(
+        action, refs=[f"rcm:{row['id']}" for row in moved],
+        result={"moved": [row["id"] for row in moved], "matrix": args["matrix"]},
+    )
+
+
+def _set_criteria_sources(workspace, action, run) -> dict:
+    payload = criteria.set_sources(workspace, (action.get("args") or {}).get("sources") or [])
+    return _receipt(
+        action, refs=[f"file:{value}" for value in payload["sources"]],
+        result={"sources": payload["sources"], "declared": payload["declared"]},
+    )
+
+
+_MATRIX_ACTIONS = {
+    "create_rcm_matrix": _create_rcm_matrix,
+    "edit_rcm_matrix": _edit_rcm_matrix,
+    "move_rcm_rows": _move_rcm_rows,
+    "set_criteria_sources": _set_criteria_sources,
+}
+
+REQUIREMENT_ITEM = {
+    "type": "object", "required": ["requirement"],
+    "properties": {"id": STR, **{field: STR for field in requirement_registers.REQUIREMENT_FIELDS}},
+}
+_register(
+    "create_requirement_register",
+    "Create a requirement register: requirements on the left, answer columns "
+    "on the right (one Response column unless columns are given). A checklist "
+    "is a register the auditor answers",
+    "create", required=("title",),
+    properties={
+        "title": STR, "description": STR,
+        "items": {"type": "array", "items": REQUIREMENT_ITEM},
+        "columns": ARR,
+    },
+)
+_register(
+    "add_requirement_items", "Add requirements to a register", "reversible_mutation",
+    ("requirement_register",), ("items",), {"items": {"type": "array", "items": REQUIREMENT_ITEM}},
+)
+_register(
+    "edit_requirement_item", "Edit one requirement's fields in a register", "reversible_mutation",
+    ("requirement_register",), ("item_id", "changes"), {"item_id": STR, "changes": OBJ},
+)
+_register(
+    "remove_requirement_item", "Remove one requirement from a register", "destructive",
+    ("requirement_register",), ("item_id",), {"item_id": STR},
+)
+_register(
+    "add_register_column",
+    "Add an answer column to a register: type result (on a scale: response "
+    "yes/partly/no/n/a, or coverage) or text",
+    "reversible_mutation", ("requirement_register",), ("title",),
+    {"title": STR, "type": {"type": "string", "enum": list(requirement_registers.COLUMN_TYPES)},
+     "scale": {"type": "string", "enum": sorted(requirement_registers.SCALES)}},
+)
+_register(
+    "set_register_cell",
+    "Answer one requirement in one column (by column id or title), with an "
+    "optional note; recorded as the agent's answer. Never overwrites the "
+    "auditor's answer or a gap-assessment column",
+    "reversible_mutation", ("requirement_register",), ("item_id", "column"),
+    {"item_id": STR, "column": STR, "value": STR, "note": STR, "support": ARR_STR},
+)
+_register(
+    "create_rcm_matrix",
+    "Create another risk and control matrix. drafted: the agent writes its "
+    "cycle and rows for the focus its title and description name; otherwise it "
+    "is filled by hand or import. scope: {tables, documents, memos} it covers",
+    "create", required=("title",),
+    properties={"title": STR, "description": STR, "drafted": {"type": "boolean"}, "scope": OBJ},
+)
+_register(
+    "edit_rcm_matrix", "Change a matrix's title, description, drafted flag or scope",
+    "reversible_mutation", required=("matrix",),
+    properties={"matrix": STR, "title": STR, "description": STR, "drafted": {"type": "boolean"}, "scope": OBJ},
+)
+_register(
+    "move_rcm_rows", "Move RCM rows into another matrix (default, or MTX-…); rows keep their tests and findings",
+    "reversible_mutation", required=("row_ids", "matrix"),
+    properties={"row_ids": ARR_STR, "matrix": STR},
+)
+_register(
+    "set_criteria_sources",
+    "Declare which criteria files the findings and report draw on (rcm.default, "
+    "rcm.MTX-…, requirement_register.REG-…); an empty list returns to every file "
+    "that holds criteria",
+    "reversible_mutation", required=("sources",), properties={"sources": ARR_STR},
+)
+
 _register("create_custom_analysis", "Create an in-memory sandboxed Polars analysis (no imports or file I/O; assign result)", "create", required=("title", "spec"), properties={"title": STR, "spec": PYTHON_SPEC}, model="draft")
 _register("edit_custom_analysis", "Edit a custom analysis", "reversible_mutation", ("analysis",), ("changes",), {"changes": OBJ}, model="draft")
 _register("delete_custom_analysis", "Delete a saved analysis definition", "destructive", ("analysis",))

@@ -136,6 +136,22 @@ def authored_by_person(*, user_id: str | None = None) -> dict:
     }
 
 
+def authored_by_run(*, run_id: str | None, action: str | None = None) -> dict:
+    """The block for an artifact an agent run creates from nothing outside the
+    unit pipeline: a registered action, so no worker or proposal names it."""
+
+    return {
+        "schema": STAMP_SCHEMA,
+        "produced_by": {
+            "by": "agent",
+            "run_id": str(run_id) if run_id else None,
+            **({"action": str(action)} if action else {}),
+        },
+        "derived_from": {},
+        "at": _now(),
+    }
+
+
 def edited_by_person(record: Mapping | None, *, user_id: str | None = None) -> dict:
     """The block after a person edits an artifact.
 
@@ -390,6 +406,7 @@ __all__ = [
     "FIELD",
     "STAMP_SCHEMA",
     "authored_by_person",
+    "authored_by_run",
     "coverage_by_kind",
     "edited_by_person",
     "edited_by_run",

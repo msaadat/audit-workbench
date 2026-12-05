@@ -736,7 +736,7 @@ stronger proof that the framework is general.
 | # | Chunk | Status |
 |---|---|---|
 | 6a | **The agent's vocabulary.** Refs, test links and skill runs that are not RCM-shaped | Built |
-| 6b | **Register and matrix actions.** Create a register; add items and columns; set a cell, leaving the auditor's cells alone. Create a matrix, move rows, and set the criteria-source declaration. All through `run_action`, since every top-level tool definition is paid for on each turn | Next |
+| 6b | **Register and matrix actions.** Create a register; add items and columns; set a cell, leaving the auditor's cells alone. Create a matrix, move rows, and set the criteria-source declaration. All through `run_action`, since every top-level tool definition is paid for on each turn | Built |
 | 6c | **Files the agent writes.** Create and revise free files, stamped as the run's work and drafts until signed off | After 6d |
 | 6d | **The second spike run.** A second model, each request three times, chains of three or more dependent steps, and requests on a register-only engagement. Bills the provider, so it is run by hand | Before 6c |
 
@@ -767,6 +767,34 @@ stronger proof that the framework is general.
 
 Tested in `tests/test_loop_vocabulary.py`, with the loop driven by a scripted
 model. Not yet tried on a real model.
+
+**6b built (5 December 2026).** Ten registered actions, reached through
+`describe_action` and `run_action`, none a top-level tool:
+
+- **Registers.** `create_requirement_register` (with items, and columns or
+  the default Response column), `add_requirement_items` (all or nothing),
+  `edit_requirement_item` (the requirement fields only),
+  `remove_requirement_item` (destructive) and `add_register_column`. The
+  register is the action's target, so the precondition, receipt and
+  `undo_action` work as they do for any artifact.
+- **Cells.** `set_register_cell` names its column by id or title and records
+  the answer as the model's. It refuses a cell the auditor answered, and a
+  gap-assessment column, which only `documents.requirements_mapped` fills.
+- **Matrices.** `create_rcm_matrix` (drafted or not, with a scope),
+  `edit_rcm_matrix` (not the default, which is changed on the planning page),
+  `move_rcm_rows`, and `create_rcm_row` with a `file_id`. A new register's or
+  matrix's id is allocated before it runs, so a retried action recognises
+  what it made.
+- **The criteria declaration.** `set_criteria_sources` names the criteria
+  files the findings and report draw on; an empty list returns to every file
+  that holds criteria.
+
+Every write is stamped as the run's. The stores stamp whoever is editing,
+and an agent thread has no editor, so each action restamps what it wrote
+(`artifact_provenance.authored_by_run` for what it creates,
+`edited_by_run` for what it changes). Tested in
+`tests/test_loop_register_actions.py`, scripted as 6a was; not yet tried on
+a real model.
 
 ### Alongside
 
