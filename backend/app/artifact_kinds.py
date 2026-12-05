@@ -213,6 +213,18 @@ KINDS: tuple[ArtifactKind, ...] = (
         ),
     ),
     ArtifactKind(
+        "requirement_register", "Requirement register", "bundle", "work_product", "record",
+        storage=("Files/Requirement registers",),
+        bundle_label="Requirement registers",
+        note=(
+            "Requirements on the left, the columns that answer them on the "
+            "right; a checklist and a gap assessment are both registers. One "
+            "native file each: a row in the workspace database and its content "
+            "under Files/Requirement registers. Each requirement is a criterion "
+            "(requirement:<register id>/<item id>)."
+        ),
+    ),
+    ArtifactKind(
         "document_schema", "Document schema", "bundle", "derived", "record",
         storage=("DocumentSchemas", "DocumentMasters"),
         bundle_label="Document schemas",
@@ -355,6 +367,10 @@ FILE_MODES: dict[str, FileMode] = {
     "requirement_mapping": FileMode(
         "projected", "item",
         note="Stored natively (the files table, Files/Requirement mappings), one per basis.",
+    ),
+    "requirement_register": FileMode(
+        "projected", "item",
+        note="Stored natively (the files table, Files/Requirement registers), several per engagement.",
     ),
     "document_schema": FileMode(
         "internal", note="Induced vocabulary the pipeline reads; nobody signs a schema off."

@@ -875,7 +875,7 @@ def list_tests(workspace: Workspace) -> list[dict]:
         items.append({
             **{key: test.get(key) for key in (
                 "id", "kind", "title", "status", "semantic_id", "rcm_refs",
-                "procedure_refs", "rcm_id", "spec", "created",
+                "procedure_refs", "rcm_id", "criterion_ref", "spec", "created",
                 "updated", "sha1", "created_by", "agent_run_id",
                 "workflow_parent_sha1", "objective", "criteria", "steps",
                 "schema_version", "registry", "requirement_refs", "procedure_key",
@@ -1006,6 +1006,22 @@ def relink_rcm(workspace: Workspace, from_id: str, to_id: str) -> list[str]:
     return moved
 
 
+def _criterion_link(
+    workspace: Workspace, values: dict, current: dict | None = None
+) -> tuple[str | None, str | None]:
+    """``(rcm_id, criterion_ref)``: a row by ``rcm_id`` as ever, or any
+    criterion by its typed ``criterion_ref`` (framework 4c). A row named either
+    way is stored as ``rcm_id`` alone; only a criterion of another kind is
+    stored as ``criterion_ref``."""
+    from . import criteria
+
+    if "criterion_ref" in values and "rcm_id" not in values:
+        return criteria.test_link(workspace, values["criterion_ref"])
+    if "rcm_id" in values or current is None:
+        return _validate_rcm_id(workspace, values.get("rcm_id")), None
+    return _validate_rcm_id(workspace, current.get("rcm_id")), current.get("criterion_ref") or None
+
+
 def _base_test(workspace: Workspace, payload: dict, kind: str | None) -> dict:
     if kind is not None and kind not in KINDS:
         raise WorkspaceError(
@@ -1014,7 +1030,7 @@ def _base_test(workspace: Workspace, payload: dict, kind: str | None) -> dict:
     title = str(payload.get("title") or f"New {kind or 'document'} test").strip()
     if not title:
         raise WorkspaceError("Document-test title is required.")
-    rcm_id = _validate_rcm_id(workspace, payload.get("rcm_id"))
+    rcm_id, criterion_ref = _criterion_link(workspace, payload)
     rcm_refs = [str(ref) for ref in (payload.get("rcm_refs") or [])]
     procedure_refs = [str(ref) for ref in (payload.get("procedure_refs") or [])]
     _validate_links(workspace, rcm_refs, procedure_refs)
@@ -1033,6 +1049,7 @@ def _base_test(workspace: Workspace, payload: dict, kind: str | None) -> dict:
         "rcm_refs": rcm_refs,
         "procedure_refs": procedure_refs,
         "rcm_id": rcm_id,
+        **({"criterion_ref": criterion_ref} if criterion_ref else {}),
         "objective": str(payload.get("objective") or ""),
         "criteria": str(payload.get("criteria") or ""),
         "steps": _normalize_steps(payload.get("steps")),
@@ -1771,7 +1788,7 @@ def update_test(
 ) -> dict:
     test = load_test(workspace, test_id)
     allowed = {
-        "title", "status", "rcm_refs", "procedure_refs", "rcm_id", "spec",
+        "title", "status", "rcm_refs", "procedure_refs", "rcm_id", "criterion_ref", "spec",
         "objective", "criteria", "steps", "conclusion",
         "control_conclusion", "scope_limitations", "next_action",
     }
@@ -1779,14 +1796,14 @@ def update_test(
         raise WorkspaceError("Unknown document-test field.")
     # An edit of what the test is — not a conclusion about what it found, which
     # is the auditor's judgement and is recorded as such.
-    if set(changes) & {"title", "rcm_refs", "procedure_refs", "rcm_id", "spec", "objective", "criteria", "steps"}:
+    if set(changes) & {"title", "rcm_refs", "procedure_refs", "rcm_id", "criterion_ref", "spec", "objective", "criteria", "steps"}:
         if agent:
             test["provenance"] = artifact_provenance.edited_by_run(test, run_id=run_id)
         else:
             test["provenance"] = artifact_provenance.edited_by_person(
                 test, user_id=_editor_id()
             )
-    rcm_id = _validate_rcm_id(workspace, changes.get("rcm_id", test.get("rcm_id")))
+    rcm_id, criterion_ref = _criterion_link(workspace, changes, test)
     rcm_refs = [str(ref) for ref in changes.get("rcm_refs", test["rcm_refs"])]
     procedure_refs = [str(ref) for ref in changes.get("procedure_refs", test["procedure_refs"])]
     _validate_links(workspace, rcm_refs, procedure_refs)
@@ -1832,6 +1849,10 @@ def update_test(
         record_conclusion_override(test)
     test["rcm_refs"], test["procedure_refs"] = rcm_refs, procedure_refs
     test["rcm_id"] = rcm_id
+    if criterion_ref:
+        test["criterion_ref"] = criterion_ref
+    else:
+        test.pop("criterion_ref", None)
     if "spec" in changes:
         test["spec"] = {**test["spec"], **dict(changes["spec"] or {})}
     save_test(workspace, test)

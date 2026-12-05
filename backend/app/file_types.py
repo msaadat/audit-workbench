@@ -258,7 +258,17 @@ FILE_TYPES: tuple[FileType, ...] = (
         "requirement_mapping",
         needs=(Need("document", many=True, note="the regulation and what it is read against"),),
         produced_by=("documents.requirements_mapped",),
-        note="Provides criteria once it implements the interface (chunk 4d).",
+        note="Migrates into a requirement register filled by gap assessment (4d slice 2).",
+    ),
+    FileType(
+        "requirement_register",
+        provides=("criteria",),
+        imported=True,
+        authored=True,
+        note=(
+            "Requirements and the columns answering them: filled by hand it is "
+            "a checklist; a gap assessment fills it against a policy (4d slice 2)."
+        ),
     ),
     # ------------------------------------------------------- skills, free files
     FileType("skill", authored=True),

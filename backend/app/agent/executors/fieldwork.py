@@ -149,7 +149,9 @@ def roll_up_results(
 
     adopt_pending_conclusions(workspace, rcm_ids=rcm_ids)
     result = rcm_execution.rollup(workspace, rcm_ids=rcm_ids)
-    return [result_ref(row["rcm_id"]) for row in result["rows"]]
+    # Rows only: a requirement register's items roll up in the same pass and
+    # carry no ``rcm_id``.
+    return [result_ref(row["rcm_id"]) for row in result["rows"] if row["rcm_id"]]
 
 
 def untested_populations(workspace: Workspace) -> list[str]:

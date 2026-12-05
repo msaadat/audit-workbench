@@ -364,6 +364,7 @@ def _observation(
     evidence_refs: list[dict] | None = None,
     outcome: str | None = None,
     rcm_semantic_id: str | None = None,
+    criterion_ref: str | None = None,
 ) -> dict:
     # Where the caller knows what was decided about these exceptions, that is
     # the outcome. Only a caller with no disposition layer falls back to reading
@@ -408,7 +409,7 @@ def _observation(
             # a new observation is given one: adding it to every stored one
             # would change their hashes; ``criteria.observation_ref`` reads
             # either.
-            "criterion_ref": criteria.ref("rcm", rcm_id) if rcm_id else "",
+            "criterion_ref": criterion_ref or (criteria.ref("rcm", rcm_id) if rcm_id else ""),
             "rcm_id": rcm_id,
             "test_id": test_id,
             "execution_ref": execution_ref,
@@ -443,7 +444,20 @@ def _observation(
     return existing
 
 
-def _rollup_datatest(workspace: Workspace, row: dict, item: dict) -> tuple[str, int, int, int]:
+def _raised_under(criterion: criteria.Item) -> dict:
+    """What an observation records of the criterion it was raised under: the
+    typed ref, and — for an RCM row — the bare id and the semantic id that
+    survives a regenerated matrix."""
+    return {
+        "rcm_id": criterion.id if criterion.kind == "rcm" else "",
+        "rcm_semantic_id": criterion.semantic_id,
+        "criterion_ref": criterion.ref,
+    }
+
+
+def _rollup_datatest(
+    workspace: Workspace, criterion: criteria.Item, item: dict
+) -> tuple[str, int, int, int]:
     """Fold one Data Test's latest run into its own record."""
     last_run = item.get("last_run")
     exceptions = int((last_run or {}).get("exception_count") or 0)
@@ -463,8 +477,7 @@ def _rollup_datatest(workspace: Workspace, row: dict, item: dict) -> tuple[str, 
             )
             _observation(
                 workspace,
-                rcm_id=row["id"],
-                rcm_semantic_id=str(row.get("semantic_id") or ""),
+                **_raised_under(criterion),
                 test_id=item["id"],
                 execution_ref=f"datatest:{item['id']}:{last_run['id']}",
                 exception_count=exceptions,
@@ -517,7 +530,7 @@ def _cycle_observation_evidence(item: dict) -> list[dict]:
 
 def _sync_cycle_observations(
     workspace: Workspace,
-    row: dict,
+    criterion: criteria.Item,
     test: dict,
     rollup: dict,
 ) -> int:
@@ -556,8 +569,7 @@ def _sync_cycle_observations(
         )
         _observation(
             workspace,
-            rcm_id=row["id"],
-            rcm_semantic_id=str(row.get("semantic_id") or ""),
+            **_raised_under(criterion),
             test_id=test["id"],
             execution_ref=f"doctest:{test['id']}",
             observation_key=observation_key,
@@ -599,7 +611,9 @@ def _sync_cycle_observations(
     return len(active_keys)
 
 
-def _rollup_doctest(workspace: Workspace, row: dict, item: dict) -> tuple[str, int, int, int, list]:
+def _rollup_doctest(
+    workspace: Workspace, criterion: criteria.Item, item: dict
+) -> tuple[str, int, int, int, list]:
     rollup = doc_tests.result_rollup(item)
     status = str(item.get("status") or "draft")
     # A deterministic mismatch is an evaluation result, not an auditor-owned
@@ -627,13 +641,12 @@ def _rollup_doctest(workspace: Workspace, row: dict, item: dict) -> tuple[str, i
     ]
     if cycle:
         open_exceptions = _sync_cycle_observations(
-            workspace, row, item, rollup
+            workspace, criterion, item, rollup
         )
     elif exceptions:
         observation = _observation(
             workspace,
-            rcm_id=row["id"],
-            rcm_semantic_id=str(row.get("semantic_id") or ""),
+            **_raised_under(criterion),
             test_id=item["id"],
             execution_ref=f"doctest:{item['id']}",
             exception_count=exceptions,
@@ -717,19 +730,19 @@ def _evidence_ceiling(row: dict, test_rollups: list[dict]) -> str:
     return ""
 
 
-def _rollup_test(workspace: Workspace, row: dict, test: dict) -> dict:
+def _rollup_test(workspace: Workspace, criterion: criteria.Item, test: dict) -> dict:
     """Recompute one test's outcome from its own durable results."""
     item = test["item"]
     evidence_refs = list(item.get("evidence_refs") or [])
     if test["kind"] == "datatest":
         status, exceptions, open_exceptions, executed = _rollup_datatest(
-            workspace, row, item
+            workspace, criterion, item
         )
         detailed_rollup: dict = {}
     else:
         detailed_rollup = doc_tests.result_rollup(item)
         status, exceptions, open_exceptions, executed, anchors = _rollup_doctest(
-            workspace, row, item
+            workspace, criterion, item
         )
         evidence_refs.extend(anchors)
     if not _specified(test):
@@ -866,9 +879,11 @@ def rollup(
     """
     test_index = document_tests or document_test_index(workspace)
     before_sha1 = canonical_sha1(
-        material_projection(
-            {"rcm": workspace.rcm, "observations": workspace.observations}
-        )
+        material_projection({
+            "rcm": workspace.rcm,
+            "observations": workspace.observations,
+            "requirement_registers": workspace.requirement_registers,
+        })
     )
     documents_to_write: dict[str, dict] = {}
     rows = []
@@ -876,111 +891,60 @@ def rollup(
     # Redundancy marks are read once, and only when some row carries more than
     # one data test: a row with one test has nothing to collapse.
     redundancy_marks: dict[str, dict] | None = None
-    for row in workspace.rcm:
-        if selected_rcm_ids is not None and row["id"] not in selected_rcm_ids:
+    # Per criterion, over its procedures (framework 4c). The items come from
+    # every criteria source in scope — the RCM's rows and every requirement
+    # register's items; ``rcm_ids`` scopes a roll-up to rows only.
+    procedures = criteria.Tests(workspace, test_index)
+    for criterion in criteria.items(workspace, tests=procedures):
+        if selected_rcm_ids is not None and not (
+            criterion.kind == "rcm" and criterion.id in selected_rcm_ids
+        ):
             continue
-        tests = _tests(workspace, row["id"], test_index)
-        test_rollups = [_rollup_test(workspace, row, test) for test in tests]
+        provider = criteria.PROVIDERS[criterion.kind]
+        record = provider.record(workspace, criterion.id)
+        if record is None:
+            continue
+        tests = [
+            {"kind": procedure.kind, "id": procedure.id, "item": procedures.records[procedure.ref]}
+            for procedure in criterion.procedures
+        ]
+        test_rollups = [_rollup_test(workspace, criterion, test) for test in tests]
         for test in tests:
             if test["kind"] == "doctest":
                 documents_to_write[test["id"]] = test["item"]
         groups: list[list[str]] = []
-        if sum(test["kind"] == "datatest" for test in tests) > 1:
-            if redundancy_marks is None:
-                redundancy_marks = data_test_redundancy.current_marks(workspace)
-            groups = data_test_redundancy.row_duplicate_groups(
-                workspace, row["id"], marks=redundancy_marks
+        covered_observations = 0
+        if criterion.kind == "rcm":
+            if sum(test["kind"] == "datatest" for test in tests) > 1:
+                if redundancy_marks is None:
+                    redundancy_marks = data_test_redundancy.current_marks(workspace)
+                groups = data_test_redundancy.row_duplicate_groups(
+                    workspace, criterion.id, marks=redundancy_marks
+                )
+            covered_observations = _cover_duplicate_observations(
+                workspace, criterion.id, groups
             )
-        covered_observations = _cover_duplicate_observations(
-            workspace, row["id"], groups
-        )
-        conclusions = [
-            item["control_conclusion"]
+        state = criteria.combine(
+            criteria.procedure_state(item)
             for item in test_rollups
             if counts_toward_row_conclusion(item)
-        ]
-        if "ineffective" in conclusions:
-            control_conclusion = "ineffective"
-        elif "partially_effective" in conclusions:
-            control_conclusion = "partially_effective"
-        elif conclusions and all(value == "effective" for value in conclusions):
-            control_conclusion = "effective"
-        elif conclusions and all(value == "not_applicable" for value in conclusions):
-            control_conclusion = "not_applicable"
-        else:
-            control_conclusion = "no_conclusion"
-        # The ceiling exists to stop an *agent-derived* conclusion outrunning the
-        # evidence class behind it. Where the auditor set that conclusion by
-        # hand, it is their judgment and it stands: the ceiling is still
-        # recorded as a stated limitation on the row, but it no longer rewrites
-        # the answer. Downgrading a conclusion an auditor signed would leave the
-        # file asserting something nobody decided.
-        evidence_ceiling = ""
-        ceiling_applied = False
-        if control_conclusion == "effective":
-            evidence_ceiling = _evidence_ceiling(row, test_rollups)
-            contributing = [
-                item for item in test_rollups if counts_toward_row_conclusion(item)
-            ]
-            auditor_concluded = bool(contributing) and all(
-                item.get("control_conclusion_source") == "auditor"
-                for item in contributing
-            )
-            if evidence_ceiling and not auditor_concluded:
-                control_conclusion = "partially_effective"
-                ceiling_applied = True
-        # The row-level conclusion is this tally: how much of the linked work
-        # completed, how much of it passed, and what it produced.
+        )
+        # The criterion's tally: how much of the linked work completed, how
+        # much of it passed, and what it produced — then the provider's word
+        # for the state, which for the RCM is the control conclusion held to
+        # its evidence ceiling.
         row_rollup = {
-            "tests": len(test_rollups),
-            "completed": sum(item["status"].startswith("completed") for item in test_rollups),
-            "passed": sum(item["status"] == "completed_no_exception" for item in test_rollups),
-            "failed": sum(item["status"] == "completed_with_exception" for item in test_rollups),
-            "blocked": sum(item["status"] == "blocked" for item in test_rollups),
-            "review_required": sum(item["status"] == "review_required" for item in test_rollups),
-            "draft": sum(item["status"] == "draft" for item in test_rollups),
-            "exceptions": sum(item["exception_count"] for item in test_rollups),
-            "open_exceptions": sum(item["open_exception_count"] for item in test_rollups),
+            **_tally(test_rollups),
             # Observations this row keeps but does not draft from, because a
             # duplicate test on the same row already stands for them.
             "covered_observations": covered_observations,
-            "tested_items": sum(item["tested_items"] for item in test_rollups),
-            "failed_items": sum(item["failed_items"] for item in test_rollups),
-            "incomplete_items": sum(item["incomplete_items"] for item in test_rollups),
-            "needs_review_items": sum(item["needs_review_items"] for item in test_rollups),
-            "confirmed_items": sum(item["confirmed_items"] for item in test_rollups),
-            "assertion_mismatches": sum(
-                item["assertion_mismatches"] for item in test_rollups
-            ),
-            # What actually fed the row's conclusion, which is what the reader
-            # comparing it against `tests` is asking about. An auditor's
-            # conclusion over unsettled evidence counts here because it counts
-            # there — a row drawn as "1 of 2" while both fed it would be
-            # reporting a gap that no longer exists.
-            "conclusion_eligible_tests": sum(
-                counts_toward_row_conclusion(item) for item in test_rollups
-            ),
-            "supplemental_tests": sum(
-                item.get("assurance_scope") == "targeted_evidence_only"
-                for item in test_rollups
-            ),
-            "assurance_scopes": sorted(
-                {
-                    str(item["assurance_scope"])
-                    for item in test_rollups
-                    if item.get("assurance_scope")
-                }
-            ),
-            "control_conclusion": control_conclusion,
-            "evidence_ceiling": evidence_ceiling,
-            # Whether that ceiling changed the answer, or is recorded beside a
-            # conclusion the auditor owns.
-            "evidence_ceiling_applied": ceiling_applied,
-            # No findings count here on purpose. A finding names its rows in
-            # ``rcm_refs`` and the row does not point back, and findings are
-            # added and removed without a roll-up, so a count frozen into the
-            # row would drift from the findings. ``findings.rollups`` derives
-            # ``by_rcm`` fresh on every read; that is the count to display.
+            **provider.conclude(record, state, test_rollups),
+            # No findings count here on purpose. A finding names its criteria
+            # in ``criteria_refs`` and the criterion does not point back, and
+            # findings are added and removed without a roll-up, so a count
+            # frozen here would drift from the findings. ``findings.rollups``
+            # derives ``by_criterion`` fresh on every read; that is the count
+            # to display.
             #
             # No ``review_status`` here either, for the same reason one level
             # down: sign-off is not an execution outcome, and the copy this
@@ -988,13 +952,18 @@ def rollup(
             # takes it from the row itself, where the auditor sets it.
             "test_rollups": test_rollups,
         }
-        row["execution_rollup"] = row_rollup
-        row["updated"] = workspace._updated_now()
-        rows.append({"rcm_id": row["id"], **row_rollup})
+        provider.store(workspace, record, row_rollup)
+        rows.append({
+            "rcm_id": criterion.id if criterion.kind == "rcm" else None,
+            "criterion_ref": criterion.ref,
+            **row_rollup,
+        })
     after_sha1 = canonical_sha1(
-        material_projection(
-            {"rcm": workspace.rcm, "observations": workspace.observations}
-        )
+        material_projection({
+            "rcm": workspace.rcm,
+            "observations": workspace.observations,
+            "requirement_registers": workspace.requirement_registers,
+        })
     )
     if persist and after_sha1 != before_sha1:
         # Document Tests are separate files, so their recomputed outcome is
@@ -1004,6 +973,46 @@ def rollup(
             doc_tests.write_test(workspace, test)
         workspace.save()
     return {"rows": rows, "coverage": coverage(workspace, document_tests=test_index)}
+
+
+def _tally(test_rollups: list[dict]) -> dict:
+    """What a criterion's procedures add up to, whatever the criterion is."""
+    return {
+        "tests": len(test_rollups),
+        "completed": sum(item["status"].startswith("completed") for item in test_rollups),
+        "passed": sum(item["status"] == "completed_no_exception" for item in test_rollups),
+        "failed": sum(item["status"] == "completed_with_exception" for item in test_rollups),
+        "blocked": sum(item["status"] == "blocked" for item in test_rollups),
+        "review_required": sum(item["status"] == "review_required" for item in test_rollups),
+        "draft": sum(item["status"] == "draft" for item in test_rollups),
+        "exceptions": sum(item["exception_count"] for item in test_rollups),
+        "open_exceptions": sum(item["open_exception_count"] for item in test_rollups),
+        "tested_items": sum(item["tested_items"] for item in test_rollups),
+        "failed_items": sum(item["failed_items"] for item in test_rollups),
+        "incomplete_items": sum(item["incomplete_items"] for item in test_rollups),
+        "needs_review_items": sum(item["needs_review_items"] for item in test_rollups),
+        "confirmed_items": sum(item["confirmed_items"] for item in test_rollups),
+        "assertion_mismatches": sum(item["assertion_mismatches"] for item in test_rollups),
+        # What actually fed the conclusion, which is what the reader comparing
+        # it against `tests` is asking about. An auditor's conclusion over
+        # unsettled evidence counts here because it counts there — a row drawn
+        # as "1 of 2" while both fed it would be reporting a gap that no longer
+        # exists.
+        "conclusion_eligible_tests": sum(
+            counts_toward_row_conclusion(item) for item in test_rollups
+        ),
+        "supplemental_tests": sum(
+            item.get("assurance_scope") == "targeted_evidence_only"
+            for item in test_rollups
+        ),
+        "assurance_scopes": sorted(
+            {
+                str(item["assurance_scope"])
+                for item in test_rollups
+                if item.get("assurance_scope")
+            }
+        ),
+    }
 
 
 def unconcluded_rows_preview(

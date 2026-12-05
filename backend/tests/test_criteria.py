@@ -67,22 +67,43 @@ def test_references_parse_and_name_what_they_cite():
 
 
 class _Checklist:
-    """A second provider, standing in for 4d's checklist."""
+    """A second provider, standing in for 4d's checklist: one item, its
+    result kept on the provider rather than on any workspace record."""
 
     kind = "checklist"
 
+    def __init__(self):
+        self.records = {"C-1": {"id": "C-1"}}
+
     def ids(self, workspace):
-        return ["C-1"]
+        return list(self.records)
 
     def items(self, workspace, tests):
-        return [criteria.Item(ref="checklist:C-1", kind="checklist", id="C-1",
-                              file_id="checklist.default", criterion="Cash is counted daily.")]
+        return [
+            criteria.Item(
+                ref=f"checklist:{item_id}", kind="checklist", id=item_id,
+                file_id="checklist.default", criterion="Cash is counted daily.",
+                group="Branch", procedures=tuple(tests.by_owner.get(f"checklist:{item_id}", ())),
+            )
+            for item_id in self.records
+        ]
+
+    def record(self, workspace, item_id):
+        return self.records.get(item_id)
+
+    def conclude(self, record, state, procedure_rollups):
+        return {"response": {"met": "yes", "not_met": "no"}.get(state, "open"), "state": state}
+
+    def store(self, workspace, record, rollup):
+        record["rollup"] = rollup
 
 
 @pytest.fixture
 def checklist(monkeypatch):
-    monkeypatch.setitem(criteria.PROVIDERS, "checklist", _Checklist())
+    provider = _Checklist()
+    monkeypatch.setitem(criteria.PROVIDERS, "checklist", provider)
     monkeypatch.setattr(criteria, "KINDS", (*criteria.KINDS, "checklist"))
+    return provider
 
 
 def test_a_findings_rows_come_from_rcm_refs_and_typed_refs_follow(checklist):
@@ -262,3 +283,114 @@ def test_the_api_serves_typed_refs_and_the_criteria_in_scope(workspace_with_data
     assert observation["criterion_ref"] == f"rcm:{row['id']}"
     planning = client.get(f"{base}/planning").json()
     assert planning["findings"][0]["criteria_refs"] == []
+
+
+# -- the roll-up, per criterion (4c third part) ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("states", "combined"),
+    [
+        ([], "no_conclusion"),
+        (["met", "met"], "met"),
+        (["met", "not_met", "partly_met"], "not_met"),
+        (["met", "partly_met"], "partly_met"),
+        (["not_applicable", "not_applicable"], "not_applicable"),
+        (["met", "not_applicable"], "no_conclusion"),
+        (["met", "no_conclusion"], "no_conclusion"),
+    ],
+)
+def test_the_worst_procedure_decides_a_criterion(states, combined):
+    assert criteria.combine(states) == combined
+
+
+def test_the_rcm_provider_names_the_state_and_holds_it_to_the_ceiling():
+    provider = criteria.PROVIDERS["rcm"]
+    assert provider.conclude({}, "not_met", [])["control_conclusion"] == "ineffective"
+    # Two requirements, one test naming neither: "met" is held to partly.
+    row = {"control_attributes": [
+        {"key": "approval", "requirement": "Invoices approved by finance director"},
+        {"key": "bank", "requirement": "Vendor bank account changes verified independently"},
+    ]}
+    agent = {"conclusion_eligible": True, "variant": "data", "subject_tokens": ["invoice"],
+             "control_conclusion": "effective", "control_conclusion_source": "agent"}
+    held = provider.conclude(row, "met", [agent])
+    assert held["control_conclusion"] == "partially_effective" and held["evidence_ceiling_applied"]
+    # An auditor's own conclusion stands, with the ceiling stated beside it.
+    signed = provider.conclude(row, "met", [{**agent, "control_conclusion_source": "auditor"}])
+    assert signed["control_conclusion"] == "effective" and signed["evidence_ceiling"]
+    assert not signed["evidence_ceiling_applied"]
+
+
+def _linked_test(ws, criterion_ref, *, title="Customer C1"):
+    step = {"label": title, "instruction": title, "table_refs": ["transactions"], "code": _BY_CUSTOMER}
+    return data_tests.create(ws, {
+        "title": title, "objective": title, "criterion_ref": criterion_ref,
+        "engine": "polars", "table_refs": ["transactions"], "steps": [step],
+        "spec": {"schema_version": 2, "steps": [step]},
+    })
+
+
+def test_a_test_links_to_a_criterion_by_its_typed_ref(workspace_with_data, checklist):
+    ws = workspace_with_data
+    row = _row(ws)
+
+    # A row named by its typed ref is stored as ``rcm_id`` alone, as ever.
+    on_row = _linked_test(ws, f"rcm:{row['id']}", title="On the row")
+    assert on_row["rcm_id"] == row["id"] and "criterion_ref" not in on_row
+    on_item = _linked_test(ws, "checklist:C-1", title="On the item")
+    assert on_item["rcm_id"] is None and on_item["criterion_ref"] == "checklist:C-1"
+    assert criteria.test_criterion(on_item) == "checklist:C-1"
+    with pytest.raises(workspaces.WorkspaceError, match="checklist 'C-9' not found"):
+        _linked_test(ws, "checklist:C-9", title="Nowhere")
+
+    moved = data_tests.update(ws, on_item["id"], {"rcm_id": row["id"]})
+    assert moved["rcm_id"] == row["id"] and "criterion_ref" not in moved
+    back = data_tests.update(ws, on_item["id"], {"criterion_ref": "checklist:C-1"})
+    assert back["rcm_id"] is None and back["criterion_ref"] == "checklist:C-1"
+    # An edit that leaves the link alone keeps it.
+    assert data_tests.update(ws, on_item["id"], {"title": "Renamed"})["criterion_ref"] == "checklist:C-1"
+
+
+def test_a_document_test_links_to_a_criterion_by_its_typed_ref(workspace_with_data, checklist):
+    from app import doc_tests
+
+    ws = workspace_with_data
+    test = doc_tests.create_test(ws, {
+        "kind": "qa", "title": "Cash count", "objective": "Is cash counted daily?",
+        "criterion_ref": "checklist:C-1",
+    })
+    stored = doc_tests.load_test(workspaces.load_workspace(ws.id), test["id"])
+    assert stored["rcm_id"] is None and stored["criterion_ref"] == "checklist:C-1"
+    assert criteria.Tests(ws).owner(test["id"]) == "checklist:C-1"
+
+
+def test_the_roll_up_runs_per_criterion_for_every_source(workspace_with_data, checklist):
+    ws = workspace_with_data
+    row = _row(ws)
+    _polars_test(ws, row, title="On the row", code=_BY_CUSTOMER)
+    item_test = _linked_test(ws, "checklist:C-1", title="On the item")
+    data_tests.run_all(ws)
+
+    rolled = rcm_execution.rollup(ws)
+
+    by_ref = {entry["criterion_ref"]: entry for entry in rolled["rows"]}
+    assert set(by_ref) == {f"rcm:{row['id']}", "checklist:C-1"}
+    assert by_ref[f"rcm:{row['id']}"]["rcm_id"] == row["id"]
+    assert by_ref["checklist:C-1"]["rcm_id"] is None
+    # The checklist's result is its own word, stored where it keeps results.
+    stored = checklist.records["C-1"]["rollup"]
+    assert stored["tests"] == 1 and stored["exceptions"] > 0
+    assert stored["test_rollups"][0]["test_id"] == item_test["id"]
+    assert "control_conclusion" not in stored and stored["response"] in {"yes", "no", "open"}
+    # The row's roll-up counts only its own test.
+    assert next(r for r in ws.rcm if r["id"] == row["id"])["execution_rollup"]["tests"] == 1
+
+    raised = next(item for item in ws.observations if item["test_id"] == item_test["id"])
+    assert raised["criterion_ref"] == "checklist:C-1" and raised["rcm_id"] == ""
+    assert criteria.observation_ref(raised) == "checklist:C-1"
+
+    # Scoping to a row leaves every other criterion alone.
+    del checklist.records["C-1"]["rollup"]
+    rcm_execution.rollup(ws, rcm_ids={row["id"]})
+    assert "rollup" not in checklist.records["C-1"]

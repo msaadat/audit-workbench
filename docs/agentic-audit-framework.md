@@ -1542,6 +1542,129 @@ typed refs.**
   checklist provider (4d), which is the first to need another shape. Tests'
   `rcm_id` link and the roll-up are the third part.
 
+**4c, third part done (5 December 2026): the roll-up per criterion, and
+tests linked by typed ref.** 4c is complete; 4d can start.
+
+- **The roll-up iterates criteria.** `rcm_execution.rollup` (the name stays:
+  thirty callers) now walks `criteria.items` across every source, rolls up
+  each item's procedures, and hands the result to that item's provider.
+  What is the same for every source is computed once: each procedure's
+  roll-up, the tally over them (`_tally`), and the state, by
+  `criteria.combine` — the worst procedure decides, met only when all are,
+  not applicable only when all are, no conclusion otherwise. What is the
+  source's own is on its provider, which gained three methods: `record`
+  (where its result is kept), `conclude` (its word for the state, and any
+  qualification) and `store`. The RCM's `conclude` is the control
+  conclusion held to the evidence ceiling, unchanged; its `store` writes
+  `execution_rollup` on the row, which keeps its exact keys, so no row's
+  hash moved. Each roll-up row now also carries `criterion_ref`.
+- **Observations are raised under a criterion**, not a row: the per-test
+  roll-ups take the item, and an observation records its typed ref, plus
+  the row id and semantic id when the item is an RCM row.
+- **Still RCM-only inside the roll-up:** duplicate-test grouping
+  (`data_test_redundancy`), which is keyed by row and runs only for RCM
+  items, and `coverage` / `completion`, whose gaps are stated per row. A
+  checklist (4d) states its own coverage or generalises those.
+- **Tests link to a criterion by typed ref.** Data and document tests accept
+  `criterion_ref` on create and update. The rule is a finding's: `rcm_id`
+  stays authoritative for a row, and a row named by its typed ref is stored
+  as `rcm_id` alone, so no row-linked test changed shape; only a criterion of
+  another kind is stored in `criterion_ref`. `criteria.test_criterion` reads
+  either, and `criteria.Tests` groups procedures by it, so a checklist's
+  tests reach its items without a second link.
+- **Proved with a stand-in provider.** `test_criteria` registers a
+  one-item checklist provider that keeps its results on itself: a data test
+  linked to its item rolls up into the provider's record, in its own word,
+  the row beside it counts only its own test, and the item's exception is
+  raised as an observation under `checklist:C-1` with no row.
+
+**4d design (decided 5 December 2026): one requirement register.** A
+checklist and a requirement mapping turned out to be one form: requirements
+on the left, how each is fulfilled on the right. They differ only in who fills
+the right side. So 4d builds one kind, not two.
+
+- **The requirement register** (`requirement_register`, native, several per
+  engagement) is the file. Its left side is the requirements: an id, the
+  requirement, and optionally the actor, timing, threshold, evidence expected,
+  section and a citation into the source. Its right side is **columns** the
+  auditor adds: result columns, each on a scale (`response`: yes, partly, no,
+  n/a; `coverage`: covered, partly covered, not found), and text columns.
+  A result cell holds the value, a note, its support and who filled it. Filled
+  by hand — physical verification, evidence, notes — a register is what
+  auditors call a checklist, so "checklist" names no kind.
+- **Gap assessment is a task, not a kind.** The model fills one `coverage`
+  column of a register against the policy or SOP the auditor names, at design
+  level, citing passages. Today's requirement mapping is a gap assessment over
+  a register generated from a regulation, and migrates into one. The auditor
+  may correct any cell the model filled, and may add a field-verification
+  column to the same register: design and operation over one list.
+- **Requirements are stored**, whatever made them: generated from a document's
+  extracted requirements, imported from a workbook, or written by hand.
+  Regulations rarely change mid-audit; a changed one is placed and worked on
+  as a new register.
+- **An item's result.** Its filled result columns decide, the worst winning
+  (`criteria.combine`; `n/a` counts only when every filled column says it).
+  With no column filled, the tests linked to the item decide. The auditor's
+  answer stands over the tests, as an auditor's conclusion does on an RCM test.
+- **Criteria.** The register is the second criteria provider. An item's ref is
+  `requirement:<register id>/<item id>`; it sits in the file
+  `requirement_register.<register id>`.
+- **Workbook import and export** live on the kind: a header row mapped onto
+  the requirement fields, columns whose values are a scale's words read as
+  result columns, everything else as text columns; export writes the same
+  layout back.
+
+Slices: (1) the kind, its provider, routes and workbook import/export;
+(2) gap assessment as the task filling a column, and the requirement
+mappings migrated into registers; (3) the register page.
+
+**4d slice 1 (built 5 December 2026): the register, its provider, routes and
+workbooks.**
+
+- **The kind.** `app/requirement_registers.py`; a native store
+  (`workspace.requirement_registers`, `Files/Requirement registers/`), one
+  file per register, `REG-<hex>`. The content is the columns and the items;
+  an item's cells are keyed by column id. A result cell stores its scale
+  value *and* the shared state it stands for (`state`), written when it is
+  set, so an item's answer is read without its columns. A new register is
+  answered by one `Response` column until the auditor adds more; a column's
+  type and scale are fixed once cells are written against them (rename only).
+  Requirement ids come from the workbook when they identify every item,
+  else `R-1`, `R-2` ...
+- **The answer.** `answer_state`: the worst answered result cell; an `n/a`
+  cell is passed over unless every answered cell is `n/a`. The design note
+  above says `criteria.combine`, but `combine` reads met beside n/a as no
+  conclusion — right for tests, wrong for a register where a column that does
+  not apply is simply not part of the answer.
+- **The provider.** `criteria.RegisterProvider` (kind `requirement`):
+  ref `requirement:<register>/<item>`, file `requirement_register.<register>`,
+  group the item's section (else the register's title). Its result is the
+  answer, read live; where nothing is answered, the `tests_state` its last
+  roll-up stored on the item. `store` writes a roll-up only on an item that is
+  tested or already carried one, so rolling up never rewrites an imported
+  register. The roll-up's change detection now covers registers, and
+  `fieldwork.executed`'s receipt names only RCM rows.
+- **Guards.** An item or register a test is linked to cannot be removed
+  until the test is unlinked. The register's hash (`artifact_hashes`) is its
+  title, columns and items without their roll-ups.
+- **Registrations.** `artifact_kinds` (bundle, work product, `record` model
+  view, no viewer until slice 3), `FILE_MODES` (projected, one file per
+  register), the artifact index (status "n of m answered"), and
+  `file_types` (provides `criteria`; imported and authored; nothing produces
+  it until gap assessment).
+- **Routes.** `/api/workspaces/{id}/registers`: list, create, `import`
+  (multipart), get, patch, delete, `export` (.xlsx), items, columns, and
+  `PUT …/items/{item}/cells/{column}`. A register is served with each item's
+  ref, linked procedures and result (with `source`: answers or tests), and
+  the scales' values.
+- **Workbooks.** The first sheet, or a CSV/TSV, read as text. Headers naming
+  a requirement field fill the left side (`Ref`, `Obligation`, `Chapter`,
+  ...); with none naming the requirement, the column with the longest text is
+  it. Every other column whose values all fit a scale's words (`Yes`,
+  `Partially compliant`, `not found`, ...) is a result column, the rest text;
+  `<column> — note` carries that column's notes. Export writes that layout
+  back plus an About sheet, and re-imports to the same answers.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

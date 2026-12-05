@@ -399,6 +399,12 @@ _NATIVE_STORES: dict[str, _NativeStore] = {
         "requirement_mappings", "requirement_mapping", "Requirement mappings", ".json",
         "verdicts", False,
     ),
+    # Requirement registers (framework 4d): requirements on the left, the
+    # columns that answer them on the right. The file holds both.
+    "requirement_registers": _NativeStore(
+        "requirement_registers", "requirement_register", "Requirement registers", ".json",
+        "content", False,
+    ),
 }
 #: Record fields stored as the row's own columns; the rest go to ``meta``.
 _FILE_ROW_FIELDS = ("id", "title", "content_type", "created", "updated")

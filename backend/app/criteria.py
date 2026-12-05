@@ -2,7 +2,8 @@
 
 Every audit is made of criteria (what should be true), procedures (how each is
 checked) and a result per criterion. The RCM is one way of producing them — a
-checklist (4d) and a requirement mapping (4d) are others — so what reads them
+requirement register (4d), filled by hand as a checklist or by a gap
+assessment, is another — so what reads them
 downstream (findings, the report, consolidation) asks this module, not the
 matrix.
 
@@ -35,8 +36,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from . import doc_tests, engagement_files
-from .workspaces import Workspace
+from . import doc_tests, engagement_files, requirement_registers
+from .workspaces import Workspace, WorkspaceError
 
 #: The result vocabulary every provider maps onto.
 RESULT_STATES = ("met", "partly_met", "not_met", "not_applicable", "no_conclusion")
@@ -141,6 +142,10 @@ class Tests:
         records.extend(("doctest", item) for item in stored or ())
         self.by_ref: dict[str, tuple[Procedure, str]] = {}
         self.by_owner: dict[str, list[Procedure]] = {}
+        #: The test records themselves, by procedure ref. The roll-up marks its
+        #: derived status onto these, so with a Document Test index they are
+        #: the index's own copies.
+        self.records: dict[str, dict] = {}
         for kind, record in records:
             test_id = str(record.get("id") or "")
             if not test_id:
@@ -154,6 +159,7 @@ class Tests:
             )
             owner = test_criterion(record)
             self.by_ref[procedure.ref] = (procedure, owner)
+            self.records[procedure.ref] = record
             if owner:
                 self.by_owner.setdefault(owner, []).append(procedure)
         for procedures in self.by_owner.values():
@@ -181,18 +187,85 @@ class Tests:
 
 
 def test_criterion(test: Mapping) -> str:
-    """A test's criterion. Tests still name their RCM row by ``rcm_id``."""
+    """A test's criterion, or ``""`` when it is exploratory.
+
+    The same rule as a finding's: ``rcm_id`` is authoritative for an RCM row,
+    and ``criterion_ref`` holds any other kind. A test linked to a row stores
+    no ``criterion_ref`` at all, so no stored test changed shape.
+    """
 
     rcm_id = str(test.get("rcm_id") or "")
-    return ref(LEGACY_KIND, rcm_id) if rcm_id else ""
+    if rcm_id:
+        return ref(LEGACY_KIND, rcm_id)
+    typed = str(test.get("criterion_ref") or "")
+    if typed and parse(typed)[0] != LEGACY_KIND:
+        return normalize(typed)
+    return ""
+
+
+def test_link(workspace: Workspace, value: object) -> tuple[str | None, str | None]:
+    """Resolve the criterion a test is linked to: ``(rcm_id, criterion_ref)``
+    to store, exactly one of them set — or neither, for an exploratory test."""
+
+    text = str(value or "").strip()
+    if not text:
+        return None, None
+    target = normalize(text)
+    if target not in known_refs(workspace, kinds=(parse(target)[0],)):
+        raise WorkspaceError(f"{label(target)} not found.")
+    kind, item_id = parse(target)
+    return (item_id, None) if kind == LEGACY_KIND else (None, target)
 
 
 class Provider(Protocol):
+    """A source of criteria. Reading: ``ids`` and ``items``. Rolling up — the
+    roll-up computes each item's tally over its procedures and the shared
+    state (:func:`combine`); the provider says what that state is called in
+    its own vocabulary, may qualify it (the RCM's evidence ceiling), and
+    stores the result where its record keeps it."""
+
     kind: str
 
     def items(self, workspace: Workspace, tests: Tests) -> list[Item]: ...
 
     def ids(self, workspace: Workspace) -> list[str]: ...
+
+    def record(self, workspace: Workspace, item_id: str) -> dict | None: ...
+
+    def conclude(self, record: Mapping, state: str, procedure_rollups: list[dict]) -> dict: ...
+
+    def store(self, workspace: Workspace, record: dict, rollup: dict) -> None: ...
+
+
+# -- the result, from procedures ---------------------------------------------
+
+
+def procedure_state(procedure_rollup: Mapping) -> str:
+    """One procedure's conclusion as a shared state. A test concludes in the
+    control vocabulary (``effective`` ...), whatever it is linked to."""
+
+    label = str(procedure_rollup.get("control_conclusion") or "no_conclusion")
+    return RCM_STATES.get(label, "no_conclusion")
+
+
+def combine(states: Iterable[str]) -> str:
+    """A criterion's state from the states of the procedures that feed it.
+
+    The worst wins: one procedure not met is the criterion not met, one partly
+    met is partly met. Met only when every procedure is met, not applicable
+    only when every one is; any other mix — or none — reaches no conclusion.
+    """
+
+    values = list(states)
+    if "not_met" in values:
+        return "not_met"
+    if "partly_met" in values:
+        return "partly_met"
+    if values and all(value == "met" for value in values):
+        return "met"
+    if values and all(value == "not_applicable" for value in values):
+        return "not_applicable"
+    return "no_conclusion"
 
 
 # -- the RCM ----------------------------------------------------------------
@@ -205,6 +278,8 @@ RCM_STATES = {
     "not_applicable": "not_applicable",
     "no_conclusion": "no_conclusion",
 }
+#: And back: what the RCM calls each state.
+RCM_LABELS = {state: label for label, state in RCM_STATES.items()}
 
 
 class RcmProvider:
@@ -239,6 +314,49 @@ class RcmProvider:
             result=rcm_result(row.get("execution_rollup")),
         )
 
+    def record(self, workspace: Workspace, item_id: str) -> dict | None:
+        return next((row for row in workspace.rcm if str(row.get("id")) == str(item_id)), None)
+
+    def conclude(self, record: Mapping, state: str, procedure_rollups: list[dict]) -> dict:
+        """The row's control conclusion, held to its evidence ceiling.
+
+        The ceiling stops an *agent-derived* conclusion outrunning the evidence
+        class behind it. Where the auditor set that conclusion by hand, it is
+        their judgment and it stands: the ceiling is still recorded as a stated
+        limitation on the row, but it no longer rewrites the answer.
+        Downgrading a conclusion an auditor signed would leave the file
+        asserting something nobody decided.
+        """
+
+        from . import rcm_execution
+
+        label = RCM_LABELS[state]
+        ceiling = ""
+        applied = False
+        if label == "effective":
+            ceiling = rcm_execution._evidence_ceiling(record, procedure_rollups)
+            contributing = [
+                item for item in procedure_rollups
+                if rcm_execution.counts_toward_row_conclusion(item)
+            ]
+            auditor_concluded = bool(contributing) and all(
+                item.get("control_conclusion_source") == "auditor" for item in contributing
+            )
+            if ceiling and not auditor_concluded:
+                label = "partially_effective"
+                applied = True
+        return {
+            "control_conclusion": label,
+            "evidence_ceiling": ceiling,
+            # Whether that ceiling changed the answer, or is recorded beside a
+            # conclusion the auditor owns.
+            "evidence_ceiling_applied": applied,
+        }
+
+    def store(self, workspace: Workspace, record: dict, rollup: dict) -> None:
+        record["execution_rollup"] = rollup
+        record["updated"] = workspace._updated_now()
+
 
 def rcm_result(rollup: object) -> Result:
     """A row's ``execution_rollup`` read as a criterion's result."""
@@ -257,7 +375,98 @@ def rcm_result(rollup: object) -> Result:
     )
 
 
-PROVIDERS: dict[str, Provider] = {RcmProvider.kind: RcmProvider()}
+# -- requirement registers ------------------------------------------------------
+
+
+class RegisterProvider:
+    """Each requirement of every register as a criterion (chunk 4d).
+
+    The requirement is the criterion, the tests linked to it by
+    ``criterion_ref`` its procedures. Its result is the auditor's answer where
+    one is given — the worst of its answered result columns, read live — and
+    otherwise what its tests concluded at the last roll-up. An answer is a
+    judgment someone made about the requirement; the tests stand in only for
+    the judgment nobody has written down yet.
+    """
+
+    kind = requirement_registers.CRITERIA_KIND
+
+    def ids(self, workspace: Workspace) -> list[str]:
+        return [
+            f"{register['id']}/{item['id']}"
+            for register in requirement_registers.registers(workspace)
+            for item in requirement_registers.items(register)
+            if item.get("id")
+        ]
+
+    def items(self, workspace: Workspace, tests: Tests) -> list[Item]:
+        return [
+            self.item(register, item, tests)
+            for register in requirement_registers.registers(workspace)
+            for item in requirement_registers.items(register)
+            if item.get("id")
+        ]
+
+    def item(self, register: Mapping, item: Mapping, tests: Tests) -> Item:
+        item_id = f"{register['id']}/{item['id']}"
+        item_ref = ref(self.kind, item_id)
+        requirement = str(item.get("requirement") or "").strip()
+        return Item(
+            ref=item_ref,
+            kind=self.kind,
+            id=item_id,
+            file_id=f"{requirement_registers.KIND}.{register['id']}",
+            criterion=requirement,
+            title=f"{item['id']} — {requirement}" if requirement else str(item["id"]),
+            group=str(item.get("section") or register.get("title") or "").strip(),
+            procedures=tuple(tests.by_owner.get(item_ref, ())),
+            result=register_result(item),
+        )
+
+    def record(self, workspace: Workspace, item_id: str) -> dict | None:
+        register_id, requirement_id = requirement_registers.split_id(item_id)
+        register = requirement_registers.find(workspace, register_id)
+        return requirement_registers.find_item(register, requirement_id) if register else None
+
+    def conclude(self, record: Mapping, state: str, procedure_rollups: list[dict]) -> dict:
+        answered = requirement_registers.answer_state(record)
+        return {
+            "tests_state": state,
+            "state": answered or state,
+            "source": "answers" if answered else "tests",
+        }
+
+    def store(self, workspace: Workspace, record: dict, rollup: dict) -> None:
+        # A requirement nobody tests carries no roll-up: writing an empty one
+        # into every row of an imported register would change the file for
+        # nothing.
+        if rollup.get("tests") or "execution_rollup" in record:
+            record["execution_rollup"] = rollup
+
+
+def register_result(item: Mapping) -> Result:
+    """A requirement's result: its answer, else its tests' last roll-up."""
+
+    rollup = item.get("execution_rollup") if isinstance(item.get("execution_rollup"), Mapping) else {}
+    tally = {
+        "procedures": int(rollup.get("tests") or 0),
+        "completed": int(rollup.get("completed") or 0),
+        "exceptions": int(rollup.get("exceptions") or 0),
+        "open_exceptions": int(rollup.get("open_exceptions") or 0),
+    }
+    answered = requirement_registers.answer_state(item)
+    if answered is not None:
+        return Result(state=answered, label=requirement_registers.answer_label(item), **tally)
+    state = str(rollup.get("tests_state") or "no_conclusion")
+    if state not in RESULT_STATES:
+        state = "no_conclusion"
+    return Result(state=state, label=state, **tally)
+
+
+PROVIDERS: dict[str, Provider] = {
+    RcmProvider.kind: RcmProvider(),
+    RegisterProvider.kind: RegisterProvider(),
+}
 KINDS = tuple(PROVIDERS)
 
 
@@ -287,7 +496,7 @@ def normalize_many(values: Iterable[object] | None) -> list[str]:
 
 
 #: How a reference is named in a message to the auditor.
-KIND_LABELS = {"rcm": "RCM row"}
+KIND_LABELS = {"rcm": "RCM row", "requirement": "Requirement"}
 
 
 def label(value: object) -> str:

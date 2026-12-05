@@ -298,12 +298,21 @@ backend/app/
 |                                supplied and withheld per document) and
 |                                ``complete``, so part of a document never
 |                                reads as the whole
+|- requirement_registers.py    - requirement registers (framework 4d): a
+|                                native file per register, requirements on
+|                                the left, the auditor's result and text
+|                                columns on the right (a checklist is one
+|                                filled by hand); cells, the answer (worst
+|                                answered cell), and workbook import/export.
+|                                Each item is a criterion,
+|                                ``requirement:<register>/<item>``
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- criteria.py                 - the criteria interface (framework 4c): items
 |                                with a typed ref (``rcm:<id>``), criterion,
 |                                linked procedures and a result in a shared
 |                                vocabulary (met / partly_met / not_met / ...),
-|                                from registered providers — the RCM first.
+|                                from registered providers — the RCM and
+|                                the requirement registers.
 |                                Findings, the report and consolidation read
 |                                criteria through it. A finding's
 |                                ``criteria_refs`` and an observation's
@@ -312,12 +321,19 @@ backend/app/
 |                                the API always serves the typed refs
 |                                (``project_finding``), ``GET /criteria`` lists
 |                                the items, and the Findings page writes only
-|                                ``criteria_refs``
+|                                ``criteria_refs``. The roll-up runs per
+|                                criterion: ``combine`` (worst procedure
+|                                wins) is shared, and each provider names
+|                                and stores its result (``conclude`` /
+|                                ``store``; the RCM's evidence ceiling).
+|                                Tests link by ``rcm_id`` or, for another
+|                                kind, ``criterion_ref``
 |- findings.py                 - evidence-linked findings CRUD, promotion, and
 |                                template-derived narrative completeness
 |- report.py                   - draft report generation, reconciliation, QA
-|- rcm_execution.py            - coverage, rollups, observations, completion,
-|                                and RCM working-paper assembly
+|- rcm_execution.py            - coverage, the per-criterion roll-up,
+|                                observations, completion, and RCM
+|                                working-paper assembly
 |- working_papers.py           - legacy working-paper compatibility layer
 |- templates_store.py          - editable markdown template persistence and the
 |                                shared `##`-section parsing those templates
@@ -360,6 +376,8 @@ backend/app/
 |  |- document_routes.py       - document CRUD, extraction, QA, and activity
 |  |- doc_test_routes.py       - document test CRUD and execution
 |  |- report_routes.py         - findings/report endpoints and reconciliation
+|  |- register_routes.py       - requirement registers: CRUD, items, columns,
+|  |                             cells, workbook import and export
 |  |- skill_routes.py          - skills CRUD and run, and the free files
 |  `- debug_routes.py          - workspace debug console APIs and live stream
 `- agent/

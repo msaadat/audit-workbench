@@ -213,6 +213,13 @@ def _requirement_mapping(workspace: Workspace, item_id: str, ref: str) -> object
     )
 
 
+def _requirement_register(workspace: Workspace, item_id: str, ref: str) -> object:
+    from . import requirement_registers
+
+    record = requirement_registers.find(workspace, item_id)
+    return material_projection(requirement_registers.material(record)) if record else None
+
+
 def _datatest(workspace: Workspace, item_id: str, ref: str) -> object:
     return datatest_material_projection(
         next((item for item in workspace.data_tests if item.get("id") == item_id), None)
@@ -395,6 +402,7 @@ _PROJECTORS = {
     "document": _document,
     "document_analysis": _document_analysis,
     "requirement_mapping": _requirement_mapping,
+    "requirement_register": _requirement_register,
     "datatest": _datatest,
     "doctest": _doctest,
     "observation": _observation,

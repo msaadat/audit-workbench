@@ -16,6 +16,7 @@ from .. import (
     cycle_rulesets,
     doc_tests,
     document_requirements,
+    requirement_registers,
     document_schemas,
     engagement_files,
     finding_consolidation,
@@ -259,6 +260,14 @@ def _build(workspace: Workspace) -> dict:
                 f"document:{mapping.get('source_document_id')}",
                 *[f"document:{value}" for value in mapping.get("target_document_ids") or []],
             ],
+        ))
+    for register in requirement_registers.registers(workspace):
+        listed = requirement_registers.summary(register)
+        entries.append(_entry(
+            "requirement_register", str(register["id"]),
+            str(register.get("title") or register["id"]), register,
+            body=str(register.get("description") or ""),
+            status=f"{listed['answered']} of {listed['items']} answered",
         ))
     for item in workspace.evidence_requests:
         entries.append(_entry(

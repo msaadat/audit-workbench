@@ -18,7 +18,7 @@ from pathlib import Path
 
 import polars as pl
 
-from . import analytics, artifact_provenance, exception_profile, explore, sandbox, validation
+from . import analytics, artifact_provenance, criteria, exception_profile, explore, sandbox, validation
 from .text import counted, plural_word
 from .agent import joins as join_diagnostics
 from .workspaces import (
@@ -475,6 +475,28 @@ def _validate_rcm_id(workspace: Workspace, rcm_id: object) -> str | None:
     return value
 
 
+def _criterion_link(
+    workspace: Workspace, values: dict, current: dict | None = None
+) -> tuple[str | None, str | None]:
+    """``(rcm_id, criterion_ref)`` for a test: a row by ``rcm_id`` as ever, or
+    any criterion by its typed ``criterion_ref`` (framework 4c). A row named
+    either way is stored as ``rcm_id`` alone, so no row-linked test changes
+    shape; only a criterion of another kind is stored as ``criterion_ref``."""
+    if "criterion_ref" in values and "rcm_id" not in values:
+        return criteria.test_link(workspace, values["criterion_ref"])
+    if "rcm_id" in values or current is None:
+        return _validate_rcm_id(workspace, values.get("rcm_id")), None
+    return current.get("rcm_id"), current.get("criterion_ref") or None
+
+
+def _set_criterion(item: dict, rcm_id: str | None, criterion_ref: str | None) -> None:
+    item["rcm_id"] = rcm_id
+    if criterion_ref:
+        item["criterion_ref"] = criterion_ref
+    else:
+        item.pop("criterion_ref", None)
+
+
 def _table_refs(workspace: Workspace, values: object, *, required: bool = True) -> list[str]:
     refs = list(dict.fromkeys(str(value).strip() for value in (values or []) if str(value).strip()))
     if not refs and required:
@@ -591,10 +613,12 @@ def _base_record(workspace: Workspace, payload: dict, *, title: str, now: str) -
         for value in workspace.data_tests
     ):
         raise WorkspaceError("A Data Test with that ID or semantic ID already exists.")
+    rcm_id, criterion_ref = _criterion_link(workspace, payload)
     return {
         "id": item_id,
         "semantic_id": semantic_id,
-        "rcm_id": _validate_rcm_id(workspace, payload.get("rcm_id")),
+        "rcm_id": rcm_id,
+        **({"criterion_ref": criterion_ref} if criterion_ref else {}),
         "title": title,
         "objective": str(payload.get("objective") or "").strip(),
         # Audit plan — the fields that used to live on the RCM planned test.
@@ -719,8 +743,8 @@ def update_plan(workspace: Workspace, data_test_id: str, payload: dict) -> dict:
             item["methodology_refs"] = list(payload["methodology_refs"] or [])
         else:
             item[key] = str(payload[key] or "")
-    if "rcm_id" in payload:
-        item["rcm_id"] = _validate_rcm_id(workspace, payload["rcm_id"])
+    if "rcm_id" in payload or "criterion_ref" in payload:
+        _set_criterion(item, *_criterion_link(workspace, payload))
         _link(workspace, item)
     for key in ("agent_run_id", "workflow_parent_sha1"):
         if payload.get(key):
@@ -772,7 +796,7 @@ def update(
     item = _record(workspace, data_test_id)
     allowed = {
         "title", "objective", "engine", "table_refs", "spec", "rcm_id",
-        "workflow_parent_sha1", "provenance", "criteria", "steps",
+        "criterion_ref", "workflow_parent_sha1", "provenance", "criteria", "steps",
         "methodology_refs", "conclusion", "control_conclusion",
         "scope_limitations", "next_action",
     }
@@ -786,7 +810,7 @@ def update(
     substantive = bool(
         set(changes) & {
             "title", "objective", "engine", "table_refs", "spec", "rcm_id",
-            "criteria", "steps", "methodology_refs",
+            "criterion_ref", "criteria", "steps", "methodology_refs",
         }
     )
     if "provenance" in changes:
@@ -804,7 +828,7 @@ def update(
     engine = str(changes.get("engine", item["engine"]) or "").lower()
     if engine not in ENGINES:
         raise WorkspaceError("Data Test engine must be analytics, validation, or polars.")
-    rcm_id = _validate_rcm_id(workspace, changes.get("rcm_id", item["rcm_id"]))
+    rcm_id, criterion_ref = _criterion_link(workspace, changes, item)
     refs = (
         []
         if engine == "polars"
@@ -826,7 +850,6 @@ def update(
         title=title,
         objective=objective,
         engine=engine,
-        rcm_id=rcm_id,
         table_refs=refs,
         spec=spec,
         semantic_warnings=warnings,
@@ -844,6 +867,7 @@ def update(
         ) or None,
         updated=utcnow(),
     )
+    _set_criterion(item, rcm_id, criterion_ref)
     if edited is not None:
         item["provenance"] = edited
     if not agent and item.get("created_by") == "agent":
