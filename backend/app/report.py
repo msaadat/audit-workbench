@@ -65,14 +65,29 @@ class _Criteria:
 _CONCLUSION_REQUIREMENT_LIMIT = 25
 
 
+def _requirement(workspace: Workspace, item: criteria.Item) -> tuple[dict, dict] | None:
+    if item.kind != requirement_registers.CRITERIA_KIND:
+        return None
+    register_id, requirement_id = requirement_registers.split_id(item.id)
+    register = requirement_registers.find(workspace, register_id)
+    requirement = requirement_registers.find_item(register, requirement_id) if register else None
+    return (register, requirement) if requirement is not None else None
+
+
 def _answered(workspace: Workspace, item: criteria.Item) -> bool:
     """Whether a person answered this criterion during the work: a
-    requirement whose answer columns carry a result."""
+    requirement whose answer columns carry a result. A gap assessment's
+    coverage verdict is not an answer: it read the policies, not what was
+    done under them, and counted as one it told the report a regulation
+    assessed against two policies was "answered during fieldwork"."""
 
-    if item.kind != requirement_registers.CRITERIA_KIND:
-        return False
-    record = criteria.PROVIDERS[item.kind].record(workspace, item.id)
-    return record is not None and requirement_registers.answer_state(record) is not None
+    found = _requirement(workspace, item)
+    return found is not None and requirement_registers.answered_in_fieldwork(*found)
+
+
+def _assessed_for_design(workspace: Workspace, item: criteria.Item) -> bool:
+    found = _requirement(workspace, item)
+    return found is not None and requirement_registers.assessed_for_design(workspace, *found)
 
 
 def _coverage(workspace: Workspace, in_scope: _Criteria) -> dict:
@@ -97,6 +112,9 @@ def _coverage(workspace: Workspace, in_scope: _Criteria) -> dict:
         "controls": len(in_scope.of_kind("rcm")),
         "requirements": len(requirements),
         "requirements_answered": sum(_answered(workspace, item) for item in requirements),
+        "requirements_assessed_for_design": sum(
+            _assessed_for_design(workspace, item) for item in requirements
+        ),
         "requirements_tested": sum(bool(item.procedures) for item in requirements),
         "requirement_results": requirement_results,
     }
@@ -690,6 +708,7 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
             "criteria_concluded": coverage["concluded"],
             "requirements": coverage["requirements"],
             "requirements_answered": coverage["requirements_answered"],
+            "requirements_assessed_for_design": coverage["requirements_assessed_for_design"],
             "draft_findings": len(workspace.findings) - len(supported),
             "document_tests": len(document_tests.tests), **totals,
         },
@@ -1219,10 +1238,17 @@ def _recorded_work(stats: dict) -> str:
             f"{counted(stats['tests'], 'test')} over {counted(stats['rcm_rows'], 'control')}"
         )
     if stats.get("requirements"):
-        parts.append(
-            f"answers to {stats.get('requirements_answered') or 0} of "
-            f"{counted(stats['requirements'], 'requirement')}"
-        )
+        answered = stats.get("requirements_answered") or 0
+        assessed = stats.get("requirements_assessed_for_design") or 0
+        if answered or not assessed:
+            parts.append(
+                f"answers to {answered} of {counted(stats['requirements'], 'requirement')}"
+            )
+        if assessed:
+            parts.append(
+                f"a design assessment of {assessed} of "
+                f"{counted(stats['requirements'], 'requirement')} against the policies named"
+            )
     return (
         f"Fieldwork recorded {counted(stats['findings'], 'confirmed finding')} across "
         + " and ".join(parts) + "."
@@ -1332,7 +1358,10 @@ OVERVIEW_SYSTEM = (
     "`coverage` counts what the work concluded on: controls tested, and "
     "requirements answered by the auditor during fieldwork. An answered "
     "requirement is performed work with a result, and is coverage as a test "
-    "is; do not report it as missing operating evidence.\n"
+    "is; do not report it as missing operating evidence. A requirement "
+    "assessed against policies for design only was read in the policies, not "
+    "tested in operation: report that work as a design assessment, and its "
+    "operating effectiveness as not tested.\n"
     "Use only the supplied context. Do not preview the conclusion, do not assign "
     "a rating, do not name tests or other workbench identifiers, and do not "
     "invent an authority, a period, or a criterion the context lacks."
@@ -1352,7 +1381,10 @@ CONCLUSION_SYSTEM = (
     "weight of the risk sits. Do not recount the findings one by one. Disclose "
     "incomplete coverage. `requirements`, where supplied, are the "
     "requirements the auditor answered during fieldwork: conclusions on "
-    "criteria, as control conclusions are.\n"
+    "criteria, as control conclusions are. Those assessed against policies "
+    "for design only conclude on whether the policies require what the "
+    "requirement does — a gap there is a gap in design, not evidence that "
+    "anything failed in operation.\n"
     "Any figure you state must match `statistics` exactly — but state only the "
     "few that carry the conclusion. Reciting the set is not a conclusion, and a "
     "senior reader will not read past it.\n"
@@ -1421,6 +1453,9 @@ def _overview_coverage(context: dict) -> dict:
         "tests": stats["tests"],
         "requirements": coverage["requirements"],
         "requirements_answered_during_fieldwork": coverage["requirements_answered"],
+        "requirements_assessed_against_policies_for_design_only": coverage[
+            "requirements_assessed_for_design"
+        ],
     }
     kept = {
         key: value for key, value in counts.items()
@@ -1478,6 +1513,9 @@ def _conclusion_call_context(context: dict, band: dict) -> dict:
                 "requirements": {
                     "total": context["coverage"]["requirements"],
                     "answered_during_fieldwork": context["coverage"]["requirements_answered"],
+                    "assessed_against_policies_for_design_only": context["coverage"][
+                        "requirements_assessed_for_design"
+                    ],
                     "results": context["coverage"]["requirement_results"],
                     "not_met_or_partly_met": [
                         {"group": entry.get("group"), "requirement": entry.get("criterion"),

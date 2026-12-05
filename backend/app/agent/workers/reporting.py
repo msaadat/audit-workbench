@@ -89,6 +89,16 @@ actionable:
   records. State only what the note says: where it does not say how many or
   which records, do not count them, and state an amount exactly as the note
   does, without a currency it does not name.
+- When the execution result is a `design coverage` assessment, the criterion
+  is a regulation's requirement and the named policies were read against it:
+  nothing done under them was examined. Write the condition as what those
+  policies require, or do not — "The branch cash policy does not require a
+  daily count of petty cash" — naming each policy by the title given, using
+  the gap and rationale and quoting a passage only where it shows what the
+  policy says. It is a gap in design, not a failure in operation: never say
+  the requirement was not met in practice, that a control failed, or that any
+  transaction or record was affected, and recommend amending the policy (and
+  then testing it in operation) rather than correcting past transactions.
 
 When SIBLING OBSERVATIONS is supplied, the finding is a consolidated one: the
 observation and its siblings are instances of one issue, reported once, and

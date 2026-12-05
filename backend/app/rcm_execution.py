@@ -458,6 +458,10 @@ def _raised_under(criterion: criteria.Item) -> dict:
 
 #: An observation raised from a requirement's answer, not a test's result.
 ANSWER_CLASSIFICATION = "answer"
+#: One raised from a gap assessment's verdict that the policies do not cover
+#: a requirement, or cover it in part.
+DESIGN_GAP_CLASSIFICATION = "design_gap"
+REGISTER_CLASSIFICATIONS = frozenset({ANSWER_CLASSIFICATION, DESIGN_GAP_CLASSIFICATION})
 
 
 def _answer_anchor(source_kind: str, source_id: str, source_sha1: str | None, **fields) -> dict:
@@ -504,59 +508,60 @@ def _answer_summary(material: Mapping) -> str:
 
 
 def sync_answer_observations(workspace: Workspace) -> None:
-    """Raise an observation from every answer that records an exception.
+    """Raise an observation from every register result that records an
+    exception standing today.
 
     A checklist answered "No" is the exception: the person who answered it
-    performed the procedure, and the answer is its result. Each such answer
-    — a result cell of an answer column stating not met or partly met — is
-    an observation keyed by its ``answer:`` reference, raised under the
-    requirement, citing the answer and the documents named beside it. An
-    answer changed to met, cleared, or whose requirement or register is
-    gone leaves its observation ``resolved``, as a ruled data-test exception
-    does. Gap-assessment coverage is not an answer and raises nothing.
+    performed the procedure, and the answer is its result. A gap assessment's
+    "not found" or "partly covered" is one too, of design: the named policies
+    do not require what the regulation does. Each is an observation keyed by
+    the cell's ``answer:`` reference, raised under the requirement, citing
+    the cell and the documents named beside it (``classification`` says
+    which: ``answer`` or ``design_gap``). A result changed to met, cleared,
+    gone stale, or whose requirement or register is gone leaves its
+    observation ``resolved``, as a ruled data-test exception does.
     """
 
     active: set[str] = set()
     for record in requirement_registers.registers(workspace):
-        for item in requirement_registers.items(record):
-            if not item.get("id"):
-                continue
+        for item, column, cell in requirement_registers.standing_exceptions(workspace, record):
             criterion_ref = criteria.ref(
                 requirement_registers.CRITERIA_KIND, f"{record['id']}/{item['id']}"
             )
-            for column, cell in requirement_registers.answer_exceptions(record, item):
-                answer_ref = requirement_registers.answer_ref(record["id"], item["id"], column["id"])
-                answer_id = answer_ref.partition(":")[2]
-                material = requirement_registers.answer_material(record, item, column, cell)
-                sha1 = canonical_sha1(material)
-                active.add(answer_ref)
-                _observation(
-                    workspace,
-                    rcm_id="",
-                    test_id="",
-                    criterion_ref=criterion_ref,
-                    execution_ref=answer_ref,
-                    observation_key=answer_ref,
-                    exception_count=1,
-                    classification=ANSWER_CLASSIFICATION,
-                    summary=_answer_summary(material),
-                    outcome="exception",
-                    evidence_refs=_answer_evidence(workspace, answer_id, material, sha1),
-                    details={
-                        "answer": {
-                            "register_id": record["id"],
-                            "item_id": item["id"],
-                            "column_id": column["id"],
-                            "value": material["value"],
-                            "state": material["state"],
-                            "by": material["by"],
-                            "answer_sha1": sha1,
-                        },
+            answer_ref = requirement_registers.answer_ref(record["id"], item["id"], column["id"])
+            answer_id = answer_ref.partition(":")[2]
+            material = requirement_registers.answer_material(record, item, column, cell)
+            sha1 = canonical_sha1(material)
+            active.add(answer_ref)
+            gap = requirement_registers.is_gap(column)
+            _observation(
+                workspace,
+                rcm_id="",
+                test_id="",
+                criterion_ref=criterion_ref,
+                execution_ref=answer_ref,
+                observation_key=answer_ref,
+                exception_count=1,
+                classification=DESIGN_GAP_CLASSIFICATION if gap else ANSWER_CLASSIFICATION,
+                summary=_answer_summary(material),
+                outcome="exception",
+                evidence_refs=_answer_evidence(workspace, answer_id, material, sha1),
+                details={
+                    "answer": {
+                        "register_id": record["id"],
+                        "item_id": item["id"],
+                        "column_id": column["id"],
+                        "value": material["value"],
+                        "state": material["state"],
+                        "by": material["by"],
+                        "answer_sha1": sha1,
+                        **({"assessment": requirement_registers.GAP_KIND} if gap else {}),
                     },
-                )
+                },
+            )
     for observation in workspace.observations:
         if (
-            observation.get("classification") == ANSWER_CLASSIFICATION
+            observation.get("classification") in REGISTER_CLASSIFICATIONS
             and str(observation.get("observation_key") or "") not in active
             and observation.get("outcome") != "resolved"
         ):
@@ -564,26 +569,23 @@ def sync_answer_observations(workspace: Workspace) -> None:
 
 
 def answer_observations_current(workspace: Workspace) -> bool:
-    """Whether the stored observations already say what every answer does:
-    one open observation per exception answer, at the answer's hash, and
-    none open for an answer that no longer is one."""
+    """Whether the stored observations already say what every register
+    result does: one open observation per standing exception, at the cell's
+    hash, and none open for a cell that no longer is one."""
 
     expected: dict[str, str] = {}
     for record in requirement_registers.registers(workspace):
-        for item in requirement_registers.items(record):
-            if not item.get("id"):
-                continue
-            for column, cell in requirement_registers.answer_exceptions(record, item):
-                material = requirement_registers.answer_material(record, item, column, cell)
-                expected[
-                    requirement_registers.answer_ref(record["id"], item["id"], column["id"])
-                ] = canonical_sha1(material)
+        for item, column, cell in requirement_registers.standing_exceptions(workspace, record):
+            material = requirement_registers.answer_material(record, item, column, cell)
+            expected[
+                requirement_registers.answer_ref(record["id"], item["id"], column["id"])
+            ] = canonical_sha1(material)
     stored = {
         str(observation.get("observation_key") or ""): str(
             (observation.get("answer") or {}).get("answer_sha1") or ""
         )
         for observation in workspace.observations
-        if observation.get("classification") == ANSWER_CLASSIFICATION
+        if observation.get("classification") in REGISTER_CLASSIFICATIONS
         and observation.get("outcome") != "resolved"
     }
     return stored == expected

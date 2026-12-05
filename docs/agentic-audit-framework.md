@@ -844,7 +844,7 @@ built only as far as that path needs before it is widened.
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
 | 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` is not. A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026) | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
-| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); the gap assessment's end-to-end run is not done | 2, 3, 4 |
+| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); the gap assessment end to end on the scripted model ([result](#step-5-result-a-gap-assessment-scripted-6-december-2026)), not yet on the real one | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | In progress (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
 | 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Not started | 1–6 |
 
@@ -957,7 +957,8 @@ is what the finding has to stand on.
   `classification: "answer"`, citing the answer and each document named in the
   cell's support. An answer changed to met, cleared, or whose requirement is
   gone leaves its observation `resolved`, as a ruled data-test exception does.
-  A gap assessment's coverage column judges design and raises nothing.
+  A gap assessment's coverage verdict raises one too, as a design gap (see
+  the gap-assessment result below).
 - **Readiness knows.** `results.rolled_up` is `missing` while an answer's
   observation is absent or out of date (`answer_observations_current`), and a
   request naming only registers asks about nothing else. It and
@@ -1098,8 +1099,59 @@ one item's threshold repeats its actor ("Two authorised officers").
   to work from and say so ("the audited entity and branches are not
   identified"). That is honest, and a real engagement would supply one.
 
-**Not run:** the gap-assessment half of step 5. It bills a model call per
-requirement and target, and it waits for a decision to run it.
+### Step 5 result: a gap assessment, scripted (6 December 2026)
+
+The path, in `tests/test_step5_gap_assessment.py`: a regulation and two
+policies → **gap assessment** (`POST /registers/assessments`: the register
+made from the regulation's requirements, its coverage column filled against
+the policies) → the register declared the engagement's only criteria →
+**bring the report up to date**. On the scripted model only: a real run bills
+a model call per requirement, and has not been asked for.
+
+Before, a requirement the policies did not cover lowered the criterion to
+not met, and so the rating band, but raised no observation and no finding:
+the report's rating could fall for a reason it never stated. Decided: a gap is
+reported as a finding.
+
+- **A standing verdict is a result.** A coverage cell of not found or partly
+  covered raises an observation in the roll-up, as a checklist "No" does,
+  under the same `answer:<register>/<item>/<column>` reference, with
+  `classification: "design_gap"` (`rcm_execution.DESIGN_GAP_CLASSIFICATION`).
+  Only a verdict that stands raises one (`requirement_registers.cell_stands`):
+  the auditor's, or the model's against the target documents and the
+  requirement's wording as they are now. A stale verdict raises nothing, and
+  its observation resolves; `answer_observations_current`, and so the
+  roll-up's readiness, read the same standing (`standing_exceptions`).
+  `resolve_answer` reaches gap columns, and the material a finding hashes
+  carries the verdict's rationale and gap but not its basis, which is the
+  standing rather than the content.
+- **The draft is told it is design.** `adapters._finding_gap_material` reads
+  the verdict as a design-coverage procedure over the named policies: the
+  policies by name, the rationale, the gap, and up to four cited passages of
+  400 characters. Its scope limitation says operation was not tested. The
+  finding prompt's design-gap paragraph: write the condition as what the
+  policies require or do not, never say the requirement was not met in
+  practice or that a record was affected, and recommend amending the policy
+  and then testing it. The criterion's source is the regulation, by name.
+- **The report counts it as design, not as answers.** `report._answered` had
+  counted any filled result cell, so a regulation assessed by the model read
+  as "answered during fieldwork". It now counts answer columns only
+  (`requirement_registers.answered_in_fieldwork`), and requirements with a
+  standing coverage verdict are counted apart
+  (`assessed_for_design`: `requirements_assessed_against_policies_for_design_only`
+  in the opening's coverage and the conclusion's requirements). Both prompts
+  say a design assessment is not operating evidence, and the fallback reads
+  "a design assessment of 3 of 3 requirements against the policies named".
+
+The scripted run: the assessment's three model calls, then the report run
+with none spent on assessing again and nothing about a matrix; one design gap
+(exit plan testing), one finding standing on it with no test and no support
+issue, confirmed by the auto-mode run and carried in the report. Unit tests in
+`tests/test_register_answer_findings.py`: a stale model verdict raises
+nothing, a current one raises a design gap that resolves when the requirement
+is reworded, and the auditor's verdict stands whatever the targets.
+
+**Not run:** the gap assessment on the real model.
 
 ### Step 4 in chunks: files define the graph
 

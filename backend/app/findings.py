@@ -467,7 +467,7 @@ def current_answer_exception(workspace: Workspace, observation: Mapping) -> bool
     if resolved is None or resolved[3] is None:
         return False
     record, requirement, column, cell = resolved
-    if cell.get("state") not in requirement_registers.EXCEPTION_STATES:
+    if not requirement_registers.cell_stands(workspace, requirement, column, cell):
         return False
     material = requirement_registers.answer_material(record, requirement, column, cell)
     return _canonical_sha1(material) == stored.get("answer_sha1")

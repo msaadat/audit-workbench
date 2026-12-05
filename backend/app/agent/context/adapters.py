@@ -3051,6 +3051,8 @@ def _finding_answer_material(
     if resolved is None or resolved[3] is None:
         raise WorkspaceError(f"Answer '{execution_ref}' no longer exists.")
     register, item, column, cell = resolved
+    if requirement_registers.is_gap(column):
+        return _finding_gap_material(workspace, observation, execution_ref, column, item, cell)
     title = str(register.get("title") or register.get("id"))
     # The document the checklist was made from states the requirement; it is
     # not evidence of what was found, and offered as support it is cited as
@@ -3087,6 +3089,68 @@ def _finding_answer_material(
         "other_support": [
             str(value) for value in cell.get("support") or ()
             if not str(value).startswith("document:")
+        ],
+    }
+    return procedure, result
+
+
+#: A design verdict's citations offered to the draft, and how much of each.
+_GAP_CITATIONS = 4
+_GAP_EXCERPT_CHARACTERS = 400
+
+
+def _finding_gap_material(
+    workspace: Workspace,
+    observation: Mapping[str, object],
+    execution_ref: str,
+    column: Mapping,
+    item: Mapping,
+    cell: Mapping,
+) -> tuple[dict, dict]:
+    """A gap assessment's verdict read as the procedure and its result.
+
+    The procedure is a reading of the named policies against the regulation's
+    requirement — of their design, not of anything done under them — and the
+    result is what those policies were found to require, or not, with the
+    passages the verdict cited.
+    """
+
+    target_ids = list((column.get("assessment") or {}).get("target_document_ids") or ())
+    policies = _document_titles(workspace, target_ids)
+    detail = dict(cell.get("detail") or {})
+    names = {str(policy.get("id")): str(policy.get("title")) for policy in policies}
+    procedure = {
+        "id": execution_ref,
+        "title": "Design coverage of the requirement by "
+        + (", ".join(names.values()) or "the policies named"),
+        "objective": (
+            "Read the named policies for what they require against the requirement "
+            "(design only: no transaction, record or operation was examined)"
+        ),
+        "criteria": item.get("requirement"),
+        "result_summary": observation.get("summary"),
+        "scope_limitations": (
+            "Design only. Whether the requirement is met in practice was not tested."
+        ),
+    }
+    result = {
+        "assessment": "design coverage",
+        "verdict": cell.get("value"),
+        "state": cell.get("state"),
+        "assessed_by": "auditor" if cell.get("by") != "model" else "assistant",
+        "assessed_at": cell.get("at"),
+        "policies_read": policies,
+        "rationale": str(detail.get("rationale") or ""),
+        "gap": str(detail.get("gap") or cell.get("note") or ""),
+        "passages": [
+            {
+                "document": names.get(str(citation.get("document_id")))
+                or str(citation.get("title") or ""),
+                "page": int(citation.get("page") or 1),
+                "excerpt": str(citation.get("excerpt") or "")[:_GAP_EXCERPT_CHARACTERS],
+            }
+            for citation in (detail.get("target_citations") or ())[:_GAP_CITATIONS]
+            if isinstance(citation, Mapping)
         ],
     }
     return procedure, result

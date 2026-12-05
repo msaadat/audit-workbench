@@ -810,8 +810,11 @@ def checklist_from_document(workspace: Workspace, document_id: str) -> dict:
 # such answer (``rcm_execution``), keyed by the answer's reference, and a
 # finding drafted from it cites the answer as its execution and its evidence,
 # where a tested criterion cites a test's result. A gap assessment's coverage
-# verdicts are not answers in this sense: they judge the policy's design, and
-# raise nothing.
+# verdict is a result too, of design rather than operation: a requirement the
+# named policies do not cover, or cover in part, raises an observation the
+# same way (a design gap), while the verdict stands — the auditor's, or the
+# model's against the target documents as they are today. A stale verdict
+# raises nothing.
 
 ANSWER_KIND = "answer"
 #: The answer states that are exceptions.
@@ -846,6 +849,80 @@ def answer_exceptions(record: Mapping, item: Mapping) -> list[tuple[dict, dict]]
     return found
 
 
+def is_gap(column: Mapping) -> bool:
+    return (column.get("assessment") or {}).get("kind") == GAP_KIND
+
+
+def result_columns(record: Mapping) -> list[dict]:
+    """Columns whose cells are results an observation can be raised from: the
+    answer columns of type result, and the gap assessments' coverage."""
+
+    return [
+        column for column in columns(record)
+        if is_gap(column) or (not column.get("assessment") and column.get("type") == "result")
+    ]
+
+
+def cell_stands(
+    workspace: Workspace, item: Mapping, column: Mapping, cell: Mapping | None,
+    *, digest: str | None = None,
+) -> bool:
+    """Whether a cell records an exception that stands today. An answer does
+    while it says so; a coverage verdict while it is the auditor's, or the
+    model's against the target documents as they are now. ``digest`` is the
+    column's targets digest, when the caller has it."""
+
+    if not isinstance(cell, Mapping) or cell.get("state") not in EXCEPTION_STATES:
+        return False
+    if not is_gap(column):
+        return True
+    basis = assessment_basis(
+        digest if digest is not None else targets_digest(workspace, column), item
+    )
+    return cell_state(item, column["id"], basis) in ("auditor", "current")
+
+
+def standing_exceptions(workspace: Workspace, record: Mapping) -> list[tuple[dict, dict, dict]]:
+    """``(item, column, cell)`` for every result in the register that records
+    an exception standing today: answers not met or partly met, and current
+    design gaps."""
+
+    found = []
+    for column in result_columns(record):
+        digest = targets_digest(workspace, column) if is_gap(column) else None
+        for item in items(record):
+            cell = dict(item.get("cells") or {}).get(column["id"])
+            if item.get("id") and cell_stands(workspace, item, column, cell, digest=digest):
+                found.append((item, column, dict(cell)))
+    return found
+
+
+def assessed_for_design(workspace: Workspace, record: Mapping, item: Mapping) -> bool:
+    """Whether a gap assessment's verdict on the requirement stands today:
+    the auditor's, or the model's against the target documents as they are."""
+
+    cells = dict(item.get("cells") or {})
+    for column in gap_columns(record):
+        if not cells.get(column["id"]):
+            continue
+        basis = assessment_basis(targets_digest(workspace, column), item)
+        if cell_state(item, column["id"], basis) in ("auditor", "current"):
+            return True
+    return False
+
+
+def answered_in_fieldwork(record: Mapping, item: Mapping) -> bool:
+    """Whether a person, or the run on their behalf, answered the requirement
+    in an answer column — not a gap assessment's design verdict."""
+
+    cells = dict(item.get("cells") or {})
+    return any(
+        isinstance(cells.get(column["id"]), Mapping) and cells[column["id"]].get("state")
+        for column in answer_columns(record)
+        if column.get("type") == "result"
+    )
+
+
 def answer_material(record: Mapping, item: Mapping, column: Mapping, cell: Mapping) -> dict:
     """What an answer states, as its evidence is hashed: the requirement it
     answers, the answer, the note and support beside it, and who gave it —
@@ -862,6 +939,17 @@ def answer_material(record: Mapping, item: Mapping, column: Mapping, cell: Mappi
         "note": str(cell.get("note") or ""),
         "support": list(cell.get("support") or []),
         "by": cell.get("by"),
+        # A design verdict's reasoning is what it states; what it was judged
+        # against (``detail.basis``) moves with the targets and is the
+        # standing, read by ``cell_stands``, not the content.
+        **(
+            {
+                "assessment": GAP_KIND,
+                "rationale": str((cell.get("detail") or {}).get("rationale") or ""),
+                "gap": str((cell.get("detail") or {}).get("gap") or ""),
+            }
+            if is_gap(column) else {}
+        ),
     }
 
 
@@ -870,7 +958,7 @@ def resolve_answer(
 ) -> tuple[dict, dict, dict, dict | None] | None:
     """``(register, item, column, cell)`` for ``<register>/<item>/<column>``,
     the cell ``None`` when unanswered; ``None`` when any part is gone or the
-    column is not an answer column."""
+    column holds no results (a text column)."""
 
     register_id, item_id, column_id = split_answer_id(answer_id)
     record = find(workspace, register_id) if register_id else None
@@ -878,7 +966,7 @@ def resolve_answer(
     if record is None or item is None:
         return None
     column = next(
-        (value for value in answer_columns(record) if value.get("id") == column_id), None
+        (value for value in result_columns(record) if value.get("id") == column_id), None
     )
     if column is None:
         return None

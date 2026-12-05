@@ -400,8 +400,12 @@ backend/app/
 |                                to rows also raises an observation from each
 |                                register answer that is not met or partly
 |                                met (``sync_answer_observations``), resolved
-|                                when the answer changes; a gap assessment's
-|                                coverage raises none
+|                                when the answer changes, and a design gap
+|                                from each gap-assessment verdict of not
+|                                found or partly covered while it stands (the
+|                                auditor's, or the model's against today's
+|                                targets); the report counts those as
+|                                assessed for design, never as answered
 |- working_papers.py           - legacy working-paper compatibility layer
 |- templates_store.py          - editable markdown template persistence and the
 |                                shared `##`-section parsing those templates

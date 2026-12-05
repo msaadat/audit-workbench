@@ -87,11 +87,11 @@ def test_a_no_is_an_observation_raised_under_the_requirement(workspace_with_data
     assert ws.reload().revision == revision
 
 
-def test_a_partly_is_an_exception_and_a_gap_verdict_is_not(workspace_with_data):
+def test_a_partly_is_an_exception_and_a_stale_gap_verdict_is_not(workspace_with_data):
     ws = workspace_with_data
     record = _answered(ws, "Partly", item_id="4.1")
     policy = documents.add_document(ws, "policy.txt", b"Payments policy.", category="policy")
-    # A coverage column filled by a gap assessment judges design, not operation.
+    # A model's coverage verdict judged against nothing it can show today.
     column = registers.gap_column(ws, record["id"], [policy["id"]])
     registers.set_cell(ws, record["id"], "4.2", column["id"], {"value": "not found"}, by="model")
     assert registers.answer_state(registers.find_item(registers.get(ws, record["id"]), "4.2")) == "not_met"
@@ -101,6 +101,70 @@ def test_a_partly_is_an_exception_and_a_gap_verdict_is_not(workspace_with_data):
     (observation,) = _answer_observations(ws)
     assert observation["criterion_ref"].endswith("/4.1")
     assert observation["answer"]["state"] == "partly_met"
+    assert _design_gaps(ws) == []
+
+
+def _design_gaps(ws) -> list[dict]:
+    return [
+        item for item in ws.observations
+        if item.get("classification") == rcm_execution.DESIGN_GAP_CLASSIFICATION
+    ]
+
+
+def _current_gap(ws, record, column, item_id: str, value: str = "not found") -> None:
+    item = registers.find_item(registers.get(ws, record["id"]), item_id)
+    basis = registers.assessment_basis(registers.targets_digest(ws, column), item)
+    registers.set_cell(
+        ws, record["id"], item_id, column["id"],
+        {"value": value, "detail": {
+            "basis": basis, "rationale": "The policy names no count.",
+            "gap": "No daily count is required.",
+        }},
+        by="model",
+    )
+
+
+def test_a_current_gap_verdict_is_a_design_gap_until_its_targets_move(workspace_with_data):
+    ws = workspace_with_data
+    record = registers.create(ws, title="Cash regulation", items=POLICY)
+    policy = documents.add_document(ws, "policy.txt", b"Payments policy.", category="policy")
+    column = registers.gap_column(ws, record["id"], [policy["id"]])
+    _current_gap(ws, record, column, "4.3")
+    _current_gap(ws, record, column, "4.1", "covered")
+
+    rcm_execution.rollup(ws)
+
+    (gap,) = _design_gaps(ws)
+    assert gap["execution_ref"] == registers.answer_ref(record["id"], "4.3", column["id"])
+    assert gap["criterion_ref"] == f"requirement:{record['id']}/4.3"
+    assert gap["answer"]["assessment"] == "gap"
+    assert findings.observation_support_issues(ws, gap) == []
+    assert ROLLED_UP.readiness(ws, {}).state == "satisfied"
+    # Nothing answered in fieldwork: a design verdict is not an answer.
+    item = registers.find_item(registers.get(ws, record["id"]), "4.3")
+    assert not registers.answered_in_fieldwork(registers.get(ws, record["id"]), item)
+
+    # The requirement is reworded: the verdict no longer stands, and its gap resolves.
+    registers.update_item(ws, record["id"], "4.3", {"requirement": "Petty cash is counted twice a day."})
+    ws = ws.reload()
+    item = registers.find_item(registers.get(ws, record["id"]), "4.3")
+    assert not registers.cell_stands(ws, item, column, item["cells"][column["id"]])
+    assert ROLLED_UP.readiness(ws, {}).state == "missing"
+    rcm_execution.rollup(ws)
+    assert [value["outcome"] for value in _design_gaps(ws)] == ["resolved"]
+
+
+def test_an_auditors_coverage_verdict_stands_whatever_the_targets(workspace_with_data):
+    ws = workspace_with_data
+    record = registers.create(ws, title="Cash regulation", items=POLICY)
+    policy = documents.add_document(ws, "policy.txt", b"Payments policy.", category="policy")
+    column = registers.gap_column(ws, record["id"], [policy["id"]])
+    registers.set_cell(ws, record["id"], "4.3", column["id"], {"value": "partly covered"})
+
+    rcm_execution.rollup(ws)
+
+    (gap,) = _design_gaps(ws)
+    assert gap["answer"]["state"] == "partly_met" and gap["answer"]["by"] != "model"
 
 
 def test_changing_the_answer_resolves_the_observation_and_unsupports_its_finding(workspace_with_data):
