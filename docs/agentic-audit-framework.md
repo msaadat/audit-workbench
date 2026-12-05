@@ -1704,13 +1704,49 @@ requirement mappings are registers.**
   every register's answered requirements, gaps first, each with its answers
   by column title. An auditor's cell always counts; a model's only while
   current. Each register reports `rows_omitted` beside what it supplied.
-- **Transitional.** The Documents tab's mapping panel is served through
-  `gap_view`, the old summary shape, with `basis` now
-  `<register>.<column>`; deleting there removes the column. Slice 3's
-  register page replaces both.
+- **Transitional.** The Documents tab's mapping panel was served through
+  `gap_view`, the old summary shape; slice 3 removed both.
 - `file_types`: `requirement_register` is produced by
   `documents.requirements_registered` and revised by
   `documents.requirements_mapped`.
+
+**4d slice 3 (built 5 December 2026): the register page.**
+
+- **Where.** `/workspace/<id>/registers` (destination `registers`, `?register=`
+  the open one), listed under planning beside the matrix for now — both are
+  criteria files, and the record is due to be reorganized. It is the
+  `requirement_register` kind's viewer.
+- **The page** (`components/registers/`). A rail of registers, each with how
+  many of its requirements are answered and the regulation it came from. The
+  open register is a grid: the requirement (headed by section runs), a cell
+  per column, and the result, outlined when the linked tests decided it
+  because nothing was answered. A result cell is chosen from its scale; a text
+  cell is typed in place. Opening a row shows the requirement's fields and the
+  regulation's passages, the linked tests, and per result column the answer,
+  its note (the *gap* on an assessment column) and — where the model filled
+  it — its reasoning and the clauses it cited, each opening the document at
+  its page. Filters (not met, partly met, met, n/a, unanswered, out of date)
+  are counted by the predicates that filter them (`registerStatus.ts`).
+  Registers are created, renamed, deleted, imported and exported here;
+  columns are added, renamed and removed in one dialog; requirements are
+  added, edited and removed.
+- **Gap assessment from the page.** *Assess a regulation* starts from a
+  regulation (the run makes its register); *Gap assessment* on an open
+  register assesses its requirements against the documents chosen. Each
+  assessment column has a strip saying what it is judged against, how many
+  cells are judged, out of date or the auditor's, with *Finish* / *Bring up
+  to date* (the owed cells) and *Assess again* (every model cell; the
+  auditor's stay). A model's cell is marked, and marked again when it is out
+  of date. The run opens in the assistant drawer and the page refreshes as
+  cells commit.
+- **Backend.** `POST /registers/assessments` (moved from
+  `/documents/requirement-mappings/runs`) takes `register_id` or a
+  regulation's `source_document_id`; the old list, get and delete endpoints
+  and `gap_view` are gone. A register is served with each item's
+  `cell_states` on its assessment columns and, per assessment column, its
+  summary and target documents (`assessments`).
+- The Documents tab's *Requirement mapping* button is now *Gap assessment*
+  and opens this page; `RequirementMappingPanel.vue` is deleted.
 
 ### Alongside
 

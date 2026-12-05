@@ -32,6 +32,7 @@ export type WorkspaceDestination =
   | 'cycle'
   | 'rcm'
   | 'rcm-row'
+  | 'registers'
   | 'chain'
   | 'doc-tests'
   | 'data-tests'
@@ -82,6 +83,10 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   // the row itself. `tab` picks which of its tabs — definition, attributes,
   // tests, the working paper, or where the row came from.
   'rcm-row': { surface: 'file', section: 'coverage', keys: ['rcm', 'tab'], param: 'rcm' },
+  // Requirement registers: checklists and gap assessments. `register` names
+  // the open one. Under planning beside the matrix for now — both are
+  // criteria files, and where they sit is due to be reorganized.
+  registers: { surface: 'file', section: 'registers', keys: ['register'] },
   // The derivation spine for one risk, source through to finding.
   chain: { surface: 'file', section: 'chain', keys: ['rcm'] },
   'doc-tests': { surface: 'file', section: 'doc-tests', keys: ['test', 'item', 'create', 'rcm'] },
@@ -98,7 +103,7 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
 
 /** Sections in rail order, per surface. */
 export const FILE_SECTIONS = [
-  'apm', 'cycle', 'coverage', 'data-tests', 'doc-tests', 'findings', 'chain', 'report',
+  'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report',
 ] as const
 export const BENCH_SECTIONS = ['documents', 'tables', 'query', 'analysis'] as const
 
@@ -139,6 +144,7 @@ const DESTINATION_LABEL: Record<WorkspaceDestination, string> = {
   cycle: 'Cycle design',
   rcm: 'Risk and control matrix',
   'rcm-row': 'Risk and control matrix',
+  registers: 'Requirement registers',
   chain: 'Chain',
   'doc-tests': 'Document tests',
   'data-tests': 'Data tests',

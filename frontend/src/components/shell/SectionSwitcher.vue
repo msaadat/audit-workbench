@@ -35,6 +35,7 @@ const ICONS: Partial<Record<WorkspaceDestination, string>> = {
   apm: 'aw-icon aw-icon-map',
   cycle: 'aw-icon aw-icon-network',
   rcm: 'aw-icon aw-icon-table',
+  registers: 'aw-icon aw-icon-list-checks',
   'data-tests': 'aw-icon aw-icon-shield',
   'doc-tests': 'aw-icon aw-icon-badge-check',
   findings: 'aw-icon aw-icon-flag',

@@ -12,6 +12,7 @@ import DocTestsTab from '../components/DocTestsTab.vue'
 import ChainView from '../components/planning/ChainView.vue'
 import CycleTab from '../components/planning/CycleTab.vue'
 import FindingsTab from '../components/FindingsTab.vue'
+import RegistersTab from '../components/registers/RegistersTab.vue'
 import ReportView from './ReportView.vue'
 
 /**
@@ -69,6 +70,7 @@ useTrail(() => [{ label: title.value }])
       <ApmView v-if="section === 'apm'" :workspace="workspace" @changed="reloadStatus" />
       <CycleTab v-else-if="section === 'cycle'" :workspace="workspace" @changed="reloadStatus" />
       <PlanningTab v-else-if="section === 'coverage'" :workspace="workspace" @changed="reloadStatus" />
+      <RegistersTab v-else-if="section === 'registers'" :workspace="workspace" @changed="reloadStatus" />
       <DataTestsTab v-else-if="section === 'data-tests'" :workspace="workspace" @changed="reload" />
       <DocTestsTab v-else-if="section === 'doc-tests'" :workspace="workspace" @changed="reloadStatus" />
       <FindingsTab v-else-if="section === 'findings'" :workspace="workspace" @changed="reload" />

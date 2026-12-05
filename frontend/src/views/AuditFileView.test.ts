@@ -34,6 +34,7 @@ const stubs = {
   DocTestsTab: { template: '<div class="stub-doc-tests" />' },
   ChainView: { template: '<div class="stub-chain" />' },
   FindingsTab: { template: '<div class="stub-findings" />' },
+  RegistersTab: { template: '<div class="stub-registers" />' },
   ReportView: { template: '<div class="stub-report" />' },
 }
 
@@ -62,6 +63,7 @@ describe('AuditFileView', () => {
   it.each([
     ['apm', '.stub-apm'],
     ['coverage', '.stub-planning'],
+    ['registers', '.stub-registers'],
     ['data-tests', '.stub-data-tests'],
     ['doc-tests', '.stub-doc-tests'],
     ['findings', '.stub-findings'],
@@ -96,6 +98,7 @@ describe('AuditFileView', () => {
   it.each([
     ['apm', 'Audit planning memorandum'],
     ['coverage', 'Risk and control matrix'],
+    ['registers', 'Requirement registers'],
     ['data-tests', 'Data tests'],
     ['doc-tests', 'Document tests'],
     ['findings', 'Findings'],

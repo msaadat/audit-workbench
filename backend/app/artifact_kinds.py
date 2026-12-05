@@ -205,6 +205,7 @@ KINDS: tuple[ArtifactKind, ...] = (
             "Files/Requirement registers", "Files/Requirement mappings", "Documents/.requirements",
         ),
         bundle_label="Requirement registers",
+        viewer="registers",
         note=(
             "Requirements on the left, the columns that answer them on the "
             "right; a checklist and a gap assessment are both registers. One "

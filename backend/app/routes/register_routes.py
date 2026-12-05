@@ -3,13 +3,16 @@ answer them; see ``app/requirement_registers.py``."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 
-from fastapi import APIRouter, Body, File, Form, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
 from .. import criteria, requirement_registers, uploads, workspaces
+from ..agent import runner
+from ..text import counted
 
 router = APIRouter(prefix="/api/workspaces/{workspace_id}/registers", tags=["registers"])
 
@@ -20,9 +23,36 @@ def _ws(workspace_id: str):
     return workspaces.load_workspace(workspace_id)
 
 
+def _assessment(ws, record: dict, column: dict) -> dict:
+    """Where one gap assessment stands, and the documents it is judged
+    against (a target since removed keeps the title it had)."""
+
+    assessment = dict(column.get("assessment") or {})
+    known = {str(document.get("id")): document for document in ws.documents}
+    titles = list(assessment.get("target_titles") or [])
+    targets = []
+    for position, document_id in enumerate(assessment.get("target_document_ids") or []):
+        document = known.get(str(document_id))
+        targets.append({
+            "document_id": str(document_id),
+            "title": str(
+                (document.get("title") or document.get("source") or document_id)
+                if document
+                else (titles[position] if position < len(titles) else document_id)
+            ),
+            "missing": document is None,
+        })
+    return {
+        **requirement_registers.assessment_summary(ws, record, column),
+        "target_documents": targets,
+    }
+
+
 def _payload(ws, record: dict) -> dict:
     """A register as the page reads it: every item with its criteria ref, the
-    tests linked to it, and its result."""
+    tests linked to it, and its result. A gap-assessment column carries where
+    it stands, and each of its cells whether it is the auditor's, or the
+    model's against today's documents (``current``) or not (``stale``)."""
 
     file_id = f"{requirement_registers.KIND}.{record['id']}"
     by_id = {
@@ -30,12 +60,21 @@ def _payload(ws, record: dict) -> dict:
         for item in criteria.items(ws, kinds=(requirement_registers.CRITERIA_KIND,))
         if item.file_id == file_id
     }
+    gaps = requirement_registers.gap_columns(record)
+    digests = {column["id"]: requirement_registers.targets_digest(ws, column) for column in gaps}
     entries = []
     for entry in requirement_registers.items(record):
         criterion = by_id.get(str(entry.get("id")))
         projected = criterion.as_dict() if criterion else {}
         entries.append({
             **{key: value for key, value in entry.items() if key != "execution_rollup"},
+            "cell_states": {
+                column["id"]: requirement_registers.cell_state(
+                    entry, column["id"],
+                    requirement_registers.assessment_basis(digests[column["id"]], entry),
+                )
+                for column in gaps
+            },
             "ref": requirement_registers.ref(record["id"], str(entry.get("id"))),
             "procedures": projected.get("procedures", []),
             "result": {
@@ -48,6 +87,7 @@ def _payload(ws, record: dict) -> dict:
     return {
         **requirement_registers.summary(record),
         "content": {**requirement_registers.content(record), "items": entries},
+        "assessments": {column["id"]: _assessment(ws, record, column) for column in gaps},
         "scales": {
             scale: [
                 {"value": value, "label": requirement_registers.VALUE_LABELS[value], "state": state}
@@ -94,6 +134,86 @@ async def import_register(
         ws, data, file.filename or "", title=title or None, description=description
     )
     return _payload(ws, record)
+
+
+def _assessment_command(
+    ws,
+    *,
+    source_document_id: str,
+    register_id: str,
+    target_document_ids: list[str],
+    force: bool,
+    mode: str,
+) -> dict:
+    """Start a gap assessment of the register named, else of the register made
+    from the source regulation (the run makes it, and the coverage column for
+    these targets, in ``documents.requirements_registered``)."""
+
+    known = {str(item.get("id")): item for item in ws.documents}
+    if register_id:
+        record = requirement_registers.get(ws, register_id)
+        source_id = str((record.get("source") or {}).get("document_id") or "")
+        title = str(record.get("title") or register_id)
+    else:
+        source_id = str(source_document_id or "").strip()
+        if not source_id or source_id not in known:
+            raise workspaces.WorkspaceError("Choose the regulation to assess.")
+        title = str(known[source_id].get("title") or known[source_id].get("source") or source_id)
+    targets = list(dict.fromkeys(
+        value
+        for value in (str(item or "").strip() for item in target_document_ids or ())
+        if value and value != source_id
+    ))
+    if not targets:
+        raise workspaces.WorkspaceError("Choose at least one policy or procedure to assess against.")
+    missing = [value for value in targets if value not in known]
+    if missing:
+        raise workspaces.WorkspaceError(f"Document '{missing[0]}' was not found.")
+    document_ids = [*([source_id] if source_id in known else []), *targets]
+    return runner.start_command_run(
+        ws,
+        mode if mode in {"auto", "permission"} else "auto",
+        {
+            "source": "tab_button",
+            "text": (
+                f"Assess the requirements of '{title}' against "
+                f"{counted(len(targets), 'policy/procedure document')}."
+            ),
+            "requested_outcomes": ["documents.requirements_mapped"],
+            "target_refs": [
+                *([f"requirement_register:{register_id}"] if register_id else []),
+                *(f"document:{value}" for value in document_ids),
+            ],
+            "generation_mode": "force" if force else "reuse_existing",
+        },
+        context={
+            "document_ids": document_ids,
+            **({"register_id": register_id} if register_id else {}),
+            **({"source_document_id": source_id} if source_id in known else {}),
+            "target_document_ids": targets,
+        },
+    )
+
+
+@router.post("/assessments")
+async def start_assessment(workspace_id: str, payload: dict = Body(...)):
+    """Gap assessment: fill a register's coverage column against the
+    policies or procedures named. Either ``register_id`` or a regulation's
+    ``source_document_id`` (whose register the run makes)."""
+
+    ws = _ws(workspace_id)
+    try:
+        return await asyncio.to_thread(
+            _assessment_command,
+            ws,
+            source_document_id=str(payload.get("source_document_id") or ""),
+            register_id=str(payload.get("register_id") or ""),
+            target_document_ids=list(payload.get("target_document_ids") or []),
+            force=bool(payload.get("force")),
+            mode=str(payload.get("mode") or "auto"),
+        )
+    except runner.AgentBusyError as error:
+        raise HTTPException(409, detail=str(error)) from error
 
 
 @router.get("/{register_id}")

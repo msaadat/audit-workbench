@@ -381,7 +381,8 @@ backend/app/
 |  |- doc_test_routes.py       - document test CRUD and execution
 |  |- report_routes.py         - findings/report endpoints and reconciliation
 |  |- register_routes.py       - requirement registers: CRUD, items, columns,
-|  |                             cells, workbook import and export
+|  |                             cells, workbook import and export, and
+|  |                             starting a gap assessment
 |  |- skill_routes.py          - skills CRUD and run, and the free files
 |  `- debug_routes.py          - workspace debug console APIs and live stream
 `- agent/
@@ -525,6 +526,10 @@ frontend/src/
    |- ReportReconcileDialog.vue - prevents silent report overwrites
    |- ChartView.vue / FrameTable.vue / PinDialog.vue / JoinDialog.vue
    |- planning/RcmGrid.vue     - RCM grid
+   |- registers/*              - requirement registers (under planning for
+   |                             now): the rail, the grid of requirements and
+   |                             answer columns, gap assessments started and
+   |                             brought up to date from the page
    |- ui/UiStatusLanes.vue     - the status bar every fieldwork surface sits
    |                             under: three lanes saying what has run, what
    |                             it concludes, and what is written up, each

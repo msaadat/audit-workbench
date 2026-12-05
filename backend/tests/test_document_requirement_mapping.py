@@ -477,7 +477,7 @@ def test_end_to_end_requirement_mapping_reuse_rcm_feed_and_api(monkeypatch):
     base = f"/api/workspaces/{ws.id}"
 
     def assess(**extra):
-        response = client.post(f"{base}/documents/requirement-mappings/runs", json={
+        response = client.post(f"{base}/registers/assessments", json={
             "source_document_id": reg["id"],
             "target_document_ids": [pol["id"], sop["id"]],
             **extra,
@@ -531,14 +531,13 @@ def test_end_to_end_requirement_mapping_reuse_rcm_feed_and_api(monkeypatch):
     assert req_candidate.source["requirements"][0]["answers"] == {column["title"]: "not_found"}
     assert req_candidate.source["source_document_id"] == reg["id"]
 
-    # The Documents tab reads the assessment in the mapping shape it knows.
-    listed = client.get(f"{base}/documents/requirement-mappings").json()["items"]
-    (view,) = listed
-    assert view["basis"] == f"{record['id']}.{column['id']}" and len(view["rows"]) == 3
-    assert view["counts"] == {"covered": 2, "partly_covered": 0, "not_found": 1}
-    assert view["rows"][2]["action"].startswith("Test exit plans") and view["rows"][2]["gap"]
-    detail = client.get(f"{base}/documents/requirement-mappings/{view['basis']}")
-    assert detail.status_code == 200 and detail.json()["current"] is True
+    # The register page reads each cell's standing and the column's summary.
+    page = client.get(f"{base}/registers/{record['id']}").json()
+    assert page["assessments"][column["id"]]["counts"]["not_found"] == 1
+    assert page["assessments"][column["id"]]["current"] is True
+    assert [target["missing"] for target in page["assessments"][column["id"]]["target_documents"]] == [False, False]
+    assert [entry["cell_states"][column["id"]] for entry in page["content"]["items"]] == ["current"] * 3
+    assert page["content"]["items"][2]["result"] == {**page["content"]["items"][2]["result"], "state": "not_met", "source": "answers"}
 
     # An auditor's answer stands, even against a forced re-run.
     requirement_registers.set_cell(loaded_ws, record["id"], "R-3", column["id"], {"value": "covered"})
@@ -561,7 +560,11 @@ def test_end_to_end_requirement_mapping_reuse_rcm_feed_and_api(monkeypatch):
     stale_ws = workspaces.load_workspace(ws.id)
     stale = requirement_registers.get(stale_ws, record["id"])
     assert requirement_registers.assessment_summary(stale_ws, stale, column)["stale"] == 2
-    assert client.get(f"{base}/documents/requirement-mappings").json()["items"][0]["current"] is False
+    stale_page = client.get(f"{base}/registers/{record['id']}").json()
+    assert stale_page["assessments"][column["id"]]["current"] is False
+    assert [entry["cell_states"][column["id"]] for entry in stale_page["content"]["items"]] == [
+        "stale", "stale", "auditor",
+    ]
     (only_auditor,) = rcm_scope(stale_ws).candidates["requirement_mappings"]
     assert [row["requirement_id"] for row in only_auditor.source["requirements"]] == ["R-3"]
     assert [entry[1]["id"] for entry in requirement_registers.items_to_assess(stale_ws, stale, column)] == [
@@ -569,7 +572,7 @@ def test_end_to_end_requirement_mapping_reuse_rcm_feed_and_api(monkeypatch):
     ]
 
     # Deleting the assessment removes its column; the register stays.
-    deleted = client.delete(f"{base}/documents/requirement-mappings/{view['basis']}")
+    deleted = client.delete(f"{base}/registers/{record['id']}/columns/{column['id']}")
     assert deleted.status_code == 200
     left = requirement_registers.get(workspaces.load_workspace(ws.id), record["id"])
     assert requirement_registers.gap_columns(left) == [] and len(requirement_registers.items(left)) == 3

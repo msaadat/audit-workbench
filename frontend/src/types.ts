@@ -611,59 +611,6 @@ export interface RequirementTargetCoverage {
   citation_ids: string[]
 }
 
-export interface RequirementMappingRow {
-  requirement_key: string
-  requirement_index: number
-  unit_text_sha: string
-  heading_path: string[]
-  pages: number[]
-  actor: string
-  action: string
-  timing_or_frequency: string
-  threshold: string
-  evidence_expected: string
-  source_citations: RequirementSourceCitation[]
-  verdict: RequirementVerdict
-  rationale: string
-  gap: string
-  target_citations: RequirementTargetCitation[]
-  target_coverage: Record<string, RequirementTargetCoverage>
-  candidates_considered: number
-  agent_run_id?: string
-  unit_id?: string
-  judged_at?: string
-  /** Who filled the cell: the gap assessment, or the auditor on the register. */
-  by?: 'model' | 'auditor'
-}
-
-/**
- * One gap assessment: a coverage column of a requirement register, read in
- * the shape this panel predates. `basis` is `<register id>.<column id>`.
- */
-export interface RequirementMappingSummary {
-  basis: string
-  register_id?: string
-  column_id?: string
-  source_document_id: string
-  source_title: string
-  source_category?: string
-  target_document_ids: string[]
-  target_documents: { document_id: string; title: string; category?: string }[]
-  model?: string
-  updated_at?: string
-  current: boolean
-  total_requirements: number
-  judged: number
-  pending: number
-  complete: boolean
-  counts: {
-    covered: number
-    partly_covered: number
-    not_found: number
-  }
-  rows?: RequirementMappingRow[]
-}
-
 export interface DocumentPage {
   page: number
   text: string
@@ -2077,6 +2024,114 @@ export interface CriteriaItem {
     open_exceptions: number
     limitation: string
   }
+}
+
+/* ------------------------------------------------------------------ registers
+ * A requirement register (framework 4d): requirements on the left, the
+ * columns that answer them on the right. Filled by hand it is a checklist; a
+ * gap assessment has the model fill a coverage column against named policies.
+ */
+export type RegisterScale = 'response' | 'coverage'
+
+export interface RegisterColumn {
+  id: string
+  title: string
+  type: 'result' | 'text'
+  scale: RegisterScale | null
+  /** Present on a gap-assessment column: what it is judged against. */
+  assessment?: { kind?: string; target_document_ids?: string[]; target_titles?: string[] }
+}
+
+/** What a model left beside its answer; kept when the auditor corrects it. */
+export interface RegisterCellDetail {
+  basis?: string
+  rationale?: string
+  gap?: string
+  target_citations?: RequirementTargetCitation[]
+  target_coverage?: Record<string, RequirementTargetCoverage>
+  candidates_considered?: number
+  agent_run_id?: string
+  unit_id?: string
+  model?: string
+  migrated_from?: string
+}
+
+export interface RegisterCell {
+  value: string
+  /** A result cell's shared state, written with its value. */
+  state?: CriterionState
+  note?: string
+  support?: string[]
+  detail?: RegisterCellDetail
+  by: 'auditor' | 'model'
+  user?: string | null
+  at: string
+}
+
+/**
+ * A gap-assessment cell's standing: empty, the auditor's (which stands), or
+ * the model's against today's documents and wording or not.
+ */
+export type RegisterCellState = 'open' | 'auditor' | 'current' | 'stale'
+
+export interface RegisterItem {
+  id: string
+  requirement: string
+  actor?: string
+  timing?: string
+  threshold?: string
+  evidence_expected?: string
+  section?: string
+  citation?: string
+  origin?: {
+    document_id?: string
+    requirement_key?: string
+    heading_path?: string[]
+    pages?: number[]
+    citations?: RequirementSourceCitation[]
+  }
+  cells: Record<string, RegisterCell>
+  /** Keyed by gap-assessment column only. */
+  cell_states: Record<string, RegisterCellState>
+  ref: string
+  procedures: CriteriaItem['procedures']
+  result: Partial<CriteriaItem['result']> & {
+    state?: CriterionState
+    /** The answers decided it, or (nothing answered) the linked tests. */
+    source: 'answers' | 'tests'
+  }
+}
+
+export interface RegisterSummary {
+  id: string
+  title: string
+  description: string
+  source: { kind?: string; document_id?: string; title?: string; complete?: boolean }
+  path?: string
+  columns: RegisterColumn[]
+  items: number
+  answered: number
+  created?: string
+  updated?: string
+}
+
+export interface RegisterAssessment {
+  total: number
+  judged: number
+  pending: number
+  stale: number
+  by_auditor: number
+  complete: boolean
+  /** Every model answer stands against the documents as they are now. */
+  current: boolean
+  counts: Record<string, number>
+  target_documents: Array<{ document_id: string; title: string; missing: boolean }>
+}
+
+export interface RegisterPayload extends RegisterSummary {
+  content: { columns: RegisterColumn[]; items: RegisterItem[] }
+  assessments: Record<string, RegisterAssessment>
+  scales: Record<RegisterScale, Array<{ value: string; label: string; state: CriterionState }>>
 }
 
 export interface FindingRollups {
