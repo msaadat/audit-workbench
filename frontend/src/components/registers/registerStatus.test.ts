@@ -5,6 +5,7 @@ import {
   assessableTargets,
   cellAuthorship,
   filterCounts,
+  likelyChecklistSource,
   matchesFilter,
   matchesQuery,
   sectionRuns,
@@ -96,5 +97,15 @@ describe('registerStatus', () => {
       { id: 'INV', category: 'evidence' },
     ] as AuditDocument[]
     expect(assessableTargets(docs, 'REG').map(doc => doc.id)).toEqual(['POL'])
+  })
+})
+
+describe('likelyChecklistSource', () => {
+  const doc = (id: string, category: string) => ({ id, category, title: id }) as unknown as AuditDocument
+
+  it('starts from a policy, then a regulation, and never from evidence', () => {
+    expect(likelyChecklistSource([doc('V', 'evidence'), doc('R', 'regulation'), doc('P', 'policy')])?.id).toBe('P')
+    expect(likelyChecklistSource([doc('V', 'evidence'), doc('R', 'regulation')])?.id).toBe('R')
+    expect(likelyChecklistSource([doc('V', 'evidence')])).toBeUndefined()
   })
 })

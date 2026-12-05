@@ -2409,8 +2409,68 @@ def _gap_scope_state(workspace: Workspace, scope: dict) -> tuple[str, str, dict]
     return "owed", error or "", details
 
 
+def checklist_source(workspace: Workspace, scope: dict) -> str | None:
+    """The one document a register is asked for with nothing to assess it
+    against: the register is then a checklist made from it.
+
+    A gap assessment always names what it reads against (or a register to
+    assess), so a scope naming exactly one document, no targets and no
+    register can only be asking for that document's requirements as a list
+    to answer. The document's category does not matter: a checklist is made
+    from a policy as readily as from a regulation.
+    """
+
+    if scope.get("target_document_ids") or scope.get("gap_assessment"):
+        return None
+    register_id, error = _named_register(scope)
+    if register_id or error:
+        return None
+    named = _requested_ids(scope)
+    return named[0] if len(named) == 1 else None
+
+
+def _checklist_state(workspace: Workspace, source_id: str) -> tuple[str, str, dict]:
+    """Where a checklist from ``source_id`` stands, in ``_gap_scope_state``'s
+    vocabulary."""
+
+    details: dict = {"source_document_id": source_id, "checklist": True}
+    document = next(
+        (item for item in workspace.documents if str(item.get("id")) == source_id), None
+    )
+    if document is None:
+        return "blocked", f"Document '{source_id}' not found.", details
+    register = requirement_registers.document_register(workspace, source_id)
+    if register is not None:
+        details["register_id"] = register.get("id")
+        if (register.get("source") or {}).get("complete", True) and (
+            requirement_registers.answer_columns(register)
+        ):
+            return "ready", "", details
+        return "owed", "The register has no column to answer its requirements in yet", details
+    if not document_analysis.current_section_notes(workspace, source_id):
+        return "owed", "The document's section notes have not been generated yet", details
+    if not document_requirements.requirements_from_section_notes(workspace, source_id):
+        title = str(document.get("title") or document.get("source") or source_id)
+        return "nothing", (
+            f"The analysis of '{title}' extracted no requirement, so there is "
+            "nothing to make a checklist from."
+        ), details
+    return "owed", "", details
+
+
+def _registered_scope_state(workspace: Workspace, scope: dict) -> tuple[str, str, dict]:
+    source = checklist_source(workspace, scope)
+    if source is not None:
+        return _checklist_state(workspace, source)
+    return _gap_scope_state(workspace, scope)
+
+
 def _requirements_registered_ready(workspace: Workspace, scope: dict) -> Readiness:
-    state, reason, details = _gap_scope_state(workspace, scope)
+    state, reason, details = _registered_scope_state(workspace, scope)
+    if state == "nothing" and details.get("checklist"):
+        # Asked for a checklist, a document that states no requirement is an
+        # answer the auditor needs, not a stage satisfied with nothing in it.
+        return Readiness("blocked", (reason,), details=details)
     if state == "blocked":
         return Readiness("blocked", (reason,))
     if state == "owed":
@@ -2419,9 +2479,20 @@ def _requirements_registered_ready(workspace: Workspace, scope: dict) -> Readine
 
 
 def _requirements_registered_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
-    state, _reason, details = _gap_scope_state(workspace, scope)
+    state, _reason, details = _registered_scope_state(workspace, scope)
     if state != "owed":
         return []
+    if details.get("checklist"):
+        source = str(details["source_document_id"])
+        return [
+            UnitSpec(
+                semantic_unit_id("requirement_register", source, "checklist"),
+                "requirement_register_prepared",
+                "Make a checklist from the document's requirements",
+                (f"document:{source}",),
+                {"register_id": details.get("register_id"), "checklist_document_id": source},
+            )
+        ]
     subject = str(
         details.get("register_id") or details.get("source_document_id") or ""
     )

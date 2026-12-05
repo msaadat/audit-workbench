@@ -164,3 +164,16 @@ export function assessableTargets(documents: AuditDocument[], exclude: string | 
 export function likelyRegulation(documents: AuditDocument[]): AuditDocument | undefined {
   return documents.find(document => String(document.category || '').toLowerCase() === 'regulation')
 }
+
+/**
+ * The document a checklist most likely starts from: a policy or procedure,
+ * else a regulation, else the first readable document. Any of them can be
+ * chosen; the checklist lists what the document requires.
+ */
+export function likelyChecklistSource(documents: AuditDocument[]): AuditDocument | undefined {
+  const readable = assessableTargets(documents, undefined)
+  const category = (document: AuditDocument) => String(document.category || '').toLowerCase()
+  return readable.find(document => ['policy', 'procedure'].includes(category(document)))
+    ?? readable.find(document => category(document) === 'regulation')
+    ?? readable[0]
+}

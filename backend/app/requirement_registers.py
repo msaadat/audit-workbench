@@ -777,6 +777,31 @@ def from_document(workspace: Workspace, document_id: str) -> dict:
     return existing
 
 
+def answer_columns(record: Mapping) -> list[dict]:
+    """The columns a person (or the agent) answers: every one a gap
+    assessment does not fill."""
+
+    return [column for column in columns(record) if not column.get("assessment")]
+
+
+def checklist_from_document(workspace: Workspace, document_id: str) -> dict:
+    """A checklist from a policy: the register of the document's extracted
+    requirements, with a Response column to answer them in.
+
+    A document's requirements are one register, whatever is done with them:
+    asked for a checklist where a gap assessment already made the register,
+    it is that register, given a Response column beside the coverage column
+    if it has no answer column yet. Nothing here calls a model — the
+    requirements are the ones the document analysis already extracted.
+    """
+
+    record = from_document(workspace, document_id)
+    if not answer_columns(record):
+        add_column(workspace, record["id"], DEFAULT_COLUMNS[0])
+        record = get(workspace, record["id"])
+    return record
+
+
 def gap_columns(record: Mapping) -> list[dict]:
     return [
         column for column in columns(record)

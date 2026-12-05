@@ -26,6 +26,7 @@ import UiEmptyState from '../ui/UiEmptyState.vue'
 import UiMasterDetail from '../ui/UiMasterDetail.vue'
 import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
 import AssessDialog from './AssessDialog.vue'
+import ChecklistDialog from './ChecklistDialog.vue'
 import CriteriaSources from './CriteriaSources.vue'
 import RegisterGrid from './RegisterGrid.vue'
 import {
@@ -374,11 +375,15 @@ function openAssess(options: { register?: RegisterPayload | null; column?: Regis
   assessOpen.value = true
 }
 
-async function onStarted(run: AgentRun) {
+const checklistOpen = ref(false)
+
+async function onStarted(run: AgentRun, kind: 'assessment' | 'checklist' = 'assessment') {
   toast.add({
     severity: 'info',
-    summary: 'Gap assessment started',
-    detail: 'The register fills in as each requirement is judged.',
+    summary: kind === 'checklist' ? 'Checklist started' : 'Gap assessment started',
+    detail: kind === 'checklist'
+      ? 'The register appears once the document\'s requirements are listed.'
+      : 'The register fills in as each requirement is judged.',
     life: 3500,
   })
   try {
@@ -462,6 +467,15 @@ function sourceTitle(entry: RegisterSummary): string {
         @click="openCreate"
       />
       <Button
+        label="Checklist from a document"
+        icon="aw-icon aw-icon-list-checks"
+        size="small"
+        outlined
+        severity="secondary"
+        :disabled="busy || !documents.length"
+        @click="checklistOpen = true"
+      />
+      <Button
         label="Assess a regulation"
         icon="aw-icon aw-icon-sparkles"
         size="small"
@@ -478,7 +492,7 @@ function sourceTitle(entry: RegisterSummary): string {
       v-if="!loading && !registers.length"
       icon="aw-icon aw-icon-list-checks"
       title="No requirement registers"
-      description="A register lists requirements and the columns answering them. Import a checklist workbook, write one by hand, or have the model assess a regulation against your policies and procedures."
+      description="A register lists requirements and the columns answering them. Import a checklist workbook, write one by hand, make a checklist from a policy's requirements, or have the model assess a regulation against your policies and procedures."
     />
 
     <UiMasterDetail v-else-if="registers.length" rail-width="17rem">
@@ -698,6 +712,13 @@ function sourceTitle(entry: RegisterSummary): string {
       :force="assessForce"
       :mode="agent.launchMode.value"
       @started="onStarted"
+    />
+    <ChecklistDialog
+      v-model:visible="checklistOpen"
+      :workspace-id="workspace.id"
+      :documents="documents"
+      :mode="agent.launchMode.value"
+      @started="run => onStarted(run, 'checklist')"
     />
   </section>
 </template>

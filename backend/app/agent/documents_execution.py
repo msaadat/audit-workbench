@@ -2804,6 +2804,25 @@ class DocumentWorkflowExecution(BaseRunner):
             "requirement_register", "workflow:requirement_register", "Requirement register"
         )
         self.task_status(task, "running")
+        checklist = document_capabilities.checklist_source(self.ws, scope)
+        if checklist is not None:
+            # One document and nothing to assess it against: a checklist.
+            try:
+                register = requirement_registers.checklist_from_document(self.ws, checklist)
+            except WorkspaceError as error:
+                self.task_detail(task, str(error))
+                self.task_status(task, "completed")
+                return DeterministicUnitResult("skipped", (), str(error))
+            self.ws = self.ws.reload()
+            answer = requirement_registers.answer_columns(register)[0]
+            self.task_detail(
+                task,
+                f"{register.get('title')}: "
+                f"{counted(len(requirement_registers.items(register)), 'requirement')}, "
+                f"to be answered in '{answer['title']}'.",
+            )
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", (f"requirement_register:{register['id']}",))
         register, _column, target_ids, _error = resolve_requirement_mapping_scope(self.ws, scope)
         if not target_ids:
             self.task_status(task, "completed")

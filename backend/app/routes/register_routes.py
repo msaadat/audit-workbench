@@ -227,6 +227,48 @@ async def start_assessment(workspace_id: str, payload: dict = Body(...)):
         raise HTTPException(409, detail=str(error)) from error
 
 
+def _checklist_command(ws, *, document_id: str, mode: str) -> dict:
+    """Start a run that makes a checklist from one document: the register of
+    its extracted requirements, with a Response column. Where the document has
+    no section notes yet, the run reads it first; otherwise it calls no model."""
+
+    known = {str(item.get("id")): item for item in ws.documents}
+    document_id = str(document_id or "").strip()
+    if document_id not in known:
+        raise workspaces.WorkspaceError("Choose the document to make a checklist from.")
+    document = known[document_id]
+    title = str(document.get("title") or document.get("source") or document_id)
+    return runner.start_command_run(
+        ws,
+        mode if mode in {"auto", "permission"} else "auto",
+        {
+            "source": "tab_button",
+            "text": f"Make a checklist from the requirements of '{title}'.",
+            "requested_outcomes": ["documents.requirements_registered"],
+            "target_refs": [f"document:{document_id}"],
+            "generation_mode": "reuse_existing",
+        },
+        context={"document_ids": [document_id], "source_document_id": document_id},
+    )
+
+
+@router.post("/checklists")
+async def start_checklist(workspace_id: str, payload: dict = Body(...)):
+    """A checklist from a document (a policy, a regulation): its extracted
+    requirements as a register to answer."""
+
+    ws = _ws(workspace_id)
+    try:
+        return await asyncio.to_thread(
+            _checklist_command,
+            ws,
+            document_id=str(payload.get("document_id") or ""),
+            mode=str(payload.get("mode") or "auto"),
+        )
+    except runner.AgentBusyError as error:
+        raise HTTPException(409, detail=str(error)) from error
+
+
 @router.get("/{register_id}")
 def get_register(workspace_id: str, register_id: str):
     ws = _ws(workspace_id)

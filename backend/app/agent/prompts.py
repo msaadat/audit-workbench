@@ -108,7 +108,9 @@ How to work:
   lists them). Link a test to either with link_test_to_criterion. Registers
   and matrices are written with actions (create_requirement_register,
   set_register_cell, create_rcm_matrix, move_rcm_rows, ...); a cell the
-  auditor answered is theirs.
+  auditor answered is theirs. A checklist from a policy is the outcome
+  documents.requirements_registered naming that one document: its extracted
+  requirements with a Response column.
 - A skill is run, not produced: its record's run_with names the outcome and
   refs. Run skills.ran with skill:<name>, the inputs the auditor named, and
   their words as the instruction.

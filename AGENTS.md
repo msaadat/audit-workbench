@@ -316,7 +316,12 @@ backend/app/
 |                                fills (an auditor's cell never owed or
 |                                overwritten), the old requirement mappings
 |                                folded in on hydration, and the matrix's
-|                                ``planning_summary``
+|                                ``planning_summary``. A checklist from a
+|                                document is the same register with a
+|                                Response column (``checklist_from_document``),
+|                                made by ``documents.requirements_registered``
+|                                asked for one document with nothing to assess
+|                                it against; no model call
 |- rcm_files.py                - several risk and control matrices (framework
 |                                4f): the default needs no record (a row with
 |                                no ``file_id`` is in it); another is a native
@@ -433,7 +438,8 @@ backend/app/
 |  |- report_routes.py         - findings/report endpoints and reconciliation
 |  |- register_routes.py       - requirement registers: CRUD, items, columns,
 |  |                             cells, workbook import and export, and
-|  |                             starting a gap assessment
+|  |                             starting a gap assessment or a checklist from
+|  |                             a document
 |  |- skill_routes.py          - skills CRUD and run, and the free files
 |  `- debug_routes.py          - workspace debug console APIs and live stream
 `- agent/

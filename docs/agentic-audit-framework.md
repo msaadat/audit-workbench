@@ -842,9 +842,9 @@ built only as far as that path needs before it is widened.
 | 0 | **Steering-loop spike** | Done: [Step 0 result](#step-0-result-3-december-2026), then the wider [step 6d run](#step-6d-result-5-december-2026) | — |
 | 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built except unified sign-off (1e), the folder view (1g), and stamping in some executors | — |
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
-| 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` and the checklist skill are not | 1; section notes for document skills |
+| 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` is not. A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026) | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
-| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | Registers and gap assessment built; the end-to-end proof not run | 2, 3, 4 |
+| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | Registers, gap assessment and checklists from a document built; the end-to-end proof not run | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | In progress (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
 | 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Not started | 1–6 |
 
@@ -869,10 +869,12 @@ that no abstraction came out shaped like the RCM:
 > criteria, answers as results** (4c, 4d) → exception → observation → finding
 > → report, in an engagement whose **criteria source is a checklist** (4e)
 
-Everything after the first arrow is built: registers are criteria providers,
-and an engagement can declare one as its only criteria source. Two things
-remain: generating the checklist from a policy (S4/S5), and running the whole
-path once end to end as step 5's proof.
+Every arrow is built: the checklist is made natively from the policy's
+extracted requirements (not by a skill, as S5 planned — see
+[below](#a-checklist-from-a-document-natively-6-december-2026)), registers are
+criteria providers, and an engagement can declare one as its only criteria
+source. What remains is running the whole path once end to end as step 5's
+proof.
 
 ### Skills in chunks
 
@@ -881,13 +883,52 @@ path once end to end as step 5's proof.
 | S1 | **Skill definition and store** (`skills.py`, `skill_schema.py`) | Built |
 | S2 | **`single` mode.** Workflow `skills_workflow_v1`, capability `skills.ran`, worker `skills.single`, executor `skills.output`. A run is keyed by skill version, input hashes and instruction, so asking again is answered from disk. The output is a free file derived from the skill and its inputs | Built |
 | S3 | **`script` mode.** The skill's Polars runs in the sandbox over the named tables. The result is capped at 10,000 rows, reporting `rows_withheld` | Built |
-| S4 | **`over_notes` mode.** A skill names its documents and the note fields it wants, receives their section notes, and supplies only the reduction | **Not built**; unblocked |
-| S5 | **The checklist skill:** "checklist from a policy", writing a requirement register. The note schema already carries `evidence_expected` for it | **Not built**; needs S4 |
+| S4 | **`over_notes` mode.** A skill names its documents and the note fields it wants, receives their section notes, and supplies only the reduction | **Not built**; unblocked, and no longer on step 5's path |
+| S5 | **The checklist skill:** "checklist from a policy", writing a requirement register. The note schema already carries `evidence_expected` for it | **Not needed as a skill**: made natively (6 December 2026). A skill that refines the extracted list comes back only if the raw list proves too rough |
 | S6 | **Writing a skill with the agent** | **Not built**; needs step 6 |
 
 Open in S2: with two documents named, the first can use the whole budget and
 the second be withheld entirely. The output says so, but the budget is not
 shared out. A document longer than the budget needs S4.
+
+### A checklist from a document, natively (6 December 2026)
+
+S5 was planned as a skill that reduced a policy's section notes into a
+checklist. By the time it came up, the gap assessment already did the
+reduction: the map step writes each section's requirements into its note
+(actor, action, timing, threshold, `evidence_expected`, with citations),
+`document_requirements.requirements_from_section_notes` collects them, and
+`requirement_registers.from_document` makes them a register. Only the gap
+assessment reached that path, so a checklist could not be had without
+assessing something.
+
+- **One outcome, two shapes.** `documents.requirements_registered`, asked for
+  with exactly one document, no targets and no register named
+  (`capabilities.documents.checklist_source`), makes a checklist:
+  `requirement_registers.checklist_from_document`, the document's register
+  with a Response column. No model is called; where the document has no
+  section notes, the stage's dependency (`documents.analysis_chunks_ready`)
+  reads it first. A document whose analysis extracted no requirement is
+  `blocked` with that reason, not a satisfied stage with nothing in it.
+- **A gap assessment never makes one.** Routing marks a run that asked for
+  `documents.requirements_mapped` (`gap_assessment` on the scope), so a
+  request naming only the regulation stays an assessment missing its
+  targets, as before.
+- **One register per document.** Asked for a checklist where a gap
+  assessment already made the document's register, it is that register,
+  given a Response column beside the coverage column: design coverage and
+  the auditor's answers over one list, which is what the register page
+  already described.
+- **Reached three ways.** The registers page's **Checklist from a
+  document** (`POST /registers/checklists`, a command run like the gap
+  assessment's); the loop, told in one prompt line that a checklist is that
+  outcome naming one document; and the file graph, where
+  `requirement_register` was already produced by this capability.
+
+Tested in `tests/test_checklist_from_document.py`, including a run from the
+route that reads an unanalysed policy and lists its requirements. Not yet
+tried on a real model: whether the extracted list reads well enough as a
+branch-visit checklist is what the step 5 run will show.
 
 ### Step 4 in chunks: files define the graph
 

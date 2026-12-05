@@ -756,6 +756,11 @@ def resolution_scope(
         if "documents.requirements_mapped" in requested_outcomes:
             from .workers.documents import REQUIREMENT_MAPPING_WORKER
 
+            # A register made on the way to a gap assessment is the
+            # assessment's, never a checklist: a request naming only the
+            # regulation is a gap assessment missing its targets.
+            scope["gap_assessment"] = True
+
             text_profile = dict((run.get("model_profiles") or {}).get("text") or {})
             scope["requirement_mapping_identity"] = {
                 "worker_id": REQUIREMENT_MAPPING_WORKER.worker_id,
