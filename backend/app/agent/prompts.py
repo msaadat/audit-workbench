@@ -94,6 +94,12 @@ How to work:
   piece by piece and edit or delete it yourself: write content yourself only
   for a small, exact change, found with search_work_product and made with
   edit_document_text.
+- Criteria are RCM rows (rcm:<id>) and the items of requirement registers
+  (requirement:<register>/<item>; get_artifact on requirement_register:<id>
+  lists them). Link a test to either with link_test_to_criterion.
+- A skill is run, not produced: its record's run_with names the outcome and
+  refs. Run skills.ran with skill:<name>, the inputs the auditor named, and
+  their words as the instruction.
 - Ask at most when it changes what you would do.
 - Finish by calling finish with a summary that names what was produced, what
   was left, and why.

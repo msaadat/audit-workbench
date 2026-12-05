@@ -2319,6 +2319,29 @@ def _gap_targets(
     return target_ids, None
 
 
+def _named_register(scope: dict) -> tuple[str, str | None]:
+    """The register a scope names: its ``register_id`` (the page's run
+    context), else a ``requirement_register:<id>`` ref (how the steering loop
+    names one). A ref accepted and then ignored assessed the first regulation
+    in scope instead of the register asked about."""
+
+    explicit = str(scope.get("register_id") or "").strip()
+    if explicit:
+        return explicit, None
+    named = list(
+        dict.fromkeys(
+            item.strip()
+            for kind, separator, item in (
+                str(value or "").strip().partition(":") for value in scope.get("target_refs") or []
+            )
+            if separator and kind == "requirement_register" and item.strip()
+        )
+    )
+    if len(named) > 1:
+        return "", "Name one requirement register per gap assessment."
+    return (named[0] if named else ""), None
+
+
 def resolve_requirement_mapping_scope(
     workspace: Workspace, scope: dict
 ) -> tuple[dict | None, dict | None, list[str], str | None]:
@@ -2330,7 +2353,9 @@ def resolve_requirement_mapping_scope(
     exactly those targets. ``documents.requirements_registered`` makes the
     register and the column; until it has, the error says which is missing.
     """
-    register_id = str(scope.get("register_id") or "").strip()
+    register_id, error = _named_register(scope)
+    if error:
+        return None, None, [], error
     if register_id:
         register = requirement_registers.find(workspace, register_id)
         if register is None:

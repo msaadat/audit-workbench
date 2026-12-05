@@ -167,6 +167,27 @@ class ToolError(WorkspaceError):
     """A tool refusal the loop is meant to read and act on, not die of."""
 
 
+#: How a kind's id reads in a ref, where it is not an opaque id.
+_REF_ID_FORMS = {"table": "<name>", "skill": "<name>"}
+
+
+def accepted_ref_forms() -> list[str]:
+    """Every ref kind some registered outcome accepts, as ``kind:<id>``.
+
+    Derived from the capabilities' ``accepts_refs``, so registering an outcome
+    that takes a new kind of ref offers that ref to the loop, and a kind no
+    outcome reads is never suggested to it.
+    """
+
+    kinds = {
+        kind
+        for registry in audit_capabilities.REGISTRY_BY_WORKFLOW.values()
+        for capability in registry.all()
+        for kind in capability.accepts_refs
+    }
+    return [f"{kind}:{_REF_ID_FORMS.get(kind, '<id>')}" for kind in sorted(kinds)]
+
+
 def tool_schemas() -> list[dict]:
     """Wire schemas for the loop's own tools, in a stable order."""
 
@@ -181,9 +202,11 @@ def tool_schemas() -> list[dict]:
         "type": "array",
         "items": {"type": "string"},
         "description": (
-            "What to work on, as typed refs: rcm:<id>, doctest:<id>, "
-            "datatest:<id>, observation:<id>, finding:<id>, document:<id>, "
-            "table:<name>. Omit for the whole workspace."
+            "What to work on, as typed refs: "
+            + ", ".join(accepted_ref_forms())
+            + ". A skill run names one skill:<name> and the inputs its record's "
+            "run_with lists; a gap assessment names its requirement_register:<id>. "
+            "Omit for the whole workspace."
         ),
     }
     generation_mode = {
@@ -1220,6 +1243,7 @@ def json_result(payload: object, limit: int) -> str:
 __all__ = [
     "LOOP_TOOL_NAMES",
     "TOP_LEVEL_ACTIONS",
+    "accepted_ref_forms",
     "action_tools",
     "callable_action_names",
     "LoopTools",

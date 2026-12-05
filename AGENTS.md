@@ -860,6 +860,13 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   distinction that matters: four outcomes accept a `doctest:` ref and exactly
   one of them redrafts a test that already looks usable. Registering an action
   or a capability publishes it; there is no second list to keep in step.
+- The refs the loop is offered are derived too: `plan_outcomes` and
+  `run_outcomes` describe `target_refs` from every registered capability's
+  `accepts_refs` (`loop_tools.accepted_ref_forms`). A test is linked to any
+  criterion with `link_test_to_criterion` (`rcm:<id>` or
+  `requirement:<register>/<item>`), a gap assessment names its register as a
+  `requirement_register:` ref, and a skill is run as its record's `run_with`
+  says (`skills.ran` with `skill:<name>` and its inputs).
 - `max_read_turns` counts consecutive loop turns that only read. At the limit
   the loop is told to decide; at twice it the request ends saying it found
   nothing it could carry out. Reading always looks like progress and never

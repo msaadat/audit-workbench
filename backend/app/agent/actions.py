@@ -634,10 +634,9 @@ def canonicalize_action_fields(workspace: Workspace, action: dict) -> None:
             rcm_id = str(values.get("rcm_id") or "")
             if rcm_id and any(row.get("id") == rcm_id for row in workspace.rcm):
                 doc_tests._validate_rcm_id(workspace, rcm_id)
-        elif type_ == "link_test_to_rcm_row":
-            rcm_id = str(args.get("rcm_id") or "")
-            if rcm_id and not any(row.get("id") == rcm_id for row in workspace.rcm):
-                raise WorkspaceError(f"RCM row '{rcm_id}' not found.")
+        elif type_ == "link_test_to_criterion":
+            # Refuses a criterion that is not there, by its own label.
+            criteria.test_link(workspace, args.get("criterion_ref"))
         elif type_ == "create_join":
             left, right = args.get("left"), args.get("right")
             if left in workspace.table_names() and right in workspace.table_names():
@@ -828,16 +827,19 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
             refs=[f"datatest:{target_id}", f"datatest:{target_id}:{result['id']}"],
             result=safe,
         )
-    if type_ == "link_test_to_rcm_row":
-        rcm_id = str(args.get("rcm_id") or "") or None
+    if type_ == "link_test_to_criterion":
+        # The stores apply a finding's rule: a row is stored as ``rcm_id``,
+        # any other criterion as ``criterion_ref``, and an empty ref unlinks.
+        criterion = str(args.get("criterion_ref") or "").strip()
+        changes = {"criterion_ref": criterion}
         if (action.get("target") or {}).get("kind") == "datatest":
-            item = data_tests.update(workspace, target_id, {"rcm_id": rcm_id}, agent=True, run_id=run["id"])
+            item = data_tests.update(workspace, target_id, changes, agent=True, run_id=run["id"])
             ref = f"datatest:{target_id}"
         else:
-            item = doc_tests.update_test(workspace, target_id, {"rcm_id": rcm_id}, agent=True, run_id=run["id"])
+            item = doc_tests.update_test(workspace, target_id, changes, agent=True, run_id=run["id"])
             ref = f"doctest:{target_id}"
         return _receipt(
-            action, item, refs=[ref, *( [f"rcm:{rcm_id}"] if rcm_id else [] )]
+            action, item, refs=[ref, *([criteria.normalize(criterion)] if criterion else [])]
         )
     if type_ == "delete_custom_analysis":
         workspace.remove_analysis(target_id)
@@ -1231,10 +1233,12 @@ _register(
     planning_significant=True,
 )
 _register(
-    "link_test_to_rcm_row",
-    "Link a test to an RCM row, or unlink it by passing an empty rcm_id",
-    "reversible_mutation", ("datatest", "doctest"), ("rcm_id",),
-    {"rcm_id": STR},
+    "link_test_to_criterion",
+    "Link a test to the criterion it tests — an RCM row (rcm:<id>) or a "
+    "requirement register item (requirement:<register>/<item>) — or unlink it "
+    "by passing an empty criterion_ref",
+    "reversible_mutation", ("datatest", "doctest"), ("criterion_ref",),
+    {"criterion_ref": STR},
 )
 _register("create_custom_analysis", "Create an in-memory sandboxed Polars analysis (no imports or file I/O; assign result)", "create", required=("title", "spec"), properties={"title": STR, "spec": PYTHON_SPEC}, model="draft")
 _register("edit_custom_analysis", "Edit a custom analysis", "reversible_mutation", ("analysis",), ("changes",), {"changes": OBJ}, model="draft")

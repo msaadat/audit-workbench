@@ -657,7 +657,7 @@ built only as far as that path needs before it is widened.
 | 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` and the checklist skill are not | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
 | 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | Registers and gap assessment built; the end-to-end proof not run | 2, 3, 4 |
-| 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | Bringing a file current is built; file write tools are not | 1, 3, 4, spike |
+| 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | In progress (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
 | 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Not started | 1–6 |
 
 ### Step 1 in chunks: the file model
@@ -724,6 +724,49 @@ shared out. A document longer than the budget needs S4.
 - `GRAPH_MISFITS` and `PRODUCES_MISMATCHES` are recorded, not resolved.
 - The memorandum itself still takes every memo; only drafting a scoped matrix
   narrows it.
+
+### Step 6 in chunks: the agent over the layers
+
+The steering loop could bring a file current, but most of its 39 actions
+assumed an RCM. It could not link a test to anything but a row, name a
+register, or find out how to run a skill. Step 6 closes that, and is started
+before step 5: an agent that can drive a register-only engagement is the
+stronger proof that the framework is general.
+
+| # | Chunk | Status |
+|---|---|---|
+| 6a | **The agent's vocabulary.** Refs, test links and skill runs that are not RCM-shaped | Built |
+| 6b | **Register and matrix actions.** Create a register; add items and columns; set a cell, leaving the auditor's cells alone. Create a matrix, move rows, and set the criteria-source declaration. All through `run_action`, since every top-level tool definition is paid for on each turn | Next |
+| 6c | **Files the agent writes.** Create and revise free files, stamped as the run's work and drafts until signed off | After 6d |
+| 6d | **The second spike run.** A second model, each request three times, chains of three or more dependent steps, and requests on a register-only engagement. Bills the provider, so it is run by hand | Before 6c |
+
+**6a built (5 December 2026).**
+
+- **The refs the loop is offered are derived.** The `target_refs` description
+  on `plan_outcomes` and `run_outcomes` lists every ref kind some registered
+  outcome accepts (`loop_tools.accepted_ref_forms`, from `accepts_refs`), so
+  `requirement_register:<id>` and `skill:<name>` now appear, and a kind no
+  outcome reads is never suggested.
+- **A test links to any criterion.** `link_test_to_criterion` replaces
+  `link_test_to_rcm_row`. It takes a `criterion_ref`: `rcm:<id>` (or a bare
+  row id), or `requirement:<register>/<item>`; an empty ref unlinks. The
+  stores apply the rule a finding follows: a row is stored as `rcm_id`, any
+  other criterion as `criterion_ref`. A criterion that is not there fails the
+  action with its own label.
+- **A gap assessment fills the register its ref names.**
+  `documents.requirements_registered` and `documents.requirements_mapped`
+  accepted a `requirement_register:` ref and then ignored it, assessing the
+  first regulation in scope instead. The register now comes from
+  `register_id` (the page's run context), else the ref; naming two is
+  refused.
+- **A skill runs as its record says.** This needed no new tool: `skills.ran`
+  was already an outcome the loop could run. The loop's prompt now says a
+  skill is run, not produced, and that its record's `run_with` gives the
+  outcome and refs. The prompt also says what criteria are and how to link a
+  test to one.
+
+Tested in `tests/test_loop_vocabulary.py`, with the loop driven by a scripted
+model. Not yet tried on a real model.
 
 ### Alongside
 
