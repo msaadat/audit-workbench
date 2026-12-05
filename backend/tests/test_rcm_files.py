@@ -460,3 +460,171 @@ def test_a_drafted_matrix_is_a_file_its_cycle_and_rules_belong_to():
     assert files[f"rcm.{matrix}"]["title"] == "Settlement"
     # Named, it is brought up to date by the matrix stage.
     assert file_graph.plan(ws, [f"rcm.{matrix}"]).outcomes == ("planning.rcm_ready",)
+
+
+# --------------------------------------------------------------------------- #
+# 3: a matrix records what it covers, and drafting reads only that
+# --------------------------------------------------------------------------- #
+def _scoped_engagement(monkeypatch):
+    from app import document_classification, document_schemas, documents
+
+    ws = workspaces.create_workspace("Scoped matrices")
+    ws.add_table("payroll.csv", b"EMP,PAY\nE1,10\n")
+    ws.add_table("invoices.csv", b"INV,AMOUNT\nI1,10\n")
+    document_schemas.save_schema(ws, "treasury_deal_ticket", _DEAL_FIELDS)
+    document_schemas.save_schema(ws, "fx_contract", _CONFIRMATION_FIELDS)
+    deal = documents.add_document(ws, "deal.txt", b"Deal ticket TD-1")
+    confirmation = documents.add_document(ws, "confirmation.txt", b"Confirmation of TD-1")
+    types = {deal["id"]: "treasury_deal_ticket", confirmation["id"]: "fx_contract"}
+    # The documents' types, as classification would have recorded them.
+    monkeypatch.setattr(
+        document_classification, "transaction_evidence", lambda w: list(w.documents)
+    )
+    monkeypatch.setattr(
+        document_classification, "document_type", lambda w, document_id: types.get(document_id, "")
+    )
+    ws = workspaces.load_workspace(ws.id)
+    return ws, deal["id"], confirmation["id"]
+
+
+def test_a_matrix_records_what_it_covers(monkeypatch):
+    from app import analysis_memos
+
+    ws, deal, _confirmation = _scoped_engagement(monkeypatch)
+    matrix = rcm_files.create(
+        ws, title="Dealing", drafted=True, scope={"tables": ["payroll"], "documents": [deal, deal]}
+    )
+
+    assert matrix["scope"] == {"tables": ["payroll"], "documents": [deal]}
+    assert rcm_files.scope(workspaces.load_workspace(ws.id), matrix["id"]) == matrix["scope"]
+    assert rcm_files.scope(ws, "default") == {}
+    with pytest.raises(workspaces.WorkspaceError, match="Table 'ledger'"):
+        rcm_files.update(ws, matrix["id"], scope={"tables": ["ledger"]})
+
+    # The memos follow its tables: the engagement-wide memo covers more than
+    # the matrix does, so a matrix over payroll draws on payroll's memo alone.
+    analysis_memos.put(ws, {"id": analysis_memos.DEFAULT_ID, "markdown": "Every table."})
+    assert rcm_files.scoped_memos(ws, matrix["id"]) == []
+    analysis_memos.put(ws, {"id": "M-PAY", "tables": ["payroll"], "markdown": "Payroll."})
+    analysis_memos.put(ws, {"id": "M-INV", "tables": ["invoices"], "markdown": "Invoices."})
+    assert rcm_files.scoped_memos(ws, matrix["id"]) == ["M-PAY"]
+    rcm_files.update(ws, matrix["id"], scope={"memos": ["M-INV"]})
+    assert rcm_files.scoped_memos(ws, matrix["id"]) == ["M-INV"]
+    # Covering everything again is an empty scope.
+    rcm_files.update(ws, matrix["id"], scope={})
+    assert rcm_files.scope(ws, matrix["id"]) == {} and rcm_files.scoped_memos(ws, matrix["id"]) is None
+
+
+def test_drafting_a_matrix_reads_only_what_it_covers(monkeypatch):
+    from app.agent.context import adapters
+
+    ws, deal, confirmation = _scoped_engagement(monkeypatch)
+    matrix = rcm_files.create(
+        ws, title="Dealing", drafted=True, scope={"tables": ["payroll"], "documents": [deal]}
+    )["id"]
+
+    def tables(scope):
+        return sorted(c.metadata["table"] for c in scope.candidates[adapters.CYCLE_TABLE_METADATA_SOURCE_ID])
+
+    def types(scope):
+        return [
+            item for c in scope.candidates[adapters.CYCLE_SCHEMA_SOURCE_ID]
+            for item in c.metadata["document_types"]
+        ]
+
+    scoped, whole = adapters.cycle_scope(ws, matrix=matrix), adapters.cycle_scope(ws)
+    assert tables(scoped) == ["payroll"] and tables(whole) == ["invoices", "payroll"]
+    assert types(scoped) == ["treasury_deal_ticket"]
+    assert sorted(types(whole)) == ["fx_contract", "treasury_deal_ticket"]
+
+    drafted = adapters.rcm_scope(ws, matrix=matrix)
+    refs = [c.source_ref for c in drafted.candidates[adapters.RCM_DOCUMENT_SOURCE_ID]]
+    assert any(deal in ref for ref in refs) and not any(confirmation in ref for ref in refs)
+    assert sorted(
+        c.metadata["table"] for c in drafted.candidates[adapters.RCM_TABLE_METADATA_SOURCE_ID]
+    ) == ["payroll"]
+
+
+def test_a_matrix_reads_the_memorandums_analytics_for_its_memos_only():
+    from app import analysis_memos, apm_analytics
+    from app.agent.context import adapters
+
+    ws = workspaces.create_workspace("Memos per matrix")
+    ws.add_table("payroll.csv", b"EMP,PAY\nE1,10\n")
+    ws.add_table("invoices.csv", b"INV,AMOUNT\nI1,10\n")
+    payroll = "## What the analysis found\n\n### Ghost employees\n\nTwo."
+    invoices = "## What the analysis found\n\n### Duplicate invoices\n\nThree."
+    analysis_memos.put(ws, {"id": "M-PAY", "title": "Payroll memo", "tables": ["payroll"], "markdown": payroll})
+    analysis_memos.put(ws, {"id": "M-INV", "title": "Invoices memo", "tables": ["invoices"], "markdown": invoices})
+    apm = "# Memorandum\n\n## Data analytics performed\n\nx\n\n## Key risks\n\nPayments.\n"
+    ws.update_planning(
+        {"apm_markdown": apm_analytics.splice(apm, analysis_memos.splice_inputs(ws))}, agent=True
+    )
+    matrix = rcm_files.create(ws, title="Payroll", drafted=True, scope={"tables": ["payroll"]})["id"]
+    everything = rcm_files.create(ws, title="Treasury", drafted=True)["id"]
+
+    whole = adapters._apm_for_model(ws)
+    assert "Ghost employees" in whole and "Duplicate invoices" in whole
+    narrowed = adapters._apm_for_model(ws, matrix)
+    assert "Ghost employees" in narrowed and "Duplicate invoices" not in narrowed
+    assert "Invoices memo" not in narrowed and "Payments." in narrowed
+    # A matrix naming nothing reads every memo.
+    assert adapters._apm_for_model(ws, everything) == whole
+    # A memo rewritten since the memorandum took it is not the one there: the
+    # matrix reads that none of its memos is in the memorandum.
+    analysis_memos.put(
+        ws, {"id": "M-PAY", "title": "Payroll memo", "tables": ["payroll"], "markdown": payroll + " Edited."}
+    )
+    assert apm_analytics.NO_MEMO_IN_SCOPE in adapters._apm_for_model(ws, matrix)
+
+
+def test_a_changed_scope_makes_a_drafted_cycle_stale():
+    from app.agent.capabilities import planning as planning_capabilities
+
+    ws, matrix = _drafting_engagement()
+    _, ws = _commit_cycle(
+        ws, matrix, {"name": "Payroll", "steps": [{"name": "Hire"}], "cross_cutting": None}
+    )
+    assert planning_capabilities.matrix_cycle_readiness(ws, matrix).state == "satisfied"
+
+    rcm_files.update(ws, matrix, scope={"tables": ["po_data"]})
+    ws = workspaces.load_workspace(ws.id)
+    stale = planning_capabilities.matrix_cycle_readiness(ws, matrix)
+    assert stale.state == "stale" and "scope" in stale.reasons[0]
+    # The default has no cycle in this engagement either; the matrix is due again.
+    assert _units("planning.cycle_ready", ws) == ["cycle", f"cycle.{matrix}"]
+
+    # Drafted again for what it covers now, it is current.
+    _, ws = _commit_cycle(
+        ws, matrix, {"name": "Payroll", "steps": [{"name": "Hire"}], "cross_cutting": None}
+    )
+    assert rcm_files.cycle(ws, matrix)["scope_sha1"] == rcm_files.scope_sha1(ws, matrix)
+    assert planning_capabilities.matrix_cycle_readiness(ws, matrix).state == "satisfied"
+
+
+@pytest.mark.anyio
+async def test_the_cycle_page_draws_and_reviews_one_matrixs_cycle():
+    from app import cycle_rulesets
+
+    ws, matrix = _rules_engagement()
+    rcm_files.set_cycle(ws, matrix, {"name": "Settlement", "steps": [{"name": "Confirm"}]})
+    ws.update_planning({"cycle": {"name": "Dealing", "steps": [{"name": "Deal"}]}})
+    default = cycle_rulesets.save(ws, _rules("Dealing"), proposed_by="agent")
+    other = cycle_rulesets.save(ws, _rules("Settlement"), proposed_by="agent", matrix=matrix)
+
+    transport = httpx.ASGITransport(app=create_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        root = f"/api/workspaces/{ws.id}"
+        drawn = (await client.get(f"{root}/planning/cycle/graph", params={"matrix": matrix})).json()
+        engagement = (await client.get(f"{root}/planning/cycle/graph")).json()
+        listed = (await client.get(f"{root}/cycle-rulesets", params={"matrix": matrix})).json()
+        every = (await client.get(f"{root}/cycle-rulesets")).json()
+        missing = await client.get(f"{root}/planning/cycle/graph", params={"matrix": "MTX-NONE"})
+
+    assert [step["name"] for step in drawn["steps"]] == ["Confirm"]
+    assert drawn["ruleset"]["ruleset_id"] == other["ruleset_id"]
+    assert [step["name"] for step in engagement["steps"]] == ["Deal"]
+    assert engagement["ruleset"]["ruleset_id"] == default["ruleset_id"]
+    assert [item["ruleset_id"] for item in listed["items"]] == [other["ruleset_id"]]
+    assert len(every["items"]) == 2
+    assert missing.status_code >= 400

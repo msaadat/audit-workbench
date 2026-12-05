@@ -26,20 +26,20 @@ from .workspaces import Workspace
 EDGE_KINDS = ("join", "assert", "anchor", "table_join")
 
 
-def _ruleset(workspace: Workspace) -> dict:
-    """The approved rules, or the latest proposal, or nothing.
+def _ruleset(workspace: Workspace, matrix: str = cycle_rulesets.DEFAULT_MATRIX) -> dict:
+    """The matrix's approved rules, or its latest proposal, or nothing.
 
     A proposal is drawn because the page's job is to let an auditor read the
     rules before approving them; it is labelled as proposed rather than shown as
-    if it were in force.
+    if it were in force. Another matrix's rules are never drawn here.
     """
 
-    approved = cycle_rulesets.effective(workspace)
+    approved = cycle_rulesets.effective(workspace, matrix)
     if approved:
         return approved
     proposals = [
         record
-        for record in cycle_rulesets.list_rulesets(workspace)
+        for record in cycle_rulesets.list_rulesets(workspace, matrix)
         if str(record.get("status")) != "rejected"
     ]
     return proposals[-1] if proposals else {}
@@ -77,10 +77,16 @@ def _population_columns(workspace: Workspace, table: str) -> list[str]:
         return []
 
 
-def cycle_graph(workspace: Workspace) -> dict:
-    """Assemble the drawable cycle: one entry per step, plus the edges."""
+def cycle_graph(workspace: Workspace, matrix: str = cycle_rulesets.DEFAULT_MATRIX) -> dict:
+    """Assemble the drawable cycle: one entry per step, plus the edges.
 
-    cycle = workspace.planning.get("cycle") or {}
+    ``matrix`` names whose cycle (framework 4f): the default's is the
+    engagement's, another's is in its record, with rules of its own.
+    """
+
+    from . import rcm_files
+
+    cycle = rcm_files.cycle(workspace, matrix)
     if not cycle.get("steps"):
         return {
             "name": "",
@@ -105,7 +111,7 @@ def cycle_graph(workspace: Workspace) -> dict:
         ]
         for item in document_schemas.list_schemas(workspace)
     }
-    ruleset = _ruleset(workspace)
+    ruleset = _ruleset(workspace, matrix)
     roles = {
         str(role.get("name")): role for role in ruleset.get("roles") or []
     }

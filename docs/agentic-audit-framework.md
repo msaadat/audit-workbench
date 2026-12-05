@@ -1978,6 +1978,48 @@ Still default-only: the cycle page and graph, `planning.rcm_revised` and
 `planning.change_assessed`, and the vouching cause on the record. A matrix
 records no scope (slice 3).
 
+**4f slice 3 built (5 December 2026): scope.** A matrix other than the
+default records what it covers — `content.scope`, `{tables, documents,
+memos}`, set on create or `PATCH /rcm/files/{id}` (`scope` replaces it whole;
+`{}` covers everything again). Every id must be in the engagement when it is
+written; one that leaves later is dropped as the scope is read, and a kind with
+nothing left is no longer narrowed, never narrowed to nothing. The default has
+no scope: it covers the engagement.
+
+- **Drafting reads it.** `cycle_scope` and `rcm_scope` take the matrix: its
+  tables' columns, profiles and small-table rows, its documents (intersected
+  with any the run curated), and, for the cycle, the schemas of the evidence
+  types its documents hold. The binders narrow the unit inputs the same way —
+  `document_types` counted over its documents, the joins between its tables,
+  the data map's dated steps over its tables — and carry `matrix_scope`, so a
+  changed scope is a new proposal. The default's inputs are what they were.
+- **The memorandum, per matrix.** `rcm_files.scoped_memos`: the memos a
+  matrix names; else, where it names tables, the memos written over those
+  tables alone (the engagement-wide memo covers more than the matrix does, so
+  it is not among them, and the list may be empty); else every memo.
+  `apm_analytics.for_model(keep=…)` drops the other memos' blocks, and their
+  subsection titles, from the digest a drafting turn reads, and says no memo
+  covers the matrix's data where none of its memos is in the memorandum. The
+  memorandum itself still takes every memo.
+- **Currency.** A drafted cycle records the scope it was drafted for
+  (`scope_sha1`, by `store_drafted_cycle`); `matrix_cycle_readiness` holds it
+  stale when the scope moves, and the rows written against it follow.
+- **The cycle page per matrix.** `GET /planning/cycle/graph?matrix=` and
+  `GET /cycle-rulesets?matrix=`; the graph draws only that matrix's rules (the
+  default's graph had been picking up another matrix's latest proposal). The
+  page draws a switcher once a second matrix has a cycle, saves another's steps
+  through `PUT /rcm/files/{id}/cycle`, and reviews its rules alone.
+- **The page.** The matrix dialog has a "Covers" field: tables, documents and
+  memos, each empty for every one.
+
+Tested in `tests/test_rcm_files.py` (the scope recorded and validated, memos
+following tables, drafting context narrowed, the memorandum read per matrix,
+a changed scope staling the cycle, the graph and rulesets per matrix).
+Still engagement-wide: test generation's evidence documents for a scoped row,
+`schema_basis` (a schema induced for a type outside the scope still stales the
+cycle), `planning.rcm_revised` and `planning.change_assessed`, and the
+record's RCM row and home card, which count every matrix as one.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

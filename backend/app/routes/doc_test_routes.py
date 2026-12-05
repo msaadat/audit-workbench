@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from .. import (
     cycle_linking,
@@ -47,11 +47,15 @@ def _reviewable(workspace, record: dict) -> dict:
 
 
 @router.get("/cycle-rulesets")
-def list_cycle_rulesets(workspace_id: str):
+def list_cycle_rulesets(workspace_id: str, matrix: str | None = Query(None)):
+    """Every ruleset, or one matrix's (framework 4f); the effective one is the
+    named matrix's, else the default's."""
+
     ws = _ws(workspace_id)
-    effective = cycle_rulesets.effective(ws)
+    named = str(matrix or "").strip() or None
+    effective = cycle_rulesets.effective(ws, named or cycle_rulesets.DEFAULT_MATRIX)
     return {
-        "items": cycle_rulesets.list_rulesets(ws),
+        "items": cycle_rulesets.list_rulesets(ws, named),
         "effective_ruleset_id": (effective or {}).get("ruleset_id"),
         # What a proposal can be written against at all.
         "schemas": document_schemas.list_schemas(ws),

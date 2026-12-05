@@ -116,7 +116,7 @@ def patch_planning(workspace_id: str, payload: dict = Body(...)):
 
 
 @router.get("/planning/cycle/graph")
-def get_cycle_graph(workspace_id: str):
+def get_cycle_graph(workspace_id: str, matrix: str = Query(rcm_files.DEFAULT)):
     """The cycle drawn: one entry per step, and the edges between their fields.
 
     Read-only and derived — no model call, and nothing the page then has to
@@ -125,8 +125,12 @@ def get_cycle_graph(workspace_id: str):
     """
 
     ws = _ws(workspace_id)
+    matrix = str(matrix or "").strip() or rcm_files.DEFAULT
+    if not rcm_files.exists(ws, matrix):
+        raise workspaces.WorkspaceError(f"Risk and control matrix '{matrix}' was not found.")
+    key = "planning_cycle_graph" if matrix == rcm_files.DEFAULT else f"planning_cycle_graph:{matrix}"
     return projection_cache.cached(
-        ws.root, "planning_cycle_graph", lambda: planning_cycle_graph.cycle_graph(ws)
+        ws.root, key, lambda: planning_cycle_graph.cycle_graph(ws, matrix)
     )
 
 
@@ -197,6 +201,7 @@ def create_rcm_file(workspace_id: str, payload: dict = Body(...)):
         title=payload.get("title"),
         description=payload.get("description") or "",
         drafted=bool(payload.get("drafted")),
+        scope=payload.get("scope"),
     )
 
 
@@ -208,6 +213,7 @@ def update_rcm_file(workspace_id: str, matrix_id: str, payload: dict = Body(...)
         title=payload.get("title"),
         description=payload.get("description"),
         drafted=None if "drafted" not in payload else bool(payload.get("drafted")),
+        scope=None if "scope" not in payload else (payload.get("scope") or {}),
     )
 
 

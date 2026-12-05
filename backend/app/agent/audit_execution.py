@@ -21,6 +21,7 @@ import uuid
 from collections.abc import Mapping
 
 from .. import (
+    analysis_memos,
     cycle_measurement,
     finding_consolidation,
     findings as findings_module,
@@ -1917,8 +1918,15 @@ class AuditWorkflowExecution(ActionExecution):
             "Cycle design" if focus is None else f"Cycle design: {focus['title']}",
         )
         stored_cycle = rcm_files.cycle(self.ws, matrix)
+        # What the matrix covers (slice 3): its tables and documents alone,
+        # ``None`` for every one. The default covers the engagement.
+        covered = rcm_files.scope(self.ws, matrix)
+        covered_tables = covered.get("tables")
+        covered_documents = covered.get("documents")
         try:
-            data_steps = data_map.data_steps(data_map.build_data_map(self.ws))
+            data_steps = data_map.data_steps(
+                data_map.build_data_map(self.ws, covered_tables)
+            )
         except Exception:  # noqa: BLE001 - the map informs the shape; it never blocks it
             data_steps = []
 
@@ -1929,7 +1937,9 @@ class AuditWorkflowExecution(ActionExecution):
                 capability,
                 unit,
                 cycle_scope(
-                    self.ws, instruction=workflow_scope(self.run).get("instruction")
+                    self.ws,
+                    instruction=workflow_scope(self.run).get("instruction"),
+                    matrix=matrix,
                 ),
             )
 
@@ -2023,7 +2033,7 @@ class AuditWorkflowExecution(ActionExecution):
                     "document_types": [
                         entry
                         for entry in document_classification.evidence_type_counts(
-                            self.ws
+                            self.ws, covered_documents
                         )
                         if entry.get("document_type") != "other"
                     ],
@@ -2039,6 +2049,12 @@ class AuditWorkflowExecution(ActionExecution):
                             "right_on": list(join.get("right_on") or []),
                         }
                         for join in self.ws.joins
+                        if covered_tables is None
+                        or (
+                            analysis_memos.base_tables(self.ws, str(join.get("left") or ""))
+                            | analysis_memos.base_tables(self.ws, str(join.get("right") or ""))
+                        )
+                        <= set(covered_tables)
                     ],
                     # For reuse verbatim. Renaming a step the matrix already
                     # groups its rows by orphans them, so both vocabularies in
@@ -2048,6 +2064,8 @@ class AuditWorkflowExecution(ActionExecution):
                     # designs that part of the engagement only. Absent for
                     # the default, whose input is what it always was.
                     **({"matrix_focus": focus} if focus is not None else {}),
+                    # What it covers, so a changed scope is a new proposal.
+                    **({"matrix_scope": covered} if covered else {}),
                     # The dated steps the tables record, in the order the data
                     # puts them, read from the data map with no model turn.
                     # The turn names which of them each cycle step is; local
@@ -2151,6 +2169,7 @@ class AuditWorkflowExecution(ActionExecution):
         # ``rcm.<MTX-id>`` for another, written for its focus.
         matrix = rcm_files.unit_matrix(unit["id"])
         focus = rcm_files.focus(self.ws, matrix)
+        covered = rcm_files.scope(self.ws, matrix)
         cycle = rcm_files.cycle(self.ws, matrix)
         # The shape joins the memorandum as a guarded parent once one exists.
         # Before that the matrix is guarded on the memorandum alone, which is
@@ -2332,7 +2351,7 @@ class AuditWorkflowExecution(ActionExecution):
                     # supplying it here is what had the matrix naming fields it
                     # had never seen a document of.
                     "document_types": document_classification.evidence_type_counts(
-                        self.ws
+                        self.ws, covered.get("documents")
                     ),
                     # The closed vocabulary a row's ``process`` is chosen from,
                     # and the cycle every row belongs to. Both are hashed into
@@ -2341,6 +2360,7 @@ class AuditWorkflowExecution(ActionExecution):
                     "process_names": cycle_process_names(cycle),
                     "business_cycle": str(cycle.get("name") or ""),
                     **({"matrix_focus": focus} if focus is not None else {}),
+                    **({"matrix_scope": covered} if covered else {}),
                 },
                 activity={
                     "artifact_refs": ["planning:apm"],

@@ -36,10 +36,21 @@ unit per drafted matrix (:func:`unit_id`; the default's ids are unchanged), its
 cycle proposes rules of its own, recorded against it (``cycle_rulesets``), and
 its rows land with its ``file_id``. A matrix that is not drafted is imported or
 written by hand, and nothing in a workflow writes it.
+
+A matrix other than the default records its **scope** (slice 3): the imported
+tables, documents and EDA memos it covers (:func:`scope`). Drafting it reads
+those alone — the tables' columns and profiles, the documents and the types of
+evidence they hold, and the memorandum's analytics for its memos only — so a
+payroll matrix is written from payroll's data rather than told to ignore the
+rest. Memos follow the tables where none is named (:func:`scoped_memos`). A
+kind left empty is not narrowed, and the default covers the engagement. A
+drafted cycle records the scope it was drafted for (``scope_sha1``), so a
+changed scope makes it, and the rows written against it, out of date.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -139,6 +150,111 @@ def focus(workspace: Workspace, instance: str) -> dict | None:
     }
 
 
+#: What a matrix's scope names, in the order a picker shows them.
+SCOPE_KINDS = ("tables", "documents", "memos")
+
+
+def _known(workspace: Workspace, kind: str) -> list[str]:
+    """The ids a scope may name of one kind, in the workspace's order."""
+
+    if kind == "tables":
+        return [str(item.get("name") or "") for item in workspace.tables]
+    if kind == "documents":
+        return [str(item.get("id") or "") for item in workspace.documents]
+    return [str(item.get("id") or "") for item in workspace.analysis_memos]
+
+
+def _clean_scope(workspace: Workspace, payload: object) -> dict:
+    """A scope as stored: each kind's ids deduplicated, every one known."""
+
+    if payload is None:
+        return {}
+    if not isinstance(payload, Mapping):
+        raise WorkspaceError("A matrix's scope names tables, documents and memos.")
+    cleaned: dict[str, list[str]] = {}
+    for kind in SCOPE_KINDS:
+        raw = payload.get(kind) or []
+        if not isinstance(raw, (list, tuple)):
+            raise WorkspaceError(f"A matrix's scope lists its {kind}.")
+        known = set(_known(workspace, kind))
+        values = list(dict.fromkeys(str(value).strip() for value in raw if str(value or "").strip()))
+        unknown = [value for value in values if value not in known]
+        if unknown:
+            label = {"tables": "Table", "documents": "Document", "memos": "Memo"}[kind]
+            raise WorkspaceError(f"{label} '{unknown[0]}' is not in this engagement.")
+        if values:
+            cleaned[kind] = values
+    return cleaned
+
+
+def scope(workspace: Workspace, instance: str) -> dict:
+    """What a matrix covers: ``{tables, documents, memos}``, each kind present
+    only where it narrows. ``{}`` for the default, which covers everything,
+    and for a matrix that names nothing.
+
+    Ids that have since left the engagement are dropped as it is read; a kind
+    whose every id has left is no longer narrowed, never narrowed to nothing.
+    """
+
+    instance = str(instance or "").strip() or DEFAULT
+    if instance == DEFAULT:
+        return {}
+    stored = ((find(workspace, instance) or {}).get("content") or {}).get("scope") or {}
+    held: dict[str, list[str]] = {}
+    for kind in SCOPE_KINDS:
+        known = set(_known(workspace, kind))
+        values = [value for value in stored.get(kind) or [] if value in known]
+        if values:
+            held[kind] = values
+    return held
+
+
+def scope_sha1(workspace: Workspace, instance: str) -> str | None:
+    """The scope's identity, ``None`` where the matrix names none."""
+
+    held = scope(workspace, instance)
+    if not held:
+        return None
+    return hashlib.sha1(json.dumps(held, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def scoped_tables(workspace: Workspace, instance: str) -> list[str] | None:
+    """The imported tables a matrix covers, or ``None``: every table."""
+
+    return scope(workspace, instance).get("tables")
+
+
+def scoped_documents(workspace: Workspace, instance: str) -> list[str] | None:
+    """The documents a matrix covers, or ``None``: every document."""
+
+    return scope(workspace, instance).get("documents")
+
+
+def scoped_memos(workspace: Workspace, instance: str) -> list[str] | None:
+    """The EDA memos a matrix draws on, or ``None``: every memo.
+
+    The memos it names; else, where it names tables, the memos written over
+    those tables alone — the engagement-wide memo covers more than a scoped
+    matrix does, so it is not among them, and the list may be empty; else
+    every memo.
+    """
+
+    held = scope(workspace, instance)
+    if "memos" in held:
+        return list(held["memos"])
+    tables = held.get("tables")
+    if not tables:
+        return None
+    from . import analysis_memos
+
+    covered = set(tables)
+    return [
+        str(memo.get("id"))
+        for memo in analysis_memos.memos(workspace)
+        if (memo_scope := analysis_memos.scope(memo)) is not None and set(memo_scope) <= covered
+    ]
+
+
 def unit_id(kind: str, instance: object) -> str:
     """A drafting unit's id: the bare kind for the default, as it always was."""
 
@@ -190,6 +306,7 @@ def _summary(workspace: Workspace, instance: str, record: Mapping | None) -> dic
         "cycle": cycle(workspace, instance) or None,
         "drafted": instance == DEFAULT
         or bool(((record or {}).get("content") or {}).get("drafted")),
+        "scope": scope(workspace, instance),
     }
 
 
@@ -294,6 +411,9 @@ def store_drafted_cycle(workspace: Workspace, instance: str, shape: Mapping) -> 
         )
         if key in shape
     }, "updated": utcnow()}
+    # The scope it was drafted for: a matrix whose scope moves is out of date.
+    if (drafted_for := scope_sha1(workspace, instance)) is not None:
+        stored["scope_sha1"] = drafted_for
     record.setdefault("content", {})["cycle"] = stored
     record["updated"] = stored["updated"]
     return stored
@@ -312,12 +432,18 @@ def _title(value: object) -> str:
 
 
 def create(
-    workspace: Workspace, *, title: object, description: object = "", drafted: bool = False
+    workspace: Workspace,
+    *,
+    title: object,
+    description: object = "",
+    drafted: bool = False,
+    scope: object = None,
 ) -> dict:
     """A new, empty matrix. A drafted one is written by the agent, for the
     focus its title and description name; another is imported or written by
-    hand."""
+    hand. ``scope`` names the tables, documents and memos it covers."""
 
+    covers = _clean_scope(workspace, scope)
     now = utcnow()
     record = {
         "id": f"MTX-{uuid.uuid4().hex[:8].upper()}",
@@ -326,6 +452,7 @@ def create(
         "content": {
             "description": str(description or "").strip()[:MAX_TEXT],
             **({"drafted": True} if drafted else {}),
+            **({"scope": covers} if covers else {}),
         },
         "provenance": artifact_provenance.authored_by_person(user_id=_editor_id()),
         "created": now,
@@ -345,7 +472,11 @@ def update(
     title: object = None,
     description: object = None,
     drafted: bool | None = None,
+    scope: object = None,
 ) -> dict:
+    """Change a matrix's details. ``scope`` replaces what it covers whole;
+    ``{}`` covers everything again."""
+
     if instance == DEFAULT:
         raise WorkspaceError("The default matrix keeps its name.")
     record = find(workspace, instance)
@@ -361,6 +492,13 @@ def update(
             content["drafted"] = True
         else:
             content.pop("drafted", None)
+    if scope is not None:
+        covers = _clean_scope(workspace, scope)
+        content = record.setdefault("content", {})
+        if covers:
+            content["scope"] = covers
+        else:
+            content.pop("scope", None)
     record["provenance"] = artifact_provenance.edited_by_person(record, user_id=_editor_id())
     record["updated"] = utcnow()
     workspace.save()

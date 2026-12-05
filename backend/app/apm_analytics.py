@@ -204,16 +204,55 @@ def _digest(block: str, titles: dict[str, str] | None) -> str:
     )
 
 
-def for_model(apm_markdown: str, titles: dict[str, str] | None = None) -> str:
-    """The memorandum as a model should read it: the memo block as its digest."""
+#: A memo's block with the ``###`` subsection title it sits under, when several.
+_TITLED_BLOCK = re.compile(
+    r"(?:^###[ \t][^\n]*\n\s*)?<!--\s*analytics-from-memo:([0-9a-f]+)\s*-->.*?<!--\s*/analytics-from-memo\s*-->",
+    re.DOTALL | re.MULTILINE,
+)
+
+#: What a reader narrowed to some memos reads where none of them was taken.
+NO_MEMO_IN_SCOPE = "_No analysis memo covers the data this matrix is drafted from._"
+
+
+def for_model(
+    apm_markdown: str,
+    titles: dict[str, str] | None = None,
+    *,
+    keep: Sequence[str] | None = None,
+) -> str:
+    """The memorandum as a model should read it: the memo block as its digest.
+
+    ``keep`` narrows the section to the memos with these identities
+    (:func:`memo_sha`), for a reader drafting a matrix that covers part of the
+    engagement (framework 4f, slice 3); the others' blocks, and their titles,
+    are left out. ``None`` keeps every memo.
+    """
     text = str(apm_markdown or "")
     if not _OPEN.search(text):
         return text
+    if keep is not None:
+        kept = set(keep)
+        state = {"taken": 0}
+
+        def narrowed(match: re.Match) -> str:
+            if match.group(1) in kept:
+                state["taken"] += 1
+                return match.group(0)
+            return ""
+
+        text = re.sub(r"\n{3,}", "\n\n", _TITLED_BLOCK.sub(narrowed, text))
+        if not state["taken"]:
+            try:
+                text = markdown_sections.replace_bodies(text, {SECTION: NO_MEMO_IN_SCOPE})
+            except ValueError:
+                pass
+            return text
     return _BLOCK.sub(lambda match: _digest(match.group(0), titles), text)
 
 
 __all__ = [
     "MAX_DIGEST_CHARACTERS",
+    "NO_MEMO_IN_SCOPE",
     "SECTION",
     "TAKEN",
     "for_model",

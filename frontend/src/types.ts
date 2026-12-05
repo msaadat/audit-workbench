@@ -1428,6 +1428,14 @@ export interface RcmMatrix {
   cycle: CycleShape | null
   /** Drafted by the agent (always the default), or imported and kept by hand. */
   drafted: boolean
+  /** What it covers; a kind left out is not narrowed, and the default covers everything. */
+  scope: RcmMatrixScope
+}
+
+export interface RcmMatrixScope {
+  tables?: string[]
+  documents?: string[]
+  memos?: string[]
 }
 
 export interface RcmRow {

@@ -287,6 +287,16 @@ def matrix_cycle_readiness(workspace: Workspace, instance: str = rcm_files.DEFAU
             Readiness("satisfied", details={"artifact_count": len(steps)}),
             Currency("unstamped"),
         )
+    if instance != rcm_files.DEFAULT and cycle.get("scope_sha1") != rcm_files.scope_sha1(
+        workspace, instance
+    ):
+        # Drafted from the tables, documents and memos the matrix covered then
+        # (slice 3): covering others is a different matrix to draft.
+        return Readiness(
+            "stale",
+            ("the matrix's scope changed after its cycle was drafted",),
+            details={"artifact_count": len(steps)},
+        )
     if stamped_basis is None:
         if current_basis and not cycle_rulesets.list_rulesets(workspace, instance):
             return Readiness(

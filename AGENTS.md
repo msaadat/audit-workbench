@@ -335,7 +335,13 @@ backend/app/
 |                                ``matrix``, approval supersedes within it,
 |                                ``effective(ws, matrix)`` defaults to the
 |                                default's, and a row's tests, linking and the
-|                                approval gate read the row's own matrix
+|                                approval gate read the row's own matrix. A
+|                                matrix records its scope (``scope``: tables,
+|                                documents, memos; memos follow the tables
+|                                where none is named), and drafting it reads
+|                                only those, the memorandum's analytics
+|                                included; a drafted cycle is stale once the
+|                                scope moves
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- criteria.py                 - the criteria interface (framework 4c): items
 |                                with a typed ref (``rcm:<id>``), criterion,
@@ -570,8 +576,11 @@ frontend/src/
    |- planning/RcmGrid.vue     - RCM grid
    |- planning/RcmMatrices.vue - the matrix switcher, drawn once there is a
    |                             second; create (written by the agent, or
-   |                             imported / by hand), edit details, import,
-   |                             delete, and edit a non-default matrix's stages
+   |                             imported / by hand) and what it covers, edit
+   |                             details, import, delete, and edit a
+   |                             non-default matrix's stages. The cycle page
+   |                             (`CycleTab.vue`) switches between matrices
+   |                             that have a cycle
    |- registers/*              - requirement registers (under planning for
    |                             now): the rail, the grid of requirements and
    |                             answer columns, gap assessments started and

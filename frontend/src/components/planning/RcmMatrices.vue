@@ -3,13 +3,14 @@ import { computed, ref } from 'vue'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
+import MultiSelect from 'primevue/multiselect'
 import Textarea from 'primevue/textarea'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
 import { plural } from '../../format'
-import type { RcmMatrix } from '../../types'
+import type { AnalysisMemoSummary, AuditDocument, RcmMatrix, RcmMatrixScope } from '../../types'
 import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
 
 /**
@@ -27,9 +28,19 @@ import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
  * A matrix is drafted by the agent or kept by hand (slice 2b): a drafted one
  * gets its own cycle and rows from the memorandum, for what its title and
  * description name, the next time the plan is drafted.
+ *
+ * A matrix other than the default records what it covers (slice 3): the
+ * tables, documents and memos its drafting reads. A list left empty covers
+ * every one, and the memos follow the tables when none is named.
  */
 
-const props = defineProps<{ workspaceId: string; matrices: RcmMatrix[]; processes?: string[] }>()
+const props = defineProps<{
+  workspaceId: string
+  matrices: RcmMatrix[]
+  processes?: string[]
+  /** The engagement's imported tables, for what a matrix covers. */
+  tables?: string[]
+}>()
 const matrix = defineModel<string>({ required: true })
 const emit = defineEmits<{ changed: [] }>()
 const toast = useToast()
@@ -47,6 +58,11 @@ const drafted = ref(false)
 const workbook = ref<File | null>(null)
 const workbookInput = ref<HTMLInputElement | null>(null)
 const importInput = ref<HTMLInputElement | null>(null)
+const coverTables = ref<string[]>([])
+const coverDocuments = ref<string[]>([])
+const coverMemos = ref<string[]>([])
+const documentOptions = ref<Array<{ id: string; label: string }>>([])
+const memoOptions = ref<Array<{ id: string; label: string }>>([])
 const stagesOpen = ref(false)
 const stagesText = ref('')
 const stageList = computed(() => [...new Set(stagesText.value.split('\n').map(line => line.trim()).filter(Boolean))])
@@ -55,13 +71,38 @@ function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
 }
 
+/** The documents and memos a matrix may cover, read when the dialog opens. */
+async function loadCoverOptions() {
+  const root = `/api/workspaces/${props.workspaceId}`
+  const [documents, memos] = await Promise.all([
+    api.get<{ items: AuditDocument[] }>(`${root}/documents`).catch(() => ({ items: [] as AuditDocument[] })),
+    api.get<{ items: AnalysisMemoSummary[] }>(`${root}/analyses/memos`).catch(() => ({ items: [] as AnalysisMemoSummary[] })),
+  ])
+  documentOptions.value = (documents.items ?? []).map(item => ({ id: item.id, label: item.title || item.file || item.id }))
+  memoOptions.value = (memos.items ?? []).map(item => ({ id: item.id, label: item.title || item.id }))
+}
+
+function setCover(scope: RcmMatrixScope | undefined) {
+  coverTables.value = [...(scope?.tables ?? [])]
+  coverDocuments.value = [...(scope?.documents ?? [])]
+  coverMemos.value = [...(scope?.memos ?? [])]
+}
+
+const cover = computed<RcmMatrixScope>(() => ({
+  tables: coverTables.value,
+  documents: coverDocuments.value,
+  memos: coverMemos.value,
+}))
+
 function openCreate() {
   editMode.value = 'create'
   title.value = ''
   description.value = ''
   drafted.value = false
   workbook.value = null
+  setCover(undefined)
   editOpen.value = true
+  void loadCoverOptions()
 }
 
 function openRename() {
@@ -70,7 +111,9 @@ function openRename() {
   title.value = current.value.title
   description.value = current.value.description
   drafted.value = current.value.drafted
+  setCover(current.value.scope)
   editOpen.value = true
+  void loadCoverOptions()
 }
 
 /** The matrix's steps, or the processes its rows already name where it has none. */
@@ -123,7 +166,7 @@ async function save() {
   try {
     if (editMode.value === 'create') {
       const created = await api.post<RcmMatrix>(`${base.value}/files`, {
-        title: title.value, description: description.value, drafted: drafted.value,
+        title: title.value, description: description.value, drafted: drafted.value, scope: cover.value,
       })
       if (workbook.value && !drafted.value) {
         const result = await importInto(created.id, workbook.value)
@@ -137,7 +180,7 @@ async function save() {
       matrix.value = created.id
     } else if (current.value) {
       await api.patch(`${base.value}/files/${encodeURIComponent(current.value.id)}`, {
-        title: title.value, description: description.value, drafted: drafted.value,
+        title: title.value, description: description.value, drafted: drafted.value, scope: cover.value,
       })
     }
     editOpen.value = false
@@ -260,6 +303,41 @@ const menu = computed(() => [
         <span class="aw-label">{{ drafted ? 'What it covers' : 'Description' }}</span>
         <Textarea v-model="description" rows="2" auto-resize aria-label="Description" />
       </label>
+      <div class="field">
+        <span class="aw-label">Covers</span>
+        <MultiSelect
+          v-model="coverTables"
+          :options="tables ?? []"
+          display="chip"
+          filter
+          placeholder="Every table"
+          aria-label="Tables it covers"
+        />
+        <MultiSelect
+          v-model="coverDocuments"
+          :options="documentOptions"
+          option-label="label"
+          option-value="id"
+          display="chip"
+          filter
+          placeholder="Every document"
+          aria-label="Documents it covers"
+        />
+        <MultiSelect
+          v-model="coverMemos"
+          :options="memoOptions"
+          option-label="label"
+          option-value="id"
+          display="chip"
+          placeholder="The memos over its tables"
+          aria-label="Memos it draws on"
+        />
+        <span class="aw-type-meta">{{
+          drafted
+            ? 'Drafting reads only these. A list left empty covers every one; with no memo named, it draws on the memos written over its tables.'
+            : 'What it is about. A list left empty covers every one.'
+        }}</span>
+      </div>
       <div v-if="editMode === 'create' && !drafted" class="field">
         <span class="aw-label">Rows</span>
         <input ref="workbookInput" type="file" accept=".xlsx,.xls,.csv,.tsv" hidden @change="pickWorkbook">

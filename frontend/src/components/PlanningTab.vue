@@ -789,6 +789,7 @@ const rcmActions = computed(() => [
       :workspace-id="workspace.id"
       :matrices="matrices"
       :processes="matrixProcesses"
+      :tables="(workspace.tables ?? []).map(table => table.name)"
       @changed="onMatricesChanged"
     />
     <section class="rcm-view" :class="{ solo: !matrixRows.length }">

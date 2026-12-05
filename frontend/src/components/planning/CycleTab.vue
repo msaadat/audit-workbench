@@ -6,7 +6,7 @@ import { useToast } from 'primevue/usetoast'
 import { api, ApiError } from '../../api'
 import { useSession } from '../../composables/useSession'
 import type {
-  CycleEdge, CycleGraph, CycleShape, PlanningPayload, WorkspaceSummary,
+  CycleEdge, CycleGraph, CycleShape, PlanningPayload, RcmMatrix, WorkspaceSummary,
 } from '../../types'
 import CycleRulesetReview from '../doc-tests/CycleRulesetReview.vue'
 import CycleRulesPanel from './CycleRulesPanel.vue'
@@ -31,6 +31,11 @@ import { plural } from '../../format'
  * immediately. Assertions are listed beside the strip grouped by role pair and
  * drawn on the strip when the auditor focuses a node, step, role pair, rule,
  * or cycle vouch test's `assertion_scope`.
+ *
+ * Each matrix has its own cycle (framework 4f): the default's is the
+ * engagement's, another's is in its record, with rules of its own. Once a
+ * second matrix has one, a switcher picks whose cycle is drawn, edited and
+ * reviewed.
  */
 
 type AssertionFocus =
@@ -62,8 +67,13 @@ const editing = ref(false)
 const reviewOpen = ref(false)
 const showAllFields = ref(false)
 const focus = ref<AssertionFocus>({ kind: 'skeleton' })
+const matrices = ref<RcmMatrix[]>([])
+const matrix = ref('default')
 
 const base = computed(() => `/api/workspaces/${props.workspace.id}`)
+/** The matrices with a cycle to show: the default, and any drafted or given steps. */
+const cycled = computed(() => matrices.value.filter(entry => entry.default || entry.drafted || entry.cycle))
+const matrixQuery = computed(() => (matrix.value === 'default' ? '' : `?matrix=${encodeURIComponent(matrix.value)}`))
 const approverId = computed(() => session.user.value?.email ?? '')
 
 const hasCycle = computed(() => (graph.value?.steps.length ?? 0) > 0)
@@ -282,13 +292,17 @@ function fail(summary: string, error: unknown) {
 async function load() {
   loading.value = true
   try {
-    const [drawn, planning, testsPayload] = await Promise.all([
-      api.get<CycleGraph>(`${base.value}/planning/cycle/graph`),
+    const [drawn, planning, testsPayload, files] = await Promise.all([
+      api.get<CycleGraph>(`${base.value}/planning/cycle/graph${matrixQuery.value}`),
       api.get<PlanningPayload>(`${base.value}/planning`),
       api.get<{ items?: Array<Record<string, unknown>> }>(`${base.value}/doc-tests`).catch(() => ({ items: [] })),
+      api.get<{ items?: RcmMatrix[] }>(`${base.value}/rcm/files`).catch(() => ({ items: [] as RcmMatrix[] })),
     ])
     graph.value = drawn
-    shape.value = planning.planning.cycle
+    matrices.value = files?.items ?? []
+    shape.value = matrix.value === 'default'
+      ? planning.planning.cycle
+      : matrices.value.find(entry => entry.id === matrix.value)?.cycle ?? null
     const rawTests = Array.isArray(testsPayload?.items) ? testsPayload.items : []
     cycleTests.value = rawTests
       .filter(
@@ -311,9 +325,20 @@ async function load() {
   }
 }
 
+async function showMatrix(id: string) {
+  if (id === matrix.value) return
+  matrix.value = id
+  focus.value = { kind: 'skeleton' }
+  await load()
+}
+
 async function save(edited: CycleShape) {
   try {
-    await api.patch(`${base.value}/planning`, { cycle: edited })
+    if (matrix.value === 'default') {
+      await api.patch(`${base.value}/planning`, { cycle: edited })
+    } else {
+      await api.put(`${base.value}/rcm/files/${encodeURIComponent(matrix.value)}/cycle`, edited)
+    }
     editing.value = false
     await load()
     emit('changed')
@@ -360,6 +385,18 @@ onMounted(load)
         />
       </div>
     </header>
+
+    <div v-if="cycled.length > 1" class="aw-segmented cycle-tab__matrices" role="group" aria-label="Matrix">
+      <button
+        v-for="entry in cycled"
+        :key="entry.id"
+        type="button"
+        :class="{ on: entry.id === matrix }"
+        :aria-pressed="entry.id === matrix"
+        :data-matrix="entry.id"
+        @click="showMatrix(entry.id)"
+      >{{ entry.title }}</button>
+    </div>
 
     <UiEmptyState
       v-if="!loading && !hasCycle"
@@ -464,6 +501,7 @@ onMounted(load)
       v-model="reviewOpen"
       :workspace-id="props.workspace.id"
       :approver-id="approverId"
+      :matrix="matrix"
       @approved="onRulesApproved"
       @error="(summary, error) => fail(summary, error)"
     />
@@ -474,6 +512,7 @@ onMounted(load)
 .cycle-tab { display: flex; flex-direction: column; gap: var(--aw-space-3); min-height: 0; }
 .grow { flex: 1; }
 .cycle-tab__copy { display: flex; align-items: baseline; gap: var(--aw-space-3); flex-wrap: wrap; min-width: 0; }
+.cycle-tab__matrices { align-self: flex-start; }
 .cycle-tab__actions { display: flex; align-items: center; gap: var(--aw-space-2); flex-wrap: wrap; }
 .cycle-tab__counts {
   color: var(--aw-muted);

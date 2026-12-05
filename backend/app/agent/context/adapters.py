@@ -344,16 +344,51 @@ def supplied_source_provenance(
     return tuple(entries[key] for key in sorted(entries))
 
 
-def _apm_for_model(workspace: Workspace) -> str:
+def _apm_for_model(workspace: Workspace, matrix: str = "default") -> str:
     """The memorandum as every planning turn reads it.
 
     Its data-analytics section reproduces the analysis memo, exhibits and all,
     for the page. A model reads that block as a digest instead: the memo is a
     source of its own where a turn needs it, and pasted whole it would push the
     memorandum's own risks out of a planning budget.
+
+    A turn drafting a matrix that covers part of the engagement reads the
+    section for that matrix's memos alone (framework 4f, slice 3).
     """
+    from ... import analysis_memos, rcm_files
+
     titles = {str(item.get("id") or ""): str(item.get("title") or "") for item in workspace.analyses}
-    return apm_analytics.for_model(str(workspace.planning.get("apm_markdown") or ""), titles)
+    memo_ids = rcm_files.scoped_memos(workspace, matrix)
+    keep = (
+        None
+        if memo_ids is None
+        else [
+            apm_analytics.memo_sha(analysis_memos.markdown(analysis_memos.get(workspace, memo_id)))
+            for memo_id in memo_ids
+        ]
+    )
+    return apm_analytics.for_model(
+        str(workspace.planning.get("apm_markdown") or ""), titles, keep=keep
+    )
+
+
+def matrix_scope_names(workspace: Workspace, matrix: str) -> tuple[list[str] | None, list[str] | None]:
+    """The tables and documents a matrix covers, ``None`` for every one."""
+
+    from ... import rcm_files
+
+    return rcm_files.scoped_tables(workspace, matrix), rcm_files.scoped_documents(workspace, matrix)
+
+
+def _within(document_ids: Iterable[str] | None, covered: list[str] | None) -> list[str] | None:
+    """Curated documents narrowed to a matrix's documents, keeping either alone."""
+
+    if covered is None:
+        return None if document_ids is None else list(document_ids)
+    if document_ids is None:
+        return list(covered)
+    held = set(covered)
+    return [value for value in document_ids if value in held]
 
 
 def apm_analysis_summary_candidates(
@@ -609,6 +644,7 @@ def small_table_row_candidates(
     workspace: Workspace,
     *,
     imported_only: bool = False,
+    names: Iterable[str] | None = None,
 ) -> tuple[ContextCandidate, ...]:
     """Expose the complete rows of tables at or under the small-table ceiling.
 
@@ -616,9 +652,12 @@ def small_table_row_candidates(
     scan; only a table already known to be small loads its frame at all.
     """
     imported = _imported_table_names(workspace) if imported_only else None
+    named = None if names is None else set(names)
     candidates = []
     for table_name in workspace.table_names():
         if imported is not None and table_name not in imported:
+            continue
+        if named is not None and table_name not in named:
             continue
         try:
             profile = workspace.get_profile(table_name)
@@ -1234,7 +1273,11 @@ def rcm_scope(
     attributes_template = templates_store.get_template(
         workspace, "rcm_attributes"
     )["markdown"]
-    current_apm = _apm_for_model(workspace)
+    # What the matrix covers (slice 3): the default, and a matrix naming
+    # nothing, cover every table and document.
+    tables, covered_documents = matrix_scope_names(workspace, matrix)
+    document_ids = _within(document_ids, covered_documents)
+    current_apm = _apm_for_model(workspace, matrix)
     return ContextScope(
         candidates={
             RCM_PLANNING_SOURCE_ID: (
@@ -1280,13 +1323,13 @@ def rcm_scope(
             RCM_CURRENT_ROWS_SOURCE_ID: rcm_current_row_candidates(workspace, matrix),
             RCM_RETIRED_ROWS_SOURCE_ID: rcm_retired_row_candidates(workspace),
             RCM_TABLE_METADATA_SOURCE_ID: apm_table_metadata_candidates(
-                workspace, imported_only=True
+                workspace, imported_only=True, names=tables
             ),
             RCM_TABLE_PROFILE_SOURCE_ID: apm_table_profile_candidates(
-                workspace, imported_only=True
+                workspace, imported_only=True, names=tables
             ),
             RCM_SMALL_TABLE_ROWS_SOURCE_ID: small_table_row_candidates(
-                workspace, imported_only=True
+                workspace, imported_only=True, names=tables
             ),
             RCM_DOCUMENT_SOURCE_ID: apm_document_candidates(
                 workspace,
@@ -1434,7 +1477,9 @@ CYCLE_TABLE_METADATA_SOURCE_ID = "table_metadata"
 CYCLE_SCHEMA_SOURCE_ID = "cycle_schemas"
 
 
-def _cycle_schema_candidates(workspace: Workspace) -> tuple[ContextCandidate, ...]:
+def _cycle_schema_candidates(
+    workspace: Workspace, document_types: Iterable[str] | None = None
+) -> tuple[ContextCandidate, ...]:
     """Every induced schema, as one candidate the rules are written against.
 
     One item carrying every type, not one per type. A cycle is a statement
@@ -1447,6 +1492,11 @@ def _cycle_schema_candidates(workspace: Workspace) -> tuple[ContextCandidate, ..
     from ... import cycle_linking
 
     schemas = cycle_linking.schema_catalog(workspace)
+    if document_types is not None:
+        # A matrix covering part of the engagement relates the evidence it
+        # covers: the types its documents hold, and no others.
+        held = set(document_types)
+        schemas = [item for item in schemas if item.get("document_type") in held]
     if not schemas:
         return ()
     content = {"schemas": schemas}
@@ -1465,6 +1515,7 @@ def cycle_scope(
     *,
     planning_context: Mapping[str, object] | None = None,
     instruction: str | None = None,
+    matrix: str = "default",
 ) -> ContextScope:
     """Build the local candidate scope for the cycle-design capability.
 
@@ -1483,7 +1534,19 @@ def cycle_scope(
             for key in ("created_by", "agent_run_id", "updated")
         },
     }
-    current_apm = _apm_for_model(workspace)
+    current_apm = _apm_for_model(workspace, matrix)
+    # What the matrix covers (slice 3); ``None`` is every table and type.
+    tables, covered_documents = matrix_scope_names(workspace, matrix)
+    document_types = (
+        None
+        if covered_documents is None
+        else [
+            entry["document_type"]
+            for entry in document_classification.evidence_type_counts(
+                workspace, covered_documents
+            )
+        ]
+    )
     return ContextScope(
         candidates={
             INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
@@ -1504,9 +1567,9 @@ def cycle_scope(
                 ),
             ),
             CYCLE_TABLE_METADATA_SOURCE_ID: apm_table_metadata_candidates(
-                workspace, imported_only=True
+                workspace, imported_only=True, names=tables
             ),
-            CYCLE_SCHEMA_SOURCE_ID: _cycle_schema_candidates(workspace),
+            CYCLE_SCHEMA_SOURCE_ID: _cycle_schema_candidates(workspace, document_types),
         },
         selector_context=dict(context),
     )

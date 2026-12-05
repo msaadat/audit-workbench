@@ -8,7 +8,8 @@ import Tag from 'primevue/tag'
 import { api } from '../../api'
 import type { CycleRuleset, CycleRulesetListing, JoinKeyMeasurement } from '../../types'
 
-const props = defineProps<{ workspaceId: string; approverId: string }>()
+/** ``matrix`` narrows the review to one matrix's rules (framework 4f); absent, every ruleset. */
+const props = defineProps<{ workspaceId: string; approverId: string; matrix?: string }>()
 const visible = defineModel<boolean>({ required: true })
 const emit = defineEmits<{
   approved: [ruleset: CycleRuleset]
@@ -47,7 +48,9 @@ function roleType(name: string): string {
 async function load(): Promise<void> {
   busy.value = true
   try {
-    listing.value = await api.get<CycleRulesetListing>(base.value)
+    listing.value = await api.get<CycleRulesetListing>(
+      props.matrix ? `${base.value}?matrix=${encodeURIComponent(props.matrix)}` : base.value,
+    )
     const first = (listing.value.items ?? []).find(item => item.status === 'proposed')
     selected.value = first ? await api.get<CycleRuleset>(`${base.value}/${first.ruleset_id}`) : null
   } catch (error) {
