@@ -1037,14 +1037,63 @@ one item's threshold repeats its actor ("Two authorised officers").
   statistics gain `criteria`, `criteria_concluded`, `requirements` and
   `requirements_answered`, and the deterministic fallback says "answers to 14
   of 14 requirements" where it said "0 tests over 0 controls". Held by the
-  scripted step 5 test; the live run has not been repeated since.
-- **The finding narratives speak of the mechanics.** They write "the
-  response", "the requirements register" and the file name
-  `branch-cash-policy.txt`, which the finding template forbids. One added a
-  currency ("Rs. 740") the answer did not state. The run attached the policy
-  itself as each answer's support, which a real visit would not, and which
-  invites citing it. The finding prompt's answer paragraph needs to say that
-  the condition is what was found, not who recorded it where.
+  scripted step 5 test, and re-run live (same model, same policy and answers,
+  126 s, about 27k prompt tokens): the missing-evidence limitation is gone,
+  the scope says fieldwork "answered and concluded on 14 policy
+  requirements", and the conclusion argues from them ("Of the 14
+  requirements assessed, 11 were met, one was partly met and two were not
+  met"). The scope then added "no controls were tested" and that this "does
+  not constitute control testing", read off the zero control and test counts;
+  the opening is now not given a count of work the engagement did not do
+  (`report._overview_coverage`), and the third run's scope reads "all 14
+  policy requirements answered during fieldwork" with no such line. Still
+  open: the conclusion can say no scope limitations were reported directly
+  under an opening that lists four. That predates this work: the opening
+  writes its own limitations from the context, and the conclusion sees only
+  those recorded against tests.
+- **The finding narratives spoke of the mechanics** (fixed since). They
+  wrote "the response", "the requirements register" and the file name
+  `branch-cash-policy.txt`, which the finding template forbids, and added a
+  currency ("Rs. 740") the answer did not state; the second run did the same
+  (three times, and the file name four times), so it was not chance. Four
+  changes:
+  - A finding's documents are named as prose names them
+    (`documents.reference_name`: "branch cash policy", the file name without
+    its extension), for findings drafted from tests as well as answers.
+  - An answer's support leaves out the document the checklist was made from:
+    it states the requirement and is not evidence of what was found. The
+    harness had attached the policy as every answer's support, and the
+    drafts cited it as their evidence.
+  - The finding prompt's answer paragraph says to write the condition as what
+    was found ("The difference of 740 on 5 November was not recorded in the
+    cash difference log"), never as what an answer, response or register
+    records, and to state an amount without a currency the note does not
+    name. Documents are named "by the title given and never as a file name".
+  - The finding validator rejects a narrative carrying a file name with a
+    document's extension, and the worker repairs it once with the name it
+    used.
+
+  The third live run (142 s, 19k prompt tokens on the report run, down from
+  25k) had none of them: no file name, no currency, no "response" or
+  "register", and each condition states what was found. One leak remained:
+  a criteria section quoted the register's title, "branch-cash-policy —
+  requirements", which is derived from the file name. The criterion now
+  carries the source document's name instead (`source`). That run drafted
+  two findings, not three, because its checklist put "witness" in the actor
+  field and the harness, matching on the requirement's wording, answered that
+  item "Yes"; the harness now matches on both.
+
+  The fourth live run (134 s; 25k prompt tokens on the report run, three
+  drafts again) confirmed both: three exceptions, three findings, no support
+  issues, and every criteria section reads "the branch cash policy
+  requires…". No file name, currency, "response" or "register" in any
+  narrative. One small habit is left: a criteria section opened "Page 1 of
+  the branch cash policy requires", a citation detail report prose does not
+  need. The scope reads "The work addressed all 14 supplied policy
+  requirements, with auditor answers recorded during fieldwork. This
+  constitutes coverage of those requirements", and the conclusion is limited
+  to the requirements assessed, with no contradiction of the opening this
+  time.
 - **The memorandum and the report's introduction** have no engagement brief
   to work from and say so ("the audited entity and branches are not
   identified"). That is honest, and a real engagement would supply one.

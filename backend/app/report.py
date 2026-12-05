@@ -1405,6 +1405,30 @@ def _model_json(
     return parsed
 
 
+def _overview_coverage(context: dict) -> dict:
+    """The work's coverage as the opening reads it, in the engagement's terms.
+
+    A kind of work the engagement did not do is left out rather than counted
+    as zero: told a checklist audit had "0 controls, 0 tests", the opening
+    wrote that no controls were tested and that answering the checklist "does
+    not constitute control testing".
+    """
+
+    coverage = context["coverage"]
+    stats = context["statistics"]
+    counts = {
+        "controls": stats["rcm_rows"],
+        "tests": stats["tests"],
+        "requirements": coverage["requirements"],
+        "requirements_answered_during_fieldwork": coverage["requirements_answered"],
+    }
+    kept = {
+        key: value for key, value in counts.items()
+        if value or (key in ("controls", "tests") and not coverage["requirements"])
+    }
+    return {**kept, "criteria_concluded": coverage["concluded"], "criteria": coverage["criteria"]}
+
+
 def _overview_call_context(workspace: Workspace, context: dict) -> dict:
     """What the introduction and scope call may use.
 
@@ -1420,14 +1444,7 @@ def _overview_call_context(workspace: Workspace, context: dict) -> dict:
         ),
         # Counts only. Handing over the process names produced a scope paragraph
         # that listed all nineteen of them: an inventory, not a boundary.
-        "coverage": {
-            "controls": context["statistics"]["rcm_rows"],
-            "tests": context["statistics"]["tests"],
-            "requirements": context["coverage"]["requirements"],
-            "requirements_answered_during_fieldwork": context["coverage"]["requirements_answered"],
-            "criteria_concluded": context["coverage"]["concluded"],
-            "criteria": context["coverage"]["criteria"],
-        },
+        "coverage": _overview_coverage(context),
         "scope_limitations": _limitation_texts(context),
         "preliminary": context["preliminary"],
     }

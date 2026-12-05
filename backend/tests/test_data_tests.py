@@ -926,12 +926,14 @@ def test_document_test_findings_can_name_the_documents_they_rest_on(
     projection = adapters._finding_execution_projection(ws, f"doctest:{test['id']}")
 
     # "The supplied documentation did not establish X" is not actionable; the
-    # document's name is what makes it so — and the name is the file as it
-    # arrived, not the slug intake derived from it. A model handed the slug
-    # writes it into the finding: drafts in the procurement engagement read
-    # "the documents titled `minutes_of_meeting_head_procurment`".
+    # document's name is what makes it so — read from the file as it arrived,
+    # not the slug intake derived from it, and not the file name either. A
+    # model writes what it is handed into the finding: drafts in the
+    # procurement engagement read "the documents titled
+    # `minutes_of_meeting_head_procurment`", and a checklist audit's
+    # findings quoted `branch-cash-policy.txt`.
     assert projection["items"][0]["documents"] == [
-        {"id": source["id"], "title": "procurement_sop.txt", "sha1": source["sha1"]}
+        {"id": source["id"], "title": "procurement sop", "sha1": source["sha1"]}
     ]
     assert source["title"] == "procurement_sop"
 

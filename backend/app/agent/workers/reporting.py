@@ -66,7 +66,8 @@ Be specific. A finding that counts exceptions without identifying them is not
 actionable:
 
 - When the supplied item names documents, name them in the condition rather
-  than writing "the supplied documentation".
+  than writing "the supplied documentation", by the title given and never as
+  a file name.
 - When EXCEPTION ROWS is supplied, identify the records that failed. Where the
   rows are few, set them out as a Markdown table inside the condition section,
   choosing only the columns that evidence the exception — the identifier and
@@ -80,10 +81,14 @@ actionable:
   what the result does and does not support, and recommend validating and
   rerunning the check.
 - When the execution result carries an `answer` instead of a test's result,
-  the criterion is a requirement and a person answered it: the requirement
-  states what should be, the answer and its note state what was found, and the
-  documents named beside it are its evidence. State only what the answer and
-  note say; where they do not say how many or which records, do not count them.
+  the criterion is a requirement and a person answered it during fieldwork:
+  the requirement states what should be, the note states what was found, and
+  the documents named beside it are its evidence. Write the condition as what
+  was found — "The difference of 740 on 5 November was not recorded in the
+  cash difference log" — never as what an answer, a response or a register
+  records. State only what the note says: where it does not say how many or
+  which records, do not count them, and state an amount exactly as the note
+  does, without a currency it does not name.
 
 When SIBLING OBSERVATIONS is supplied, the finding is a consolidated one: the
 observation and its siblings are instances of one issue, reported once, and
@@ -305,6 +310,14 @@ def _instance_titles(request: WorkerRequest) -> list[str]:
     return [title for title in dict.fromkeys(titles) if title]
 
 
+#: A file name in report prose: a name ending in a document's extension. The
+#: finding template forbids them, and a model handed one quotes it.
+_FILE_NAME = re.compile(
+    r"(?<![\w/])[\w][\w.-]*\.(?:txt|pdf|docx?|xlsx?|xlsm|csv|tsv|md|pptx?|msg|eml|rtf|odt|json|png|jpe?g)\b",
+    re.IGNORECASE,
+)
+
+
 def validate_finding_proposal(
     proposal: Mapping[str, Any],
     request: WorkerRequest,
@@ -366,6 +379,13 @@ def validate_finding_proposal(
     # the control stage its instance is led by, so the narrative has to name
     # every one of them — the lead's own test included — or an instance has
     # been folded away and the report loses which control the record failed.
+    named_files = sorted(set(_FILE_NAME.findall(narrative)))
+    if named_files:
+        errors.append(
+            "the narrative names a file ("
+            + ", ".join(f"'{name}'" for name in named_files)
+            + "); refer to a document by what it is, never by its file name"
+        )
     stages = _instance_titles(request)
     if stages:
         lowered = narrative.casefold()

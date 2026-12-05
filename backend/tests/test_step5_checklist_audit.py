@@ -159,9 +159,10 @@ def test_a_branch_checklist_audit_runs_end_to_end_without_a_matrix(monkeypatch):
     # conclusion are told three requirements were answered, not that there
     # were no controls and no tests.
     overview = _payload(fake, "agent:report_overview")
+    # Work the engagement did not do is left out, not counted as zero.
     assert overview["coverage"] == {
-        "controls": 0, "tests": 0, "requirements": 3,
-        "requirements_answered_during_fieldwork": 3, "criteria_concluded": 3, "criteria": 3,
+        "requirements": 3, "requirements_answered_during_fieldwork": 3,
+        "criteria_concluded": 3, "criteria": 3,
     }
     conclusion = _payload(fake, "agent:report_conclusion")
     assert conclusion["requirements"]["results"] == {
@@ -303,7 +304,10 @@ def test_live_a_branch_checklist_audit_on_the_real_model(monkeypatch):
             item = next(
                 (
                     entry for entry in items
-                    if word in str(entry.get("requirement") or "").lower() and entry["id"] not in answered
+                    # The model may put "witness" in the actor rather than the
+                    # requirement's wording: match on both.
+                    if word in f"{entry.get('requirement') or ''} {entry.get('actor') or ''}".lower()
+                    and entry["id"] not in answered
                 ),
                 None,
             )

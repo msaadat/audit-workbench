@@ -192,3 +192,38 @@ def test_a_run_naming_the_checklist_drafts_a_finding_from_its_answer(monkeypatch
     (call,) = fake.calls
     prompt = "\n".join(str(message.get("content") or "") for message in call["messages"][1:])
     assert "Petty cash is counted daily" in prompt and NOTE in prompt
+
+
+def test_a_finding_is_told_what_was_found_by_name_not_by_file(workspace_with_data):
+    from app.agent.context import adapters
+
+    ws = workspace_with_data
+    policy = documents.add_document(ws, "branch-cash-policy.txt", b"Count the cash daily.", category="policy")
+    sheets = documents.add_document(ws, "cash_count_sheets.pdf", b"Count sheets, 1 to 5 November.")
+    record = registers.create(
+        ws, title="Branch visit checklist", items=POLICY,
+        source={"kind": "document", "document_id": policy["id"]},
+    )
+    registers.set_cell(
+        ws, record["id"], "4.3", "response",
+        {"value": "No", "note": NOTE,
+         "support": [f"document:{policy['id']}", f"document:{sheets['id']}"]},
+    )
+    rcm_execution.rollup(ws)
+    (observation,) = _answer_observations(ws)
+
+    material = adapters._finding_observation_material(ws, observation)
+
+    result = material["execution"]["immutable_execution_result"]
+    # The count sheets are the evidence, named as a reader would; the policy
+    # the checklist was made from states the requirement and is not offered.
+    assert [document["title"] for document in result["documents"]] == ["cash count sheets"]
+    assert material["row_projection"]["requirement"] == "Petty cash is counted daily."
+    assert material["row_projection"]["source"] == "branch cash policy"
+
+
+def test_a_document_is_referred_to_by_its_name_not_its_file():
+    assert documents.reference_name({"source": "branch-cash-policy.txt"}) == "branch cash policy"
+    assert documents.reference_name({"source": "Minutes of Meeting - CFO.docx"}) == "Minutes of Meeting - CFO"
+    assert documents.reference_name({"title": "board_minutes_2026"}) == "board minutes 2026"
+    assert documents.reference_name({"source": "Policy v3.2"}) == "Policy v3.2"

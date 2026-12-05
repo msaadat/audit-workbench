@@ -2737,8 +2737,9 @@ def _document_titles(workspace: Workspace, document_ids: Iterable[str]) -> list[
 
     A finding that says "the supplied documentation did not establish X" is not
     actionable; one that names the document is. This resolves the id the
-    evidence anchor carries into the file the auditor recognizes — not the
-    intake slug, which a drafting model will quote verbatim into the finding.
+    evidence anchor carries into the name the auditor recognizes — not the
+    intake slug, and not the file name either: a drafting model quotes what it
+    is handed, and the finding template forbids file names in report prose.
     """
     by_id = {str(item.get("id")): item for item in workspace.documents}
     named: dict[str, dict] = {}
@@ -2748,7 +2749,7 @@ def _document_titles(workspace: Workspace, document_ids: Iterable[str]) -> list[
         if key and key not in named:
             named[key] = {
                 "id": key,
-                "title": _document_display_name(document, key),
+                "title": documents.reference_name(document, key),
                 "sha1": (document or {}).get("sha1"),
             }
     return list(named.values())
@@ -3009,10 +3010,22 @@ def _finding_criterion(
         register = requirement_registers.find(workspace, register_id)
         item = requirement_registers.find_item(register, requirement_id) if register else None
         if item is not None:
+            # Where the requirement comes from, as prose names it: the
+            # document the checklist was made from, not the register's title,
+            # which is derived from the file name ("branch-cash-policy —
+            # requirements") and was quoted as such.
+            source_id = str((register.get("source") or {}).get("document_id") or "")
+            source = next(
+                (document for document in workspace.documents if str(document.get("id")) == source_id),
+                None,
+            ) if source_id else None
             return (
                 {
                     "id": reference,
-                    "register": str(register.get("title") or register_id),
+                    "source": (
+                        documents.reference_name(source) if source is not None
+                        else str(register.get("title") or register_id)
+                    ),
                     **{key: item.get(key) for key in _FINDING_REQUIREMENT_FIELDS},
                 },
                 reference,
@@ -3039,6 +3052,10 @@ def _finding_answer_material(
         raise WorkspaceError(f"Answer '{execution_ref}' no longer exists.")
     register, item, column, cell = resolved
     title = str(register.get("title") or register.get("id"))
+    # The document the checklist was made from states the requirement; it is
+    # not evidence of what was found, and offered as support it is cited as
+    # such ("the supporting evidence document was the policy").
+    criteria_document = str((register.get("source") or {}).get("document_id") or "")
     procedure = {
         "id": execution_ref,
         "title": f"{title} — {column.get('title') or 'Answer'}",
@@ -3060,9 +3077,11 @@ def _finding_answer_material(
         "documents": _document_titles(
             workspace,
             [
-                str(value).partition(":")[2].split("#", 1)[0]
+                document_id
                 for value in cell.get("support") or ()
                 if str(value).startswith("document:")
+                and (document_id := str(value).partition(":")[2].split("#", 1)[0])
+                != criteria_document
             ],
         ),
         "other_support": [

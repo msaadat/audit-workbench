@@ -318,6 +318,21 @@ def test_finding_worker_repairs_an_undeferred_empty_root_cause():
     assert "Root cause pending auditor follow-up" in gateway.calls[1]["user"]
 
 
+def test_finding_worker_repairs_a_narrative_that_names_a_file():
+    # The template forbids file names in report prose; handed one, a model
+    # quotes it, so the draft goes back once with the name it used.
+    named = NARRATIVE.replace(
+        "## Criteria\n\n", "## Criteria\n\nAs set out in `ap-policy_v2.pdf`, ", 1
+    )
+    gateway = _Gateway([_markdown(narrative=named), _markdown()])
+
+    result = WORKERS.execute(_request(), gateway)
+
+    assert result.repaired is True
+    assert "names a file ('ap-policy_v2.pdf')" in gateway.calls[1]["user"]
+    assert "by the title given" in reporting_worker.FINDING_SYSTEM
+
+
 def test_a_stated_root_cause_is_not_read_as_a_deferral():
     gateway = _Gateway([_markdown()])
 

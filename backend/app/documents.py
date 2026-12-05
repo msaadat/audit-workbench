@@ -50,6 +50,21 @@ def display_name(document: object, fallback: str = "") -> str:
     return str(record.get("source") or record.get("title") or fallback or "")
 
 
+def reference_name(document: object, fallback: str = "") -> str:
+    """The name prose refers to a document by: its file name without the
+    extension, and with its separators read as spaces when it has no spaces
+    of its own — "branch-cash-policy.txt" is "branch cash policy".
+
+    A finding is report prose and names no file; handed the file name, a
+    drafting model quotes it.
+    """
+    name = display_name(document, fallback).strip()
+    stem = re.sub(r"\.[A-Za-z][A-Za-z0-9]{0,4}$", "", name) or name
+    if " " not in stem:
+        stem = re.sub(r"[-_]+", " ", stem).strip() or stem
+    return stem
+
+
 MIN_TEXT_CHARACTERS = 40
 #: Fraction of a PDF page covered by picture/diagram regions above which the
 #: page is treated as visual-layout (e.g. swimlane flowcharts) and routed to
