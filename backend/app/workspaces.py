@@ -32,6 +32,7 @@ import tokenize
 import uuid
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -381,12 +382,34 @@ class _NativeStore:
     content_key: str
     #: Markdown or other text, written as it is; otherwise any JSON value.
     text: bool
+    #: Content types a JSON store writes as text all the same, with ``.md``:
+    #: a free file the agent or a person writes is Markdown, and a file a
+    #: person can open without the app is the reason content is a real file.
+    text_types: tuple[str, ...] = ()
+    #: Where a record of a ``text_types`` type goes, when it is not ``folder``.
+    text_folder: str = ""
+
+    def is_text(self, record: Mapping) -> bool:
+        return self.text or str(record.get("content_type") or "") in self.text_types
+
+    def extension_for(self, record: Mapping) -> str:
+        return ".md" if not self.text and self.is_text(record) else self.extension
+
+    def folder_for(self, record: Mapping) -> str:
+        if self.text_folder and not self.text and self.is_text(record):
+            return self.text_folder
+        return self.folder
 
 
 _NATIVE_STORES: dict[str, _NativeStore] = {
     # Free files: work products of no built-in kind, written first by skills.
     # ``Files/*.json``, the collection they used to be, migrates on first read.
-    "files": _NativeStore("files", "free", "Skill outputs", ".json", "content", False),
+    # A Markdown file — one the agent or a person writes — is a working file
+    # beside them, readable as it is.
+    "files": _NativeStore(
+        "files", "free", "Skill outputs", ".json", "content", False,
+        text_types=("markdown",), text_folder="Working files",
+    ),
     # The EDA memos, one per scope of tables; ``current`` is the engagement-wide
     # one. ``Analyses/.summary.json``, the single memo, migrates on first read.
     "analysis_memos": _NativeStore(
@@ -547,10 +570,11 @@ def _place_files(store: _NativeStore, records: list[dict], prior: dict[str, dict
         if record.get("path") and (before is None or before.get("title") == record.get("title")):
             continue
         stem = _file_name(record.get("title"), str(record["id"]))
-        candidate = f"{_FILES_DIRNAME}/{store.folder}/{stem}{store.extension}"
+        folder, extension = store.folder_for(record), store.extension_for(record)
+        candidate = f"{_FILES_DIRNAME}/{folder}/{stem}{extension}"
         counter = 2
         while candidate.lower() in taken:
-            candidate = f"{_FILES_DIRNAME}/{store.folder}/{stem} ({counter}){store.extension}"
+            candidate = f"{_FILES_DIRNAME}/{folder}/{stem} ({counter}){extension}"
             counter += 1
         record["path"] = candidate
         taken.add(candidate.lower())
@@ -568,7 +592,7 @@ def _native_path(root: Path, relative: object) -> Path:
 
 def _encoded_content(store: _NativeStore, record: dict) -> bytes:
     value = record.get(store.content_key)
-    if store.text:
+    if store.is_text(record):
         return str(value or "").encode("utf-8")
     return json.dumps(value, sort_keys=True, default=str).encode("utf-8")
 
@@ -602,7 +626,7 @@ def _file_record(root: Path, store: _NativeStore, row: dict) -> dict:
     path = _native_path(root, row.get("content_path"))
     try:
         raw = path.read_text(encoding="utf-8")
-        content = raw if store.text else json.loads(raw)
+        content = raw if store.is_text(row) else json.loads(raw)
     except (OSError, json.JSONDecodeError) as error:
         raise WorkspaceError(
             f"The content of file '{row.get('id')}' ({row.get('content_path')}) is unreadable."
@@ -620,7 +644,7 @@ def _file_record(root: Path, store: _NativeStore, row: dict) -> dict:
 
 def _content_write(root: Path, store: _NativeStore, record: dict) -> tuple[Path, str, object]:
     path = _native_path(root, record["path"])
-    if store.text:
+    if store.is_text(record):
         return path, "text", str(record.get(store.content_key) or "")
     return path, "json", record.get(store.content_key)
 

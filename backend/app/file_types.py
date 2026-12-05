@@ -276,7 +276,11 @@ FILE_TYPES: tuple[FileType, ...] = (
     FileType(
         "file",
         produced_by=("skills.ran",),
-        note="Free files: work products of no built-in kind, written first by skills.",
+        note=(
+            "Free files: work products of no built-in kind. A skill writes its "
+            "output here; the agent (create_file, revise_file) and a person "
+            "write Markdown working files. A draft until a person signs it off."
+        ),
     ),
 )
 

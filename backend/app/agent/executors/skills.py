@@ -143,6 +143,10 @@ def execute_skill_output(request: ExecutorRequest, raw_target: object) -> Execut
             # The same question asked again: the answer replaces the last one
             # rather than standing beside it.
             record["created"] = existing.get("created") or record["created"]
+            # A sign-off stays with the file: the same answer again is still
+            # signed off, and a different one reads as changed since.
+            if existing.get("sign_off"):
+                record["sign_off"] = existing["sign_off"]
             existing.clear()
             existing.update(record)
             fresh.save()

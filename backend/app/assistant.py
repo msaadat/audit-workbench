@@ -252,8 +252,8 @@ _TOOL_SCHEMAS = [
         (
             "Find lines in a long written audit work product — the memorandum "
             "(planning:apm), a finding's narrative (finding:<id>), the report "
-            "(report:working) or an analysis memo (analysis_summary:<id>; current is the "
-            "engagement-wide one). "
+            "(report:working), an analysis memo (analysis_summary:<id>; current is the "
+            "engagement-wide one) or a Markdown file (file:<id>). "
             "Returns each matching line with its line number and section, and "
             "the document's sha1 that an edit must name."
         ),

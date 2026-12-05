@@ -11,6 +11,11 @@ and an edit that adds or removes a section the template defines.
 
 Every read reports the document's ``sha1``; every edit must name the one it was
 made against.
+
+A Markdown free file (``file:<id>``, framework 6c) is read and edited the same
+way, except that no template sets its sections: an edit to a file may add or
+rename a heading. Its ``sha1`` is the one ``free_files.content_sha1`` reports,
+so a passage edit and a whole revision guard on the same hash.
 """
 
 from __future__ import annotations
@@ -22,7 +27,9 @@ from . import markdown_sections
 from .workspaces import Workspace, WorkspaceError
 
 #: The documents an edit may change, and the read-only one beside them.
-EDITABLE_KINDS = ("planning", "finding", "report")
+EDITABLE_KINDS = ("planning", "finding", "report", "file")
+#: Documents whose ``##`` sections are their own, not a template's.
+FREE_SECTION_KINDS = ("file",)
 READABLE_KINDS = (*EDITABLE_KINDS, "analysis_summary")
 #: A read window, in characters of numbered text: below the loop's per-result
 #: cap, so a window is never cut in the middle by the caller.
@@ -39,8 +46,9 @@ def _split(ref: str) -> tuple[str, str]:
     kind, separator, item_id = str(ref or "").strip().partition(":")
     if not separator or not item_id:
         raise WorkspaceError(
-            "Name a document as planning:apm, finding:<id>, report:working or "
-            "analysis_summary:<id> (current is the engagement-wide memo)."
+            "Name a document as planning:apm, finding:<id>, report:working, "
+            "analysis_summary:<id> (current is the engagement-wide memo) or "
+            "file:<id> (a Markdown file)."
         )
     return kind, item_id
 
@@ -69,6 +77,21 @@ def document_text(workspace: Workspace, ref: str) -> tuple[str, str]:
         if memo is None and item_id != analysis_memos.DEFAULT_ID:
             raise WorkspaceError(f"Analysis memo '{item_id}' was not found.")
         return analysis_memos.markdown(memo), str((memo or {}).get("title") or "Analysis memo")
+    if kind == "file":
+        from . import engagement_files, free_files
+
+        if engagement_files.is_projected_id(item_id):
+            raise WorkspaceError(
+                f"file:{item_id} is presented from its kind's own records; read "
+                "those with get_artifact."
+            )
+        record = free_files.get(workspace, item_id)
+        if record.get("content_type") not in free_files.TEXT_TYPES:
+            raise WorkspaceError(
+                f"file:{item_id} is a {record.get('content_type')} output, not "
+                "text; read it with get_artifact."
+            )
+        return str(record.get("content") or ""), str(record.get("title") or item_id)
     raise WorkspaceError(f"'{ref}' is not a document that can be read this way.")
 
 
@@ -184,8 +207,11 @@ def read(
     return payload
 
 
-def edited_text(text: str, old: str, new: str) -> str:
-    """``text`` with the single occurrence of ``old`` replaced by ``new``."""
+def edited_text(text: str, old: str, new: str, *, keep_sections: bool = True) -> str:
+    """``text`` with the single occurrence of ``old`` replaced by ``new``.
+
+    ``keep_sections`` refuses an edit that changes the heading set, for a
+    document whose sections a template defines."""
 
     old = str(old or "")
     if not old:
@@ -204,7 +230,9 @@ def edited_text(text: str, old: str, new: str) -> str:
             "so it names one place."
         )
     revised = text.replace(old, str(new or ""), 1)
-    if markdown_sections.section_headings(revised) != markdown_sections.section_headings(text):
+    if keep_sections and (
+        markdown_sections.section_headings(revised) != markdown_sections.section_headings(text)
+    ):
         raise WorkspaceError(
             "That edit adds, removes or renames a section heading. The sections "
             "are set by the template; change the text inside them instead."
@@ -232,8 +260,24 @@ def edit(
             "The document changed since it was read. Read it again and make the "
             "edit against what it says now."
         )
-    revised = edited_text(text, old, new)
-    if kind == "planning":
+    revised = edited_text(text, old, new, keep_sections=kind not in FREE_SECTION_KINDS)
+    if kind == "file":
+        from . import artifact_provenance, free_files
+
+        record = free_files.get(workspace, item_id)
+        free_files.revise(
+            workspace, item_id,
+            expected_sha1=expected_sha1,
+            content=revised,
+            provenance=(
+                artifact_provenance.edited_by_run(
+                    record, run_id=run_id, action="edit_document_text"
+                )
+                if run_id
+                else None
+            ),
+        )
+    elif kind == "planning":
         # Ownership is left alone: an edit made on the auditor's behalf does not
         # make their memorandum the agent's, and theirs is what protects it.
         workspace.update_planning(
@@ -258,6 +302,7 @@ def edit(
 
 __all__ = [
     "EDITABLE_KINDS",
+    "FREE_SECTION_KINDS",
     "READABLE_KINDS",
     "document_text",
     "edit",

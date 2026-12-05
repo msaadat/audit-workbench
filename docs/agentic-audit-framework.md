@@ -925,7 +925,7 @@ stronger proof that the framework is general.
 |---|---|---|
 | 6a | **The agent's vocabulary.** Refs, test links and skill runs that are not RCM-shaped | Built |
 | 6b | **Register and matrix actions.** Create a register; add items and columns; set a cell, leaving the auditor's cells alone. Create a matrix, move rows, and set the criteria-source declaration. All through `run_action`, since every top-level tool definition is paid for on each turn | Built |
-| 6c | **Files the agent writes.** Create and revise free files, stamped as the run's work and drafts until signed off | After 6d |
+| 6c | **Files the agent writes.** Create and revise free files, stamped as the run's work and drafts until signed off | Built ([6c](#6c-built)) |
 | 6d | **The second spike run.** A second model, each request three times, chains of three or more dependent steps, and requests on a register-only engagement. Bills the provider, so it is run by hand | Done ([result](#step-6d-result-5-december-2026), [fixes and re-run](#step-6d-fixes-and-re-run-5-december-2026), [targeted runs](#a-targeted-run-does-only-the-work-about-its-targets-5-december-2026)) |
 
 **6a built (5 December 2026).**
@@ -983,6 +983,43 @@ and an agent thread has no editor, so each action restamps what it wrote
 `edited_by_run` for what it changes). Tested in
 `tests/test_loop_register_actions.py`, scripted as 6a was; not yet tried on
 a real model.
+
+<a id="6c-built"></a>**6c built (5 December 2026).** What the auditor asks the
+agent to write that no artifact of its own kind holds — a note, a summary, a
+request list — is a Markdown free file.
+
+- **A Markdown content type.** `free_files` takes `markdown` beside `json` and
+  `table`. The content is the text, stored as a real `.md` under
+  `Files/Working files/` (the store chooses folder and extension by content
+  type, so skill outputs stay `.json` under `Files/Skill outputs/`), because a
+  file a person can open without the app is why native content is a file.
+- **Two actions, through `run_action`.** `create_file` (title, content,
+  `output_kind`, `input_refs`) stamps the run as its author and its
+  `input_refs` as its parents with their hashes, so a file written from a
+  register reads as stale once the register moves. `revise_file` replaces the
+  content, the title or both against the `sha1` the agent read. For one
+  passage, `edit_document_text` now targets `file:<id>` too, and
+  `search_work_product` and `read_document` read a Markdown file; a file's
+  headings are its own, so the template's fixed-headings rule does not apply.
+  A skill's JSON or table output is never rewritten as text.
+- **A draft until a person signs it off.** The state is derived, never stored:
+  no sign-off is `draft`; a sign-off whose `content_sha1` is the content's is
+  `signed_off`; one that is not is `changed_since_sign_off`, whoever moved it.
+  No action signs off. `POST /files/<id>/sign-off` (refused with 409 when a
+  `sha1` is given and the file has moved since) and `DELETE` to withdraw are
+  the person's; `PATCH /files/<id>` with `content` and `sha1` is a person's
+  edit. The sign-off is outside the material projection, so signing off never
+  stales what was derived from the file, and a skill re-run keeps it, so the
+  same answer again stays signed off. The index status leads with the state
+  (`draft · note`), so `statuses: ["draft"]` lists what awaits the auditor,
+  and `get_artifact` shows `review`.
+- **The prompt.** One bullet: write such things as a file, say it awaits the
+  auditor.
+
+This is the sign-off shape 1e meant ("the content hash at review"), for one
+kind; 1e's adapters over the other four shapes are still to come, and there is
+no page for free files yet (1g). Tested in `tests/test_loop_file_actions.py`,
+scripted; not yet tried on a real model.
 
 **6d prepared (5 December 2026), run the same day** (see the
 [result](#step-6d-result-5-december-2026)). The step 0 requests name

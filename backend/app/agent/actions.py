@@ -37,6 +37,7 @@ from typing import Callable
 
 from .. import (
     analytics,
+    artifact_hashes,
     criteria,
     cycle_rulesets,
     cycle_vouching,
@@ -46,6 +47,7 @@ from .. import (
     explore,
     finding_consolidation,
     findings,
+    free_files,
     intake,
     artifact_provenance,
     markdown_artifacts,
@@ -269,6 +271,8 @@ def allocate_create_id(action: dict) -> None:
         args["id"] = requirement_registers.new_register_id()
     elif not args.get("id") and action["type"] == "create_rcm_matrix":
         args["id"] = rcm_files.new_matrix_id()
+    elif not args.get("id") and action["type"] == "create_file":
+        args["id"] = free_files.new_file_id()
     elif not args.get("id") and action["type"] in {"create_validation_rules", "create_custom_analysis"}:
         args["id"] = uuid.uuid4().hex[:10]
     if action["type"] == "create_document_test":
@@ -287,6 +291,7 @@ CREATE_TARGET_KINDS = {
     "create_finding": "finding",
     "draft_finding_from_observation": "finding",
     "create_requirement_register": "requirement_register",
+    "create_file": "file",
 }
 
 # Some mutation actions write to a stable singleton rather than allocating an
@@ -485,6 +490,7 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
 _FILE_CREATE_KINDS = {
     "create_requirement_register": "requirement_register",
     "create_rcm_matrix": "rcm_matrix",
+    "create_file": "file",
 }
 
 
@@ -511,6 +517,11 @@ def expected_postcondition(action: dict) -> dict:
             "kind": _FILE_CREATE_KINDS[type_], "id": args.get("id"),
             "fields": {"title": str(args.get("title") or "").strip()},
         }
+    if type_ == "revise_file":
+        return {"fields": {
+            **({"content": args["content"]} if args.get("content") is not None else {}),
+            **({"title": str(args["title"]).strip()} if args.get("title") is not None else {}),
+        }}
     if type_ == "update_planning_context":
         return {"fields": {"context": args.get("changes") or {}}}
     if type_ == "edit_apm":
@@ -868,6 +879,8 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
         return _REGISTER_ACTIONS[type_](workspace, action, run, target_id)
     if type_ in _MATRIX_ACTIONS:
         return _MATRIX_ACTIONS[type_](workspace, action, run)
+    if type_ in _FILE_ACTIONS:
+        return _FILE_ACTIONS[type_](workspace, action, run, target_id)
     if type_ == "delete_custom_analysis":
         workspace.remove_analysis(target_id)
         return _receipt(action, refs=[f"analysis:{target_id}"])
@@ -1127,6 +1140,12 @@ def _restore_snapshot(workspace: Workspace, kind: str, item_id: str, before: dic
         if index is None:
             raise WorkspaceError("The register to restore no longer exists.")
         held[index] = copy.deepcopy(before); workspace.save(); return held[index]
+    if kind == "file":
+        held = workspace.files
+        index = next((position for position, item in enumerate(held) if str(item.get("id")) == item_id), None)
+        if index is None:
+            raise WorkspaceError("The file to restore no longer exists.")
+        held[index] = copy.deepcopy(before); workspace.save(); return held[index]
     if kind == "consolidation":
         # Only a dismissal is undone this way: an acceptance marked
         # observations or merged findings, which a group record cannot restore.
@@ -1193,9 +1212,10 @@ _register("edit_apm", "Edit APM content", "reversible_mutation", ("planning",), 
 # survive. The memorandum is ``planning:apm``, the report ``report:working``.
 _register(
     "edit_document_text",
-    "Replace one exact passage of the memorandum, a finding's narrative or the report",
+    "Replace one exact passage of the memorandum, a finding's narrative, the "
+    "report or a Markdown file",
     "reversible_mutation",
-    ("planning", "finding", "report"),
+    ("planning", "finding", "report", "file"),
     ("old_str", "new_str", "sha1"),
     {"old_str": STR, "new_str": STR, "sha1": STR},
     model="draft",
@@ -1611,6 +1631,92 @@ _register(
     "rcm.MTX-…, requirement_register.REG-…); an empty list returns to every file "
     "that holds criteria",
     "reversible_mutation", required=("sources",), properties={"sources": ARR_STR},
+)
+
+# -- files the agent writes (framework step 6c) -------------------------------
+#
+# A Markdown free file: a note, a summary, a request list — what the auditor
+# asks for that is no artifact of its own kind. Written and revised as the
+# run's, and a draft until a person signs it off; no action signs one off. Its
+# ``input_refs`` are its parents, stamped with their hashes, so a file written
+# from a finding reads as stale once the finding moves.
+def _file_receipt(workspace, action, item, result=None) -> dict:
+    return _receipt(
+        action, item, refs=[f"file:{item['id']}"],
+        result={
+            "id": item["id"],
+            "title": item.get("title"),
+            "review": free_files.review_state(item),
+            "sha1": free_files.content_sha1(item),
+            **(result or {}),
+        },
+    )
+
+
+def _create_file(workspace, action, run, _target_id) -> dict:
+    args = action.get("args") or {}
+    input_refs = [str(ref).strip() for ref in args.get("input_refs") or () if str(ref).strip()]
+    try:
+        parents = artifact_hashes.parent_hashes(workspace, input_refs)
+    except WorkspaceError as error:
+        raise WorkspaceError(f"input_refs: {error}") from error
+    provenance = artifact_provenance.authored_by_run(run_id=run["id"], action=action["type"])
+    provenance["derived_from"] = parents
+    record = free_files.build(
+        title=args.get("title"),
+        content=args.get("content"),
+        content_type="markdown",
+        output_kind=str(args.get("output_kind") or "note"),
+        input_refs=input_refs,
+        provenance=provenance,
+        file_id=args["id"],
+    )
+    return _file_receipt(workspace, action, free_files.add(workspace, record))
+
+
+def _revise_file(workspace, action, run, file_id) -> dict:
+    args = action.get("args") or {}
+    record = free_files.get(workspace, file_id)
+    before = free_files.review_state(record)["state"]
+    item = free_files.revise(
+        workspace, file_id,
+        expected_sha1=str(args.get("sha1") or ""),
+        content=args.get("content"),
+        title=args.get("title"),
+        provenance=artifact_provenance.edited_by_run(
+            record, run_id=run["id"], action=action["type"]
+        ),
+    )
+    after = free_files.review_state(item)["state"]
+    return _file_receipt(
+        workspace, action, item,
+        result=(
+            {"note": "The file had been signed off; it now reads as changed since sign-off."}
+            if before == "signed_off" and after != "signed_off"
+            else None
+        ),
+    )
+
+
+_FILE_ACTIONS = {
+    "create_file": _create_file,
+    "revise_file": _revise_file,
+}
+
+_register(
+    "create_file",
+    "Write a Markdown file: a note, summary, request list or other work "
+    "product no other artifact holds. input_refs: the artifacts it was written "
+    "from. It is a draft until the auditor signs it off",
+    "create", required=("title", "content"),
+    properties={"title": STR, "content": STR, "output_kind": STR, "input_refs": ARR_STR},
+)
+_register(
+    "revise_file",
+    "Replace a Markdown file's whole content or its title, against the sha1 "
+    "read_document or get_artifact gave. For one passage use edit_document_text",
+    "reversible_mutation", ("file",), ("sha1",),
+    {"content": STR, "title": STR, "sha1": STR},
 )
 
 _register("create_custom_analysis", "Create an in-memory sandboxed Polars analysis (no imports or file I/O; assign result)", "create", required=("title", "spec"), properties={"title": STR, "spec": PYTHON_SPEC}, model="draft")

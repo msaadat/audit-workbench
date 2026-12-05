@@ -100,7 +100,13 @@ def get_file(workspace_id: str, file_id: str):
     ws = _ws(workspace_id)
     if engagement_files.is_projected_id(file_id):
         return engagement_files.get_file(ws, file_id)
-    return {**free_files.get(ws, file_id), "mode": "native"}
+    record = free_files.get(ws, file_id)
+    return {
+        **record,
+        "mode": "native",
+        "sha1": free_files.content_sha1(record),
+        "review": free_files.review_state(record),
+    }
 
 
 def _native_only(file_id: str) -> None:
@@ -112,9 +118,41 @@ def _native_only(file_id: str) -> None:
 
 
 @router.patch("/files/{file_id}")
-def rename_file(workspace_id: str, file_id: str, payload: dict = Body(...)):
+def edit_file(workspace_id: str, file_id: str, payload: dict = Body(...)):
+    """Rename a file, or — for a Markdown file — replace its text against the
+    ``sha1`` of the text the person read."""
+
     _native_only(file_id)
-    return free_files.rename(_ws(workspace_id), file_id, str(payload.get("title") or ""))
+    ws = _ws(workspace_id)
+    if "content" in payload:
+        return free_files.revise(
+            ws, file_id,
+            expected_sha1=str(payload.get("sha1") or ""),
+            content=payload.get("content"),
+            title=payload.get("title"),
+        )
+    return free_files.rename(ws, file_id, str(payload.get("title") or ""))
+
+
+@router.post("/files/{file_id}/sign-off")
+def sign_off_file(workspace_id: str, file_id: str, payload: dict = Body(default={})):
+    """A person signs the file off as it reads now. With ``sha1``, only if it
+    still reads as what they reviewed."""
+
+    _native_only(file_id)
+    ws = _ws(workspace_id)
+    expected = str((payload or {}).get("sha1") or "")
+    if expected and expected != free_files.content_sha1(free_files.get(ws, file_id)):
+        raise HTTPException(409, "The file changed since you read it; read it again before signing off.")
+    record = free_files.sign_off(ws, file_id)
+    return {**record, "review": free_files.review_state(record)}
+
+
+@router.delete("/files/{file_id}/sign-off")
+def withdraw_file_sign_off(workspace_id: str, file_id: str):
+    _native_only(file_id)
+    record = free_files.withdraw_sign_off(_ws(workspace_id), file_id)
+    return {**record, "review": free_files.review_state(record)}
 
 
 @router.delete("/files/{file_id}")

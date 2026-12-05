@@ -19,6 +19,7 @@ from .. import (
     document_schemas,
     engagement_files,
     finding_consolidation,
+    free_files,
     report,
     skills,
     working_papers,
@@ -247,10 +248,16 @@ def _build(workspace: Workspace) -> dict:
             status=f"{meta.get('mode')} · {meta.get('scope')}",
         ))
     for item in workspace.files:
+        # The status leads with the review state, so ``statuses: ["draft"]``
+        # narrows a listing to the files no person has signed off.
+        text = item.get("content") if item.get("content_type") in free_files.TEXT_TYPES else ""
         entries.append(_entry(
             "file", item["id"], str(item.get("title") or item["id"]), item,
-            body=str(item.get("output_kind") or ""),
-            status=str(item.get("output_kind") or "generic"),
+            body=" ".join((str(item.get("output_kind") or ""), str(text or "")[:4000])),
+            status=(
+                f"{free_files.review_state(item)['state']} · "
+                f"{item.get('output_kind') or 'generic'}"
+            ),
             linked=[
                 *([f"skill:{(item.get('skill') or {}).get('name')}"] if item.get("skill") else []),
                 *[str(ref) for ref in item.get("input_refs") or []],

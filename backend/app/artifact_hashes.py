@@ -372,8 +372,13 @@ def _file(workspace: Workspace, item_id: str, ref: str) -> object:
     if engagement_files.is_projected_id(item_id):
         members = engagement_files.members(workspace, item_id)
         return parent_hashes(workspace, members) if members else None
+    record = next((item for item in workspace.files if item.get("id") == item_id), None)
+    # A sign-off is a person's annotation about the file, as ``review_status``
+    # is about an RCM row: signing off must not read as the file changing.
     return material_projection(
-        next((item for item in workspace.files if item.get("id") == item_id), None)
+        {key: value for key, value in record.items() if key != "sign_off"}
+        if record is not None
+        else None
     )
 
 

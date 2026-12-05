@@ -11,9 +11,21 @@ record holds:
 - ``title`` and ``output_kind``, the kind its producer says it is
   (``generic`` unless named);
 - ``content`` and ``content_type``: ``json`` for a model's validated answer,
-  ``table`` for a script's result frame;
+  ``table`` for a script's result frame, ``markdown`` for a file the agent or a
+  person writes (framework 6c), stored as a ``.md`` under ``Files/Working
+  files/``;
 - ``skill`` (name, scope, version) and ``input_refs`` when a skill produced it;
-- ``provenance``, the file model's block.
+- ``provenance``, the file model's block;
+- ``sign_off``, when a person has signed it off: who, when, and the hash of
+  the content they signed.
+
+**A file is a draft until a person signs it off** (6c). The state is derived,
+never stored: no sign-off is ``draft``; a sign-off whose hash is the content's
+is ``signed_off``; one whose hash is not is ``changed_since_sign_off`` — the
+content moved after the person read it, whoever moved it. A run can write and
+revise a file and never sign one off. The sign-off is an annotation about the
+file, not part of it, so it is outside the material projection: signing off
+never makes what was derived from the file read as stale.
 
 A table's rows stay on the machine like every other table's: a free file is a
 local artifact, and it reaches a model only through the ``record`` view its
@@ -27,6 +39,7 @@ Binary content (an xlsx, a docx) and the folder view are the rest of 1f and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Mapping
@@ -38,7 +51,12 @@ from . import artifact_provenance
 from .explore import frame_payload
 from .workspaces import Workspace, WorkspaceError, _editor_id
 
-CONTENT_TYPES = ("json", "table")
+CONTENT_TYPES = ("json", "table", "markdown")
+#: The content types a run or a person may write and revise as text. A skill's
+#: JSON answer is validated against its schema and a table is a frame's
+#: result: neither is rewritten by hand.
+TEXT_TYPES = ("markdown",)
+REVIEW_STATES = ("draft", "signed_off", "changed_since_sign_off")
 MAX_TITLE = 200
 MAX_JSON_CHARACTERS = 1_000_000
 MAX_TABLE_ROWS = 10_000
@@ -87,10 +105,42 @@ def table_content(frame: pl.DataFrame) -> dict:
     }
 
 
+def content_sha1(record: Mapping) -> str:
+    """The hash of what the file says: a text file's text, as
+    ``markdown_artifacts`` reports it to an editor, else its JSON."""
+
+    content = record.get("content")
+    if record.get("content_type") in TEXT_TYPES:
+        encoded = str(content or "")
+    else:
+        encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
+
+
+def review_state(record: Mapping) -> dict:
+    """Draft, signed off, or changed since it was signed off."""
+
+    signed = record.get("sign_off")
+    if not isinstance(signed, Mapping) or not signed.get("content_sha1"):
+        return {"state": "draft"}
+    state = (
+        "signed_off"
+        if signed.get("content_sha1") == content_sha1(record)
+        else "changed_since_sign_off"
+    )
+    return {
+        "state": state,
+        "signed_off_by": signed.get("user_id"),
+        "signed_off_at": signed.get("at"),
+    }
+
+
 def model_view(record: Mapping) -> dict:
     """One free file as a model may see it: never a table's raw rows."""
 
     item = dict(record)
+    item["review"] = review_state(record)
+    item.pop("sign_off", None)
     content = item.get("content")
     if item.get("content_type") == "table" and isinstance(content, Mapping):
         row_count = int(content.get("row_count") or len(content.get("rows") or ()))
@@ -123,6 +173,8 @@ def build(
         raise WorkspaceError("A file needs a title.")
     if content_type not in CONTENT_TYPES:
         raise WorkspaceError(f"A file's content type is one of {', '.join(CONTENT_TYPES)}.")
+    if content_type in TEXT_TYPES and not isinstance(content, str):
+        raise WorkspaceError("A Markdown file's content is its text.")
     encoded = json.dumps(content, default=str)
     if len(encoded) > MAX_JSON_CHARACTERS:
         raise WorkspaceError(
@@ -185,6 +237,79 @@ def rename(workspace: Workspace, file_id: str, title: str) -> dict:
     return item
 
 
+def revise(
+    workspace: Workspace,
+    file_id: str,
+    *,
+    expected_sha1: str,
+    content: str | None = None,
+    title: str | None = None,
+    provenance: Mapping | None = None,
+) -> dict:
+    """Replace a text file's content, its title, or both, against the hash of
+    the content the writer read. ``provenance`` is the caller's stamp; a
+    person's edit is stamped here when none is given."""
+
+    item = get(workspace, file_id)
+    if item.get("content_type") not in TEXT_TYPES:
+        raise WorkspaceError(
+            f"File '{file_id}' is a {item.get('content_type')} output; only a "
+            "Markdown file is revised as text."
+        )
+    if str(expected_sha1 or "") != content_sha1(item):
+        raise WorkspaceError(
+            "The file changed since it was read. Read it again and revise what "
+            "it says now."
+        )
+    if content is None and title is None:
+        raise WorkspaceError("Give the file's new content, its new title, or both.")
+    if content is not None:
+        if not isinstance(content, str):
+            raise WorkspaceError("A Markdown file's content is its text.")
+        if len(content) > MAX_JSON_CHARACTERS:
+            raise WorkspaceError(
+                f"The file's content is {len(content):,} characters; the limit is "
+                f"{MAX_JSON_CHARACTERS:,}."
+            )
+    if title is not None:
+        title = str(title or "").strip()[:MAX_TITLE]
+        if not title:
+            raise WorkspaceError("A file needs a title.")
+    item["provenance"] = (
+        dict(provenance)
+        if provenance
+        else artifact_provenance.edited_by_person(item, user_id=_editor_id())
+    )
+    if content is not None:
+        item["content"] = content
+    if title is not None:
+        item["title"] = title
+    item["updated"] = utcnow()
+    workspace.save()
+    return item
+
+
+def sign_off(workspace: Workspace, file_id: str) -> dict:
+    """A person signs the file off as it now reads. Never a run's to call."""
+
+    item = get(workspace, file_id)
+    item["sign_off"] = {
+        "by": "person",
+        "user_id": _editor_id(),
+        "at": utcnow(),
+        "content_sha1": content_sha1(item),
+    }
+    workspace.save()
+    return item
+
+
+def withdraw_sign_off(workspace: Workspace, file_id: str) -> dict:
+    item = get(workspace, file_id)
+    item.pop("sign_off", None)
+    workspace.save()
+    return item
+
+
 def remove(workspace: Workspace, file_id: str) -> None:
     item = get(workspace, file_id)
     workspace.files.remove(item)
@@ -206,19 +331,26 @@ def summary(item: Mapping) -> dict:
             "id", "title", "output_kind", "content_type", "skill", "input_refs",
             "provenance", "created", "updated",
         )
-    } | size
+    } | size | {"review": review_state(item)}
 
 
 __all__ = [
     "CONTENT_TYPES",
     "MAX_TABLE_ROWS",
+    "REVIEW_STATES",
+    "TEXT_TYPES",
     "add",
     "build",
+    "content_sha1",
     "get",
     "model_view",
     "new_file_id",
     "remove",
     "rename",
+    "review_state",
+    "revise",
+    "sign_off",
     "summary",
     "table_content",
+    "withdraw_sign_off",
 ]

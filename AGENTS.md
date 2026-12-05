@@ -297,7 +297,12 @@ backend/app/
 |                                output carries ``coverage`` (pages held,
 |                                supplied and withheld per document) and
 |                                ``complete``, so part of a document never
-|                                reads as the whole
+|                                reads as the whole. A Markdown file (6c) is
+|                                what the agent (``create_file``,
+|                                ``revise_file``) or a person writes, a real
+|                                ``.md`` under ``Files/Working files/``; every
+|                                free file is a draft until a person signs it
+|                                off, the state derived from the signed hash
 |- requirement_registers.py    - requirement registers (framework 4d): a
 |                                native file per register, requirements on
 |                                the left, the auditor's result and text
@@ -898,7 +903,13 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   auditor's cell and a gap-assessment column), create and edit a matrix, move
   rows into one, and declare the criteria sources. Each restamps what it
   wrote as the run's (`artifact_provenance.authored_by_run` /
-  `edited_by_run`), since the stores stamp the editing person.
+  `edited_by_run`), since the stores stamp the editing person. What the
+  auditor asks it to write that no artifact holds is a Markdown free file:
+  `create_file` (its `input_refs` stamped as parents) and `revise_file`
+  against the `sha1` read, or `edit_document_text` on `file:<id>` for one
+  passage. A file stays a draft until a person signs it off
+  (`POST /files/<id>/sign-off`); no action signs off, and the sign-off is
+  outside the file's material hash.
 - `max_read_turns` counts consecutive loop turns that only read. At the limit
   the loop is told to decide; at twice it the request ends saying it found
   nothing it could carry out. Reading always looks like progress and never

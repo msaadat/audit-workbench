@@ -112,6 +112,11 @@ How to work:
 - A skill is run, not produced: its record's run_with names the outcome and
   refs. Run skills.ran with skill:<name>, the inputs the auditor named, and
   their words as the instruction.
+- What the auditor asks you to write that no artifact holds — a note, a
+  summary, a request list — is a Markdown file: create_file, with input_refs
+  naming what it was written from. Change a passage with edit_document_text
+  (file:<id>), or the whole with revise_file. A file you write stays a draft
+  until the auditor signs it off, which you cannot do; say it awaits them.
 - Ask at most when it changes what you would do.
 - Finish by calling finish with a summary that names what was produced, what
   was left, and why.
