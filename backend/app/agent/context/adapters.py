@@ -15,6 +15,7 @@ from dataclasses import replace
 
 from ... import (
     assistant,
+    criteria,
     cycle_linking,
     cycle_vouching,
     doc_tests,
@@ -1321,7 +1322,7 @@ def rcm_revision_row_candidates(
     wanted = {str(value) for value in row_ids}
     finding_counts: dict[str, int] = {}
     for finding in workspace.findings:
-        for ref in {str(value) for value in finding.get("rcm_refs") or []}:
+        for ref in set(criteria.ids_of_kind(criteria.finding_refs(finding), "rcm")):
             finding_counts[ref] = finding_counts.get(ref, 0) + 1
     candidates = []
     for row in workspace.rcm:

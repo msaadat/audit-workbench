@@ -180,9 +180,11 @@ def test_rcm_id(workspace: Workspace, test_id: str) -> str | None:
     layer would invert the direction every other module runs in.
     """
 
-    from ... import findings
+    from ... import criteria, findings
 
-    return findings._test_rcm_id(workspace, test_id)
+    linked = findings._test_criterion(workspace, test_id)
+    rows = criteria.ids_of_kind([linked] if linked else [], "rcm")
+    return rows[0] if rows else None
 
 
 @dataclass(frozen=True)

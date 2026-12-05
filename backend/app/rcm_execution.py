@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from . import (
     analysis_promotion,
     column_coverage,
+    criteria,
     cycle_vouching,
     data_test_redundancy,
     data_tests,
@@ -403,6 +404,11 @@ def _observation(
     if existing is None:
         existing = {
             "id": f"OBS-{uuid.uuid4().hex[:10].upper()}",
+            # The typed criterion beside the bare row id (framework 4c). Only
+            # a new observation is given one: adding it to every stored one
+            # would change their hashes; ``criteria.observation_ref`` reads
+            # either.
+            "criterion_ref": criteria.ref("rcm", rcm_id) if rcm_id else "",
             "rcm_id": rcm_id,
             "test_id": test_id,
             "execution_ref": execution_ref,

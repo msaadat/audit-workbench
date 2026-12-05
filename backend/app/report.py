@@ -14,6 +14,7 @@ from urllib.parse import quote
 from . import (
     apm_analytics,
     column_coverage,
+    criteria,
     data_tests,
     debug_store,
     doc_tests,
@@ -28,21 +29,31 @@ from .findings import CAUSE_SECTION_KEYS, artifact, support_issues
 from .workspaces import Workspace, WorkspaceError
 
 
-def _linked_tests(
-    workspace: Workspace,
-    rcm_id: str,
-    document_tests: rcm_execution.DocumentTestIndex | None = None,
-) -> list[dict]:
-    """Every durable test linked to one RCM row, in a stable order."""
-    tests = [
-        item for item in workspace.data_tests if item.get("rcm_id") == rcm_id
-    ]
-    tests.extend(
-        (document_tests or rcm_execution.document_test_index(workspace)).by_rcm_id.get(
-            rcm_id, ()
+class _Criteria:
+    """The criteria in scope, read once through the interface, with the test
+    records behind each item's procedures — the report projects the records,
+    and the interface names them by reference."""
+
+    def __init__(
+        self,
+        workspace: Workspace,
+        document_tests: rcm_execution.DocumentTestIndex,
+    ) -> None:
+        self.items = criteria.items(workspace, document_tests=document_tests)
+        self.records = {
+            **{f"datatest:{item['id']}": item for item in workspace.data_tests},
+            **{f"doctest:{item['id']}": item for item in document_tests.tests},
+        }
+
+    def tests(self, item: criteria.Item) -> list[dict]:
+        """Every durable test linked to one item, in a stable order."""
+        return sorted(
+            (self.records[ref] for ref in item.procedure_refs if ref in self.records),
+            key=lambda record: str(record.get("id") or ""),
         )
-    )
-    return sorted(tests, key=lambda item: str(item.get("id") or ""))
+
+    def of_kind(self, kind: str) -> list[criteria.Item]:
+        return [item for item in self.items if item.kind == kind]
 
 _PLANNING_FIELDS = ("objective", "entity", "period", "scope", "materiality")
 
@@ -267,6 +278,24 @@ def _ordered_findings(items: list[dict]) -> list[dict]:
     )
 
 
+def _result_states(context: dict) -> list[str]:
+    """Each criterion's result state: from ``criteria`` (the interface's
+    items), or — for a caller holding only roll-up rows — each row's
+    ``control_conclusion`` read through the RCM's mapping."""
+    if "criteria" in context:
+        return [
+            str((entry.get("result") or {}).get("state") or "no_conclusion")
+            for entry in context["criteria"] or []
+        ]
+    return [
+        criteria.RCM_STATES.get(value or "no_conclusion", value)
+        for value in (
+            str(row.get("control_conclusion") or "").casefold()
+            for row in context.get("rcm") or []
+        )
+    ]
+
+
 def rating_band(context: dict) -> dict:
     """The engagement ratings the recorded evidence permits.
 
@@ -280,7 +309,6 @@ def rating_band(context: dict) -> dict:
     Only optimism is constrained. An auditor who judges the environment worse
     than the ceiling is exercising judgment the evidence does not contradict.
     """
-    rows = context.get("rcm") or []
     findings = context.get("findings") or []
     if context.get("preliminary"):
         return {
@@ -292,9 +320,10 @@ def rating_band(context: dict) -> dict:
             "reasons": ["fieldwork, evidence, or auditor judgment remains open"],
         }
     severities = {str(item.get("severity") or "").casefold() for item in findings}
-    conclusions = [str(row.get("control_conclusion") or "").casefold() for row in rows]
-    ineffective = sum(value == "ineffective" for value in conclusions)
-    unconcluded = sum(value in ("", "no_conclusion") for value in conclusions)
+    states = _result_states(context)
+    rows = states
+    ineffective = sum(value == "not_met" for value in states)
+    unconcluded = sum(value == "no_conclusion" for value in states)
     constraints: list[tuple[int, str]] = []
     if "critical" in severities:
         constraints.append((2, "a confirmed critical-severity finding was recorded"))
@@ -548,6 +577,9 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
         workspace, workflow, document_tests=document_tests,
     )
     rolled_by_rcm = {item["rcm_id"]: item for item in rolled["rows"]}
+    # Read after the roll-up, so each item's result is the one just computed.
+    in_scope = _Criteria(workspace, document_tests)
+    rcm_items = {item.id: item for item in in_scope.of_kind("rcm")}
     return {
         "workspace": {"id": workspace.id, "name": workspace.name, "description": workspace.description},
         "planning": {
@@ -566,10 +598,16 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
                 "review_status": item.get("review_status"),
                 "tests": [
                     _report_test_projection(workspace, test)
-                    for test in _linked_tests(workspace, item["id"], document_tests)
+                    for test in in_scope.tests(rcm_items[str(item["id"])])
                 ],
             }
             for item in workspace.rcm
+        ],
+        # Every criterion in scope through the one interface (framework 4c):
+        # the rating band and the findings' grouping read these, not the rows.
+        "criteria": [
+            {**item.as_dict(), "procedures": list(item.procedure_refs)}
+            for item in in_scope.items
         ],
         "findings": [_safe_finding(item, workspace) for item in supported],
         "draft_findings_excluded": [
@@ -582,9 +620,14 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
             if finding_consolidation.is_absorbed(item)
         ],
         "scope_limitations": [
-            {"rcm_id": row["id"], "test_id": test["id"], "text": test.get("scope_limitations")}
-            for row in workspace.rcm
-            for test in _linked_tests(workspace, row["id"], document_tests)
+            {
+                "rcm_id": item.id if item.kind == "rcm" else None,
+                "criterion_ref": item.ref,
+                "test_id": test["id"],
+                "text": test.get("scope_limitations"),
+            }
+            for item in in_scope.items
+            for test in in_scope.tests(item)
             if str(test.get("scope_limitations") or "").strip()
         ],
         "completion": completion,
@@ -593,10 +636,7 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
         "statistics": {
             "rcm_rows": len(workspace.rcm),
             "risk_distribution": risk_distribution,
-            "tests": sum(
-                len(_linked_tests(workspace, row["id"], document_tests))
-                for row in workspace.rcm
-            ),
+            "tests": sum(len(in_scope.tests(item)) for item in in_scope.items),
             "data_tests": len(linked_data_tests), "findings": len(supported),
             "draft_findings": len(workspace.findings) - len(supported),
             "document_tests": len(document_tests.tests), **totals,
@@ -872,15 +912,16 @@ def _limitation_texts(context: dict) -> list[str]:
 
 
 def _finding_processes(context: dict, item: dict) -> str:
-    """The RCM process name(s) one finding sits under."""
-    refs = {str(value) for value in item.get("rcm_refs") or []}
+    """The group name(s) — an RCM row's process — one finding sits under."""
+    refs = set(criteria.finding_refs(item))
     # A regenerated matrix keeps a row's semantic id while changing its id, so
     # the semantic refs are what still name the process once the id is gone.
     semantic = {str(value) for value in item.get("rcm_semantic_refs") or []}
     names = {
-        str(row.get("process") or "").strip()
-        for row in context.get("rcm") or []
-        if str(row.get("id")) in refs or str(row.get("semantic_id") or "") in semantic
+        str(entry.get("group") or "").strip()
+        for entry in context.get("criteria") or []
+        if str(entry.get("ref")) in refs
+        or (entry.get("semantic_id") and str(entry["semantic_id"]) in semantic)
     }
     return "; ".join(sorted(value for value in names if value))
 
@@ -1627,11 +1668,12 @@ def _quality_checks(
     report = hydrate(workspace)
     text = report["markdown"] if markdown is None else str(markdown)
     issues: list[dict] = []
-    known_rcm = {item.get("id") for item in workspace.rcm}
+    in_scope = _Criteria(workspace, document_tests)
+    known_criteria = {item.ref for item in in_scope.items}
     known_tests = {
-        str(test.get("id")): row.get("id")
-        for row in workspace.rcm
-        for test in _linked_tests(workspace, row["id"], document_tests)
+        str(test.get("id")): item.ref
+        for item in in_scope.items
+        for test in in_scope.tests(item)
     }
     cited_findings = _finding_citations(text)
     supported_findings = []
@@ -1664,9 +1706,10 @@ def _quality_checks(
             ))
         if finding.get("auditor_confirmed") and not blockers:
             supported_findings.append(finding)
-        for rcm_id in finding.get("rcm_refs") or []:
-            if rcm_id not in known_rcm:
-                issues.append(_issue("broken_rcm_ref", "error", f"{finding['id']} references missing RCM row {rcm_id}.", [ref]))
+        for cited in criteria.finding_refs(finding):
+            if cited not in known_criteria:
+                code = "broken_rcm_ref" if criteria.parse(cited)[0] == "rcm" else "broken_criteria_ref"
+                issues.append(_issue(code, "error", f"{finding['id']} references missing {criteria.label(cited)}.", [ref]))
         for test_id in finding.get("test_refs") or []:
             if test_id not in known_tests:
                 issues.append(_issue("broken_test_ref", "error", f"{finding['id']} references missing test {test_id}.", [ref]))
@@ -1807,9 +1850,9 @@ def _quality_checks(
                 [f"rcm:{item['id']}" for item in workspace.rcm if str(item.get("risk_rating") or "").casefold() == rating],
             ))
     limitations = [
-        (row, test)
-        for row in workspace.rcm
-        for test in _linked_tests(workspace, row["id"], document_tests)
+        (item, test)
+        for item in in_scope.items
+        for test in in_scope.tests(item)
         if str(test.get("scope_limitations") or "").strip()
     ]
     if limitations and "limitation" not in text.lower():
@@ -1830,10 +1873,15 @@ def _quality_checks(
     # judgment the evidence does not contradict. The band is computed from the
     # three inputs it needs rather than from a full report context, because this
     # runs on every report read and a context build is not free.
+    rcm_execution.rollup(workspace, document_tests=document_tests)
     band = rating_band({
         "preliminary": completion["status"] != "completed",
         "findings": supported_findings,
-        "rcm": rcm_execution.rollup(workspace, document_tests=document_tests)["rows"],
+        # Read after the roll-up, which leaves each row's result current.
+        "criteria": [
+            item.as_dict()
+            for item in criteria.items(workspace, procedures=False)
+        ],
     })
     claim = _RATING_CLAIM.search(text)
     claimed = (

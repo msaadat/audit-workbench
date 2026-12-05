@@ -2768,6 +2768,8 @@ class Workspace:
         """
         from . import doc_tests
 
+        from . import criteria
+
         if item_id == into_id:
             raise WorkspaceError("An RCM row cannot be merged into itself.")
         merged = self._planning_record(self.rcm, item_id, "RCM row")
@@ -2791,6 +2793,7 @@ class Workspace:
             refs = [str(ref) for ref in finding.get("rcm_refs") or []]
             if item_id in refs and into_id not in refs:
                 finding["rcm_refs"] = [*refs, into_id]
+                criteria.sync_finding_refs(finding)
         self.remove_rcm(item_id, reason=reason, run_id=run_id, merged_into=into_id)
         return survivor
 

@@ -1459,6 +1459,56 @@ changes: nothing reads the declarations yet.
 4c, or the graph would schedule a findings node that still assumes RCM rows.
 The RCM's move to native storage (4f) comes after 4c rather than before it.
 
+**4c, first part done (5 December 2026): the interface, and the readers on
+it.** 4c is cut in three: the interface with findings, the report and
+consolidation reading through it (this part); the stored references moving to
+typed refs everywhere, the frontend included; and the roll-up computed per
+criterion.
+
+- **`app/criteria.py`** is section 2's object model as code. An `Item` is one
+  criterion in a criteria file in scope: a typed `ref` (`rcm:RCM-1`), its
+  `file_id` (`rcm.default`), the `criterion`, a `title` and `group`, its
+  `semantic_id`, the `procedures` that test it (`datatest:…`, `doctest:…`) and
+  a `Result`. A result has one `state` in a vocabulary every provider shares —
+  `met`, `partly_met`, `not_met`, `not_applicable`, `no_conclusion` — beside
+  the provider's own word (`label`), the tally it stands on, and any stated
+  `limitation`. Providers register in `PROVIDERS`; `items`, `resolve`,
+  `known_refs` and `groups` read across all of them.
+- **The RCM is the first provider.** A row's stated `criteria` (else its
+  control) is the criterion, its process the group, the tests whose `rcm_id`
+  names it the procedures, and its `execution_rollup` the result
+  (`effective → met`, `partially_effective → partly_met`,
+  `ineffective → not_met`). The provider reads the roll-up the last
+  `rcm_execution.rollup` left; it never recomputes one, so a reader that needs
+  it current rolls up first, as the report does.
+- **Typed references beside the bare ids.** A finding gains `criteria_refs`,
+  an observation `criterion_ref`. Every write path writes them —
+  `findings.add` and `update`, merges and consolidation, the loop's
+  `promote_observation`, `Workspace.merge_rcm`, a new observation — and
+  `criteria.finding_refs` / `observation_ref` read a record written before
+  either. For a finding, `rcm_refs` stays authoritative for RCM rows (every
+  stored finding has it and the frontend writes only it) and `criteria_refs`
+  for every other kind, so the two cannot disagree about a row. Neither is
+  filled in on hydration or on an existing observation: a new field on every
+  stored record would change its material hash and stale everything stamped
+  against it.
+- **Readers moved.** Findings: link validation, stale-reference warnings,
+  support checks (a test must serve one of the finding's criteria; "no
+  criteria reference"), the references a finding inherits from an
+  observation, the union a merge takes, and `rollups`, which gains
+  `by_criterion`. The report: its context gains `criteria`; linked tests,
+  scope limitations and the test count come from items' procedures; the
+  rating band reads result states (`not_met`, `no_conclusion`) rather than
+  control conclusions; a finding's process comes from its criteria's groups,
+  which also fixes the semantic fallback (the context's rows never carried a
+  `semantic_id`); a missing criterion is `broken_rcm_ref`, or
+  `broken_criteria_ref` for another kind. Consolidation's member view takes
+  its process from the item and carries `criterion_ref`.
+- **Still RCM-shaped**, for the next parts: the report's `rcm` table and
+  risk-distribution check, working papers (one per row), tests' own `rcm_id`
+  link, the roll-up itself, and the frontend, which reads `rcm_refs` and
+  `by_rcm`.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

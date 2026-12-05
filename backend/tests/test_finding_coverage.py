@@ -152,7 +152,9 @@ def test_a_finding_keeps_its_row_ref_and_process_after_the_row_is_regenerated(
     assert finding["rcm_refs"] == [row["id"]]
     assert any("no longer exists" in item for item in findings.evidence_warnings(ws, finding))
     # The report still places the finding under its process.
-    context = {"rcm": [{"id": replacement["id"], "semantic_id": replacement["semantic_id"], "process": "Procurement"}]}
+    context = {"criteria": [
+        {"ref": f"rcm:{replacement['id']}", "semantic_id": replacement["semantic_id"], "group": "Procurement"}
+    ]}
     assert report._finding_processes(context, finding) == "Procurement"
 
 

@@ -12,6 +12,7 @@ from .. import (
     projection_cache,
     artifact_kinds,
     artifact_provenance,
+    criteria,
     cycle_rulesets,
     doc_tests,
     document_requirements,
@@ -129,7 +130,7 @@ def _build(workspace: Workspace) -> dict:
                               body=str(item.get("narrative") or ""),
                               status=finding_status(item),
                               linked=[
-                                  *[f"rcm:{v}" for v in item.get("rcm_refs") or []],
+                                  *criteria.finding_refs(item),
                                   *[str(v) for v in item.get("test_refs") or []],
                                   *[f"procedure:{v}" for v in item.get("procedure_refs") or []],
                                   *[str(v) for v in item.get("execution_refs") or []],

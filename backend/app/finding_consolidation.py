@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import criteria
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
 
 FOLDER = ".consolidation"
@@ -589,7 +590,7 @@ def _member_view(workspace: Workspace):
     from . import doc_tests
 
     observations = {str(item.get("id") or ""): item for item in workspace.observations}
-    rows = {str(row.get("id")): row for row in workspace.rcm}
+    groups = {item.ref: item.group for item in criteria.items(workspace, procedures=False)}
     test_titles = {str(item.get("id")): str(item.get("title") or "") for item in workspace.data_tests}
     for item in doc_tests.list_tests(workspace):
         test_titles[str(item.get("id"))] = str(item.get("title") or "")
@@ -610,6 +611,7 @@ def _member_view(workspace: Workspace):
             return {"id": observation_id, "title": "", "process": "", "test_refs": [], "missing": True}
         test_id = str(item.get("test_id") or "")
         finding = standing.get(observation_id)
+        criterion = criteria.observation_ref(item)
         return {
             "id": observation_id,
             # The test's title says which control found it; an observation's
@@ -617,7 +619,8 @@ def _member_view(workspace: Workspace):
             "title": str(test_titles.get(test_id) or item.get("summary") or test_id),
             "test_title": test_titles.get(test_id, ""),
             "summary": str(item.get("summary") or ""),
-            "process": str((rows.get(str(item.get("rcm_id") or "")) or {}).get("process") or ""),
+            "process": groups.get(criterion, ""),
+            "criterion_ref": criterion,
             "rcm_id": str(item.get("rcm_id") or ""),
             "test_refs": [test_id] if test_id else [],
             "exception_count": int(item.get("exception_count") or 0),

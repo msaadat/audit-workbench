@@ -37,6 +37,7 @@ from typing import Callable
 
 from .. import (
     analytics,
+    criteria,
     cycle_rulesets,
     cycle_vouching,
     data_tests,
@@ -747,7 +748,7 @@ def _execute(workspace: Workspace, action: dict, run: dict) -> dict:
             {
                 **args,
                 "agent_run_id": run["id"],
-                "rcm_refs": [observation["rcm_id"]],
+                "criteria_refs": [criteria.observation_ref(observation)],
                 "test_refs": [observation["test_id"]],
                 "covered_test_refs": findings.covered_test_refs(
                     workspace, str(observation["id"])

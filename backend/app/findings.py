@@ -1,7 +1,7 @@
 """First-class audit findings with provenance and durable evidence links.
 
-A finding is a typed spine — severity, provenance, and the RCM/test/execution/
-evidence references that make it traceable — carrying one free-Markdown
+A finding is a typed spine — severity, provenance, and the criteria/test/
+execution/evidence references that make it traceable — carrying one free-Markdown
 ``narrative``. The narrative's shape is not defined here: it is defined by the
 workspace's ``finding`` template, whose ``##`` headings are the sections an
 auditor must complete before the finding can be confirmed for formal reporting.
@@ -16,7 +16,7 @@ import hashlib
 import json
 import uuid
 
-from . import artifact_provenance, cycle_vouching, doc_tests, templates_store
+from . import artifact_provenance, criteria, cycle_vouching, doc_tests, templates_store
 from .agent import store as agent_store
 from .evidence import normalize_anchor, normalize_many
 from .workspace_transactions import material_projection, rcm_material_projection
@@ -150,14 +150,16 @@ def evidence_warnings(workspace: Workspace, item: dict) -> list[str]:
             warnings.append(
                 f"Evidence source '{anchor['source_kind']}:{anchor['source_id']}' has changed since this finding was drafted."
             )
-    # A reference to a row that has since been removed — typically because the
-    # matrix was regenerated under new ids — is kept on the finding and named
-    # here, rather than being silently dropped. The semantic refs beside it are
-    # what still place the finding under its process.
-    known_rcm = {str(row.get("id")) for row in workspace.rcm}
-    for ref in item.get("rcm_refs") or []:
-        if str(ref) not in known_rcm:
-            warnings.append(f"RCM row '{ref}' no longer exists.")
+    # A reference to a criterion that has since been removed — typically an RCM
+    # row, because the matrix was regenerated under new ids — is kept on the
+    # finding and named here, rather than being silently dropped. The semantic
+    # refs beside it are what still place the finding under its process.
+    cited = criteria.finding_refs(item)
+    if cited:
+        known = criteria.known_refs(workspace)
+        for ref in cited:
+            if ref not in known:
+                warnings.append(f"{criteria.label(ref)} no longer exists.")
     test_refs = [str(value) for value in item.get("test_refs") or []]
     if test_refs:
         known_tests = _known_test_ids(workspace)
@@ -198,15 +200,15 @@ def _known_test_ids(workspace: Workspace) -> set[str]:
     }
 
 
-def _test_rcm_id(workspace: Workspace, test_id: str) -> str | None:
-    """The RCM row one test is linked to, or None when it is unlinked."""
+def _test_criterion(workspace: Workspace, test_id: str) -> str | None:
+    """The criterion one test is linked to, or None when it is unlinked."""
     record = next(
         (item for item in workspace.data_tests if str(item.get("id")) == str(test_id)),
         None,
     )
     if record is None and doc_tests.exists(workspace, str(test_id)):
         record = doc_tests.load_test(workspace, str(test_id))
-    return str(record.get("rcm_id") or "") or None if record else None
+    return criteria.test_criterion(record) or None if record else None
 
 
 def covered_test_refs(workspace: Workspace, observation_id: str) -> list[str]:
@@ -243,7 +245,7 @@ def covered_test_refs(workspace: Workspace, observation_id: str) -> list[str]:
 
 def _validate_links(
     workspace: Workspace,
-    rcm_refs: object,
+    criteria_refs: object,
     procedure_refs: object,
     test_refs: object = None,
     *,
@@ -257,30 +259,42 @@ def _validate_links(
     later save of that finding — the UI writes all its refs on each save —
     would lock the auditor out of a record that only needs its warning read.
     """
-    rcm = [str(value) for value in (rcm_refs or [])]
+    cited = criteria.normalize_many(criteria_refs)
     procedures = [str(value) for value in (procedure_refs or [])]
     tests = [str(value) for value in (test_refs or [])]
-    held_rcm = {str(value) for value in (existing or {}).get("rcm_refs") or []}
+    held = set(criteria.finding_refs(existing or {}))
     held_tests = {str(value) for value in (existing or {}).get("test_refs") or []}
-    known_rcm = {row.get("id") for row in workspace.rcm} | held_rcm
+    known = (criteria.known_refs(workspace) if set(cited) - held else set()) | held
     known_procedures = {row.get("id") for row in workspace.work_program}
     known_tests = (
         _known_test_ids(workspace) if set(tests) - held_tests else set()
     ) | held_tests
-    missing_rcm = next((value for value in rcm if value not in known_rcm), None)
+    missing_criterion = next((value for value in cited if value not in known), None)
     missing_procedure = next((value for value in procedures if value not in known_procedures), None)
     missing_test = next((value for value in tests if value not in known_tests), None)
-    if missing_rcm:
-        raise WorkspaceError(f"RCM reference '{missing_rcm}' does not exist.")
+    if missing_criterion:
+        raise WorkspaceError(f"{criteria.label(missing_criterion)} does not exist.")
     if missing_procedure:
         raise WorkspaceError(f"Procedure reference '{missing_procedure}' does not exist.")
     if missing_test:
         raise WorkspaceError(f"Test reference '{missing_test}' does not exist.")
     return (
-        list(dict.fromkeys(rcm)),
+        cited,
         list(dict.fromkeys(procedures)),
         list(dict.fromkeys(tests)),
     )
+
+
+def _changed_criteria(item: dict, changes: dict) -> list[str]:
+    """The criteria a finding cites once ``changes`` apply.
+
+    ``criteria_refs`` given is the whole list. ``rcm_refs`` alone — what the
+    frontend still sends — replaces the RCM rows and keeps any other kind's
+    reference the finding already carries.
+    """
+    if "criteria_refs" in changes and "rcm_refs" not in changes:
+        return criteria.normalize_many(changes["criteria_refs"])
+    return criteria.finding_refs({**item, **changes})
 
 
 def _severity(value: object) -> str:
@@ -341,7 +355,7 @@ def narrative_issues(workspace: Workspace, item: dict) -> list[str]:
 
 def _reference_issues(
     workspace: Workspace,
-    rcm_refs: set[str],
+    criteria_refs: set[str],
     test_refs: set[str],
     execution_refs: object,
 ) -> list[str]:
@@ -366,9 +380,9 @@ def _reference_issues(
         if test_id not in known_tests:
             issues.append(f"missing test {test_id}")
             continue
-        linked_row = _test_rcm_id(workspace, test_id)
-        if linked_row not in rcm_refs:
-            issues.append(f"test {test_id} is not covered by the finding's RCM links")
+        linked = _test_criterion(workspace, test_id)
+        if linked not in criteria_refs:
+            issues.append(f"test {test_id} is not covered by the finding's criteria links")
     for value in execution_refs or []:
         kind, separator, source_id = str(value).partition(":")
         if not separator or kind not in {"datatest", "doctest"}:
@@ -418,7 +432,7 @@ def observation_support_issues(workspace: Workspace, observation: dict) -> list[
     here by design: they say the draft is incomplete, not that drafting it is
     futile.
     """
-    rcm_id = str(observation.get("rcm_id") or "")
+    criterion = criteria.observation_ref(observation)
     test_id = str(observation.get("test_id") or "")
     execution_ref = str(observation.get("execution_ref") or "")
     issues: list[str] = []
@@ -427,8 +441,8 @@ def observation_support_issues(workspace: Workspace, observation: dict) -> list[
             f"observation is covered by a duplicate test's observation "
             f"{observation['covered_by']} on the same row"
         )
-    if not rcm_id:
-        issues.append("no RCM reference")
+    if not criterion:
+        issues.append("no criteria reference")
     if not test_id:
         issues.append("no test reference")
     if not execution_ref:
@@ -436,7 +450,7 @@ def observation_support_issues(workspace: Workspace, observation: dict) -> list[
     issues.extend(
         _reference_issues(
             workspace,
-            {rcm_id} if rcm_id else set(),
+            {criterion} if criterion else set(),
             {test_id} if test_id else set(),
             [execution_ref] if execution_ref else [],
         )
@@ -447,10 +461,10 @@ def observation_support_issues(workspace: Workspace, observation: dict) -> list[
 def support_issues(workspace: Workspace, item: dict) -> list[str]:
     """Return deterministic blockers to treating a draft as a formal finding."""
     issues = narrative_issues(workspace, item)
-    rcm_refs = {str(value) for value in item.get("rcm_refs") or []}
+    criteria_refs = set(criteria.finding_refs(item))
     test_refs = {str(value) for value in item.get("test_refs") or []}
-    if not rcm_refs:
-        issues.append("no RCM reference")
+    if not criteria_refs:
+        issues.append("no criteria reference")
     if not test_refs:
         issues.append("no test reference")
     if not item.get("execution_refs"):
@@ -461,7 +475,7 @@ def support_issues(workspace: Workspace, item: dict) -> list[str]:
     # finding may cite a different test from the one the observation names, and
     # that citation is what has to hold up.
     issues.extend(
-        _reference_issues(workspace, rcm_refs, test_refs, item.get("execution_refs"))
+        _reference_issues(workspace, criteria_refs, test_refs, item.get("execution_refs"))
     )
     observation_id = str(item.get("source_observation_id") or "")
     if observation_id:
@@ -561,12 +575,13 @@ def add(workspace: Workspace, payload: dict, *, source: str = "manual") -> dict:
         raise WorkspaceError("Finding title is required.")
     if source not in SOURCES:
         raise WorkspaceError("Finding source is not supported.")
-    rcm_refs, procedure_refs, test_refs = _validate_links(
+    criteria_refs, procedure_refs, test_refs = _validate_links(
         workspace,
-        payload.get("rcm_refs"),
+        criteria.finding_refs(payload),
         payload.get("procedure_refs"),
         payload.get("test_refs"),
     )
+    rcm_refs = criteria.ids_of_kind(criteria_refs, criteria.LEGACY_KIND)
     execution_refs = [
         str(value) for value in (payload.get("execution_refs") or []) if str(value).strip()
     ]
@@ -599,6 +614,7 @@ def add(workspace: Workspace, payload: dict, *, source: str = "manual") -> dict:
         "narrative": str(payload.get("narrative") or "").strip()
         or narrative_scaffold(workspace),
         "management_response": str(payload.get("management_response") or ""),
+        "criteria_refs": criteria_refs,
         "rcm_refs": rcm_refs,
         "rcm_semantic_refs": rcm_semantic_refs(
             workspace, rcm_refs, payload.get("rcm_semantic_refs")
@@ -659,7 +675,7 @@ def update(
     item = _record(workspace, finding_id)
     allowed = {
         "title", "severity", "narrative", "management_response", "rcm_refs",
-        "procedure_refs", "test_refs", "execution_refs", "evidence_refs",
+        "criteria_refs", "procedure_refs", "test_refs", "execution_refs", "evidence_refs",
         "cause_pending", "auditor_confirmed",
     }
     legacy = [field for field in LEGACY_NARRATIVE_FIELDS if field in changes]
@@ -674,16 +690,18 @@ def update(
         raise WorkspaceError("Finding title is required.")
     if "severity" in changes:
         changes = {**changes, "severity": _severity(changes["severity"])}
-    if "rcm_refs" in changes or "procedure_refs" in changes or "test_refs" in changes:
-        rcm_refs, procedure_refs, test_refs = _validate_links(
+    if {"rcm_refs", "criteria_refs", "procedure_refs", "test_refs"} & set(changes):
+        criteria_refs, procedure_refs, test_refs = _validate_links(
             workspace,
-            changes.get("rcm_refs", item.get("rcm_refs")),
+            _changed_criteria(item, changes),
             changes.get("procedure_refs", item.get("procedure_refs")),
             changes.get("test_refs", item.get("test_refs")),
             existing=item,
         )
+        rcm_refs = criteria.ids_of_kind(criteria_refs, criteria.LEGACY_KIND)
         changes = {
             **changes,
+            "criteria_refs": criteria_refs,
             "rcm_refs": rcm_refs,
             # Derived, never patched: the semantic refs follow the row refs,
             # and a semantic ref kept from a row that has gone stays kept.
@@ -730,8 +748,8 @@ def update(
             )
     for key, value in changes.items():
         if key in (
-            "rcm_refs", "rcm_semantic_refs", "procedure_refs", "test_refs",
-            "execution_refs", "evidence_refs",
+            "rcm_refs", "criteria_refs", "rcm_semantic_refs", "procedure_refs",
+            "test_refs", "execution_refs", "evidence_refs",
         ):
             item[key] = value
         elif key in ("cause_pending", "auditor_confirmed"):
@@ -900,7 +918,8 @@ def observation_references(
     standing on several observations is the union of these, whichever path
     joined them: a group decided before drafting, or a merge of drafts.
     """
-    rcm_id = str(observation.get("rcm_id") or "")
+    criterion = criteria.observation_ref(observation)
+    rcm_ids = criteria.ids_of_kind([criterion], criteria.LEGACY_KIND)
     test_id = str(observation.get("test_id") or "")
     execution_ref = str(observation.get("execution_ref") or "")
     evidence = list(observation.get("evidence_refs") or [])
@@ -908,9 +927,10 @@ def observation_references(
     if anchor:
         evidence.append(anchor)
     return {
-        "rcm_refs": [rcm_id] if rcm_id else [],
+        "criteria_refs": [criterion] if criterion else [],
+        "rcm_refs": rcm_ids,
         "rcm_semantic_refs": rcm_semantic_refs(
-            workspace, [rcm_id] if rcm_id else [], [observation.get("rcm_semantic_id")]
+            workspace, rcm_ids, [observation.get("rcm_semantic_id")]
         ),
         "test_refs": [test_id] if test_id else [],
         "covered_test_refs": covered_test_refs(workspace, str(observation.get("id") or "")),
@@ -924,6 +944,14 @@ def union_references(item: dict, *sources: dict) -> None:
     for key in ("rcm_refs", "test_refs", "covered_test_refs", "execution_refs", "procedure_refs"):
         if key in item or any(key in source for source in sources):
             item[key] = _union(item.get(key), *(source.get(key) for source in sources))
+    # Read through the interface, so a source written before 4c — bare
+    # ``rcm_refs`` only — still contributes its criteria.
+    criteria.sync_finding_refs(
+        item,
+        criteria.normalize_many(
+            [*criteria.finding_refs(item), *(ref for source in sources for ref in criteria.finding_refs(source))]
+        ),
+    )
     item["covered_test_refs"] = [
         value for value in item.get("covered_test_refs") or [] if value not in set(item.get("test_refs") or [])
     ]
@@ -1177,18 +1205,26 @@ def promote(workspace: Workspace, run_id: str, agent_finding_id: str) -> dict:
 
 
 def rollups(workspace: Workspace) -> dict:
+    """Findings counted by what they cite. ``by_criterion`` is keyed by typed
+    criteria refs; ``by_rcm`` is its RCM part under bare row ids, which the
+    matrix grid still reads."""
+    by_criterion: dict[str, list[dict]] = {}
     by_rcm: dict[str, list[dict]] = {}
     by_procedure: dict[str, list[dict]] = {}
     by_test: dict[str, list[dict]] = {}
     for item in workspace.findings:
         summary = {key: item.get(key) for key in ("id", "title", "severity")}
-        for ref in item.get("rcm_refs") or []:
-            by_rcm.setdefault(ref, []).append(summary)
+        for ref in criteria.finding_refs(item):
+            by_criterion.setdefault(ref, []).append(summary)
+            kind, item_id = criteria.parse(ref)
+            if kind == criteria.LEGACY_KIND:
+                by_rcm.setdefault(item_id, []).append(summary)
         for ref in item.get("procedure_refs") or []:
             by_procedure.setdefault(ref, []).append(summary)
         for ref in item.get("test_refs") or []:
             by_test.setdefault(ref, []).append(summary)
     return {
+        "by_criterion": by_criterion,
         "by_rcm": by_rcm,
         "by_test": by_test,
         "by_procedure": by_procedure,

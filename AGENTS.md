@@ -299,6 +299,16 @@ backend/app/
 |                                ``complete``, so part of a document never
 |                                reads as the whole
 |- evidence.py                 - typed evidence anchors and provenance helpers
+|- criteria.py                 - the criteria interface (framework 4c): items
+|                                with a typed ref (``rcm:<id>``), criterion,
+|                                linked procedures and a result in a shared
+|                                vocabulary (met / partly_met / not_met / ...),
+|                                from registered providers — the RCM first.
+|                                Findings, the report and consolidation read
+|                                criteria through it. A finding's
+|                                ``criteria_refs`` and an observation's
+|                                ``criterion_ref`` stand beside ``rcm_refs`` /
+|                                ``rcm_id``, which stay authoritative for rows
 |- findings.py                 - evidence-linked findings CRUD, promotion, and
 |                                template-derived narrative completeness
 |- report.py                   - draft report generation, reconciliation, QA

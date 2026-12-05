@@ -22,6 +22,7 @@ import { plural } from '../../format'
 export const ISSUE_HEADINGS: Record<string, string> = {
   broken_evidence: 'A finding cites evidence that cannot be resolved',
   broken_rcm_ref: 'A finding references an RCM row that no longer exists',
+  broken_criteria_ref: 'A finding references a criterion that no longer exists',
   broken_report_citation: 'The report cites a finding that no longer exists',
   broken_test_ref: 'A finding references a test that no longer exists',
   duplicate_finding: 'Two findings report nearly the same thing',
