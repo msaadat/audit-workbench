@@ -23,6 +23,8 @@ from ..workflow import (
 )
 from ..workflows import audit as audit_workflow
 from .doc_tests import DOCUMENT_TEST_CONTEXT, document_test_units
+from ._shared import narrows_rows as _narrows_rows
+from ._shared import requirements_only as _requirements_only
 from ._shared import rows as _rows
 from ._shared import single_unit as _single
 from ._shared import target_rcm_ids as _target_rcm_ids
@@ -181,6 +183,18 @@ def _rollup_ready(workspace: Workspace, scope: dict) -> Readiness:
     is what the evidence said when it was last computed; a test concluded since
     would otherwise leave the capability reporting work that no longer exists.
     """
+    # A requirement answered "No" is a result the roll-up raises an
+    # observation from, as it does from a failed test. Only a roll-up over
+    # every criterion does, so a request naming rows does not ask about them.
+    if not _narrows_rows(workspace, scope) and not rcm_execution.answer_observations_current(
+        workspace
+    ):
+        return Readiness(
+            "missing",
+            ("answers recording an exception are not yet observations",),
+        )
+    if _requirements_only(workspace, scope):
+        return Readiness("satisfied", details={"answers_only": True})
     rcm_rows = _rows(workspace, scope)
     missing = [row["id"] for row in rcm_rows if not row.get("execution_rollup")]
     if missing:
@@ -220,8 +234,9 @@ def _results_rolled_up() -> Capability:
         invalidate_on=("execution",),
         produces=("observation",),
         # Its readiness reads the rows in scope, so a run naming rows rolls
-        # them up rather than leaving them for a scoped run to skip.
-        accepts_refs=("rcm",),
+        # them up rather than leaving them for a scoped run to skip; and the
+        # answers, so a run naming a register raises its observations.
+        accepts_refs=("rcm", "requirement_register"),
     )
 
 

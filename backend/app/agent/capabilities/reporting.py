@@ -188,7 +188,7 @@ def _finding_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
             f"Draft finding — {item.get('summary') or item['id']}",
             (
                 f"observation:{item['id']}",
-                f"rcm:{item['rcm_id']}",
+                f"rcm:{item['rcm_id']}" if item.get("rcm_id") else str(item.get("criterion_ref") or ""),
                 str(item.get("execution_ref") or "").rsplit(":", 1)[0]
                 if str(item.get("execution_ref") or "").count(":") > 1
                 else str(item.get("execution_ref") or ""),
@@ -222,7 +222,7 @@ def _findings_drafted() -> Capability:
         invalidate_on=("observation", "consolidation"),
     
         produces=("finding",),
-        accepts_refs=("observation", "finding", "rcm"),
+        accepts_refs=("observation", "finding", "rcm", "requirement_register"),
         redoes_named=("finding", "observation"),
     )
 

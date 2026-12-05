@@ -15,8 +15,12 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Mapping
 
-from . import artifact_provenance, criteria, cycle_vouching, doc_tests, templates_store
+from . import (
+    artifact_provenance, criteria, cycle_vouching, doc_tests, requirement_registers,
+    templates_store,
+)
 from .agent import store as agent_store
 from .evidence import normalize_anchor, normalize_many
 from .workspace_transactions import material_projection, rcm_material_projection
@@ -96,6 +100,15 @@ def artifact(workspace: Workspace, source_kind: str, source_id: str) -> dict | N
             return None
         item = doc_tests.load_test(workspace, source_id)
         return {"item": item, "sha1": doc_tests.test_evidence_sha1(item)}
+    elif source_kind == "answer":
+        # A requirement's answer: hashed over what it states, so answering
+        # another requirement, or re-saving this one unchanged, is not a change.
+        resolved = requirement_registers.resolve_answer(workspace, source_id)
+        if resolved is None or resolved[3] is None:
+            return None
+        record, requirement, column, cell = resolved
+        item = requirement_registers.answer_material(record, requirement, column, cell)
+        return {"item": item, "sha1": _canonical_sha1(item)}
     elif source_kind == "table":
         item = next((row for row in workspace.tables if row.get("name") == source_id), None)
         if item is None:
@@ -385,8 +398,22 @@ def _reference_issues(
             issues.append(f"test {test_id} is not covered by the finding's criteria links")
     for value in execution_refs or []:
         kind, separator, source_id = str(value).partition(":")
-        if not separator or kind not in {"datatest", "doctest"}:
+        if not separator or kind not in {"datatest", "doctest", requirement_registers.ANSWER_KIND}:
             issues.append(f"invalid execution reference {value}")
+            continue
+        if kind == requirement_registers.ANSWER_KIND:
+            # An answer is its own procedure's result: the requirement it
+            # answers must be among the finding's criteria, as a test must be.
+            resolved = requirement_registers.resolve_answer(workspace, source_id)
+            if resolved is None or resolved[3] is None:
+                issues.append(f"missing answer {value}")
+                continue
+            register_id, item_id, _column = requirement_registers.split_answer_id(source_id)
+            requirement = criteria.ref(
+                requirement_registers.CRITERIA_KIND, f"{register_id}/{item_id}"
+            )
+            if requirement not in criteria_refs:
+                issues.append(f"answer {value} is not covered by the finding's criteria links")
             continue
         if kind == "datatest":
             from . import data_tests
@@ -417,6 +444,35 @@ def _reference_issues(
     return issues
 
 
+def answered_only(execution_refs: object) -> bool:
+    """Whether every execution a finding cites is a requirement's answer.
+
+    Such a finding has no test to cite: the person who answered the
+    requirement performed the procedure, and the answer is its result.
+    """
+
+    values = [str(value) for value in execution_refs or () if str(value)]
+    return bool(values) and all(
+        value.partition(":")[0] == requirement_registers.ANSWER_KIND for value in values
+    )
+
+
+def current_answer_exception(workspace: Workspace, observation: Mapping) -> bool:
+    """Whether the answer an observation was raised from still says what it
+    did: answered, an exception, and unchanged since."""
+
+    stored = observation.get("answer") if isinstance(observation.get("answer"), Mapping) else {}
+    answer_id = str(observation.get("execution_ref") or "").partition(":")[2]
+    resolved = requirement_registers.resolve_answer(workspace, answer_id)
+    if resolved is None or resolved[3] is None:
+        return False
+    record, requirement, column, cell = resolved
+    if cell.get("state") not in requirement_registers.EXCEPTION_STATES:
+        return False
+    material = requirement_registers.answer_material(record, requirement, column, cell)
+    return _canonical_sha1(material) == stored.get("answer_sha1")
+
+
 def observation_support_issues(workspace: Workspace, observation: dict) -> list[str]:
     """Blockers a finding drafted from this observation would inherit.
 
@@ -443,7 +499,7 @@ def observation_support_issues(workspace: Workspace, observation: dict) -> list[
         )
     if not criterion:
         issues.append("no criteria reference")
-    if not test_id:
+    if not test_id and not answered_only([execution_ref]):
         issues.append("no test reference")
     if not execution_ref:
         issues.append("no execution-result reference")
@@ -465,7 +521,7 @@ def support_issues(workspace: Workspace, item: dict) -> list[str]:
     test_refs = {str(value) for value in item.get("test_refs") or []}
     if not criteria_refs:
         issues.append("no criteria reference")
-    if not test_refs:
+    if not test_refs and not answered_only(item.get("execution_refs")):
         issues.append("no test reference")
     if not item.get("execution_refs"):
         issues.append("no execution-result reference")
@@ -498,6 +554,10 @@ def support_issues(workspace: Workspace, item: dict) -> list[str]:
             issues.append(
                 f"source observation {observation_id} is covered by a duplicate "
                 f"test's observation {observation['covered_by']} on the same row"
+            )
+        elif observation.get("answer") and not current_answer_exception(workspace, observation):
+            issues.append(
+                f"source observation {observation_id}'s answer no longer records an exception"
             )
         elif observation.get("cycle_item_id"):
             test_id = str(observation.get("test_id") or "")

@@ -636,7 +636,7 @@ export interface CriterionRef extends EvidenceRef {
 
 export interface EvidenceRef {
   id: string
-  source_kind: 'document' | 'table' | 'analysis' | 'ruleset' | 'doctest' | 'procedure' | 'rcm' | 'datatest'
+  source_kind: 'document' | 'table' | 'analysis' | 'ruleset' | 'doctest' | 'procedure' | 'rcm' | 'datatest' | 'answer'
   source_id: string
   source_sha1: string | null
   page: number | null

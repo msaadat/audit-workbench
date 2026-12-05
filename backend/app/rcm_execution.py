@@ -20,6 +20,7 @@ from . import (
     data_test_redundancy,
     data_tests,
     doc_tests,
+    requirement_registers,
 )
 from .evidence import normalize_anchor
 from .workspace_transactions import canonical_sha1, material_projection
@@ -453,6 +454,139 @@ def _raised_under(criterion: criteria.Item) -> dict:
         "rcm_semantic_id": criterion.semantic_id,
         "criterion_ref": criterion.ref,
     }
+
+
+#: An observation raised from a requirement's answer, not a test's result.
+ANSWER_CLASSIFICATION = "answer"
+
+
+def _answer_anchor(source_kind: str, source_id: str, source_sha1: str | None, **fields) -> dict:
+    """An anchor with an id derived from what it points at, so refreshing an
+    observation's evidence on every roll-up is not a change."""
+
+    identity = f"{source_kind}:{source_id}:{fields.get('field') or ''}"
+    return normalize_anchor({
+        "id": "EV-" + canonical_sha1(identity)[:10].upper(),
+        "source_kind": source_kind,
+        "source_id": source_id,
+        "source_sha1": source_sha1,
+        **fields,
+    })
+
+
+def _answer_evidence(
+    workspace: Workspace, answer_id: str, material: Mapping, sha1: str
+) -> list[dict]:
+    """The answer itself, then each document named as its support."""
+
+    anchors = [_answer_anchor(
+        requirement_registers.ANSWER_KIND, answer_id, sha1,
+        item_id=material["item_id"], field=material["column_id"],
+        excerpt=str(material.get("note") or "")[:500],
+    )]
+    documents = {str(document.get("id")): document for document in workspace.documents}
+    for support in material.get("support") or ():
+        kind, _, source_id = str(support).partition(":")
+        document = documents.get(source_id.split("#", 1)[0]) if kind == "document" else None
+        if document is not None:
+            anchors.append(_answer_anchor("document", str(document["id"]), document.get("sha1")))
+    return anchors
+
+
+def _answer_summary(material: Mapping) -> str:
+    requirement = str(material.get("requirement") or "").strip()
+    note = str(material.get("note") or "").strip()
+    text = (
+        f"{material.get('column') or 'Answer'}: {material.get('value')} — "
+        f"{requirement or 'requirement ' + str(material.get('item_id'))}."
+    )
+    return f"{text} {note}" if note else text
+
+
+def sync_answer_observations(workspace: Workspace) -> None:
+    """Raise an observation from every answer that records an exception.
+
+    A checklist answered "No" is the exception: the person who answered it
+    performed the procedure, and the answer is its result. Each such answer
+    — a result cell of an answer column stating not met or partly met — is
+    an observation keyed by its ``answer:`` reference, raised under the
+    requirement, citing the answer and the documents named beside it. An
+    answer changed to met, cleared, or whose requirement or register is
+    gone leaves its observation ``resolved``, as a ruled data-test exception
+    does. Gap-assessment coverage is not an answer and raises nothing.
+    """
+
+    active: set[str] = set()
+    for record in requirement_registers.registers(workspace):
+        for item in requirement_registers.items(record):
+            if not item.get("id"):
+                continue
+            criterion_ref = criteria.ref(
+                requirement_registers.CRITERIA_KIND, f"{record['id']}/{item['id']}"
+            )
+            for column, cell in requirement_registers.answer_exceptions(record, item):
+                answer_ref = requirement_registers.answer_ref(record["id"], item["id"], column["id"])
+                answer_id = answer_ref.partition(":")[2]
+                material = requirement_registers.answer_material(record, item, column, cell)
+                sha1 = canonical_sha1(material)
+                active.add(answer_ref)
+                _observation(
+                    workspace,
+                    rcm_id="",
+                    test_id="",
+                    criterion_ref=criterion_ref,
+                    execution_ref=answer_ref,
+                    observation_key=answer_ref,
+                    exception_count=1,
+                    classification=ANSWER_CLASSIFICATION,
+                    summary=_answer_summary(material),
+                    outcome="exception",
+                    evidence_refs=_answer_evidence(workspace, answer_id, material, sha1),
+                    details={
+                        "answer": {
+                            "register_id": record["id"],
+                            "item_id": item["id"],
+                            "column_id": column["id"],
+                            "value": material["value"],
+                            "state": material["state"],
+                            "by": material["by"],
+                            "answer_sha1": sha1,
+                        },
+                    },
+                )
+    for observation in workspace.observations:
+        if (
+            observation.get("classification") == ANSWER_CLASSIFICATION
+            and str(observation.get("observation_key") or "") not in active
+            and observation.get("outcome") != "resolved"
+        ):
+            observation.update(outcome="resolved", updated=workspace._updated_now())
+
+
+def answer_observations_current(workspace: Workspace) -> bool:
+    """Whether the stored observations already say what every answer does:
+    one open observation per exception answer, at the answer's hash, and
+    none open for an answer that no longer is one."""
+
+    expected: dict[str, str] = {}
+    for record in requirement_registers.registers(workspace):
+        for item in requirement_registers.items(record):
+            if not item.get("id"):
+                continue
+            for column, cell in requirement_registers.answer_exceptions(record, item):
+                material = requirement_registers.answer_material(record, item, column, cell)
+                expected[
+                    requirement_registers.answer_ref(record["id"], item["id"], column["id"])
+                ] = canonical_sha1(material)
+    stored = {
+        str(observation.get("observation_key") or ""): str(
+            (observation.get("answer") or {}).get("answer_sha1") or ""
+        )
+        for observation in workspace.observations
+        if observation.get("classification") == ANSWER_CLASSIFICATION
+        and observation.get("outcome") != "resolved"
+    }
+    return stored == expected
 
 
 def _rollup_datatest(
@@ -958,6 +1092,10 @@ def rollup(
             "criterion_ref": criterion.ref,
             **row_rollup,
         })
+    # Answers are results too, and only a roll-up over every criterion
+    # touches them: one scoped to rows leaves the registers as they stand.
+    if selected_rcm_ids is None:
+        sync_answer_observations(workspace)
     after_sha1 = canonical_sha1(
         material_projection({
             "rcm": workspace.rcm,

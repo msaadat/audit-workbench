@@ -388,11 +388,20 @@ backend/app/
 |                                from the registers page), else every file
 |                                holding items, else the matrix
 |- findings.py                 - evidence-linked findings CRUD, promotion, and
-|                                template-derived narrative completeness
+|                                template-derived narrative completeness. A
+|                                finding citing only answers
+|                                (``answer:<register>/<item>/<column>``)
+|                                needs no test: the answer is its procedure's
+|                                result and its evidence
 |- report.py                   - draft report generation, reconciliation, QA
 |- rcm_execution.py            - coverage, the per-criterion roll-up,
 |                                observations, completion, and RCM
-|                                working-paper assembly
+|                                working-paper assembly. A roll-up not scoped
+|                                to rows also raises an observation from each
+|                                register answer that is not met or partly
+|                                met (``sync_answer_observations``), resolved
+|                                when the answer changes; a gap assessment's
+|                                coverage raises none
 |- working_papers.py           - legacy working-paper compatibility layer
 |- templates_store.py          - editable markdown template persistence and the
 |                                shared `##`-section parsing those templates

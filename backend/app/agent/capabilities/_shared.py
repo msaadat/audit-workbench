@@ -391,11 +391,55 @@ def scoped_observations(workspace: Workspace, scope: dict) -> list[dict]:
             item for item in workspace.observations
             if str(item.get("id") or "") in named
         ]
-    selected_rcm_ids = set(target_rcm_ids(workspace, scope))
+    # A requirement's observations — raised from its answers, or from tests
+    # linked to it — have no row. They are in scope when nothing narrows the
+    # request, or when it names the requirement or its register; naming only
+    # requirements leaves the matrix's observations out.
+    named_criteria = named_requirement_refs(scope)
+    narrowed = narrows_rows(workspace, scope)
+    selected_rcm_ids = (
+        set() if named_criteria and not narrowed else set(target_rcm_ids(workspace, scope))
+    )
+
+    def requirement_in_scope(item: dict) -> bool:
+        reference = str(item.get("criterion_ref") or "")
+        if not reference.startswith("requirement:"):
+            return False
+        if not named_criteria:
+            return not narrowed
+        register = "requirement_register:" + reference.partition(":")[2].split("/", 1)[0]
+        return reference in named_criteria or register in named_criteria
+
     return [
         item for item in workspace.observations
-        if item.get("rcm_id") in selected_rcm_ids
+        if (item.get("rcm_id") and item.get("rcm_id") in selected_rcm_ids)
+        or (not item.get("rcm_id") and requirement_in_scope(item))
     ]
+
+
+def narrows_rows(workspace: Workspace, scope: dict) -> bool:
+    """Whether the request named anything that selects rows of the matrix."""
+
+    selected = target_scope(workspace, scope)
+    return bool(
+        selected.rcm_ids or selected.test_ids or selected.observation_ids or selected.finding_ids
+    )
+
+
+def requirements_only(workspace: Workspace, scope: dict) -> bool:
+    """Whether the request named requirements or registers and no row."""
+
+    return bool(named_requirement_refs(scope)) and not narrows_rows(workspace, scope)
+
+
+def named_requirement_refs(scope: dict) -> set[str]:
+    """The requirements and registers a request named."""
+
+    return {
+        str(value)
+        for value in scope.get("target_refs") or ()
+        if str(value).partition(":")[0] in ("requirement", "requirement_register")
+    }
 
 
 def eligible_observations(workspace: Workspace, scope: dict | None = None) -> list[dict]:

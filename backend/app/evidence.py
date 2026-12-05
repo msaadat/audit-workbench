@@ -8,7 +8,9 @@ import uuid
 from .workspaces import WorkspaceError
 
 SOURCE_KINDS = {
-    "document", "table", "analysis", "ruleset", "doctest", "procedure", "rcm", "datatest"
+    "document", "table", "analysis", "ruleset", "doctest", "procedure", "rcm", "datatest",
+    # One answer of a requirement register: ``<register>/<item>/<column>``.
+    "answer",
 }
 
 

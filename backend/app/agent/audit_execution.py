@@ -69,6 +69,7 @@ from .capabilities import tests as test_capabilities
 from .capabilities._shared import (
     named_observation_ids,
     named_test_ids_for_row,
+    narrows_rows,
     target_rcm_ids,
 )
 from .capabilities.doc_tests import assessment_pairs
@@ -2652,7 +2653,12 @@ class AuditWorkflowExecution(ActionExecution):
         generic deterministic path does not. No model call or approval is involved.
         """
         self.ws = subject
-        scoped = set(target_rcm_ids(self.ws, workflow_scope(self.run)))
+        scope = workflow_scope(self.run)
+        # A request that names no row rolls up every criterion, the registers'
+        # answers included; naming rows rolls up those rows alone.
+        scoped = (
+            set(target_rcm_ids(self.ws, scope)) if narrows_rows(self.ws, scope) else None
+        )
         try:
             # Said before the roll-up reads them, because a conclusion this run
             # adopted on the auditor's behalf is the part of the result they

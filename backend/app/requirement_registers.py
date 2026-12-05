@@ -802,6 +802,90 @@ def checklist_from_document(workspace: Workspace, document_id: str) -> dict:
     return record
 
 
+# -- answers as procedures ------------------------------------------------------
+#
+# A checklist answered "No" is an exception found by the person who answered
+# it: on a branch visit the answer *is* the procedure — the vault was counted,
+# the key register was looked at. The roll-up raises an observation from each
+# such answer (``rcm_execution``), keyed by the answer's reference, and a
+# finding drafted from it cites the answer as its execution and its evidence,
+# where a tested criterion cites a test's result. A gap assessment's coverage
+# verdicts are not answers in this sense: they judge the policy's design, and
+# raise nothing.
+
+ANSWER_KIND = "answer"
+#: The answer states that are exceptions.
+EXCEPTION_STATES = ("not_met", "partly_met")
+
+
+def answer_ref(register_id: str, item_id: str, column_id: str) -> str:
+    """The reference an answer is cited by: one cell of an answer column."""
+    return f"{ANSWER_KIND}:{register_id}/{item_id}/{column_id}"
+
+
+def split_answer_id(value: str) -> tuple[str, str, str]:
+    """``<register>/<item>/<column>`` into its parts; empty strings if malformed."""
+    parts = str(value or "").split("/")
+    if len(parts) != 3 or not all(parts):
+        return "", "", ""
+    return parts[0], parts[1], parts[2]
+
+
+def answer_exceptions(record: Mapping, item: Mapping) -> list[tuple[dict, dict]]:
+    """The item's answers that record an exception: ``(column, cell)`` for each
+    answer column of type result whose cell is not met or partly met."""
+
+    cells = dict(item.get("cells") or {})
+    found = []
+    for column in answer_columns(record):
+        if column.get("type") != "result":
+            continue
+        cell = cells.get(column["id"])
+        if isinstance(cell, Mapping) and cell.get("state") in EXCEPTION_STATES:
+            found.append((column, dict(cell)))
+    return found
+
+
+def answer_material(record: Mapping, item: Mapping, column: Mapping, cell: Mapping) -> dict:
+    """What an answer states, as its evidence is hashed: the requirement it
+    answers, the answer, the note and support beside it, and who gave it —
+    not when, so re-saving the same answer is not a change."""
+
+    return {
+        "register_id": str(record.get("id") or ""),
+        "item_id": str(item.get("id") or ""),
+        "column_id": str(column.get("id") or ""),
+        "column": str(column.get("title") or ""),
+        "requirement": str(item.get("requirement") or ""),
+        "value": cell.get("value"),
+        "state": cell.get("state"),
+        "note": str(cell.get("note") or ""),
+        "support": list(cell.get("support") or []),
+        "by": cell.get("by"),
+    }
+
+
+def resolve_answer(
+    workspace: Workspace, answer_id: str
+) -> tuple[dict, dict, dict, dict | None] | None:
+    """``(register, item, column, cell)`` for ``<register>/<item>/<column>``,
+    the cell ``None`` when unanswered; ``None`` when any part is gone or the
+    column is not an answer column."""
+
+    register_id, item_id, column_id = split_answer_id(answer_id)
+    record = find(workspace, register_id) if register_id else None
+    item = find_item(record, item_id) if record else None
+    if record is None or item is None:
+        return None
+    column = next(
+        (value for value in answer_columns(record) if value.get("id") == column_id), None
+    )
+    if column is None:
+        return None
+    cell = dict(item.get("cells") or {}).get(column_id)
+    return record, item, column, dict(cell) if isinstance(cell, Mapping) else None
+
+
 def gap_columns(record: Mapping) -> list[dict]:
     return [
         column for column in columns(record)

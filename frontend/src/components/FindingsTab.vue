@@ -688,6 +688,9 @@ function openEvidence(value: EvidenceRef) {
     void nav.replace('data-tests', { test: value.source_id.split(':')[0] })
   } else if (value.source_kind === 'analysis' || value.source_kind === 'ruleset') {
     void nav.replace('data-tests')
+  } else if (value.source_kind === 'answer') {
+    // `<register>/<item>/<column>`: the checklist the answer was given in.
+    void nav.replace('registers', { register: value.source_id.split('/')[0] })
   } else showAnchor(value)
 }
 /** Whether one anchor is the one the finding's warning is about. */

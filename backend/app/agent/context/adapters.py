@@ -2973,15 +2973,21 @@ _FINDING_OBSERVATION_FIELDS = (
 )
 
 
-def _finding_observation_material(
-    workspace: Workspace, observation: Mapping[str, object]
-) -> dict[str, object]:
-    """One observation, its row, its test, its result and its flagged rows."""
-    from ... import findings
+_FINDING_REQUIREMENT_FIELDS = (
+    "requirement", "actor", "timing", "threshold", "evidence_expected", "section",
+)
 
-    test_id = str(observation.get("test_id") or "")
-    kind, _separator, _source_id = str(observation.get("execution_ref") or "").partition(":")
-    test = _spec_test_record(workspace, kind or "doctest", test_id)
+
+def _finding_criterion(
+    workspace: Workspace, observation: Mapping[str, object]
+) -> tuple[dict, str, dict]:
+    """The criterion an observation was raised under, as the draft reads it:
+    ``(projection, source ref, metadata)``. An RCM row as it always was; a
+    register's requirement — what it requires, of whom, when, and the
+    evidence expected — where the observation has no row."""
+
+    from ... import criteria, requirement_registers
+
     row = next(
         (
             item
@@ -2989,29 +2995,122 @@ def _finding_observation_material(
             if str(item.get("id")) == str(observation.get("rcm_id") or "")
         ),
         None,
-    )
-    if row is None:
-        raise WorkspaceError(
-            f"Observation '{observation.get('id')}' does not resolve to an RCM row."
+    ) if observation.get("rcm_id") else None
+    if row is not None:
+        return (
+            {key: row.get(key) for key in _FINDING_ROW_FIELDS},
+            f"rcm:{row['id']}",
+            {"rcm_id": str(row["id"])},
         )
+    reference = criteria.observation_ref(observation)
+    kind, _separator, item_id = str(reference or "").partition(":")
+    if kind == requirement_registers.CRITERIA_KIND:
+        register_id, requirement_id = requirement_registers.split_id(item_id)
+        register = requirement_registers.find(workspace, register_id)
+        item = requirement_registers.find_item(register, requirement_id) if register else None
+        if item is not None:
+            return (
+                {
+                    "id": reference,
+                    "register": str(register.get("title") or register_id),
+                    **{key: item.get(key) for key in _FINDING_REQUIREMENT_FIELDS},
+                },
+                reference,
+                {"criterion_ref": reference},
+            )
+    raise WorkspaceError(
+        f"Observation '{observation.get('id')}' does not resolve to a criterion."
+    )
+
+
+def _finding_answer_material(
+    workspace: Workspace, observation: Mapping[str, object], execution_ref: str
+) -> tuple[dict, dict]:
+    """An answer read as the procedure and its result: ``(procedure, result)``.
+
+    The person who answered the requirement performed the procedure; the
+    answer, its note and the documents named beside it are what was found.
+    """
+
+    from ... import requirement_registers
+
+    resolved = requirement_registers.resolve_answer(workspace, execution_ref.partition(":")[2])
+    if resolved is None or resolved[3] is None:
+        raise WorkspaceError(f"Answer '{execution_ref}' no longer exists.")
+    register, item, column, cell = resolved
+    title = str(register.get("title") or register.get("id"))
+    procedure = {
+        "id": execution_ref,
+        "title": f"{title} — {column.get('title') or 'Answer'}",
+        "objective": (
+            "Answered by the auditor against the requirement"
+            if cell.get("by") != "model"
+            else "Answered by the assistant against the requirement"
+        ),
+        "criteria": item.get("requirement"),
+        "result_summary": observation.get("summary"),
+        "scope_limitations": "",
+    }
+    result = {
+        "answer": cell.get("value"),
+        "state": cell.get("state"),
+        "note": cell.get("note") or "",
+        "answered_by": cell.get("by") or "auditor",
+        "answered_at": cell.get("at"),
+        "documents": _document_titles(
+            workspace,
+            [
+                str(value).partition(":")[2].split("#", 1)[0]
+                for value in cell.get("support") or ()
+                if str(value).startswith("document:")
+            ],
+        ),
+        "other_support": [
+            str(value) for value in cell.get("support") or ()
+            if not str(value).startswith("document:")
+        ],
+    }
+    return procedure, result
+
+
+def _finding_observation_material(
+    workspace: Workspace, observation: Mapping[str, object]
+) -> dict[str, object]:
+    """One observation, its criterion, its procedure, its result and its
+    flagged rows."""
+    from ... import findings, requirement_registers
+
+    test_id = str(observation.get("test_id") or "")
     execution_ref = str(observation.get("execution_ref") or "")
+    kind, _separator, _source_id = execution_ref.partition(":")
+    row_projection, row_ref, row_metadata = _finding_criterion(workspace, observation)
+    if kind == requirement_registers.ANSWER_KIND:
+        test_projection, result = _finding_answer_material(workspace, observation, execution_ref)
+        test_ref, test_metadata = execution_ref, {"test_id": execution_ref, "kind": kind}
+    else:
+        test = _spec_test_record(workspace, kind or "doctest", test_id)
+        test_projection = {key: test.get(key) for key in _FINDING_TEST_FIELDS}
+        test_ref, test_metadata = f"{kind}:{test['id']}", {"test_id": str(test["id"]), "kind": kind}
+        result = _finding_execution_projection(
+            workspace,
+            execution_ref,
+            cycle_item_id=str(observation.get("cycle_item_id") or "") or None,
+        )
     return {
         "kind": kind,
-        "row": row,
-        "test": test,
         "execution_ref": execution_ref,
         "exception_rows": finding_exception_rows(workspace, execution_ref),
         "execution": {
             "execution_ref": execution_ref,
-            "immutable_execution_result": _finding_execution_projection(
-                workspace,
-                execution_ref,
-                cycle_item_id=str(observation.get("cycle_item_id") or "") or None,
-            ),
+            "immutable_execution_result": result,
             "evidence_anchor": findings.anchor_from_ref(workspace, execution_ref),
         },
-        "row_projection": {key: row.get(key) for key in _FINDING_ROW_FIELDS},
-        "test_projection": {key: test.get(key) for key in _FINDING_TEST_FIELDS},
+        "row_projection": row_projection,
+        "row_ref": row_ref,
+        "row_metadata": row_metadata,
+        "test_projection": test_projection,
+        "test_ref": test_ref,
+        "test_metadata": test_metadata,
         "observation_projection": {
             key: observation.get(key) for key in _FINDING_OBSERVATION_FIELDS
         },
@@ -3046,9 +3145,6 @@ def finding_draft_scope(
     if observation is None:
         raise WorkspaceError(f"Observation '{observation_id}' not found.")
     material = _finding_observation_material(workspace, observation)
-    kind = material["kind"]
-    row = material["row"]
-    test = material["test"]
     finding_template = templates_store.get_template(workspace, "finding")["markdown"]
     execution_ref = material["execution_ref"]
     exception_rows = material["exception_rows"]
@@ -3132,20 +3228,23 @@ def finding_draft_scope(
                     metadata={"observation_id": str(observation["id"])},
                 ),
             ),
+            # The criterion: an RCM row, or a register's requirement. The
+            # source keeps its id so the preset reads either.
             FINDING_ROW_SOURCE_ID: (
                 ContextCandidate(
-                    source_ref=f"rcm:{row['id']}",
+                    source_ref=material["row_ref"],
                     source=row_projection,
                     representations={"current_artifact": row_projection},
-                    metadata={"rcm_id": str(row["id"])},
+                    metadata=material["row_metadata"],
                 ),
             ),
+            # The procedure: a test, or the answer a person gave.
             FINDING_TEST_SOURCE_ID: (
                 ContextCandidate(
-                    source_ref=f"{kind}:{test['id']}",
+                    source_ref=material["test_ref"],
                     source=test_projection,
                     representations={"current_artifact": test_projection},
-                    metadata={"test_id": str(test["id"]), "kind": kind},
+                    metadata=material["test_metadata"],
                 ),
             ),
             FINDING_EXECUTION_SOURCE_ID: (
@@ -3187,7 +3286,10 @@ def finding_draft_scope(
         selector_context={
             "finding_query": " ".join(
                 str(value or "")
-                for value in (observation.get("summary"), row.get("risk"))
+                for value in (
+                    observation.get("summary"),
+                    row_projection.get("risk") or row_projection.get("requirement"),
+                )
             )
         },
     )

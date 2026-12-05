@@ -873,8 +873,12 @@ Every arrow is built: the checklist is made natively from the policy's
 extracted requirements (not by a skill, as S5 planned — see
 [below](#a-checklist-from-a-document-natively-6-december-2026)), registers are
 criteria providers, and an engagement can declare one as its only criteria
-source. What remains is running the whole path once end to end as step 5's
-proof.
+source. The arrow from an answered "No" to an observation was the last one
+missing, though earlier versions of this paragraph called it built: an answer
+set the requirement's result and raised nothing, and findings could only be
+drafted from a row and a test. It is built now
+([below](#a-checklist-answer-reaches-the-findings-6-december-2026)). What
+remains is running the whole path once end to end as step 5's proof.
 
 ### Skills in chunks
 
@@ -929,6 +933,57 @@ Tested in `tests/test_checklist_from_document.py`, including a run from the
 route that reads an unanalysed policy and lists its requirements. Not yet
 tried on a real model: whether the extracted list reads well enough as a
 branch-visit checklist is what the step 5 run will show.
+
+### A checklist answer reaches the findings (6 December 2026)
+
+A requirement answered "No" set the requirement's result and stopped there.
+Observations were raised only from test results, the findings stages scoped
+observations by RCM row, and a finding needed a test, a test's execution and
+a draft context built around a row. On a branch visit the answer *is* the
+procedure — the vault was counted, the key register looked at — so the answer
+is what the finding has to stand on.
+
+- **An answer is a result with its own reference.**
+  `answer:<register>/<item>/<column>` names one cell of an answer column
+  (`requirement_registers.answer_ref`, `resolve_answer`), and `answer` is an
+  evidence source kind: `findings.artifact` hashes what the answer states (the
+  requirement, the value, the note, the support, who gave it — not when, so
+  re-saving the same answer is not a change).
+- **The roll-up raises the observation.** `rcm_execution.sync_answer_observations`,
+  run by every roll-up that is not scoped to rows, raises one observation per
+  answer that is not met or partly met: keyed by its `answer:` reference,
+  raised under `requirement:<register>/<item>`, no row and no test,
+  `classification: "answer"`, citing the answer and each document named in the
+  cell's support. An answer changed to met, cleared, or whose requirement is
+  gone leaves its observation `resolved`, as a ruled data-test exception does.
+  A gap assessment's coverage column judges design and raises nothing.
+- **Readiness knows.** `results.rolled_up` is `missing` while an answer's
+  observation is absent or out of date (`answer_observations_current`), and a
+  request naming only registers asks about nothing else. It and
+  `findings.drafted` accept `requirement_register` refs, so a run naming a
+  checklist rolls up its answers and drafts from them, under
+  `narrow_upstream` without touching the matrix. The roll-up's binder now
+  passes no row set when the request names no row, so a whole roll-up covers
+  every criterion — before, it named every row, and the registers' own
+  roll-up never ran from a workflow.
+- **Scope.** `_shared.scoped_observations` includes a requirement's
+  observations when nothing narrows the request, or when it names the
+  requirement or its register; naming only requirements leaves the matrix's
+  observations out, and naming rows leaves the registers' out.
+- **The finding.** A finding citing only answers needs no test
+  (`findings.answered_only`); the answer must still be answered and its
+  requirement among the finding's criteria, and a finding whose answer has
+  moved since the observation says so before the roll-up catches up
+  (`current_answer_exception`). The draft context reads the requirement where
+  the row was (register, requirement, actor, timing, threshold, evidence
+  expected) and the answer where the test and its result were (value, note,
+  who answered, the documents named), under the same source ids, so the
+  preset is unchanged. The finding prompt gained one paragraph: state only
+  what the answer and its note say.
+
+Tested in `tests/test_register_answer_findings.py`, including a run naming a
+checklist that drafts its one finding in one model turn. Not yet tried on a
+real model.
 
 ### Step 4 in chunks: files define the graph
 

@@ -79,6 +79,11 @@ actionable:
 - When semantic_valid is false the rows do not establish the exception. Report
   what the result does and does not support, and recommend validating and
   rerunning the check.
+- When the execution result carries an `answer` instead of a test's result,
+  the criterion is a requirement and a person answered it: the requirement
+  states what should be, the answer and its note state what was found, and the
+  documents named beside it are its evidence. State only what the answer and
+  note say; where they do not say how many or which records, do not count them.
 
 When SIBLING OBSERVATIONS is supplied, the finding is a consolidated one: the
 observation and its siblings are instances of one issue, reported once, and
