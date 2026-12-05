@@ -1899,14 +1899,24 @@ class AuditWorkflowExecution(ActionExecution):
         rather than leaving one drafted against a smaller world.
         """
         self.ws = subject
+        # The matrix this unit designs the cycle of (framework 4f): the
+        # default's unit is ``cycle``, another's ``cycle.<MTX-id>``.
+        matrix = rcm_files.unit_matrix(unit["id"])
+        cycle_ref = rcm_files.cycle_ref(matrix)
+        focus = rcm_files.focus(self.ws, matrix)
         expected_apm = parent_hashes(self.ws, ["planning:apm"])
         target = CycleExecutorTarget(
             self.ws,
             self.run["id"],
             allow_auditor_overwrite=self.run["mode"] == "permission",
+            matrix=matrix,
         )
-        task = self.add_task("cycle", "workflow:cycle", "Cycle design")
-        stored_cycle = self.ws.planning.get("cycle") or {}
+        task = self.add_task(
+            "cycle",
+            "workflow:cycle" if focus is None else f"workflow:{rcm_files.unit_id('cycle', matrix)}",
+            "Cycle design" if focus is None else f"Cycle design: {focus['title']}",
+        )
+        stored_cycle = rcm_files.cycle(self.ws, matrix)
         try:
             data_steps = data_map.data_steps(data_map.build_data_map(self.ws))
         except Exception:  # noqa: BLE001 - the map informs the shape; it never blocks it
@@ -1938,20 +1948,20 @@ class AuditWorkflowExecution(ActionExecution):
             self.ws = target.workspace
             self.run["planning_changes"]["cycle_updated"] += 1
             self.record_artifact(
-                "planning", "cycle", "planning:cycle", "updated", task
+                "planning", cycle_ref.partition(":")[2], cycle_ref, "updated", task
             )
             output = (outcome.receipt.output if outcome.receipt else {}) or {}
             self._report_cycle_rules(dict(output.get("rules") or {}))
             # A step the memorandum describes but no held document type records
             # is a fact worth seeing rather than an error: the process runs, and
             # this engagement holds nothing that evidences that part of it.
-            for step in (self.ws.planning.get("cycle") or {}).get("steps") or []:
+            for step in rcm_files.cycle(self.ws, matrix).get("steps") or []:
                 if not step.get("roles"):
                     self.warn(
                         f"Cycle step '{step.get('name')}' has no document type "
                         "recording it, so no cycle test can reach it."
                     )
-            committed = self.ws.planning.get("cycle") or {}
+            committed = rcm_files.cycle(self.ws, matrix)
             if data_steps:
                 unrecorded, unclaimed = cycle_record_coverage(committed, data_steps)
                 for name in unrecorded:
@@ -1966,7 +1976,7 @@ class AuditWorkflowExecution(ActionExecution):
                     )
             if not any(
                 population.get("anchor")
-                for step in (self.ws.planning.get("cycle") or {}).get("steps") or []
+                for step in rcm_files.cycle(self.ws, matrix).get("steps") or []
                 for population in step.get("populations") or []
             ):
                 self.warn(
@@ -2034,6 +2044,10 @@ class AuditWorkflowExecution(ActionExecution):
                     # groups its rows by orphans them, so both vocabularies in
                     # play are handed back to the turn that could break them.
                     "existing_steps": cycle_process_names(stored_cycle),
+                    # What a matrix other than the default is about: the turn
+                    # designs that part of the engagement only. Absent for
+                    # the default, whose input is what it always was.
+                    **({"matrix_focus": focus} if focus is not None else {}),
                     # The dated steps the tables record, in the order the data
                     # puts them, read from the data map with no model turn.
                     # The turn names which of them each cycle step is; local
@@ -2042,7 +2056,7 @@ class AuditWorkflowExecution(ActionExecution):
                     "existing_processes": sorted(
                         {
                             str(row.get("process") or "").strip()
-                            for row in self.ws.rcm
+                            for row in rcm_files.drafted_rows(self.ws, matrix)
                             if str(row.get("process") or "").strip()
                         }
                     ),
@@ -2053,7 +2067,7 @@ class AuditWorkflowExecution(ActionExecution):
                     "schema_basis": cycle_rulesets.schema_basis(self.ws),
                 },
                 activity={
-                    "artifact_refs": ["planning:cycle"],
+                    "artifact_refs": [cycle_ref],
                     "task_id": task["id"],
                 },
                 expected_revision=self.ws.revision,
@@ -2071,7 +2085,9 @@ class AuditWorkflowExecution(ActionExecution):
             approval_provider=(
                 approval_provider if self.run["mode"] == "permission" else None
             ),
-            readiness_provider=lambda: capability.readiness(target.workspace, {}),
+            readiness_provider=lambda: planning_capabilities.matrix_cycle_readiness(
+                target.workspace, matrix
+            ),
             on_committed=on_committed,
             conflict_handler=conflict_handler,
         )
@@ -2131,20 +2147,29 @@ class AuditWorkflowExecution(ActionExecution):
         that translates receipt row actions into planning-change accounting.
         """
         self.ws = subject
-        cycle = self.ws.planning.get("cycle") or {}
+        # The matrix this unit drafts (framework 4f): ``rcm`` for the default,
+        # ``rcm.<MTX-id>`` for another, written for its focus.
+        matrix = rcm_files.unit_matrix(unit["id"])
+        focus = rcm_files.focus(self.ws, matrix)
+        cycle = rcm_files.cycle(self.ws, matrix)
         # The shape joins the memorandum as a guarded parent once one exists.
         # Before that the matrix is guarded on the memorandum alone, which is
         # the state an engagement is in until the cycle stage first runs.
         expected_apm = parent_hashes(
             self.ws,
-            ["planning:apm", *(["planning:cycle"] if cycle.get("steps") else [])],
+            ["planning:apm", *([rcm_files.cycle_ref(matrix)] if cycle.get("steps") else [])],
         )
         target = RcmExecutorTarget(
             self.ws,
             self.run["id"],
             allow_auditor_overwrite=self.run["mode"] == "permission",
+            matrix=matrix,
         )
-        task = self.add_task("rcm", "workflow:rcm", "Risk and control matrix")
+        task = self.add_task(
+            "rcm",
+            "workflow:rcm" if focus is None else f"workflow:{rcm_files.unit_id('rcm', matrix)}",
+            "Risk and control matrix" if focus is None else focus["title"],
+        )
 
         def context_provider():
             return resolve_context(
@@ -2156,6 +2181,7 @@ class AuditWorkflowExecution(ActionExecution):
                     self.ws,
                     document_ids=self._curated_document_ids(),
                     instruction=workflow_scope(self.run).get("instruction"),
+                    matrix=matrix,
                 ),
             )
 
@@ -2197,6 +2223,21 @@ class AuditWorkflowExecution(ActionExecution):
                     if flag.get("row_index")
                     else f"Check the RCM: {flag.get('message')}"
                 )
+            if focus is not None:
+                # The memorandum's themes and populations are the engagement's,
+                # answered by the default matrix; a focused matrix owes them
+                # nothing, and warning that it skipped them is noise.
+                for row in (
+                    (outcome.receipt.output.get("quarantined") or [])
+                    if outcome.receipt
+                    else []
+                ):
+                    reason = "; ".join(str(item) for item in (row.get("errors") or []))
+                    self.warn(
+                        f"{focus['title']}: row '{row.get('risk')}' was drafted but "
+                        f"not added to the matrix: {reason}"
+                    )
+                return
             considered = (
                 (outcome.receipt.output.get("considered") or [])
                 if outcome.receipt else []
@@ -2299,6 +2340,7 @@ class AuditWorkflowExecution(ActionExecution):
                     # persisted proposal — correct, because the vocabulary moved.
                     "process_names": cycle_process_names(cycle),
                     "business_cycle": str(cycle.get("name") or ""),
+                    **({"matrix_focus": focus} if focus is not None else {}),
                 },
                 activity={
                     "artifact_refs": ["planning:apm"],
@@ -2319,7 +2361,9 @@ class AuditWorkflowExecution(ActionExecution):
             approval_provider=(
                 approval_provider if self.run["mode"] == "permission" else None
             ),
-            readiness_provider=lambda: capability.readiness(target.workspace, {}),
+            readiness_provider=lambda: planning_capabilities.matrix_rcm_readiness(
+                target.workspace, {}, matrix
+            ),
             on_committed=on_committed,
         )
 

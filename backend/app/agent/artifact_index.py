@@ -200,11 +200,16 @@ def _build(workspace: Workspace) -> dict:
         ruleset_id = str(record.get("ruleset_id") or "")
         if not ruleset_id:
             continue
+        # The matrix whose cycle the rules link (framework 4f).
+        matrix = cycle_rulesets.matrix_of(record)
         entries.append(_entry(
             "cycle_ruleset", ruleset_id,
             f"Cycle ruleset — {record.get('cycle_label') or ruleset_id}", record,
-            linked=["planning:cycle"],
+            linked=[rcm_files.cycle_ref(matrix)],
         ))
+        if matrix != rcm_files.DEFAULT:
+            entries[-1]["file_instance"] = matrix
+            entries[-1]["file_title"] = str(matrix_titles.get(matrix) or matrix)
     for record in document_schemas.list_schemas(workspace):
         document_type = str(record.get("document_type") or "")
         if not document_type:

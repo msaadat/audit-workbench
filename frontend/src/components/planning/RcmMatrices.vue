@@ -23,6 +23,10 @@ import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
  * A matrix other than the default has its own stages (slice 2a): the steps its
  * rows' processes are chosen from, edited here one per line. A workbook
  * imported into a matrix with none gives it the processes it names.
+ *
+ * A matrix is drafted by the agent or kept by hand (slice 2b): a drafted one
+ * gets its own cycle and rows from the memorandum, for what its title and
+ * description name, the next time the plan is drafted.
  */
 
 const props = defineProps<{ workspaceId: string; matrices: RcmMatrix[]; processes?: string[] }>()
@@ -39,6 +43,7 @@ const editOpen = ref(false)
 const editMode = ref<'create' | 'rename'>('create')
 const title = ref('')
 const description = ref('')
+const drafted = ref(false)
 const workbook = ref<File | null>(null)
 const workbookInput = ref<HTMLInputElement | null>(null)
 const importInput = ref<HTMLInputElement | null>(null)
@@ -54,6 +59,7 @@ function openCreate() {
   editMode.value = 'create'
   title.value = ''
   description.value = ''
+  drafted.value = false
   workbook.value = null
   editOpen.value = true
 }
@@ -63,6 +69,7 @@ function openRename() {
   editMode.value = 'rename'
   title.value = current.value.title
   description.value = current.value.description
+  drafted.value = current.value.drafted
   editOpen.value = true
 }
 
@@ -79,9 +86,16 @@ async function saveStages() {
   if (!target || target.default) return
   busy.value = true
   try {
+    // A step kept by name keeps what the agent bound to it — its document
+    // roles and populations — so renaming one step does not unbind the rest.
+    const held = new Map((target.cycle?.steps ?? []).map(step => [step.name, step]))
     await api.put(`${base.value}/files/${encodeURIComponent(target.id)}/cycle`, {
       name: target.cycle?.name || target.title,
-      steps: stageList.value.map(name => ({ name })),
+      steps: stageList.value.map(name => {
+        const step = held.get(name)
+        return step ? { name, roles: step.roles, populations: step.populations, themes: step.themes } : { name }
+      }),
+      ...(target.cycle?.cross_cutting ? { cross_cutting: target.cycle.cross_cutting } : {}),
     })
     stagesOpen.value = false
     emit('changed')
@@ -108,8 +122,10 @@ async function save() {
   busy.value = true
   try {
     if (editMode.value === 'create') {
-      const created = await api.post<RcmMatrix>(`${base.value}/files`, { title: title.value, description: description.value })
-      if (workbook.value) {
+      const created = await api.post<RcmMatrix>(`${base.value}/files`, {
+        title: title.value, description: description.value, drafted: drafted.value,
+      })
+      if (workbook.value && !drafted.value) {
         const result = await importInto(created.id, workbook.value)
         toast.add({
           severity: 'success',
@@ -120,7 +136,9 @@ async function save() {
       }
       matrix.value = created.id
     } else if (current.value) {
-      await api.patch(`${base.value}/files/${encodeURIComponent(current.value.id)}`, { title: title.value, description: description.value })
+      await api.patch(`${base.value}/files/${encodeURIComponent(current.value.id)}`, {
+        title: title.value, description: description.value, drafted: drafted.value,
+      })
     }
     editOpen.value = false
     emit('changed')
@@ -180,7 +198,7 @@ const menu = computed(() => [
   { label: 'Import a workbook into this matrix', icon: 'aw-icon aw-icon-upload', command: () => importInput.value?.click() },
   ...(current.value && !current.value.default
     ? [
-        { label: 'Rename', icon: 'aw-icon aw-icon-pencil', command: openRename },
+        { label: 'Edit details', icon: 'aw-icon aw-icon-pencil', command: openRename },
         { label: 'Edit stages', icon: 'aw-icon aw-icon-list-ordered', command: openStages },
         { separator: true },
         { label: 'Delete matrix', icon: 'aw-icon aw-icon-trash-2', class: 'danger', command: remove },
@@ -204,7 +222,11 @@ const menu = computed(() => [
         @click="matrix = entry.id"
       >{{ entry.title }} <span class="aw-figure">{{ entry.rows }}</span></button>
     </div>
-    <span v-if="current && !current.default" class="aw-type-meta">Imported or written by hand; the agent drafts the default matrix only.</span>
+    <span v-if="current && !current.default" class="aw-type-meta">{{
+      current.drafted
+        ? 'Drafted by the agent, for what its description names.'
+        : 'Imported or written by hand; nothing in a workflow drafts it.'
+    }}</span>
     <span class="grow" />
     <UiOverflowMenu :items="menu" tooltip="Matrix actions" />
   </div>
@@ -213,7 +235,7 @@ const menu = computed(() => [
   <Dialog
     v-model:visible="editOpen"
     modal
-    :header="editMode === 'create' ? 'New risk and control matrix' : 'Rename the matrix'"
+    :header="editMode === 'create' ? 'New risk and control matrix' : 'Edit the matrix'"
     :closable="!busy"
     :style="{ width: 'min(32rem, 96vw)' }"
   >
@@ -222,11 +244,23 @@ const menu = computed(() => [
         <span class="aw-label">Title</span>
         <InputText v-model="title" aria-label="Title" placeholder="Payroll" />
       </label>
+      <div class="field">
+        <span class="aw-label">Written by</span>
+        <div class="aw-segmented" role="group" aria-label="Written by">
+          <button type="button" :class="{ on: !drafted }" :aria-pressed="!drafted" @click="drafted = false">Imported or by hand</button>
+          <button type="button" :class="{ on: drafted }" :aria-pressed="drafted" @click="drafted = true">The agent</button>
+        </div>
+        <span class="aw-type-meta">{{
+          drafted
+            ? 'The agent drafts its cycle and rows from the memorandum, for what the description names, the next time the plan is drafted.'
+            : 'Nothing in a workflow writes it: import a workbook or add rows yourself.'
+        }}</span>
+      </div>
       <label class="field">
-        <span class="aw-label">Description</span>
+        <span class="aw-label">{{ drafted ? 'What it covers' : 'Description' }}</span>
         <Textarea v-model="description" rows="2" auto-resize aria-label="Description" />
       </label>
-      <div v-if="editMode === 'create'" class="field">
+      <div v-if="editMode === 'create' && !drafted" class="field">
         <span class="aw-label">Rows</span>
         <input ref="workbookInput" type="file" accept=".xlsx,.xls,.csv,.tsv" hidden @change="pickWorkbook">
         <div class="workbook">
@@ -244,7 +278,12 @@ const menu = computed(() => [
     </div>
     <template #footer>
       <Button label="Cancel" size="small" severity="secondary" text :disabled="busy" @click="editOpen = false" />
-      <Button :label="editMode === 'create' ? 'Create' : 'Save'" size="small" :disabled="busy || !title.trim()" @click="save" />
+      <Button
+        :label="editMode === 'create' ? 'Create' : 'Save'"
+        size="small"
+        :disabled="busy || !title.trim() || (drafted && !description.trim())"
+        @click="save"
+      />
     </template>
   </Dialog>
 

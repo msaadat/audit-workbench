@@ -317,13 +317,25 @@ backend/app/
 |                                no ``file_id`` is in it); another is a native
 |                                file whose rows carry its id. Create, rename,
 |                                delete once empty, move rows, import a
-|                                workbook into one. Drafting reads only
-|                                ``drafted_rows`` (the default's), so a second
-|                                matrix is never revised by a draft. Each has
-|                                its own cycle (``cycle``): the default's is
-|                                ``planning["cycle"]``, another's is steps
-|                                only, in its record, written by hand or taken
-|                                from an imported workbook's processes
+|                                workbook into one. A matrix is drafted or
+|                                kept by hand: the default and any created
+|                                ``drafted`` get their own ``cycle.<id>`` and
+|                                ``rcm.<id>`` units (the default's ids stay
+|                                ``cycle`` and ``rcm``), with the title and
+|                                description as the focus, and a draft reads
+|                                and revises only its own matrix's rows
+|                                (``drafted_rows(ws, matrix)``); an undrafted
+|                                one is never drafted. Each has its own cycle
+|                                (``cycle``, ref ``cycle_ref``): the default's
+|                                is ``planning["cycle"]``, another's is in its
+|                                record — drafted with roles, or steps only,
+|                                written by hand or taken from an imported
+|                                workbook's processes. Rulesets are per matrix
+|                                too: ``cycle_rulesets`` records a non-default
+|                                ``matrix``, approval supersedes within it,
+|                                ``effective(ws, matrix)`` defaults to the
+|                                default's, and a row's tests, linking and the
+|                                approval gate read the row's own matrix
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- criteria.py                 - the criteria interface (framework 4c): items
 |                                with a typed ref (``rcm:<id>``), criterion,
@@ -557,8 +569,9 @@ frontend/src/
    |- ChartView.vue / FrameTable.vue / PinDialog.vue / JoinDialog.vue
    |- planning/RcmGrid.vue     - RCM grid
    |- planning/RcmMatrices.vue - the matrix switcher, drawn once there is a
-   |                             second; create, rename, import, delete, and
-   |                             edit a non-default matrix's stages
+   |                             second; create (written by the agent, or
+   |                             imported / by hand), edit details, import,
+   |                             delete, and edit a non-default matrix's stages
    |- registers/*              - requirement registers (under planning for
    |                             now): the rail, the grid of requirements and
    |                             answer columns, gap assessments started and

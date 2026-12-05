@@ -1932,6 +1932,52 @@ and the grid's order read `matrixCycle`, and a non-default matrix's menu has
 processes). Tested in `tests/test_rcm_files.py`. Nothing drafts, links or
 vouches against another matrix's steps yet: that is 2b and 2c.
 
+**4f slice 2b and 2c built (5 December 2026).** Built together, so a drafted
+matrix's cycle proposes rules from the start rather than waiting on 2c.
+
+*Drafting (2b).* A matrix is created `drafted` or not (`POST /rcm/files`,
+toggled by `PATCH`); `rcm_files.drafted_instances` is the default plus every
+drafted record, and `focus` is a non-default matrix's title and description.
+`planning.cycle_ready` and `planning.rcm_ready` expand one unit per drafted
+matrix whose readiness is not satisfied — `cycle.<MTX>` and `rcm.<MTX>`, the
+default's still `cycle` and `rcm`, falling back to the default's unit when a
+forced or invalidated stage has nothing pending — and readiness combines them,
+the most urgent first, each reason prefixed with the matrix's title and the
+pending ones listed in `details["matrices"]`. A binder takes its matrix from
+the unit id, gives the worker a `MATRIX FOCUS` block (only for a non-default
+matrix, so the default's prompt and proposal hashes are unchanged), and checks
+the commit against that matrix's own readiness. A drafted cycle is stored in
+the record (`store_drafted_cycle`) under its own ref, `planning:cycle.<MTX>`,
+projected by `artifact_hashes`; its rows are parented on that ref, land with
+its `file_id`, and are matched against its rows only, so drafting one matrix
+never revises another. A focused matrix's RCM unit skips the memorandum-theme
+and population warnings, which are the default's coverage. `set_cycle` no
+longer refuses roles or populations, so editing a drafted matrix's stages keeps
+what the agent bound to the steps kept by name. In the file graph a drafted
+matrix is made current by `planning.rcm_ready`; an undrafted one still says
+nothing in a workflow drafts it. The page's create dialog asks who writes the
+matrix, requires a description for a drafted one, and hides the workbook
+import.
+
+*Rulesets (2c).* A ruleset records `matrix` when it is not the default (outside
+`ruleset_hash`, so existing hashes stand). `validate`, `save`, `approve`,
+`is_current` and `list_rulesets` take the matrix; approval supersedes only
+within it; `effective(ws, matrix)` keeps the default for every reader that
+names none, and `effective_beside(ws, record)` answers for a record's own
+matrix. `tests.cycle_ruleset_approved` gates the default plus every matrix with
+rulesets, one auto-mode unit per matrix with a pending proposal. Test
+generation's transaction manifest (`cycle_linking.candidate(ws, matrix)`), a
+cycle test's build and supersession check, and the unanswerable-requirement
+notes read the row's matrix. A matrix's cycle and rules are members of its own
+file (`rcm.<MTX>`) in the engagement files and the artifact index.
+
+Tested in `tests/test_rcm_files.py` (a unit and commit per drafted matrix,
+rows that never cross matrices, approval per matrix, the gate in auto mode
+only, a row's test reading its matrix's rules, the file membership).
+Still default-only: the cycle page and graph, `planning.rcm_revised` and
+`planning.change_assessed`, and the vouching cause on the record. A matrix
+records no scope (slice 3).
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

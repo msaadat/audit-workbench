@@ -23,6 +23,7 @@ from ... import (
     cycle_rulesets,
     doc_tests,
     rcm_execution,
+    rcm_files,
 )
 from ...text import counted, verb
 from ...workspaces import Workspace
@@ -177,7 +178,7 @@ def _awaits_cycle_test(workspace: Workspace, row: dict, tests: list[dict]) -> bo
     use, which is a question about now, not about ordering.
     """
 
-    if cycle_rulesets.effective(workspace) is None:
+    if cycle_rulesets.effective(workspace, rcm_files.instance_of(row)) is None:
         return False
     # Contracted or not. The comparisons a requirement needs are now chosen
     # when its cycle test is written, so an attribute still waiting for them is
@@ -381,7 +382,7 @@ def _promotion_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
 # --------------------------------------------------------------------------- #
 # tests.cycle_ruleset_approved
 # --------------------------------------------------------------------------- #
-def _cycle_attributes(workspace: Workspace) -> list[dict]:
+def _cycle_attributes(workspace: Workspace, matrix: str | None = None) -> list[dict]:
     """The matrix's transaction-cycle attributes — what the cycle rules serve.
 
     Keyed on the matrix rather than on the extracted records, unlike
@@ -396,6 +397,10 @@ def _cycle_attributes(workspace: Workspace) -> list[dict]:
 
     found: list[dict] = []
     for row in workspace.rcm or []:
+        # One matrix's rows where one is named (framework 4f): its rules serve
+        # its own rows' demand, and no other's.
+        if matrix is not None and rcm_files.instance_of(row) != matrix:
+            continue
         for attribute in row.get("control_attributes") or []:
             if (
                 isinstance(attribute, dict)
@@ -426,20 +431,77 @@ def _auto_mode(scope: dict) -> bool:
     return scope.get("permission_mode") is False
 
 
-def _pending_ruleset(workspace: Workspace) -> dict | None:
-    """The proposal an approval would make effective, if one is waiting."""
+def _pending_ruleset(workspace: Workspace, matrix: str = rcm_files.DEFAULT) -> dict | None:
+    """The proposal an approval would make a matrix's effective, if one is
+    waiting — the default's unless another is named."""
 
-    if cycle_rulesets.effective(workspace) is not None:
+    if cycle_rulesets.effective(workspace, matrix) is not None:
         return None
     pending = [
         record
-        for record in cycle_rulesets.list_rulesets(workspace)
+        for record in cycle_rulesets.list_rulesets(workspace, matrix)
         if str(record.get("status")) == "proposed"
     ]
     return pending[-1] if pending else None
 
 
+def _gated_matrices(workspace: Workspace) -> list[str]:
+    """The matrices whose rules the gate answers for: the default, and every
+    other with rules proposed for its cycle (framework 4f)."""
+
+    held = {
+        cycle_rulesets.matrix_of(record) for record in cycle_rulesets.list_rulesets(workspace)
+    }
+    return [
+        rcm_files.DEFAULT,
+        *(
+            str(record["id"])
+            for record in workspace.rcm_files
+            if str(record["id"]) in held
+        ),
+    ]
+
+
+#: Which matrix's gate speaks for the capability when more than one waits:
+#: work the run can do before a fact it can only report.
+_GATE_URGENCY = ("missing", "review_required")
+
+
 def _ruleset_approval_ready(workspace: Workspace, scope: dict) -> Readiness:
+    """Whether every matrix's cycle rules are effective (framework 4f); see
+    :func:`_matrix_ruleset_ready`."""
+
+    results = [
+        (matrix, _matrix_ruleset_ready(workspace, scope, matrix))
+        for matrix in _gated_matrices(workspace)
+    ]
+    pending = [(matrix, result) for matrix, result in results if not result.satisfied]
+    if not pending:
+        return Readiness("satisfied")
+    matrix, result = min(
+        pending,
+        key=lambda item: (
+            _GATE_URGENCY.index(item[1].state) if item[1].state in _GATE_URGENCY else 9,
+            [entry for entry, _ in results].index(item[0]),
+        ),
+    )
+    if matrix == rcm_files.DEFAULT and len(pending) == 1:
+        return result
+    title = rcm_files.title_of(workspace, matrix)
+    return Readiness(
+        result.state,
+        tuple(
+            reason if matrix == rcm_files.DEFAULT else f"{title}: {reason}"
+            for reason in result.reasons
+        ),
+        result.blocking_on,
+        {**result.details, "matrices": [entry for entry, _ in pending]},
+    )
+
+
+def _matrix_ruleset_ready(
+    workspace: Workspace, scope: dict, matrix: str = rcm_files.DEFAULT
+) -> Readiness:
     """Whether the cycle's rules are effective.
 
     The cycle design proposes rules whenever the engagement's documents can be
@@ -455,10 +517,10 @@ def _ruleset_approval_ready(workspace: Workspace, scope: dict) -> Readiness:
     proposal is work, and the capability expands a unit to do it.
     """
 
-    if cycle_rulesets.effective(workspace) is not None:
+    if cycle_rulesets.effective(workspace, matrix) is not None:
         return Readiness("satisfied")
-    pending = _pending_ruleset(workspace)
-    if pending is None and not _cycle_attributes(workspace):
+    pending = _pending_ruleset(workspace, matrix)
+    if pending is None and not _cycle_attributes(workspace, matrix):
         return Readiness("satisfied")
     if pending is None:
         # Asked for and nothing waiting: the cycle design found nothing it could
@@ -469,7 +531,7 @@ def _ruleset_approval_ready(workspace: Workspace, scope: dict) -> Readiness:
             (
                 "the matrix asks for transaction-cycle evidence and every "
                 "proposed cycle ruleset was rejected"
-                if cycle_rulesets.list_rulesets(workspace)
+                if cycle_rulesets.list_rulesets(workspace, matrix)
                 else "the matrix asks for transaction-cycle evidence and the "
                 "cycle design proposed no rules to approve",
             ),
@@ -502,22 +564,29 @@ def _ruleset_approval_units(workspace: Workspace, scope: dict) -> list[UnitSpec]
 
     if not _auto_mode(scope):
         return []
-    pending = _pending_ruleset(workspace)
-    if pending is None:
-        return []
-    ruleset_id = str(pending.get("ruleset_id") or "")
-    return [
-        UnitSpec(
-            semantic_unit_id("cycle_ruleset_approval", ruleset_id),
-            "cycle_ruleset_approval",
-            "Approve the cycle rules for this engagement",
-            (f"cycle_ruleset:{ruleset_id}",),
-            {
-                "ruleset_id": ruleset_id,
-                "ruleset_hash": str(pending.get("ruleset_hash") or ""),
-            },
+    units = []
+    # One per matrix with a proposal waiting (framework 4f); the default's
+    # unit is what it always was.
+    for matrix in _gated_matrices(workspace):
+        pending = _pending_ruleset(workspace, matrix)
+        if pending is None:
+            continue
+        ruleset_id = str(pending.get("ruleset_id") or "")
+        units.append(
+            UnitSpec(
+                semantic_unit_id("cycle_ruleset_approval", ruleset_id),
+                "cycle_ruleset_approval",
+                "Approve the cycle rules for this engagement"
+                if matrix == rcm_files.DEFAULT
+                else f"Approve the cycle rules for {rcm_files.title_of(workspace, matrix)}",
+                (f"cycle_ruleset:{ruleset_id}",),
+                {
+                    "ruleset_id": ruleset_id,
+                    "ruleset_hash": str(pending.get("ruleset_hash") or ""),
+                },
+            )
         )
-    ]
+    return units
 
 
 def _cycle_ruleset_approved() -> Capability:

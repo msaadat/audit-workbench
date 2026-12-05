@@ -23,9 +23,19 @@ Tests, fieldwork, the roll-up and findings run over every matrix's rows.
 
 Each matrix has its own cycle (slice 2a): the default's is ``planning["cycle"]``,
 designed with its rules; another's is a shape in its record — the steps its
-rows' processes are chosen from, and nothing bound to them yet — written by
-hand, or taken from a workbook's processes when one is imported into a matrix
-that has none (:func:`cycle`, :func:`set_cycle`).
+rows' processes are chosen from — written by hand, or taken from a workbook's
+processes when one is imported into a matrix that has none (:func:`cycle`,
+:func:`set_cycle`). Its ref is ``planning:cycle.<id>`` (:func:`cycle_ref`), so
+the default's ``planning:cycle`` and every hash stamped against it are as they
+were.
+
+A matrix may be **drafted** (slice 2b): created with ``drafted`` set, its title
+and description are the focus the agent drafts its cycle and its rows for
+(:func:`focus`). ``planning.cycle_ready`` and ``planning.rcm_ready`` expand one
+unit per drafted matrix (:func:`unit_id`; the default's ids are unchanged), its
+cycle proposes rules of its own, recorded against it (``cycle_rulesets``), and
+its rows land with its ``file_id``. A matrix that is not drafted is imported or
+written by hand, and nothing in a workflow writes it.
 """
 
 from __future__ import annotations
@@ -74,10 +84,73 @@ def in_default(row: Mapping) -> bool:
     return instance_of(row) == DEFAULT
 
 
-def drafted_rows(workspace: Workspace) -> list[dict]:
-    """The rows drafting reads and revises: the default matrix's."""
+def drafted_rows(workspace: Workspace, instance: str = DEFAULT) -> list[dict]:
+    """The rows a draft of one matrix reads and revises: that matrix's own.
 
-    return [row for row in workspace.rcm if in_default(row)]
+    The default's by default, which is what a revision request and the
+    memorandum's coverage warnings read.
+    """
+
+    instance = str(instance or "").strip() or DEFAULT
+    return [row for row in workspace.rcm if instance_of(row) == instance]
+
+
+def cycle_ref(instance: object) -> str:
+    """The ref a matrix's cycle is stamped and guarded under."""
+
+    instance = str(instance or "").strip() or DEFAULT
+    return "planning:cycle" if instance == DEFAULT else f"planning:cycle.{instance}"
+
+
+def is_drafted(workspace: Workspace, instance: str) -> bool:
+    """Whether the agent drafts this matrix: the default, or one created to be."""
+
+    instance = str(instance or "").strip() or DEFAULT
+    if instance == DEFAULT:
+        return True
+    record = find(workspace, instance)
+    return bool(((record or {}).get("content") or {}).get("drafted"))
+
+
+def drafted_instances(workspace: Workspace) -> list[str]:
+    """The matrices the agent drafts, the default first."""
+
+    return [
+        DEFAULT,
+        *(
+            str(record["id"])
+            for record in workspace.rcm_files
+            if ((record.get("content") or {}).get("drafted"))
+        ),
+    ]
+
+
+def focus(workspace: Workspace, instance: str) -> dict | None:
+    """What a drafted matrix other than the default is about, or ``None`` for
+    the default, which covers the engagement."""
+
+    instance = str(instance or "").strip() or DEFAULT
+    if instance == DEFAULT:
+        return None
+    record = find(workspace, instance) or {}
+    return {
+        "title": str(record.get("title") or ""),
+        "description": str((record.get("content") or {}).get("description") or ""),
+    }
+
+
+def unit_id(kind: str, instance: object) -> str:
+    """A drafting unit's id: the bare kind for the default, as it always was."""
+
+    instance = str(instance or "").strip() or DEFAULT
+    return kind if instance == DEFAULT else f"{kind}.{instance}"
+
+
+def unit_matrix(value: object) -> str:
+    """The matrix a drafting unit id names."""
+
+    _, separator, instance = str(value or "").partition(".")
+    return instance if separator and instance else DEFAULT
 
 
 def records(workspace: Workspace) -> list[dict]:
@@ -115,6 +188,8 @@ def _summary(workspace: Workspace, instance: str, record: Mapping | None) -> dic
         "rows": len(held),
         "updated": (record or {}).get("updated"),
         "cycle": cycle(workspace, instance) or None,
+        "drafted": instance == DEFAULT
+        or bool(((record or {}).get("content") or {}).get("drafted")),
     }
 
 
@@ -166,11 +241,6 @@ def cycle_from_rows(raw_rows: Iterable[Mapping], name: str) -> dict | None:
 
 def _stamped(workspace: Workspace, record: Mapping, payload: object) -> dict:
     shape = validate_cycle(workspace, payload)
-    if any(step.get("roles") or step.get("populations") for step in shape["steps"]):
-        raise WorkspaceError(
-            "Only the default matrix's cycle binds documents and data to its steps; "
-            "give this matrix's steps names only."
-        )
     prior = ((record.get("content") or {}).get("cycle")) or None
     return {
         **shape,
@@ -185,10 +255,12 @@ def _stamped(workspace: Workspace, record: Mapping, payload: object) -> dict:
 
 
 def set_cycle(workspace: Workspace, instance: str, payload: object, *, save: bool = True) -> dict:
-    """Write the steps of a matrix other than the default.
+    """Write the cycle of a matrix other than the default, as the auditor's.
 
-    The default's cycle is designed with its rules, on the cycle page, and is
-    not written here.
+    Validated as the default's is. The default's cycle is designed with its
+    rules, on the cycle page, and is not written here. An auditor's shape is
+    theirs: a drafting run leaves it standing unless the run is in permission
+    mode and the auditor accepts the redraft.
     """
 
     if (str(instance or "").strip() or DEFAULT) == DEFAULT:
@@ -204,6 +276,29 @@ def set_cycle(workspace: Workspace, instance: str, payload: object, *, save: boo
     return _summary(workspace, instance, record)
 
 
+def store_drafted_cycle(workspace: Workspace, instance: str, shape: Mapping) -> dict:
+    """Write a drafted matrix's cycle as the agent committed it.
+
+    The shape arrives validated and stamped by the executor; the record is
+    saved by the transaction the commit runs in.
+    """
+
+    record = find(workspace, instance)
+    if record is None:
+        raise WorkspaceError(f"Risk and control matrix '{instance}' was not found.")
+    stored = {**validate_cycle(workspace, dict(shape)), **{
+        key: shape[key]
+        for key in (
+            "created_by", "agent_run_id", "workflow_parents", "provenance",
+            "schema_basis", "apm_sha1",
+        )
+        if key in shape
+    }, "updated": utcnow()}
+    record.setdefault("content", {})["cycle"] = stored
+    record["updated"] = stored["updated"]
+    return stored
+
+
 def title_of(workspace: Workspace, instance: str) -> str:
     record = find(workspace, instance) if instance != DEFAULT else None
     return str((record or {}).get("title") or DEFAULT_TITLE)
@@ -216,15 +311,22 @@ def _title(value: object) -> str:
     return text
 
 
-def create(workspace: Workspace, *, title: object, description: object = "") -> dict:
-    """A new, empty matrix."""
+def create(
+    workspace: Workspace, *, title: object, description: object = "", drafted: bool = False
+) -> dict:
+    """A new, empty matrix. A drafted one is written by the agent, for the
+    focus its title and description name; another is imported or written by
+    hand."""
 
     now = utcnow()
     record = {
         "id": f"MTX-{uuid.uuid4().hex[:8].upper()}",
         "title": _title(title),
         "content_type": "application/json",
-        "content": {"description": str(description or "").strip()[:MAX_TEXT]},
+        "content": {
+            "description": str(description or "").strip()[:MAX_TEXT],
+            **({"drafted": True} if drafted else {}),
+        },
         "provenance": artifact_provenance.authored_by_person(user_id=_editor_id()),
         "created": now,
         "updated": now,
@@ -236,7 +338,14 @@ def create(workspace: Workspace, *, title: object, description: object = "") -> 
     return _summary(workspace, record["id"], record)
 
 
-def update(workspace: Workspace, instance: str, *, title: object = None, description: object = None) -> dict:
+def update(
+    workspace: Workspace,
+    instance: str,
+    *,
+    title: object = None,
+    description: object = None,
+    drafted: bool | None = None,
+) -> dict:
     if instance == DEFAULT:
         raise WorkspaceError("The default matrix keeps its name.")
     record = find(workspace, instance)
@@ -246,6 +355,12 @@ def update(workspace: Workspace, instance: str, *, title: object = None, descrip
         record["title"] = _title(title)
     if description is not None:
         record.setdefault("content", {})["description"] = str(description or "").strip()[:MAX_TEXT]
+    if drafted is not None:
+        content = record.setdefault("content", {})
+        if drafted:
+            content["drafted"] = True
+        else:
+            content.pop("drafted", None)
     record["provenance"] = artifact_provenance.edited_by_person(record, user_id=_editor_id())
     record["updated"] = utcnow()
     workspace.save()

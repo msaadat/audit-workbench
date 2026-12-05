@@ -2358,6 +2358,7 @@ def _rcm_risks_user(request: WorkerRequest) -> str:
     return json.dumps(
         {
             "ACTIVE RISK TEMPLATE (verbatim)": template,
+            **_matrix_focus(request),
             "REVISED APM": current_apm,
             **({"auditor_instruction": instruction} if instruction else {}),
             # The closed vocabulary. Supplied even when empty, so the rule in
@@ -4373,6 +4374,28 @@ def validate_cycle_proposal(
     return {**shape, **({"rules": rules} if rules is not None else {})}
 
 
+def _matrix_focus(request: WorkerRequest) -> dict:
+    """What a matrix other than the default covers (framework 4f), stated to
+    the turn that drafts its cycle or its rows; empty for the default, whose
+    message is what it always was."""
+
+    focus = request.unit_input.get("matrix_focus")
+    if not isinstance(focus, Mapping) or not str(focus.get("title") or "").strip():
+        return {}
+    return {
+        "MATRIX FOCUS": {
+            "title": str(focus.get("title") or ""),
+            "description": str(focus.get("description") or ""),
+            "rule": (
+                "This matrix covers only the part of the engagement its title and "
+                "description name; the engagement's main matrix covers the rest. "
+                "Draft for that part alone, reading the memorandum for what it says "
+                "about it, and leave out what belongs elsewhere."
+            ),
+        }
+    }
+
+
 def _cycle_user(request: WorkerRequest) -> str:
     instruction = auditor_instruction(request)
     schemas = _cycle_schemas(request)
@@ -4384,6 +4407,7 @@ def _cycle_user(request: WorkerRequest) -> str:
     return json.dumps(
         {
             **({"AUDITOR INSTRUCTION": instruction} if instruction else {}),
+            **_matrix_focus(request),
             "REVISED APM": str(_resolved_item(request, CYCLE_CURRENT_APM_SOURCE_ID) or ""),
             "PLANNED RISK THEMES": [
                 str(theme) for theme in request.unit_input.get("risk_themes") or []

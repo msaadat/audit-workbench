@@ -163,8 +163,96 @@ def _planning_apm_ready() -> Capability:
 # --------------------------------------------------------------------------- #
 # planning.cycle_ready
 # --------------------------------------------------------------------------- #
+def _matrix_title(workspace: Workspace, instance: str) -> str:
+    return rcm_files.title_of(workspace, instance)
+
+
+def _named(workspace: Workspace, instance: str, readiness: Readiness) -> Readiness:
+    """A matrix other than the default's readiness, its reasons naming it."""
+
+    if instance == rcm_files.DEFAULT or readiness.satisfied:
+        return readiness
+    title = _matrix_title(workspace, instance)
+    return Readiness(
+        readiness.state,
+        tuple(f"{title}: {reason}" for reason in readiness.reasons),
+        readiness.blocking_on,
+        {**readiness.details, "matrix": instance},
+    )
+
+
+#: Which unsatisfied matrix speaks for the capability: the most urgent state,
+#: then the matrix order (the default first).
+_URGENCY = ("missing", "stale", "blocked", "review_required")
+
+
+def _combined(workspace: Workspace, results: list[tuple[str, Readiness]]) -> Readiness:
+    """One capability readiness over the matrices it drafts (framework 4f).
+
+    Satisfied only when every matrix is; then it is the default's, currency
+    and all, which is what an engagement with one matrix always read.
+    """
+
+    pending = [(instance, result) for instance, result in results if not result.satisfied]
+    if not pending:
+        return results[0][1]
+    instance, result = min(
+        pending,
+        key=lambda item: (
+            _URGENCY.index(item[1].state) if item[1].state in _URGENCY else len(_URGENCY),
+            [entry for entry, _ in results].index(item[0]),
+        ),
+    )
+    chosen = _named(workspace, instance, result)
+    if len(results) == 1:
+        return chosen
+    return Readiness(
+        chosen.state,
+        chosen.reasons,
+        chosen.blocking_on,
+        {**chosen.details, "matrices": [entry for entry, _ in pending]},
+    )
+
+
 def _cycle_ready(workspace: Workspace, _scope: dict) -> Readiness:
-    """Whether the cycle is designed, rules included, against today's schemas.
+    """Every drafted matrix's cycle (framework 4f); see :func:`matrix_cycle_readiness`."""
+
+    return _combined(
+        workspace,
+        [
+            (instance, matrix_cycle_readiness(workspace, instance))
+            for instance in rcm_files.drafted_instances(workspace)
+        ],
+    )
+
+
+def _cycle_units(workspace: Workspace, _scope: dict) -> list[UnitSpec]:
+    """One unit per drafted matrix whose cycle is not ready; the default's
+    alone where every one is (a forced or invalidated redesign), as it always
+    was."""
+
+    pending = [
+        instance
+        for instance in rcm_files.drafted_instances(workspace)
+        if not matrix_cycle_readiness(workspace, instance).satisfied
+    ]
+    return [_cycle_unit(workspace, instance) for instance in pending or [rcm_files.DEFAULT]]
+
+
+def _cycle_unit(workspace: Workspace, instance: str) -> UnitSpec:
+    if instance == rcm_files.DEFAULT:
+        return UnitSpec("cycle", "cycle", "Design the cycle", ("planning:apm",), ("planning:apm",))
+    return UnitSpec(
+        rcm_files.unit_id("cycle", instance),
+        "cycle",
+        f"Design the cycle: {_matrix_title(workspace, instance)}",
+        ("planning:apm",),
+        {"parents": ["planning:apm"], "matrix": instance},
+    )
+
+
+def matrix_cycle_readiness(workspace: Workspace, instance: str = rcm_files.DEFAULT) -> Readiness:
+    """Whether a matrix's cycle is designed, rules included, against today's schemas.
 
     The shape is read out of the memorandum's process flow, and it used to go
     stale whenever the memorandum moved. It no longer does: the memorandum is a
@@ -181,14 +269,26 @@ def _cycle_ready(workspace: Workspace, _scope: dict) -> Readiness:
     where schemas exist and no ruleset was ever proposed, it is missing its
     rules; where one was, it is left as it stands.
     """
-    cycle = workspace.planning.get("cycle") or {}
+    instance = str(instance or "").strip() or rcm_files.DEFAULT
+    cycle = rcm_files.cycle(workspace, instance)
     steps = cycle.get("steps") or []
     if not steps:
         return Readiness("missing", ("no cycle has been designed",))
     current_basis = cycle_rulesets.schema_basis(workspace)
     stamped_basis = cycle.get("schema_basis")
+    if (
+        stamped_basis is None
+        and instance != rcm_files.DEFAULT
+        and cycle.get("created_by") == "user"
+    ):
+        # Another matrix's steps, written by hand or taken from its workbook:
+        # the auditor's shape, owing no rules until someone asks for them.
+        return _with_currency(
+            Readiness("satisfied", details={"artifact_count": len(steps)}),
+            Currency("unstamped"),
+        )
     if stamped_basis is None:
-        if current_basis and not cycle_rulesets.list_rulesets(workspace):
+        if current_basis and not cycle_rulesets.list_rulesets(workspace, instance):
             return Readiness(
                 "missing",
                 ("the cycle has steps and no rules linking its documents",),
@@ -223,7 +323,7 @@ def _planning_cycle_ready() -> Capability:
         "cycle",
         audit_workflow.dependencies("planning.cycle_ready"),
         _cycle_ready,
-        _single("cycle", "Design the cycle", "planning:apm"),
+        _cycle_units,
         context="planning.cycle",
         invalidate_on=("planning:apm",),
     
@@ -243,8 +343,70 @@ def _drafted(workspace: Workspace, scope: dict) -> list[dict]:
     return [row for row in _rows(workspace, scope) if rcm_files.in_default(row)]
 
 
+def _considered(workspace: Workspace, scope: dict) -> list[str]:
+    """The drafted matrices a request over these rows concerns.
+
+    Every drafted matrix where the request does not narrow the rows; where it
+    names rows, the matrices holding them. The default alone where neither
+    leaves any, which reads as it always did: no rows, a matrix to draft.
+    """
+
+    in_scope = _rows(workspace, scope)
+    held = {rcm_files.instance_of(row) for row in in_scope}
+    wide = len(in_scope) == len(workspace.rcm)
+    chosen = [
+        instance
+        for instance in rcm_files.drafted_instances(workspace)
+        if wide or instance in held
+    ]
+    return chosen or [rcm_files.DEFAULT]
+
+
 def _rcm_ready(workspace: Workspace, scope: dict) -> Readiness:
-    rows = _drafted(workspace, scope)
+    """Every drafted matrix in scope (framework 4f); see :func:`matrix_rcm_readiness`."""
+
+    return _combined(
+        workspace,
+        [
+            (instance, matrix_rcm_readiness(workspace, scope, instance))
+            for instance in _considered(workspace, scope)
+        ],
+    )
+
+
+def _rcm_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    """One unit per drafted matrix in scope whose rows are not ready; the
+    default's alone where every one is, as it always was."""
+
+    pending = [
+        instance
+        for instance in _considered(workspace, scope)
+        if not matrix_rcm_readiness(workspace, scope, instance).satisfied
+    ]
+    return [_rcm_unit(workspace, instance) for instance in pending or [rcm_files.DEFAULT]]
+
+
+def _rcm_unit(workspace: Workspace, instance: str) -> UnitSpec:
+    if instance == rcm_files.DEFAULT:
+        parents = ("planning:apm", "planning:cycle")
+        return UnitSpec("rcm", "rcm", "Draft risk and control matrix", parents, parents)
+    parents = ("planning:apm", rcm_files.cycle_ref(instance))
+    return UnitSpec(
+        rcm_files.unit_id("rcm", instance),
+        "rcm",
+        f"Draft {_matrix_title(workspace, instance)}",
+        parents,
+        {"parents": list(parents), "matrix": instance},
+    )
+
+
+def matrix_rcm_readiness(
+    workspace: Workspace, scope: dict, instance: str = rcm_files.DEFAULT
+) -> Readiness:
+    """Whether one matrix's rows in scope are drafted, usable and current."""
+
+    instance = str(instance or "").strip() or rcm_files.DEFAULT
+    rows = [row for row in _rows(workspace, scope) if rcm_files.instance_of(row) == instance]
     if not rows:
         return Readiness(
             "missing",
@@ -308,9 +470,7 @@ def _planning_rcm_ready() -> Capability:
         "rcm",
         audit_workflow.dependencies("planning.rcm_ready"),
         _rcm_ready,
-        _single(
-            "rcm", "Draft risk and control matrix", "planning:apm", "planning:cycle"
-        ),
+        _rcm_units,
         context="planning.rcm",
         invalidate_on=("planning:apm", "planning:cycle"),
     

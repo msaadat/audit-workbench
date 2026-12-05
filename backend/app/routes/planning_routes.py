@@ -193,14 +193,21 @@ def list_rcm_files(workspace_id: str):
 @router.post("/rcm/files")
 def create_rcm_file(workspace_id: str, payload: dict = Body(...)):
     return rcm_files.create(
-        _ws(workspace_id), title=payload.get("title"), description=payload.get("description") or ""
+        _ws(workspace_id),
+        title=payload.get("title"),
+        description=payload.get("description") or "",
+        drafted=bool(payload.get("drafted")),
     )
 
 
 @router.patch("/rcm/files/{matrix_id}")
 def update_rcm_file(workspace_id: str, matrix_id: str, payload: dict = Body(...)):
     return rcm_files.update(
-        _ws(workspace_id), matrix_id, title=payload.get("title"), description=payload.get("description")
+        _ws(workspace_id),
+        matrix_id,
+        title=payload.get("title"),
+        description=payload.get("description"),
+        drafted=None if "drafted" not in payload else bool(payload.get("drafted")),
     )
 
 

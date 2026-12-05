@@ -132,6 +132,8 @@ class _StubWorkspace:
         self.tables = tables or {}
         self.documents = documents or []
         self.rcm = list(rcm or [])
+        # No matrix but the default (framework 4f).
+        self.rcm_files = []
 
 
 # Representative states exercising each planning capability's readiness branches:

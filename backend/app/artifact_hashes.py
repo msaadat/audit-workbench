@@ -124,12 +124,15 @@ def _planning(workspace: Workspace, item_id: str, ref: str) -> object:
             "created_by": workspace.planning.get("created_by"),
             "updated": workspace.planning.get("updated"),
         }
-    if item_id == "cycle":
+    if item_id == "cycle" or item_id.startswith("cycle."):
         # The shape a matrix row's ``process`` and the ruleset's roles are
         # chosen from — what the artifact asserts, without who wrote it or
         # when. A cycle reshaped under an in-flight matrix must conflict
         # that commit; an auditor re-saving the same steps must not.
-        cycle = workspace.planning.get("cycle") or {}
+        # ``cycle.<MTX-id>`` is another matrix's (framework 4f).
+        from . import rcm_files
+
+        cycle = rcm_files.cycle(workspace, item_id.partition(".")[2])
         return material_projection(
             {
                 key: cycle.get(key)

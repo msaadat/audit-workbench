@@ -240,10 +240,13 @@ class CycleExecutorTarget:
     workspace: Workspace
     run_id: str
     allow_auditor_overwrite: bool = False
+    #: The matrix whose cycle this commit writes (framework 4f).
+    matrix: str = rcm_files.DEFAULT
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
             raise ValueError("Cycle executor target requires a Workspace.")
+        self.matrix = str(self.matrix or "").strip() or rcm_files.DEFAULT
         self.run_id = str(self.run_id or "").strip()
         if not self.run_id:
             raise ValueError("Cycle executor target requires a run_id.")
@@ -344,21 +347,28 @@ def bound_to_the_cycle(rules: Mapping[str, object], cycle: object) -> dict:
     return bound
 
 
-def _stored_rules(workspace: Workspace, rules: Mapping[str, object] | None) -> dict | None:
-    """The live ruleset stating exactly these rules, where one is stored."""
+def _stored_rules(
+    workspace: Workspace,
+    rules: Mapping[str, object] | None,
+    matrix: str = rcm_files.DEFAULT,
+) -> dict | None:
+    """The live ruleset of this matrix stating exactly these rules, where one
+    is stored."""
 
     if not rules or not rules.get("roles"):
         return None
     try:
         expected = cycle_rulesets.validate(
-            workspace, bound_to_the_cycle(rules, workspace.planning.get("cycle"))
+            workspace,
+            bound_to_the_cycle(rules, rcm_files.cycle(workspace, matrix)),
+            matrix=matrix,
         )
     except WorkspaceError:
         return None
     return next(
         (
             record
-            for record in cycle_rulesets.list_rulesets(workspace)
+            for record in cycle_rulesets.list_rulesets(workspace, matrix)
             if str(record.get("status")) in {"proposed", "approved"}
             and str(record.get("ruleset_hash") or "")
             == str(expected.get("ruleset_hash") or "")
@@ -374,11 +384,13 @@ def _cycle_result(
     revision_before: int,
     ruleset: Mapping[str, object] | None = None,
     ruleset_action: str = "",
+    matrix: str = rcm_files.DEFAULT,
 ) -> ExecutorResult:
-    cycle = workspace.planning.get("cycle") or {}
+    cycle = rcm_files.cycle(workspace, matrix)
     rules = request.proposal.get("rules") or {}
-    refs = [CYCLE_ARTIFACT_REF]
-    postconditions = parent_hashes(workspace, [CYCLE_ARTIFACT_REF])
+    cycle_ref = rcm_files.cycle_ref(matrix)
+    refs = [cycle_ref]
+    postconditions = parent_hashes(workspace, [cycle_ref])
     rules_output: dict[str, object] = {
         "unreachable": _plain(list(rules.get("unreachable") or [])),
     }
@@ -441,44 +453,48 @@ def execute_cycle(request: ExecutorRequest, raw_target: object) -> ExecutorResul
     rules = request.proposal.get("rules")
     state: dict[str, object] = {}
 
+    matrix = target.matrix
+    cycle_ref = rcm_files.cycle_ref(matrix)
+
     def commit(fresh: Workspace) -> None:
-        existing = fresh.planning.get("cycle") or {}
+        existing = rcm_files.cycle(fresh, matrix)
         if (
             existing.get("steps")
             and existing.get("created_by") == "user"
             and not target.allow_auditor_overwrite
         ):
             raise CycleEditPreserved(CYCLE_EDIT_PRESERVED)
-        # ``update_planning`` re-validates the shape against what this workspace
+        drafted = {
+            **shape,
+            "agent_run_id": target.run_id,
+            "created_by": "agent",
+            "workflow_parents": dict(request.expected_parents),
+            "provenance": artifact_provenance.stamp(request, run_id=target.run_id),
+            # The vocabulary the rules were written in. Stamped even
+            # where no rules were owed, so a cycle designed against
+            # these schemas is current against them either way.
+            "schema_basis": cycle_rulesets.schema_basis(fresh),
+        }
+        # Both writers re-validate the shape against what this workspace
         # actually holds. The drafting gate checked it against the lists the
         # turn was handed; between the two a type could have been retyped or a
         # table dropped, and this is where that is caught rather than stored.
-        fresh.update_planning(
-            {
-                "cycle": {
-                    **shape,
-                    "agent_run_id": target.run_id,
-                    "created_by": "agent",
-                    "workflow_parents": dict(request.expected_parents),
-                    "provenance": artifact_provenance.stamp(request, run_id=target.run_id),
-                    # The vocabulary the rules were written in. Stamped even
-                    # where no rules were owed, so a cycle designed against
-                    # these schemas is current against them either way.
-                    "schema_basis": cycle_rulesets.schema_basis(fresh),
-                }
-            },
-            agent=True,
-        )
+        if matrix == rcm_files.DEFAULT:
+            fresh.update_planning({"cycle": drafted}, agent=True)
+        else:
+            rcm_files.store_drafted_cycle(fresh, matrix, drafted)
+            fresh.save()
         if not isinstance(rules, Mapping) or not rules.get("roles"):
             return
-        existing_rules = _stored_rules(fresh, rules)
+        existing_rules = _stored_rules(fresh, rules, matrix)
         if existing_rules is not None:
             state.update(ruleset=existing_rules, action="unchanged")
             return
         record = cycle_rulesets.save(
             fresh,
-            bound_to_the_cycle(rules, fresh.planning.get("cycle")),
+            bound_to_the_cycle(rules, rcm_files.cycle(fresh, matrix)),
             proposed_by="agent",
+            matrix=matrix,
             # Derived from the cycle it is bound to, as committed a moment
             # ago in this transaction, besides the guard the design ran under.
             provenance=artifact_provenance.stamp(
@@ -486,7 +502,7 @@ def execute_cycle(request: ExecutorRequest, raw_target: object) -> ExecutorResul
                 run_id=target.run_id,
                 derived_from={
                     **dict(request.expected_parents),
-                    **parent_hashes(fresh, ["planning:cycle"]),
+                    **parent_hashes(fresh, [cycle_ref]),
                 },
             ),
         )
@@ -504,6 +520,7 @@ def execute_cycle(request: ExecutorRequest, raw_target: object) -> ExecutorResul
         revision_before=committed.revision - 1,
         ruleset=state.get("ruleset"),
         ruleset_action=str(state.get("action") or ""),
+        matrix=matrix,
     )
 
 
@@ -528,7 +545,8 @@ def reconcile_cycle(
                 )
             ),
         )
-    stored = current.planning.get("cycle") or {}
+    matrix = target.matrix
+    stored = rcm_files.cycle(current, matrix)
     # The proposal is compared through the same validator the commit used, so a
     # shape that normalizes to what is stored is recognised as already applied
     # rather than re-committed against a parent that has not moved.
@@ -538,7 +556,7 @@ def reconcile_cycle(
         normalized = None
     rules = request.proposal.get("rules")
     owed = isinstance(rules, Mapping) and bool(rules.get("roles"))
-    ruleset = _stored_rules(current, rules) if owed else None
+    ruleset = _stored_rules(current, rules, matrix) if owed else None
     if (
         normalized is not None
         and _cycle_material(stored) == normalized
@@ -561,6 +579,7 @@ def reconcile_cycle(
                 revision_before=max(request.expected_revision, current.revision - 1),
                 ruleset=ruleset,
                 ruleset_action="proposed" if ruleset else "",
+                matrix=matrix,
             ),
             reason="The accepted cycle postcondition already holds.",
         )
@@ -836,10 +855,13 @@ class RcmExecutorTarget:
     workspace: Workspace
     run_id: str
     allow_auditor_overwrite: bool = False
+    #: The matrix whose rows this commit drafts (framework 4f).
+    matrix: str = rcm_files.DEFAULT
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
             raise ValueError("RCM executor target requires a Workspace.")
+        self.matrix = str(self.matrix or "").strip() or rcm_files.DEFAULT
         self.run_id = str(self.run_id or "").strip()
         if not self.run_id:
             raise ValueError("RCM executor target requires a run_id.")
@@ -870,6 +892,7 @@ def _ranked_rcm_matches(
     workspace: Workspace,
     spec: Mapping[str, object],
     exclude: frozenset[str] = frozenset(),
+    matrix: str = rcm_files.DEFAULT,
 ) -> list[tuple[float, dict]]:
     """Rank existing rows against one proposed row's narrative, best first."""
     narrative = f"{spec.get('process', '')} {spec.get('risk', '')}"
@@ -881,9 +904,9 @@ def _ranked_rcm_matches(
                 ),
                 row,
             )
-            # Drafting matches the default matrix's rows only (framework 4f):
-            # a row another matrix holds is never what a draft revises.
-            for row in rcm_files.drafted_rows(workspace)
+            # A draft matches its own matrix's rows only (framework 4f): a
+            # row another matrix holds is never what it revises.
+            for row in rcm_files.drafted_rows(workspace, matrix)
             if str(row.get("id")) not in exclude
         ),
         key=lambda item: (-item[0], str(item[1].get("id"))),
@@ -896,6 +919,7 @@ def match_rcm_revision(
     semantic: str,
     *,
     exclude: frozenset[str] = frozenset(),
+    matrix: str = rcm_files.DEFAULT,
 ) -> tuple[dict | None, bool]:
     """Match one proposed revision to an existing row: exact id, semantic id,
     then bounded narrative similarity with an explicit ambiguity outcome.
@@ -910,13 +934,23 @@ def match_rcm_revision(
     explicit = canonical_id(spec.get("rcm_id") or spec.get("id"), "rcm")
     if explicit:
         return (
-            next((row for row in rcm_files.drafted_rows(workspace) if row.get("id") == explicit), None),
+            next(
+                (row for row in rcm_files.drafted_rows(workspace, matrix) if row.get("id") == explicit),
+                None,
+            ),
             False,
         )
-    exact = workspace.find_semantic("rcm", semantic)
-    if exact and rcm_files.in_default(exact):
+    exact = next(
+        (
+            row
+            for row in rcm_files.drafted_rows(workspace, matrix)
+            if str(row.get("semantic_id") or "") == semantic
+        ),
+        None,
+    )
+    if exact:
         return exact, False
-    ranked = _ranked_rcm_matches(workspace, spec, exclude)
+    ranked = _ranked_rcm_matches(workspace, spec, exclude, matrix)
     if not ranked or ranked[0][0] < 0.72:
         return None, False
     ambiguous = len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.08
@@ -1022,7 +1056,7 @@ def _validated_rcm(
     # before any cycle has been designed.
     if not {RCM_PARENT_REF} <= set(request.expected_parents) <= {
         RCM_PARENT_REF,
-        CYCLE_ARTIFACT_REF,
+        rcm_files.cycle_ref(target.matrix),
     }:
         raise WorkspaceError(
             "RCM executor requires the APM parent hash, and optionally the cycle's."
@@ -1115,14 +1149,16 @@ def execute_rcm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
         # folded in ``workflow_basis_sha1``, so it moved when a table was
         # imported and said the matrix was drafted against a memorandum that
         # had not changed a word.
-        stamps = parent_hashes(fresh, [RCM_PARENT_REF, CYCLE_ARTIFACT_REF])
+        stamps = parent_hashes(fresh, [RCM_PARENT_REF, rcm_files.cycle_ref(target.matrix)])
         parent_sha1 = stamps[RCM_PARENT_REF]
         outcomes: list[dict] = []
         deferred: list[dict] = []
         skipped: list[dict] = []
         created_now: set[str] = set()
         considered = request.proposal.get("considered")
-        if isinstance(considered, (list, tuple)):
+        # The default matrix's record of what its draft weighed against the
+        # memorandum's themes; another matrix's draft answers its own focus.
+        if isinstance(considered, (list, tuple)) and target.matrix == rcm_files.DEFAULT:
             # Replaced whole: it is what *this* draft weighed, and a stale list
             # beside a redrafted matrix would claim reasons nobody gave it.
             # Recorded before the rows, because each row commit saves and the
@@ -1135,7 +1171,11 @@ def execute_rcm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
             # stand at commit.
             spec = {**spec, "criteria_refs": _resolved_criteria_refs(fresh, spec)}
             existing, ambiguous = match_rcm_revision(
-                fresh, spec, spec["semantic_id"], exclude=frozenset(created_now)
+                fresh,
+                spec,
+                spec["semantic_id"],
+                exclude=frozenset(created_now),
+                matrix=target.matrix,
             )
             if ambiguous:
                 # The rows are independent, so one the matcher cannot place is
@@ -1207,6 +1247,11 @@ def execute_rcm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
             item = fresh.add_rcm(
                 {
                     **spec,
+                    **(
+                        {"file_id": target.matrix}
+                        if target.matrix != rcm_files.DEFAULT
+                        else {}
+                    ),
                     "agent_run_id": target.run_id,
                     "workflow_parent_sha1": parent_sha1,
                     "workflow_parents": stamps,
@@ -1289,7 +1334,9 @@ def reconcile_rcm(
     accepted_parents = {current_parent, audit_hashes.apm_sha1(current)}
     outcomes: list[dict] = []
     for spec in rows:
-        existing, ambiguous = match_rcm_revision(current, spec, spec["semantic_id"])
+        existing, ambiguous = match_rcm_revision(
+            current, spec, spec["semantic_id"], matrix=target.matrix
+        )
         if ambiguous:
             # Execution quarantines this row rather than committing it, so it is
             # never part of the applied set and can neither prove nor disprove

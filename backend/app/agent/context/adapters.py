@@ -1158,13 +1158,16 @@ def document_requirement_mapping_scope(
     )
 
 
-def rcm_current_row_candidates(workspace: Workspace) -> tuple[ContextCandidate, ...]:
-    """Expose each current RCM row as one bounded revision candidate: the
-    default matrix's, the one drafting owns (framework 4f)."""
+def rcm_current_row_candidates(
+    workspace: Workspace, matrix: str = "default"
+) -> tuple[ContextCandidate, ...]:
+    """Expose each current RCM row as one bounded revision candidate: the rows
+    of the matrix being drafted, the default's unless another is named
+    (framework 4f)."""
     from ... import rcm_files
 
     candidates = []
-    for row in rcm_files.drafted_rows(workspace):
+    for row in rcm_files.drafted_rows(workspace, matrix):
         projection = {key: row.get(key) for key in _RCM_ROW_CONTEXT_FIELDS}
         candidates.append(
             ContextCandidate(
@@ -1205,8 +1208,13 @@ def rcm_scope(
     planning_context: Mapping[str, object] | None = None,
     document_ids: Iterable[str] | None = None,
     instruction: str | None = None,
+    matrix: str = "default",
 ) -> ContextScope:
-    """Build the complete local candidate scope for the live RCM capability."""
+    """Build the complete local candidate scope for the live RCM capability.
+
+    ``matrix`` is the matrix being drafted (framework 4f): its rows are the
+    current rows the draft revises.
+    """
     context = dict(planning_context or workspace.planning.get("context") or {})
     rcm_query = " ".join(
         str(context.get(key) or "")
@@ -1269,7 +1277,7 @@ def rcm_scope(
                     metadata={"artifact": "apm"},
                 ),
             ),
-            RCM_CURRENT_ROWS_SOURCE_ID: rcm_current_row_candidates(workspace),
+            RCM_CURRENT_ROWS_SOURCE_ID: rcm_current_row_candidates(workspace, matrix),
             RCM_RETIRED_ROWS_SOURCE_ID: rcm_retired_row_candidates(workspace),
             RCM_TABLE_METADATA_SOURCE_ID: apm_table_metadata_candidates(
                 workspace, imported_only=True
@@ -2200,7 +2208,16 @@ def test_generate_scope(
         if shared is not None
         else test_generate_shared_candidates(workspace, document_ids=document_ids)
     )
-    transaction_manifest = workspace_candidates["transaction_manifest"]
+    # The rules the row's own matrix has in force (framework 4f): the shared
+    # manifest is the default's, computed once per stage.
+    from ... import rcm_files
+
+    matrix = rcm_files.instance_of(row)
+    transaction_manifest = (
+        workspace_candidates["transaction_manifest"]
+        if matrix == rcm_files.DEFAULT
+        else cycle_linking.candidate(workspace, matrix)
+    )
     return ContextScope(
         candidates={
             TEST_GENERATE_PLANNING_SOURCE_ID: (

@@ -481,7 +481,17 @@ def definition_of(record: Mapping[str, object]) -> dict:
     }
 
 
-def validate(workspace: Workspace, payload: object) -> dict:
+DEFAULT_MATRIX = "default"
+
+
+def matrix_of(record: Mapping[str, object] | None) -> str:
+    """The matrix a ruleset was written for (framework 4f): its ``matrix``, or
+    the default for every record written before matrices had cycles."""
+
+    return str((record or {}).get("matrix") or "").strip() or DEFAULT_MATRIX
+
+
+def validate(workspace: Workspace, payload: object, *, matrix: str = DEFAULT_MATRIX) -> dict:
     """Validate a proposal or an edit into its stored shape."""
 
     item = _object(payload, "ruleset")
@@ -531,7 +541,7 @@ def validate(workspace: Workspace, payload: object) -> dict:
         # ``ruleset_hash`` for the reason ``measured`` is — an approved ruleset
         # is what was approved, and a reshaped cycle must not silently make an
         # auditor's signature refer to something else.
-        "cycle_sha1": _cycle_sha1(workspace),
+        "cycle_sha1": _cycle_sha1(workspace, matrix),
         "declined_pairs": _declined_pairs(item.get("declined_pairs")),
         "implied_pairs": _implied_pairs(item.get("implied_pairs")),
     }
@@ -558,13 +568,15 @@ def schema_basis(workspace: Workspace) -> str:
     return canonical_sha256(items) if items else ""
 
 
-def _cycle_sha1(workspace: Workspace) -> str:
-    """The hash of the cycle shape's material projection, or empty where none."""
+def _cycle_sha1(workspace: Workspace, matrix: str = DEFAULT_MATRIX) -> str:
+    """The hash of the matrix's cycle shape's material projection, or empty
+    where none."""
 
+    from .rcm_files import cycle_ref
     from .workspace_transactions import artifact_projection, canonical_sha1
 
     try:
-        projection = artifact_projection(workspace, "planning:cycle")
+        projection = artifact_projection(workspace, cycle_ref(matrix))
     except WorkspaceError:
         return ""
     return canonical_sha1(projection) if projection else ""
@@ -580,21 +592,29 @@ def save(
     ruleset_id: str | None = None,
     proposed_by: str = "agent",
     provenance: Mapping[str, object] | None = None,
+    matrix: str | None = None,
 ) -> dict:
     """Store a proposal, or replace an existing one that is not yet approved.
 
     ``provenance`` is the file model's block for a run's proposal; a person's
-    proposal is stamped as theirs here.
+    proposal is stamped as theirs here. ``matrix`` is the matrix whose cycle
+    the rules link (the default where omitted, or the replaced record's);
+    it is outside ``ruleset_hash``, which is what the rules say.
 
     An approved ruleset is immutable. Editing one means proposing a successor and
     approving that, so the rules a stored result was produced under can always be
     read back exactly.
     """
 
-    validated = validate(workspace, payload)
     identifier = str(ruleset_id or f"lnk-{uuid.uuid4().hex[:12]}")
     path = _path(workspace, identifier)
     prior = _read_json(path, {}) if path.exists() else None
+    owner = (
+        str(matrix).strip()
+        if matrix is not None and str(matrix).strip()
+        else (matrix_of(prior) if prior else DEFAULT_MATRIX)
+    )
+    validated = validate(workspace, payload, matrix=owner)
     if prior and str(prior.get("status")) == "approved":
         raise RulesetError(
             "An approved ruleset cannot be edited; propose a successor instead."
@@ -603,6 +623,7 @@ def save(
         "ruleset_id": identifier,
         "status": "proposed",
         **validated,
+        **({"matrix": owner} if owner != DEFAULT_MATRIX else {}),
         "proposed_by": str(proposed_by or "agent"),
         "created": prior.get("created") if prior else utcnow(),
         "updated": utcnow(),
@@ -641,7 +662,9 @@ def get(workspace: Workspace, ruleset_id: str) -> dict:
     return record
 
 
-def list_rulesets(workspace: Workspace) -> list[dict]:
+def list_rulesets(workspace: Workspace, matrix: str | None = None) -> list[dict]:
+    """Every ruleset, oldest first; one matrix's where ``matrix`` is given."""
+
     root = _root(workspace)
     if not root.exists():
         return []
@@ -651,24 +674,35 @@ def list_rulesets(workspace: Workspace) -> list[dict]:
         if not path.name.startswith(".")
     ]
     return sorted(
-        (record for record in records if record),
+        (
+            record
+            for record in records
+            if record and (matrix is None or matrix_of(record) == (str(matrix) or DEFAULT_MATRIX))
+        ),
         key=lambda item: str(item.get("created") or ""),
     )
 
 
-def effective(workspace: Workspace) -> dict | None:
-    """The one approved ruleset, if there is one.
+def effective(workspace: Workspace, matrix: str = DEFAULT_MATRIX) -> dict | None:
+    """A matrix's one approved ruleset, if it has one — the default's unless
+    another is named.
 
-    A workspace holds at most one. An engagement covering a second cycle leaves
-    its documents extracted but unbound, which readiness reports as a degradation
-    rather than passing silently.
+    Each matrix holds at most one. Every reader that does not name a matrix
+    reads the default's, which is all an engagement had before matrices had
+    cycles of their own; a reader serving one row names that row's.
     """
 
     approved = [
-        record for record in list_rulesets(workspace)
+        record for record in list_rulesets(workspace, matrix)
         if str(record.get("status")) == "approved"
     ]
     return approved[-1] if approved else None
+
+
+def effective_beside(workspace: Workspace, record: Mapping[str, object] | None) -> dict | None:
+    """The ruleset in force for the matrix ``record`` was written for."""
+
+    return effective(workspace, matrix_of(record))
 
 
 def approve(
@@ -711,7 +745,7 @@ def approve(
     # proposal was written, and approving rules that no longer resolve would
     # store an approval nothing can execute. A vanished field raises here, naming
     # itself, which is more use to an auditor than a hash mismatch would be.
-    revalidated = validate(workspace, record)
+    revalidated = validate(workspace, record, matrix=matrix_of(record))
     if revalidated["ruleset_hash"] != record.get("ruleset_hash"):
         raise RulesetError(
             "The rules this ruleset was proposed with no longer validate to the "
@@ -722,7 +756,9 @@ def approve(
     # version the proposal saw. Refreshing them keeps the approval's provenance
     # honest about what it was actually checked against.
     record["schema_refs"] = revalidated["schema_refs"]
-    for other in list_rulesets(workspace):
+    # Within its own matrix: approving one matrix's rules leaves another's
+    # in force.
+    for other in list_rulesets(workspace, matrix_of(record)):
         if str(other.get("status")) == "approved":
             other["status"] = "superseded"
             other["updated"] = utcnow()
@@ -792,10 +828,12 @@ def set_measured(
     return record
 
 
-def is_current(workspace: Workspace, ruleset_hash: object) -> bool:
-    """Whether a stored result's stamp matches the effective ruleset."""
+def is_current(
+    workspace: Workspace, ruleset_hash: object, matrix: str = DEFAULT_MATRIX
+) -> bool:
+    """Whether a stored result's stamp matches the matrix's effective ruleset."""
 
-    approved = effective(workspace)
+    approved = effective(workspace, matrix)
     if approved is None:
         return False
     return str(ruleset_hash or "") == str(approved.get("ruleset_hash") or "")
@@ -807,6 +845,7 @@ def _reindex(workspace: Workspace) -> None:
         {
             "ruleset_id": record["ruleset_id"],
             "status": record.get("status"),
+            "matrix": matrix_of(record),
             "cycle_label": record.get("cycle_label"),
             "ruleset_hash": record.get("ruleset_hash"),
             "updated": record.get("updated"),

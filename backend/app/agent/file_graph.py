@@ -136,10 +136,13 @@ def _one(workspace: Workspace, file_id: str) -> FilePlan | str:
     if kind == rcm_files.KIND and instance != rcm_files.DEFAULT:
         if not rcm_files.exists(workspace, instance):
             raise WorkspaceError(f"'{file_id}' is not a file of this engagement.")
-        # Drafting writes the default matrix only (framework 4f, slice 1).
+        # A drafted matrix is drafted with the rest (framework 4f): its cycle
+        # and its rows are units of the same capabilities as the default's.
+        if rcm_files.is_drafted(workspace, instance):
+            return FilePlan(audit_workflow.WORKFLOW_ID, ("planning.rcm_ready",))
         return (
             f"'{rcm_files.title_of(workspace, instance)}' is imported or written by "
-            "hand: nothing in a workflow drafts it yet."
+            "hand: nothing in a workflow drafts it."
         )
     if kind == "document":
         return FilePlan(

@@ -1424,8 +1424,10 @@ export interface RcmMatrix {
   default: boolean
   rows: number
   updated: string | null
-  /** The matrix's cycle: the designed one for the default, steps only for another. */
+  /** The matrix's cycle: the default's is the engagement's designed one. */
   cycle: CycleShape | null
+  /** Drafted by the agent (always the default), or imported and kept by hand. */
+  drafted: boolean
 }
 
 export interface RcmRow {

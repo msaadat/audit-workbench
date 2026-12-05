@@ -1,8 +1,10 @@
-"""Several risk and control matrices (framework 4f, slice 1).
+"""Several risk and control matrices (framework 4f).
 
 The default matrix needs no record: a row without ``file_id`` is in it. Another
-matrix is a native file whose rows carry its id. Each is its own criteria file,
-and drafting never reaches past the default one.
+matrix is a native file whose rows carry its id. Each is its own criteria file
+and has its own cycle; a draft of one never reaches another's rows, a drafted
+matrix gets units of its own, and each matrix's rules are approved and in force
+on their own.
 """
 
 from __future__ import annotations
@@ -193,3 +195,268 @@ def test_an_imported_workbook_gives_an_empty_matrix_its_processes_as_stages():
     other = rcm_files.create(ws, title="Long names")
     assert rcm_files.import_rows(ws, other["id"], [{"process": "x" * 80, "risk": "Long"}])["cycle_steps"] == 0
     assert rcm_files.cycle(ws, other["id"]) == {}
+
+
+# --------------------------------------------------------------------------- #
+# 2b: a drafted matrix is drafted for its focus
+# --------------------------------------------------------------------------- #
+def _drafting_engagement():
+    ws = workspaces.create_workspace("Drafted matrices")
+    ws.add_table("po_data.csv", b"PO_NUMBER,AMOUNT\nP1,10\n")
+    ws.update_planning(
+        {"apm_markdown": "# Engagement\n\n## Process flow\nPurchase to pay, and payroll."},
+        agent=True,
+    )
+    matrix = rcm_files.create(
+        ws, title="Payroll", description="Hire to pay, for salaried staff.", drafted=True
+    )
+    # Imported, not drafted: nothing in a workflow writes it.
+    rcm_files.create(ws, title="Client framework")
+    return workspaces.load_workspace(ws.id), matrix["id"]
+
+
+def _commit_cycle(ws, matrix, shape):
+    from app.agent.executors import EXECUTORS, ExecutorRequest
+    from app.agent.executors.planning import CycleExecutorTarget
+    from app.workspace_transactions import parent_hashes
+
+    request = ExecutorRequest(
+        executor_id="planning.cycle",
+        capability_id="planning.cycle_ready",
+        unit_id=rcm_files.unit_id("cycle", matrix),
+        proposal=shape,
+        expected_revision=ws.revision,
+        expected_parents=parent_hashes(ws, ["planning:apm"]),
+        activity={"artifact_refs": [rcm_files.cycle_ref(matrix)]},
+    )
+    target = CycleExecutorTarget(ws, "run-cycle", matrix=matrix)
+    return EXECUTORS.execute(request, target), target.workspace
+
+
+def _commit_rows(ws, matrix, rows):
+    from app.agent.executors import EXECUTORS, ExecutorRequest
+    from app.agent.executors.planning import RcmExecutorTarget
+    from app.workspace_transactions import parent_hashes
+
+    request = ExecutorRequest(
+        executor_id="planning.rcm",
+        capability_id="planning.rcm_ready",
+        unit_id=rcm_files.unit_id("rcm", matrix),
+        proposal={"rows": rows},
+        expected_revision=ws.revision,
+        expected_parents=parent_hashes(ws, ["planning:apm", rcm_files.cycle_ref(matrix)]),
+        activity={"artifact_refs": ["planning:apm"]},
+    )
+    target = RcmExecutorTarget(ws, "run-rcm", matrix=matrix)
+    return EXECUTORS.execute(request, target), target.workspace
+
+
+def _units(capability_id, ws):
+    capability = audit_capabilities.REGISTRY.get(capability_id)
+    return [unit.id for unit in capability.expand_units(ws, {})]
+
+
+def test_each_drafted_matrix_gets_its_own_cycle_unit_and_commit():
+    ws, matrix = _drafting_engagement()
+    cycle_ready = audit_capabilities.REGISTRY.get("planning.cycle_ready")
+
+    assert cycle_ready.readiness(ws, {}).state == "missing"
+    # The default's unit id is what it always was; the drafted matrix gets
+    # its own, and the imported one none.
+    assert _units("planning.cycle_ready", ws) == ["cycle", f"cycle.{matrix}"]
+
+    default_shape = {
+        "name": "Procure-to-pay",
+        "steps": [{"name": "Purchase order", "populations": [{"table": "po_data", "anchor": True}]}],
+        "cross_cutting": None,
+    }
+    _, ws = _commit_cycle(ws, "default", default_shape)
+    receipt, ws = _commit_cycle(
+        ws, matrix, {"name": "Payroll", "steps": [{"name": "Hire"}, {"name": "Pay"}], "cross_cutting": None}
+    )
+
+    assert list(receipt.artifact_refs) == [f"planning:cycle.{matrix}"]
+    assert [step["name"] for step in ws.planning["cycle"]["steps"]] == ["Purchase order"]
+    stored = rcm_files.cycle(workspaces.load_workspace(ws.id), matrix)
+    assert [step["name"] for step in stored["steps"]] == ["Hire", "Pay"]
+    assert stored["created_by"] == "agent"
+    assert cycle_ready.readiness(ws, {}).state == "satisfied"
+    # Every cycle ready: a forced redesign is the default's alone, as before.
+    assert _units("planning.cycle_ready", ws) == ["cycle"]
+
+
+def test_a_drafted_matrix_gets_rows_of_its_own_and_never_revises_anothers():
+    ws, matrix = _drafting_engagement()
+    _, ws = _commit_cycle(
+        ws, matrix, {"name": "Payroll", "steps": [{"name": "Hire"}], "cross_cutting": None}
+    )
+    default_row = ws.add_rcm({"process": "Hire", "risk": "Fictitious employee added", "control": "HR approval"})
+
+    rcm_ready = audit_capabilities.REGISTRY.get("planning.rcm_ready")
+    assert _units("planning.rcm_ready", ws) == [f"rcm.{matrix}"]
+    unit = audit_capabilities.REGISTRY.get("planning.rcm_ready").expand_units(ws, {})[0]
+    assert unit.parent_refs == ("planning:apm", f"planning:cycle.{matrix}")
+
+    # The same risk the default matrix holds: drafted into this matrix as its
+    # own row, not matched against the default's.
+    receipt, ws = _commit_rows(
+        ws,
+        matrix,
+        [{"process": "Hire", "risk": "Fictitious employee added", "control": "Offer signed by HR",
+          "risk_rating": "high", "control_type": "preventive",
+          "control_attributes": [{
+              "key": "offer_signed", "assertion": "Existence",
+              "requirement": "A signed offer precedes the first payroll.",
+              "evidence_kind": "manual_inspection",
+          }]}],
+    )
+    created = [row for row in ws.rcm if row["id"] != default_row["id"]]
+    assert [row.get("file_id") for row in created] == [matrix]
+    assert receipt.output["rows"][0]["action"] == "created"
+    assert ws.rcm[0]["control"] == "HR approval"
+    # Stamped against its own matrix's cycle.
+    assert f"planning:cycle.{matrix}" in created[0]["workflow_parents"]
+    assert rcm_ready.readiness(ws, {}).state == "satisfied"
+    # Reshaping its cycle makes its rows stale, and only its rows.
+    rcm_files.set_cycle(ws, matrix, {"name": "Payroll", "steps": [{"name": "Onboard"}]})
+    readiness = rcm_ready.readiness(workspaces.load_workspace(ws.id), {})
+    assert readiness.state == "stale"
+    assert readiness.reasons[0].startswith("Payroll: ")
+
+
+# --------------------------------------------------------------------------- #
+# 2c: each matrix's rules
+# --------------------------------------------------------------------------- #
+_DEAL_FIELDS = [
+    {"name": "deal_reference", "role": "identifier", "value_type": "identifier",
+     "cardinality": "one", "verbatim": True, "confidence": "high"},
+    {"name": "principal", "role": "attribute", "value_type": "number",
+     "cardinality": "one", "verbatim": True, "confidence": "high"},
+]
+_CONFIRMATION_FIELDS = [
+    {"name": "counterparty_reference", "role": "identifier", "value_type": "identifier",
+     "cardinality": "one", "verbatim": True, "confidence": "high"},
+    {"name": "transaction_amount", "role": "attribute", "value_type": "number",
+     "cardinality": "one", "verbatim": True, "confidence": "high"},
+]
+
+
+def _rules(label):
+    return {
+        "cycle_label": label,
+        "roles": [
+            {"name": "deal", "document_type": "treasury_deal_ticket", "cardinality": "one"},
+            {"name": "confirmation", "document_type": "fx_contract", "cardinality": "one"},
+        ],
+        "anchor": {"table": "deals", "column": "DEAL_ID", "role": "deal", "field": "deal_reference"},
+        "join_keys": [{
+            "id": "jk_deal",
+            "left": {"role": "deal", "field": "deal_reference"},
+            "right": {"role": "confirmation", "field": "counterparty_reference"},
+            "match": "normalized_equal",
+            "rationale": "A confirmation cites the deal it confirms.",
+        }],
+        "assertions": [{
+            "id": "as_amount",
+            "label": "Principal agrees to the confirmed amount",
+            "requirement": "The confirmed amount is the principal dealt.",
+            "left": {"role": "deal", "field": "principal"},
+            "right": {"role": "confirmation", "field": "transaction_amount"},
+        }],
+    }
+
+
+def _rules_engagement():
+    from app import document_schemas
+
+    ws = workspaces.create_workspace("Rules per matrix")
+    document_schemas.save_schema(ws, "treasury_deal_ticket", _DEAL_FIELDS)
+    document_schemas.save_schema(ws, "fx_contract", _CONFIRMATION_FIELDS)
+    ws.add_table("deals.csv", pl.DataFrame({"DEAL_ID": ["TD-1", "TD-2"]}).write_csv().encode())
+    matrix = rcm_files.create(ws, title="Settlement", drafted=True)
+    return workspaces.load_workspace(ws.id), matrix["id"]
+
+
+def test_rules_are_approved_and_in_force_per_matrix():
+    from app import cycle_rulesets
+
+    ws, matrix = _rules_engagement()
+    default = cycle_rulesets.save(ws, _rules("Dealing"), proposed_by="agent")
+    other = cycle_rulesets.save(ws, _rules("Settlement"), proposed_by="agent", matrix=matrix)
+
+    assert other["matrix"] == matrix and "matrix" not in default
+    assert [r["ruleset_id"] for r in cycle_rulesets.list_rulesets(ws, matrix)] == [other["ruleset_id"]]
+    cycle_rulesets.approve(ws, default["ruleset_id"], approved_by="auditor")
+    cycle_rulesets.approve(ws, other["ruleset_id"], approved_by="auditor")
+
+    # Approving one matrix's rules supersedes nothing in the other.
+    assert cycle_rulesets.effective(ws)["ruleset_id"] == default["ruleset_id"]
+    assert cycle_rulesets.effective(ws, matrix)["ruleset_id"] == other["ruleset_id"]
+    assert cycle_rulesets.load(ws, default["ruleset_id"])["status"] == "approved"
+    # A replacement keeps the matrix it was proposed for.
+    successor = cycle_rulesets.save(ws, _rules("Settlement v2"), proposed_by="agent", matrix=matrix)
+    assert cycle_rulesets.effective_beside(ws, successor)["ruleset_id"] == other["ruleset_id"]
+
+
+def test_the_gate_approves_each_matrixs_rules_in_auto_mode_only():
+    from app import cycle_rulesets
+    from app.agent.capabilities import tests as test_capabilities
+
+    ws, matrix = _rules_engagement()
+    default = cycle_rulesets.save(ws, _rules("Dealing"), proposed_by="agent")
+    cycle_rulesets.approve(ws, default["ruleset_id"], approved_by="auditor")
+    pending = cycle_rulesets.save(ws, _rules("Settlement"), proposed_by="agent", matrix=matrix)
+    gate = audit_capabilities.REGISTRY.get("tests.cycle_ruleset_approved")
+
+    # The default's rules are in force; the second matrix's wait.
+    auto = gate.readiness(ws, {"permission_mode": False})
+    assert auto.state == "missing" and auto.details["matrices"] == [matrix]
+    assert auto.reasons[0].startswith("Settlement: ")
+    units = gate.expand_units(ws, {"permission_mode": False})
+    assert [unit.input_payload["ruleset_id"] for unit in units] == [pending["ruleset_id"]]
+    assert units[0].title == "Approve the cycle rules for Settlement"
+    assert gate.expand_units(ws, {}) == []
+    assert test_capabilities._pending_ruleset(ws) is None
+    assert test_capabilities._pending_ruleset(ws, matrix)["ruleset_id"] == pending["ruleset_id"]
+
+
+def test_a_rows_cycle_test_reads_its_own_matrixs_rules():
+    from app import cycle_linking, cycle_rulesets
+
+    ws, matrix = _rules_engagement()
+    other = cycle_rulesets.save(ws, _rules("Settlement"), proposed_by="agent", matrix=matrix)
+    cycle_rulesets.approve(ws, other["ruleset_id"], approved_by="auditor")
+
+    # The default has no rules; the second matrix's are what its rows build on.
+    assert cycle_linking.candidate(ws)["reason"] == "no_approved_ruleset"
+    assert cycle_linking.candidate(ws, matrix).get("reason") != "no_approved_ruleset"
+    row = ws.add_rcm({"process": "Settle", "risk": "Unconfirmed settlement", "file_id": matrix})
+    default_row = ws.add_rcm({"process": "Deal", "risk": "Unconfirmed deal"})
+    assert _awaits(ws, row) is True
+    assert _awaits(ws, default_row) is False
+
+
+def _awaits(ws, row):
+    """Whether a cycle-attributed row with a fallback test now has rules to be
+    answered with — read from its own matrix's rules."""
+
+    from app.agent.capabilities import tests as test_capabilities
+
+    attributed = {**row, "control_attributes": [{"evidence_kind": "transaction_cycle"}]}
+    return test_capabilities._awaits_cycle_test(ws, attributed, [{"test_kind": "qa"}])
+
+
+def test_a_drafted_matrix_is_a_file_its_cycle_and_rules_belong_to():
+    from app import cycle_rulesets
+
+    ws, matrix = _rules_engagement()
+    rcm_files.set_cycle(ws, matrix, {"name": "Settlement", "steps": [{"name": "Confirm"}]})
+    ruleset = cycle_rulesets.save(ws, _rules("Settlement"), proposed_by="agent", matrix=matrix)
+
+    files = {item["id"]: item for item in engagement_files.list_files(workspaces.load_workspace(ws.id))}
+    members = files[f"rcm.{matrix}"]["members"]
+    assert f"planning:cycle.{matrix}" in members
+    assert f"cycle_ruleset:{ruleset['ruleset_id']}" in members
+    assert files[f"rcm.{matrix}"]["title"] == "Settlement"
+    # Named, it is brought up to date by the matrix stage.
+    assert file_graph.plan(ws, [f"rcm.{matrix}"]).outcomes == ("planning.rcm_ready",)

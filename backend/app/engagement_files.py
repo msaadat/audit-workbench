@@ -101,6 +101,10 @@ def file_of(
             # from: a document's analysis to that document's file.
             parent_id = str(item_id).split(":", 1)[0]
             return f"{holder}.{parent_id}", holder, parent_id
+        if instance and instance != DEFAULT_INSTANCE:
+            # A member of one of several files of its holder: another
+            # matrix's rules, in that matrix's file (framework 4f).
+            return f"{holder}.{instance}", holder, str(instance_title or instance)
         return f"{holder}.{DEFAULT_INSTANCE}", holder, _bundle_title(holder)
     if mode.grain == "item":
         return f"{kind}.{item_id}", kind, str(title or item_id)
@@ -109,19 +113,31 @@ def file_of(
     return f"{kind}.{DEFAULT_INSTANCE}", kind, _bundle_title(kind)
 
 
-def _extra_members(workspace: Workspace) -> list[tuple[str, str]]:
-    """Members the index lists no entry for: ``(member ref, file id)``.
+def _extra_members(workspace: Workspace) -> list[tuple[str, str, str]]:
+    """Members the index lists no entry for: ``(member ref, file id, title)``.
 
     The index lists the planning object once, as the memorandum. The context
-    and the cycle are files' contents all the same.
+    and the cycle are files' contents all the same, and so is the cycle of
+    every other matrix, in that matrix's file (framework 4f).
     """
 
+    from . import rcm_files
+
     planning = workspace.planning or {}
-    extra: list[tuple[str, str]] = []
+    extra: list[tuple[str, str, str]] = []
     if any(str(value).strip() for value in dict(planning.get("context") or {}).values() if isinstance(value, str)):
-        extra.append(("planning:context", "planning.context"))
+        extra.append(("planning:context", "planning.context", _PLANNING_FILES["context"][2]))
     if planning.get("cycle"):
-        extra.append(("planning:cycle", f"rcm.{DEFAULT_INSTANCE}"))
+        extra.append(("planning:cycle", f"rcm.{DEFAULT_INSTANCE}", _bundle_title("rcm")))
+    for record in workspace.rcm_files:
+        if (record.get("content") or {}).get("cycle"):
+            extra.append(
+                (
+                    rcm_files.cycle_ref(record["id"]),
+                    rcm_files.file_id(record["id"]),
+                    str(record.get("title") or record["id"]),
+                )
+            )
     return extra
 
 
@@ -174,10 +190,9 @@ def project(workspace: Workspace, entries: Iterable[Mapping]) -> list[dict]:
     if extra:
         from .artifact_hashes import parent_hashes
 
-        hashes = parent_hashes(workspace, [ref for ref, _ in extra])
-        for ref, file_id in extra:
+        hashes = parent_hashes(workspace, [ref for ref, _, _ in extra])
+        for ref, file_id, title in extra:
             kind = file_id.split(".", 1)[0]
-            title = _PLANNING_FILES["context"][2] if file_id == "planning.context" else _bundle_title(kind)
             add(file_id, kind, title, ref, hashes[ref], None)
     for file_id, file in files.items():
         file["member_count"] = len(file["members"])

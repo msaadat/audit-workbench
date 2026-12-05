@@ -35,6 +35,7 @@ from . import (
     document_classification,
     document_schemas,
     document_types,
+    rcm_files,
 )
 from .cycle_vouching import (
     ASSERTIONS,
@@ -1502,7 +1503,9 @@ def evaluate_cycle_test(
     # Rules that have since been superseded still evaluate — the hash pins
     # exactly what ran — but the test is not finished work until it has been
     # regenerated against the rules now in force.
-    effective = cycle_rulesets.effective(workspace) or {}
+    # Against the rules now in force for the matrix the test's rules were
+    # written for (framework 4f), not another matrix's.
+    effective = cycle_rulesets.effective_beside(workspace, validated["ruleset"]) or {}
     superseded = str(effective.get("ruleset_hash") or "") != str(
         validated["definition"].get("ruleset_hash") or ""
     )
@@ -1593,7 +1596,8 @@ def build_cycle_vouch_test(workspace, payload: Mapping[str, object]) -> dict:
     ruleset = (
         cycle_rulesets.load(workspace, requested)
         if requested
-        else cycle_rulesets.effective(workspace)
+        # The rules of the row's own matrix (framework 4f).
+        else cycle_rulesets.effective(workspace, rcm_files.instance_of(rcm_row))
     )
     if ruleset is None:
         raise CycleSchemaError(
@@ -1753,7 +1757,7 @@ def grid_assertions(ruleset: Mapping[str, object]) -> list[dict]:
     return columns
 
 
-def candidate(workspace) -> dict:
+def candidate(workspace, matrix: str = "default") -> dict:
     """What a cycle test can be built on, for the create form to bind to.
 
     There is one candidate, not a list. The registry generated candidates
@@ -1764,7 +1768,7 @@ def candidate(workspace) -> dict:
     need to choose one.
     """
 
-    ruleset = cycle_rulesets.effective(workspace)
+    ruleset = cycle_rulesets.effective(workspace, matrix)
     if ruleset is None:
         return {"kind": "ruleset", "ruleset": None, "reason": "no_approved_ruleset"}
 
@@ -2469,7 +2473,7 @@ def unanswerable_cycle_requirements(workspace, rcm_row: Mapping[str, object]) ->
         and attribute.get("evidence_kind") == "transaction_cycle"
     ]
     rcm_id = str(rcm_row.get("id") or "")
-    ruleset = cycle_rulesets.effective(workspace)
+    ruleset = cycle_rulesets.effective(workspace, rcm_files.instance_of(rcm_row))
     # An attribute no cycle test has bound to the rules. It asks for linked
     # source records and nothing has said which fields must agree, so there is
     # nothing for a cycle test to run. Its comparisons are chosen when its test
