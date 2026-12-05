@@ -480,6 +480,13 @@ def validate_delta_proposal(
                 raise WorkerResponseValidationError(
                     "an added row carries no rcm_id; it does not exist yet"
                 )
+            titles = _delta_matrix_titles(request)
+            named = str(entry.get("matrix") or "").strip()
+            if titles and named and named not in titles:
+                raise WorkerResponseValidationError(
+                    f"an addition names matrix '{named}'; it must be one of "
+                    + ", ".join(titles)
+                )
             continue
         if not rcm_id:
             raise WorkerResponseValidationError(
@@ -509,6 +516,18 @@ def validate_delta_proposal(
     }
 
 
+def _delta_matrix_titles(request: WorkerRequest) -> list[str]:
+    """The matrices the supplied rows are in, where they say; empty for one."""
+
+    return list(
+        dict.fromkeys(
+            str(row.get("matrix"))
+            for row in _supplied_items(request, "current_rcm")
+            if isinstance(row, Mapping) and str(row.get("matrix") or "").strip()
+        )
+    )
+
+
 def run_delta_worker(
     request: WorkerRequest,
     gateway: ModelGateway,
@@ -528,6 +547,20 @@ def run_delta_worker(
     instruction = auditor_instruction(request)
     if instruction:
         payload["auditor_instruction"] = instruction
+    # Several matrices (framework 4f): each row says which it is in, and an
+    # addition says where it belongs. Absent with one matrix, whose message is
+    # what it always was.
+    titles = _delta_matrix_titles(request)
+    if titles:
+        payload["matrices"] = {
+            "titles": titles,
+            "rule": (
+                "The rows are in several risk and control matrices; each row's "
+                "`matrix` names its own. A change to an existing row stays in its "
+                "matrix. An addition names the matrix it belongs in as `matrix`, "
+                "one of these titles."
+            ),
+        }
     activity = dict(request.activity or {})
     activity.setdefault(
         "context_metrics",
@@ -3311,6 +3344,8 @@ def _rcm_revision_user(request: WorkerRequest, attempt: WorkerAttempt) -> str:
         "MEMORANDUM": str(_supplied_items(request, "current_apm")[0])
         if _supplied_items(request, "current_apm")
         else "",
+        # What a matrix other than the default covers; absent for the default.
+        **_matrix_focus(request),
     }
     if attempt.is_repair:
         payload["PREVIOUS RESPONSE"] = attempt.previous_response or ""

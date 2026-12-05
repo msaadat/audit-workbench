@@ -1508,13 +1508,18 @@ class AuditWorkflowExecution(ActionExecution):
             on_committed=on_committed,
         )
 
-    def _revision_brief(self, instruction: str, assessment: str, kind: str) -> str:
+    def _revision_brief(
+        self, instruction: str, assessment: str, kind: str, matrix: str | None = None
+    ) -> str:
         """The instruction a revision worker reads: the auditor's words, then
-        the change assessment it was asked to apply, if any."""
+        the change assessment it was asked to apply, if any — for a matrix
+        revision, the changes the assessment asks of that matrix."""
 
         parts = [instruction] if instruction else []
         if assessment:
-            rendered = planning_revision.assessment_instruction(self.ws, assessment, kind)
+            rendered = planning_revision.assessment_instruction(
+                self.ws, assessment, kind, matrix
+            )
             if rendered:
                 parts.append(rendered)
         return "\n\n".join(parts)
@@ -1537,16 +1542,25 @@ class AuditWorkflowExecution(ActionExecution):
 
         self.ws = subject
         scope = workflow_scope(self.run)
-        instruction, assessment, key = planning_capabilities.revision_request(scope, "rcm")
-        brief = self._revision_brief(instruction, assessment, "rcm")
-        row_ids = list(target_rcm_ids(self.ws, scope))
+        instruction, assessment, request = planning_capabilities.revision_request(scope, "rcm")
+        # One matrix's rows (framework 4f): the default's unit is
+        # ``rcm_revision``, another's ``rcm_revision.<MTX-id>``.
+        matrix = rcm_files.unit_matrix(unit["id"])
+        brief = self._revision_brief(instruction, assessment, "rcm", matrix)
+        key = planning_capabilities.revision_key(request, matrix)
+        row_ids = [
+            str(row["id"])
+            for row in planning_capabilities._drafted(self.ws, scope, matrix)
+        ]
         rows_before = {str(row["id"]): row for row in self.ws.rcm if row["id"] in row_ids}
-        cycle = self.ws.planning.get("cycle") or {}
+        cycle = rcm_files.cycle(self.ws, matrix)
+        cycle_ref = rcm_files.cycle_ref(matrix)
+        covered = rcm_files.scope(self.ws, matrix)
         expected = parent_hashes(
             self.ws,
             [
                 "planning:apm",
-                *(["planning:cycle"] if cycle.get("steps") else []),
+                *([cycle_ref] if cycle.get("steps") else []),
                 *(f"rcm:{row_id}" for row_id in row_ids),
             ],
         )
@@ -1558,8 +1572,16 @@ class AuditWorkflowExecution(ActionExecution):
             target_refs=tuple(scope.get("target_refs") or ()),
             instruction=instruction,
             assessment=assessment,
+            matrix=matrix,
         )
-        task = self.add_task("rcm_revision", "workflow:rcm_revision", "Matrix revision")
+        focus = rcm_files.focus(self.ws, matrix)
+        task = self.add_task(
+            "rcm_revision",
+            "workflow:rcm_revision"
+            if focus is None
+            else f"workflow:{rcm_files.unit_id('rcm_revision', matrix)}",
+            "Matrix revision" if focus is None else f"Matrix revision: {focus['title']}",
+        )
 
         def context_provider():
             return resolve_context(
@@ -1567,7 +1589,9 @@ class AuditWorkflowExecution(ActionExecution):
                 self.context_resolver,
                 capability,
                 unit,
-                rcm_revision_scope(self.ws, row_ids=row_ids, instruction=brief),
+                rcm_revision_scope(
+                    self.ws, row_ids=row_ids, instruction=brief, matrix=matrix
+                ),
             )
 
         def approval_provider(proposal):
@@ -1722,8 +1746,10 @@ class AuditWorkflowExecution(ActionExecution):
                     "process_names": cycle_process_names(cycle),
                     "business_cycle": str(cycle.get("name") or ""),
                     "document_types": document_classification.evidence_type_counts(
-                        self.ws
+                        self.ws, covered.get("documents")
                     ),
+                    **({"matrix_focus": focus} if focus is not None else {}),
+                    **({"matrix_scope": covered} if covered else {}),
                 },
                 activity={
                     "artifact_refs": [f"rcm:{row_id}" for row_id in row_ids],
@@ -1746,7 +1772,9 @@ class AuditWorkflowExecution(ActionExecution):
             approval_provider=(
                 approval_provider if self.run["mode"] == "permission" else None
             ),
-            readiness_provider=lambda: capability.readiness(target.workspace, scope),
+            readiness_provider=lambda: planning_capabilities.matrix_rcm_revision_readiness(
+                target.workspace, scope, matrix
+            ),
             on_committed=on_committed,
         )
 

@@ -960,15 +960,17 @@ def match_rcm_revision(
 def match_retired_rcm(
     workspace: Workspace,
     spec: Mapping[str, object],
+    matrix: str = rcm_files.DEFAULT,
 ) -> dict | None:
     """The retirement a proposed new row would undo, if any.
 
     The same bar :func:`match_rcm_revision` holds a revision to — exact semantic
     id, then narrative similarity — because a redraft rewords a risk as readily
     as it restates one, and a retired risk proposed again in new words is still
-    the risk someone retired.
+    the risk someone retired. Within one matrix (framework 4f): a risk retired
+    from one matrix is not retired from another.
     """
-    retired = workspace.retired_rcm_rows()
+    retired = workspace.retired_rcm_rows(matrix)
     if not retired:
         return None
     semantic = rcm_semantic_id(spec)
@@ -1231,7 +1233,7 @@ def execute_rcm(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
                     }
                 )
                 continue
-            retired = match_retired_rcm(fresh, spec)
+            retired = match_retired_rcm(fresh, spec, target.matrix)
             if retired is not None:
                 # Someone took this risk out of the matrix. A redraft from the
                 # memorandum does not get to put it back; only a person asking
@@ -1343,7 +1345,7 @@ def reconcile_rcm(
             # an interrupted commit. A matrix where every row is ambiguous still
             # reconciles as not applied, on the empty ``changed`` set below.
             continue
-        if existing is None and match_retired_rcm(current, spec) is not None:
+        if existing is None and match_retired_rcm(current, spec, target.matrix) is not None:
             # Skipped at commit for the same reason, so it proves nothing either.
             continue
         if (
@@ -1611,10 +1613,13 @@ class RcmRevisionExecutorTarget:
     target_refs: tuple[str, ...] = ()
     instruction: str = ""
     assessment: str = ""
+    #: The matrix revised (framework 4f): its rows, its cycle, its retirements.
+    matrix: str = rcm_files.DEFAULT
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
             raise ValueError("RCM revision target requires a Workspace.")
+        self.matrix = str(self.matrix or "").strip() or rcm_files.DEFAULT
         self.run_id = str(self.run_id or "").strip()
         if not self.run_id:
             raise ValueError("RCM revision target requires a run_id.")
@@ -1633,7 +1638,8 @@ def _validated_rcm_revision(
     if not isinstance(target, RcmRevisionExecutorTarget):
         raise WorkspaceError("RCM revision executor requires an RcmRevisionExecutorTarget.")
     expected = {RCM_PARENT_REF, *(f"rcm:{row_id}" for row_id in target.row_ids)}
-    if not expected <= set(request.expected_parents) <= {*expected, CYCLE_ARTIFACT_REF}:
+    cycle_ref = rcm_files.cycle_ref(target.matrix)
+    if not expected <= set(request.expected_parents) <= {*expected, cycle_ref}:
         raise WorkspaceError(
             "RCM revision executor requires the memorandum's hash and every "
             "revised row's own."
@@ -1642,6 +1648,16 @@ def _validated_rcm_revision(
     decided = {str(item.get("rcm_id")) for item in decisions}
     if decided != set(target.row_ids):
         raise WorkspaceError("The accepted revision does not decide about every row in scope.")
+    held = {
+        str(row["id"]) for row in rcm_files.drafted_rows(target.workspace, target.matrix)
+    }
+    for item in decisions:
+        # A revision decides over one matrix: its rows, and a survivor beside
+        # them. Folding a row into another matrix would move its tests there.
+        if str(item.get("rcm_id")) not in held or (
+            item.get("decision") == "merge" and str(item.get("into") or "") not in held
+        ):
+            raise WorkspaceError("A revision decides over one matrix's rows only.")
     for item in decisions:
         if item.get("decision") not in planning_revision.RCM_DECISIONS:
             raise WorkspaceError(f"Unknown revision decision '{item.get('decision')}'.")
@@ -1654,9 +1670,14 @@ def _validated_rcm_revision(
 
 
 def _revision_scope_rows(workspace: Workspace, target: RcmRevisionExecutorTarget) -> list[dict]:
-    """The rows the revision covers now, by the rule readiness reads them by."""
+    """The rows the revision covers now, by the rule readiness reads them by:
+    those in scope in the matrix revised."""
 
-    return audit_hashes.rows(workspace, {"target_refs": list(target.target_refs)})
+    return [
+        row
+        for row in audit_hashes.rows(workspace, {"target_refs": list(target.target_refs)})
+        if rcm_files.instance_of(row) == target.matrix
+    ]
 
 
 def _exact_attributes(
@@ -1737,7 +1758,7 @@ def execute_rcm_revision(request: ExecutorRequest, raw_target: object) -> Execut
 
     def commit(fresh: Workspace) -> dict:
         state["revision_before"] = fresh.revision
-        stamps = parent_hashes(fresh, [RCM_PARENT_REF, CYCLE_ARTIFACT_REF])
+        stamps = parent_hashes(fresh, [RCM_PARENT_REF, rcm_files.cycle_ref(target.matrix)])
         provenance = {
             "workflow_parent_sha1": stamps[RCM_PARENT_REF],
             "workflow_parents": stamps,
@@ -1781,12 +1802,26 @@ def execute_rcm_revision(request: ExecutorRequest, raw_target: object) -> Execut
         for spec in additions:
             spec = _exact_attributes(fresh, dict(spec), flags, str(spec.get("risk") or ""))
             spec["semantic_id"] = rcm_semantic_id(spec)
-            retired = match_retired_rcm(fresh, spec)
+            retired = match_retired_rcm(fresh, spec, target.matrix)
             if retired is not None:
                 # The auditor asked for this revision, so restoring a risk they
                 # or someone before them retired is theirs to decide.
-                fresh.lift_rcm_retirements({str(retired.get("semantic_id") or "")})
-            item = fresh.add_rcm({**spec, "agent_run_id": target.run_id, **provenance})
+                fresh.lift_rcm_retirements(
+                    {str(retired.get("semantic_id") or "")}, target.matrix
+                )
+            item = fresh.add_rcm(
+                {
+                    **spec,
+                    "agent_run_id": target.run_id,
+                    **provenance,
+                    # An addition lands in the matrix revised.
+                    **(
+                        {"file_id": target.matrix}
+                        if target.matrix != rcm_files.DEFAULT
+                        else {}
+                    ),
+                }
+            )
             outcomes.append(
                 {"id": item["id"], "action": "created", "restored": retired is not None}
             )

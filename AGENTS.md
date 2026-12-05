@@ -342,7 +342,12 @@ backend/app/
 |                                writing its rows' tests, read only those, the
 |                                memorandum's analytics and the schema basis
 |                                included; a drafted cycle is stale once the
-|                                scope moves
+|                                scope moves. Revision is per matrix too:
+|                                ``planning.rcm_revised`` is one unit per
+|                                drafted matrix it touches, decides over that
+|                                matrix's rows only and keeps its retirements
+|                                its own; a change assessment reads every
+|                                drafted matrix and routes each change to one
 |- evidence.py                 - typed evidence anchors and provenance helpers
 |- criteria.py                 - the criteria interface (framework 4c): items
 |                                with a typed ref (``rcm:<id>``), criterion,

@@ -147,13 +147,46 @@ def save(
     return payload
 
 
-def assessment_instruction(workspace: Workspace, basis: str, kind: str) -> str:
+def _change_matrix(workspace: Workspace, entry: Mapping) -> str:
+    """The matrix one assessed row change is for: the row's own, or the one an
+    addition names by title, else the default."""
+
+    from . import rcm_files
+
+    rcm_id = str(entry.get("rcm_id") or "")
+    row = next((item for item in workspace.rcm if str(item.get("id")) == rcm_id), None)
+    if row is not None:
+        return rcm_files.instance_of(row)
+    named = str(entry.get("matrix") or "").strip().casefold()
+    if named:
+        for matrix in rcm_files.instances(workspace):
+            if str(matrix["title"]).casefold() == named:
+                return str(matrix["id"])
+    return rcm_files.DEFAULT
+
+
+def assessment_matrices(workspace: Workspace, basis: str) -> list[str]:
+    """The matrices a change assessment asks changes of, in matrix order."""
+
+    from . import planning_delta, rcm_files
+
+    assessment = planning_delta.load(workspace, str(basis or "")) or {}
+    held = {_change_matrix(workspace, entry) for entry in assessment.get("rcm_changes") or []}
+    return [
+        str(matrix["id"]) for matrix in rcm_files.instances(workspace) if matrix["id"] in held
+    ]
+
+
+def assessment_instruction(
+    workspace: Workspace, basis: str, kind: str, matrix: str | None = None
+) -> str:
     """A change assessment's findings for one artifact, as a revision brief.
 
     The bridge from ``planning.change_assessed``: the assessment names what the
     new evidence changes and where, and the revision is the run that makes those
     changes. Rendered as text because it reaches the worker the way any other
-    instruction does — declared, hashed and budgeted.
+    instruction does — declared, hashed and budgeted. ``matrix`` keeps one
+    matrix's changes (framework 4f), for the revision of that matrix.
     """
 
     from . import planning_delta
@@ -164,6 +197,8 @@ def assessment_instruction(workspace: Workspace, basis: str, kind: str) -> str:
             "That change assessment is not on file; assess the documents again."
         )
     changes = assessment.get("rcm_changes" if kind == "rcm" else "apm_changes") or []
+    if kind == "rcm" and matrix is not None and workspace.rcm_files:
+        changes = [entry for entry in changes if _change_matrix(workspace, entry) == matrix]
     if not changes:
         return ""
     lines = [

@@ -902,7 +902,7 @@ def delta_review_scope(
                     metadata={"artifact": "apm"},
                 ),
             ),
-            DELTA_CURRENT_ROWS_SOURCE_ID: rcm_current_row_candidates(workspace),
+            DELTA_CURRENT_ROWS_SOURCE_ID: drafted_matrix_row_candidates(workspace),
             DELTA_PLANNING_SOURCE_ID: (
                 ContextCandidate(
                     source_ref="planning:context",
@@ -1219,13 +1219,41 @@ def rcm_current_row_candidates(
     return tuple(candidates)
 
 
+def drafted_matrix_row_candidates(workspace: Workspace) -> tuple[ContextCandidate, ...]:
+    """Every drafted matrix's rows, each saying which matrix it is in.
+
+    What a change assessment weighs new evidence against (framework 4f). With
+    one matrix these are the default's rows exactly as before; with several,
+    each row carries its matrix's title as ``matrix``.
+    """
+    from ... import rcm_files
+
+    if not workspace.rcm_files:
+        return rcm_current_row_candidates(workspace)
+    candidates = []
+    for matrix in rcm_files.drafted_instances(workspace):
+        title = rcm_files.title_of(workspace, matrix)
+        for candidate in rcm_current_row_candidates(workspace, matrix):
+            projection = {**dict(candidate.source), "matrix": title}
+            candidates.append(
+                replace(
+                    candidate,
+                    source=projection,
+                    representations={"current_artifact": projection},
+                )
+            )
+    return tuple(candidates)
+
+
 RCM_RETIRED_ROWS_SOURCE_ID = "retired_rcm"
 
 
-def rcm_retired_row_candidates(workspace: Workspace) -> tuple[ContextCandidate, ...]:
+def rcm_retired_row_candidates(
+    workspace: Workspace, matrix: str = "default"
+) -> tuple[ContextCandidate, ...]:
     """Expose each retired risk as the narrative it was retired under."""
     candidates = []
-    for entry in workspace.retired_rcm_rows():
+    for entry in workspace.retired_rcm_rows(matrix):
         projection = {
             key: entry.get(key)
             for key in ("semantic_id", "process", "risk", "reason")
@@ -1321,7 +1349,7 @@ def rcm_scope(
                 ),
             ),
             RCM_CURRENT_ROWS_SOURCE_ID: rcm_current_row_candidates(workspace, matrix),
-            RCM_RETIRED_ROWS_SOURCE_ID: rcm_retired_row_candidates(workspace),
+            RCM_RETIRED_ROWS_SOURCE_ID: rcm_retired_row_candidates(workspace, matrix),
             RCM_TABLE_METADATA_SOURCE_ID: apm_table_metadata_candidates(
                 workspace, imported_only=True, names=tables
             ),
@@ -1407,17 +1435,24 @@ def rcm_revision_scope(
     *,
     row_ids: Iterable[str],
     instruction: str | None = None,
+    matrix: str = "default",
 ) -> ContextScope:
-    """What a matrix revision decides over, and what it decides against."""
+    """What a matrix revision decides over, and what it decides against.
 
-    current_apm = _apm_for_model(workspace)
+    ``matrix`` is the matrix revised (framework 4f): the memorandum's
+    analytics and the tables are those it covers, and the retired risks are
+    its own.
+    """
+
+    current_apm = _apm_for_model(workspace, matrix)
+    tables, _documents = matrix_scope_names(workspace, matrix)
     attributes_template = templates_store.get_template(
         workspace, "rcm_attributes"
     )["markdown"]
     return ContextScope(
         candidates={
             RCM_CURRENT_ROWS_SOURCE_ID: rcm_revision_row_candidates(workspace, row_ids),
-            RCM_RETIRED_ROWS_SOURCE_ID: rcm_retired_row_candidates(workspace),
+            RCM_RETIRED_ROWS_SOURCE_ID: rcm_retired_row_candidates(workspace, matrix),
             RCM_CURRENT_APM_SOURCE_ID: (
                 (
                     ContextCandidate(
@@ -1439,7 +1474,7 @@ def rcm_revision_scope(
                 ),
             ),
             RCM_TABLE_METADATA_SOURCE_ID: apm_table_metadata_candidates(
-                workspace, imported_only=True
+                workspace, imported_only=True, names=tables
             ),
             INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
         },

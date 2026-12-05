@@ -1121,6 +1121,13 @@ def reset_request_revision(token: Token) -> None:
     _request_revision.reset(token)
 
 
+def _rcm_matrix(item: dict) -> str:
+    """The matrix an RCM row, or a retirement of one, is in: its ``file_id``,
+    or the default (``rcm_files.instance_of``, without the import)."""
+
+    return str(item.get("file_id") or "").strip() or "default"
+
+
 def _normalize_rcm_row(row: dict, *, now: str, strict: bool = True) -> dict:
     """Normalize one RCM row's control attributes and derived business cycle.
 
@@ -2567,8 +2574,9 @@ class Workspace:
             raise WorkspaceError(f"RCM row '{item['id']}' already exists.")
         item = _normalize_rcm_row(item, now=now)
         if not payload.get("agent_run_id"):
-            # An auditor adding a risk back is the decision that un-retires it.
-            self.lift_rcm_retirements({item["semantic_id"]})
+            # An auditor adding a risk back is the decision that un-retires it,
+            # in the matrix it is added to.
+            self.lift_rcm_retirements({item["semantic_id"]}, _rcm_matrix(item))
         self.rcm.append(item)
         if save:
             self.save()
@@ -2850,26 +2858,38 @@ class Workspace:
             "updated": self._updated_now(),
         }
 
-    def retired_rcm_rows(self) -> list[dict]:
-        """Every RCM row removed from the matrix, oldest first."""
+    def retired_rcm_rows(self, matrix: str | None = None) -> list[dict]:
+        """Every RCM row removed from a matrix, oldest first; one matrix's
+        where one is named (framework 4f). An entry records its matrix as
+        ``file_id`` the way a row does, absent for the default."""
         return [
             dict(entry)
             for entry in (self.rcm_retired or {}).get("rows") or []
             if isinstance(entry, dict)
+            and (matrix is None or _rcm_matrix(entry) == (str(matrix or "").strip() or "default"))
         ]
 
-    def lift_rcm_retirements(self, semantic_ids: list[str] | set[str]) -> list[dict]:
+    def lift_rcm_retirements(
+        self, semantic_ids: list[str] | set[str], matrix: str | None = None
+    ) -> list[dict]:
         """Forget the retirements of these risks, so they may be drafted again.
 
         Only a person's request lifts one: an auditor adding the row back, or a
-        revision they asked for. Regeneration never does.
+        revision they asked for. Regeneration never does. Within one matrix
+        where one is named: a risk retired from one matrix is not another's.
         """
         wanted = {str(value) for value in semantic_ids if str(value or "").strip()}
         if not wanted:
             return []
+        named = None if matrix is None else (str(matrix or "").strip() or "default")
         kept, lifted = [], []
         for entry in self.retired_rcm_rows():
-            (lifted if str(entry.get("semantic_id") or "") in wanted else kept).append(entry)
+            (
+                lifted
+                if str(entry.get("semantic_id") or "") in wanted
+                and (named is None or _rcm_matrix(entry) == named)
+                else kept
+            ).append(entry)
         if lifted:
             self.rcm_retired = {**(self.rcm_retired or {}), "rows": kept}
         return lifted
@@ -2886,13 +2906,15 @@ class Workspace:
             item.get("semantic_id")
             or f"rcm:{slugify(str(item.get('process') or ''))}:{slugify(str(item.get('risk') or ''))}"
         )
+        matrix = _rcm_matrix(item)
         rows = [
             entry
             for entry in self.retired_rcm_rows()
-            if str(entry.get("semantic_id") or "") != semantic_id
+            if str(entry.get("semantic_id") or "") != semantic_id or _rcm_matrix(entry) != matrix
         ]
         rows.append(
             {
+                **({"file_id": matrix} if matrix != "default" else {}),
                 "rcm_id": str(item.get("id") or ""),
                 "semantic_id": semantic_id,
                 "process": str(item.get("process") or ""),

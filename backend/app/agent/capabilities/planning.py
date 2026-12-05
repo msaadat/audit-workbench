@@ -345,12 +345,41 @@ def _planning_cycle_ready() -> Capability:
 # --------------------------------------------------------------------------- #
 # planning.rcm_ready (P7C)
 # --------------------------------------------------------------------------- #
-def _drafted(workspace: Workspace, scope: dict) -> list[dict]:
-    """The rows in scope that drafting owns: the default matrix's (4f). A row
-    in another matrix was imported or written there, and is never redrafted
-    or revised from the memorandum."""
+def _drafted(workspace: Workspace, scope: dict, matrix: str | None = None) -> list[dict]:
+    """The rows in scope that drafting owns: those of a drafted matrix (4f),
+    or of the one named. A row in a matrix that is not drafted was imported or
+    written there, and is never redrafted or revised from the memorandum."""
 
-    return [row for row in _rows(workspace, scope) if rcm_files.in_default(row)]
+    drafted = set(rcm_files.drafted_instances(workspace))
+    return [
+        row
+        for row in _rows(workspace, scope)
+        if rcm_files.instance_of(row) in drafted
+        and (matrix is None or rcm_files.instance_of(row) == matrix)
+    ]
+
+
+def revision_matrices(workspace: Workspace, scope: dict) -> list[str]:
+    """The drafted matrices a revision request's rows are in, in matrix order.
+
+    A revision decides over one matrix's rows at a time: a merge folds a row
+    into a survivor beside it, and an addition lands in the matrix revised.
+    """
+
+    held = {rcm_files.instance_of(row) for row in _drafted(workspace, scope)}
+    instruction, assessment, _key = revision_request(scope, "rcm")
+    if assessment and not instruction and workspace.rcm_files:
+        # Applying a change assessment revises the matrices it asks changes
+        # of, and leaves the others as they stand.
+        held &= set(planning_revision.assessment_matrices(workspace, assessment))
+    return [matrix for matrix in rcm_files.drafted_instances(workspace) if matrix in held]
+
+
+def revision_key(key: str, matrix: str) -> str:
+    """The key one matrix's part of a request is filed under; the default's
+    is the request's own, as it always was."""
+
+    return key if matrix == rcm_files.DEFAULT else f"{key}.{matrix}"
 
 
 def _considered(workspace: Workspace, scope: dict) -> list[str]:
@@ -616,23 +645,63 @@ def _rcm_revised(workspace: Workspace, scope: dict) -> Readiness:
     out against the rows as they stand. A matrix out of date with its cycle is
     refused rather than redrafted first — a revision that quietly triggers a
     regeneration has done something nobody asked for.
+
+    Answered per matrix (framework 4f): a request whose rows are in two drafted
+    matrices is two revisions, each filed and checked on its own, and the most
+    urgent answer leads.
     """
 
-    instruction, assessment, key = revision_request(scope, "rcm")
+    instruction, assessment, _key = revision_request(scope, "rcm")
     if not instruction and not _assessment_names_changes(workspace, assessment, "rcm"):
         return Readiness("blocked", ("say what should change in the matrix",))
-    rows = _drafted(workspace, scope)
-    record = planning_revision.load(workspace, "rcm", key)
+    if not _drafted(workspace, {}):
+        return Readiness("blocked", ("there is no matrix to revise; draft it first",))
+    matrices = revision_matrices(workspace, scope)
+    if not matrices:
+        return Readiness("blocked", ("none of the named rows is in a drafted matrix",))
+    results = [
+        (matrix, matrix_rcm_revision_readiness(workspace, scope, matrix)) for matrix in matrices
+    ]
+    pending = [(matrix, result) for matrix, result in results if result.state != "satisfied"]
+    if not pending:
+        return Readiness(
+            "satisfied",
+            details={
+                "artifact_count": sum(
+                    int(result.details.get("artifact_count") or 0) for _m, result in results
+                )
+            },
+        )
+    matrix, result = next(
+        (
+            (matrix, result)
+            for state in ("blocked", "missing")
+            for matrix, result in pending
+            if result.state == state
+        ),
+        pending[0],
+    )
+    named = _named(workspace, matrix, result)
+    details = dict(named.details)
+    if len(matrices) > 1:
+        details["matrices"] = [item for item, _result in pending]
+    return Readiness(named.state, named.reasons, details=details)
+
+
+def matrix_rcm_revision_readiness(workspace: Workspace, scope: dict, matrix: str) -> Readiness:
+    """Whether one matrix's rows read the way this request asked."""
+
+    _instruction, _assessment, key = revision_request(scope, "rcm")
+    rows = _drafted(workspace, scope, matrix)
+    record = planning_revision.load(workspace, "rcm", revision_key(key, matrix))
     if record is not None and record.get("applied_sha1") == planning_revision.rcm_scope_sha1(rows):
         return Readiness(
             "satisfied",
             details={"artifact_count": len(rows), "revised_by_run": record.get("run_id")},
         )
-    if not rcm_files.drafted_rows(workspace):
-        return Readiness("blocked", ("there is no matrix to revise; draft it first",))
     if not rows:
         return Readiness("blocked", ("none of the named rows is in the matrix",))
-    if _rcm_ready(workspace, scope).state == "stale":
+    if matrix_rcm_readiness(workspace, scope, matrix).state == "stale":
         return Readiness(
             "blocked",
             (
@@ -648,21 +717,38 @@ def _rcm_revised(workspace: Workspace, scope: dict) -> Readiness:
 
 
 def _rcm_revision_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
-    _instruction, _assessment, key = revision_request(scope, "rcm")
-    rows = _drafted(workspace, scope)
-    if not rows:
+    """One unit per drafted matrix whose rows the request names and has not
+    yet revised; the default's id is ``rcm_revision``, as it always was."""
+
+    instruction, assessment, key = revision_request(scope, "rcm")
+    if not instruction and not _assessment_names_changes(workspace, assessment, "rcm"):
         return []
-    if _rcm_revised(workspace, scope).state != "missing":
-        return []
-    return [
-        UnitSpec(
-            "rcm_revision",
-            "rcm_revision",
-            f"Revise {counted(len(rows), 'RCM row')} as asked",
-            tuple(f"rcm:{row['id']}" for row in rows),
-            {"request_key": key, "row_ids": [str(row["id"]) for row in rows]},
+    # Each matrix on its own: one held back by a stale cycle does not hold
+    # back another's revision.
+    units = []
+    for matrix in revision_matrices(workspace, scope):
+        if matrix_rcm_revision_readiness(workspace, scope, matrix).state != "missing":
+            continue
+        rows = _drafted(workspace, scope, matrix)
+        title = (
+            f"Revise {counted(len(rows), 'RCM row')} as asked"
+            if matrix == rcm_files.DEFAULT
+            else f"Revise {counted(len(rows), 'RCM row')} of {_matrix_title(workspace, matrix)} as asked"
         )
-    ]
+        units.append(
+            UnitSpec(
+                rcm_files.unit_id("rcm_revision", matrix),
+                "rcm_revision",
+                title,
+                tuple(f"rcm:{row['id']}" for row in rows),
+                {
+                    "request_key": revision_key(key, matrix),
+                    "row_ids": [str(row["id"]) for row in rows],
+                    **({"matrix": matrix} if matrix != rcm_files.DEFAULT else {}),
+                },
+            )
+        )
+    return units
 
 
 def _planning_rcm_revised() -> Capability:

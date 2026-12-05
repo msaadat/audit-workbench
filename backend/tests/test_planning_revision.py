@@ -610,3 +610,180 @@ def test_the_generate_commands_no_longer_claim_to_revise():
         assert "Leaves a current" in description
     assert commands.COMMANDS["revise_rcm"].goal_template == "rcm_revision"
     assert commands.COMMANDS["revise_apm"].goal_template == "apm_revision"
+
+
+# --------------------------------------------------------------------------- #
+# Several matrices (framework 4f): a revision decides over one matrix's rows
+# --------------------------------------------------------------------------- #
+def _two_matrices(ws):
+    from app import rcm_files
+
+    ws, ids = _planned_workspace(ws)
+    matrix = rcm_files.create(ws, title="Payroll", description="Hire to pay", drafted=True)["id"]
+    rcm_files.set_cycle(ws, matrix, {"name": "Payroll", "steps": [{"name": "Pay"}]})
+    ws = ws.reload()
+    pay = [
+        ws.add_rcm({"process": "Pay", "risk": risk, "control": "Payroll reviews it", "file_id": matrix})
+        for risk in ("Ghost employees are paid", "Employees are paid twice")
+    ]
+    return ws.reload(), ids, matrix, [row["id"] for row in pay]
+
+
+def test_a_revision_of_another_matrix_stays_in_it(monkeypatch, workspace_with_data):
+    ws, ids, matrix, pay = _two_matrices(workspace_with_data)
+    instruction = "Fold the duplicate payroll risk in and add one for pay above the rate"
+    seen: dict = {}
+
+    def revision(user: str) -> dict:
+        payload = json.loads(user)
+        seen["rows"] = sorted(row["id"] for row in payload["ROWS IN SCOPE"])
+        seen["focus"] = payload.get("MATRIX FOCUS", {}).get("title")
+        seen["processes"] = payload["PROCESS NAMES"]
+        return {
+            "summary": "Two payroll rows, two after the revision.",
+            "decisions": [
+                {"rcm_id": pay[0], "decision": "keep", "reason": ""},
+                {"rcm_id": pay[1], "decision": "merge", "into": pay[0], "reason": "Same failure."},
+            ],
+            "additions": [
+                {
+                    "row": {
+                        "process": "Pay",
+                        "risk": "Employees are paid above their approved rate",
+                        "control": "Payroll checks each rate against the contract",
+                    },
+                    "reason": "Asked for.",
+                }
+            ],
+        }
+
+    targets = [f"rcm:{row_id}" for row_id in pay]
+    script = LoopScript(
+        tool_turn(
+            "run_outcomes",
+            {"requested_outcomes": ["planning.rcm_revised"], "instruction": instruction, "target_refs": targets},
+        ),
+        finish_turn("Revised the payroll matrix."),
+    )
+    configured(monkeypatch, script, {"agent:rcm_revision": revision})
+
+    run = wait_run(ws, start_loop(ws, instruction)["id"], timeout=90)
+
+    assert run["status"] == "completed", run.get("summary_markdown")
+    assert seen == {"rows": sorted(pay), "focus": "Payroll", "processes": ["Pay"]}
+    ws = ws.reload()
+    payroll = [row for row in ws.rcm if row.get("file_id") == matrix]
+    assert sorted(row["risk"] for row in payroll) == [
+        "Employees are paid above their approved rate",
+        "Ghost employees are paid",
+    ]
+    # The default matrix is as it was.
+    assert sorted(row["id"] for row in ws.rcm if not row.get("file_id")) == sorted(ids)
+    # The retirement is the payroll matrix's, and the default may still hold that risk.
+    assert [entry.get("file_id") for entry in ws.retired_rcm_rows()] == [matrix]
+    assert ws.retired_rcm_rows("default") == []
+    from app.agent.capabilities import REGISTRY
+
+    scope = {"instruction": instruction, "target_refs": targets}
+    assert REGISTRY.get("planning.rcm_revised").readiness(ws, scope).state == "satisfied"
+
+
+def test_a_request_over_every_matrix_is_one_revision_each(workspace_with_data):
+    from app.agent.capabilities import REGISTRY
+
+    ws, _ids, matrix, _pay = _two_matrices(workspace_with_data)
+    capability = REGISTRY.get("planning.rcm_revised")
+    scope = {"target_refs": ["workspace:current"], "instruction": "Tighten every control"}
+
+    units = capability.expand_units(ws, scope)
+    assert [unit.id for unit in units] == ["rcm_revision", f"rcm_revision.{matrix}"]
+    key = units[0].input_payload["request_key"]
+    assert units[1].input_payload == {
+        "request_key": f"{key}.{matrix}",
+        "row_ids": units[1].input_payload["row_ids"],
+        "matrix": matrix,
+    }
+    readiness = capability.readiness(ws, scope)
+    assert readiness.state == "missing" and readiness.details["matrices"] == ["default", matrix]
+
+
+def test_a_revision_never_merges_across_matrices(workspace_with_data):
+    from app.agent.executors import ExecutorRequest
+    from app.agent.executors import planning as planning_executors
+
+    ws, ids, matrix, pay = _two_matrices(workspace_with_data)
+    target = planning_executors.RcmRevisionExecutorTarget(
+        ws, "run-1", request_key="k", row_ids=(pay[0], pay[1]), matrix=matrix
+    )
+    request = ExecutorRequest(
+        executor_id="planning.rcm_revision",
+        capability_id="planning.rcm_revised",
+        unit_id=f"rcm_revision.{matrix}",
+        proposal={
+            "decisions": [
+                {"rcm_id": pay[0], "decision": "keep"},
+                {"rcm_id": pay[1], "decision": "merge", "into": ids[0]},
+            ],
+            "additions": [],
+        },
+        expected_revision=ws.revision,
+        expected_parents={"planning:apm": "a" * 40, f"rcm:{pay[0]}": "a" * 40, f"rcm:{pay[1]}": "a" * 40},
+    )
+    with pytest.raises(WorkspaceError, match="one matrix"):
+        planning_executors._validated_rcm_revision(request, target)
+
+
+def test_a_risk_retired_from_one_matrix_is_not_retired_from_another(workspace_with_data):
+    from app.agent.executors import planning as planning_executors
+
+    ws, _ids, matrix, pay = _two_matrices(workspace_with_data)
+    ws.remove_rcm(pay[1], reason="Covered by the ghost-employee row")
+    ws = ws.reload()
+    spec = {"process": "Pay", "risk": "Employees are paid twice"}
+
+    assert planning_executors.match_retired_rcm(ws, spec, matrix) is not None
+    assert planning_executors.match_retired_rcm(ws, spec) is None
+    # Adding it to the default lifts nothing in the payroll matrix.
+    ws.add_rcm(spec)
+    assert len(ws.reload().retired_rcm_rows(matrix)) == 1
+
+
+def test_a_change_assessment_reads_every_matrix_and_routes_each_change(workspace_with_data):
+    from app import planning_delta
+    from app.agent.capabilities import REGISTRY
+    from app.agent.capabilities import planning as planning_capabilities
+    from app.agent.context import adapters
+
+    ws, ids, matrix, pay = _two_matrices(workspace_with_data)
+    rows = [candidate.source for candidate in adapters.drafted_matrix_row_candidates(ws)]
+    assert {row["id"]: row["matrix"] for row in rows} == {
+        **{row_id: "Risk and control matrix" for row_id in ids},
+        **{row_id: "Payroll" for row_id in pay},
+    }
+
+    basis = "a" * 40
+    planning_delta.save(
+        ws,
+        basis,
+        {
+            "impact": "rcm",
+            "summary": "Payroll now pays weekly.",
+            "apm_changes": [],
+            "rcm_changes": [
+                {"rcm_id": pay[0], "change": "revise", "summary": "Weekly runs.", "reason": "Policy."},
+                {"rcm_id": None, "change": "add", "matrix": "Payroll", "summary": "Off-cycle pay.", "reason": "Policy."},
+            ],
+        },
+        document_ids=[],
+        run_id="run-1",
+    )
+    ws = ws.reload()
+    assert planning_revision.assessment_matrices(ws, basis) == [matrix]
+    scope = {"target_refs": ["workspace:current"], "from_assessment": basis}
+    # Applying it revises the payroll matrix alone.
+    units = REGISTRY.get("planning.rcm_revised").expand_units(ws, scope)
+    assert [unit.id for unit in units] == [f"rcm_revision.{matrix}"]
+    brief = planning_revision.assessment_instruction(ws, basis, "rcm", matrix)
+    assert "Weekly runs." in brief and "Off-cycle pay." in brief
+    assert planning_revision.assessment_instruction(ws, basis, "rcm", "default").count("\n- ") == 0
+    assert planning_capabilities.revision_matrices(ws, scope) == [matrix]
