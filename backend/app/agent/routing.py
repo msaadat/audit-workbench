@@ -674,6 +674,10 @@ def resolution_scope(
         scope["from_assessment"] = assessment
     if (run.get("context") or {}).get("requested_only"):
         scope["requested_only"] = True
+    # The steering loop's runs that name targets stay with the work about them
+    # (``workflow.materialize``): upstream about other things is left as it is.
+    if (run.get("context") or {}).get("narrow_upstream"):
+        scope["narrow_upstream"] = True
     # A request that named files rather than outcomes (``agent.file_graph``):
     # the scheduler plans backwards from them and stops at what is satisfied,
     # and never enters the producers of criteria files the engagement does not

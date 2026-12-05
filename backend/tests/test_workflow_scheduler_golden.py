@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.agent import workflow
 from app.agent.runtime.workflow_runner import (
@@ -1177,3 +1177,44 @@ def test_capability_execution_registry_rejects_duplicates_and_mismatched_graphs(
         assert SOURCES_READY in str(error)
     else:
         raise AssertionError("incomplete execution registry must be rejected")
+
+
+def _records_accept_named_records() -> workflow.CapabilityRegistry:
+    """The synthetic graph, with only the records stage narrowable to a record."""
+
+    base = synthetic_registry()
+    registry = workflow.CapabilityRegistry()
+    for capability in base.all():
+        if capability.id == RECORDS_READY:
+            capability = replace(capability, accepts_refs=("catalog-record",))
+        registry.register(capability)
+    return registry
+
+
+def test_named_targets_leave_upstream_about_other_things_as_it_stands():
+    """6d spike, E01: running one row's tests planned outlines, a cycle, a
+    matrix and eighteen promotions first."""
+
+    catalog = SyntheticCatalog(ready_outcomes=frozenset())
+    registry = _records_accept_named_records()
+    narrowed = {"target_refs": ["catalog-record:alpha"], "narrow_upstream": True}
+
+    plan = workflow.materialize(registry, catalog, [PUBLISHED], narrowed)
+
+    # The requested outcome runs, and so does the upstream about the target.
+    assert [stage["capability"] for stage in plan.stages] == [RECORDS_READY, PUBLISHED]
+    left = {item["capability"]: item for item in plan.reused_details}
+    assert set(left) == {SOURCES_READY, PREVIEW_READY, INDEX_READY}
+    assert all(item["outside_targets"] and item["state"] == "missing" for item in left.values())
+    # About the target but already there, stale, it is left too.
+    stale = SyntheticCatalog(ready_outcomes=frozenset(), stale_outcomes=frozenset({RECORDS_READY}))
+    kept = workflow.materialize(registry, stale, [PUBLISHED], narrowed)
+    assert [stage["capability"] for stage in kept.stages] == [PUBLISHED]
+    assert {item["capability"]: item["state"] for item in kept.reused_details}[RECORDS_READY] == "stale"
+    # Not narrowed, or naming the whole workspace, the closure runs as before.
+    for scope in (
+        {"target_refs": ["catalog-record:alpha"]},
+        {"target_refs": ["workspace:current"], "narrow_upstream": True},
+    ):
+        whole = workflow.materialize(registry, catalog, [PUBLISHED], scope)
+        assert len(whole.stages) == 5 and not whole.reused

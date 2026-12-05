@@ -873,7 +873,16 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   — which halved the eight loop tools' definitions. Previewing is
   `run_outcomes` with `plan_only` (the retired `plan_outcomes` name still
   dispatches to it), and `inspect_run` with no id reads the request's latest
-  run, so the loop has no `get_latest_run`. A `planning.rcm_revised` naming no
+  run, so the loop has no `get_latest_run`. A loop run that names targets
+  stays with the work about them (`narrow_upstream` on the scope): a
+  capability it did not request runs only if it accepts one of the named ref
+  kinds and what it makes for them is missing (so the ruleset gate approves
+  only the rules the named rows are tested under), and what else upstream is
+  out of date — or exists but is stale or flagged — comes back as
+  `left_as_is` rather than being rebuilt; `include_upstream` asks for the
+  whole closure.
+  Asked to run one row's tests, the closure had planned 14 outlines, a new
+  cycle, a redrafted matrix and 18 promotions first. A `planning.rcm_revised` naming no
   row decides about the whole matrix and is refused until the loop has asked
   the auditor (`_guard_whole_matrix`): asked to throw the matrix away, the 6d
   spike's loop retired every row three times out of three. So does a fourth

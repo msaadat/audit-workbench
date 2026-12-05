@@ -685,14 +685,7 @@ and the requests that write by hand took far fewer turns: G04 23 → 16, P10
 
 **Still open.**
 
-- **A scoped run rebuilds stale upstream.** E01 asked for one row's tests to
-  run. In expenses the dependency closure is out of date (document outlines,
-  the cycle, the matrix), so `fieldwork.executed` and `results.rolled_up`
-  scoped to that row plan to rebuild all of it. The loop now reads the plan
-  and declines, which is right, but then has no way to run the row's tests
-  alone except `run_data_test` by hand, and hits the turn limit. A scoped run
-  should leave upstream it was not asked about as it stands, as
-  `current_files` already does for files.
+- **A scoped run rebuilds stale upstream.** Fixed the same day; see below.
 - **E03 r2 second-guessed a correct link.** Linking the test to the
   checklist item moves it off its matrix row, as designed; the loop read
   that as damage and spent its turns on it.
@@ -702,6 +695,52 @@ and the requests that write by hand took far fewer turns: G04 23 → 16, P10
   been rolled up, so any request that triggered a roll-up rewrote every row
   once.
 - The loop still makes empty `run_python` calls to think.
+
+### A targeted run does only the work about its targets (5 December 2026)
+
+E01 asked for one row's tests to run, be rolled up and drafted. In expenses
+the closure was out of date, so the scoped run planned 14 document outlines, a
+new cycle, a redrafted matrix and 18 promoted analyses before the two tests.
+The loop read the plan and declined, then had no way to run the row alone.
+
+A loop run that names targets now carries `narrow_upstream`, and
+`workflow.materialize` keeps it to the work about them. A capability the
+request did not ask for runs only if it accepts one of the named ref kinds
+**and** what it makes for those targets is missing: the extraction before one
+document's analysis, the tests of a row that has none, the roll-up of the
+named rows. Upstream about other things, and upstream about the targets that
+exists but is stale or flagged for review, is reused as it stands and
+returned as `left_as_is` in the plan and the run report, so the summary can
+say what is still out of date. `include_upstream` asks for the whole closure
+as before, and the prompt says that is work to ask the auditor about.
+
+Two declarations changed to make the rule hold:
+
+- `results.rolled_up` accepts `rcm:` refs; its readiness already read the
+  rows in scope.
+- `tests.cycle_ruleset_approved` accepts `rcm:` refs, and with rows named it
+  approves only the rules those rows are tested under (a row in a matrix kept
+  by hand answers to the default's). Without this the first version of the
+  rule left the proposed rules waiting, and P01 ("write the tests for this
+  row") stopped to ask instead of writing them.
+
+On the same model:
+
+| Request | Before | After |
+|---|---|---|
+| E01 run, roll up, draft | rebuilt or stalled on upstream | 2 test units and 1 roll-up, nothing upstream (×2) |
+| P01 write one row's tests | P ×3 | P ×2 (rules approved for that matrix only) |
+| P11 write and run | P ×3 | P ×2 (ran the tests with `run_data_test`) |
+
+The first version also redrafted the row's own tests on the way to running
+them, because `tests.specified` was flagged `review_required` for a coverage
+gap: that is why existing upstream is left too.
+
+**Still open after it:** E01 still uses its 24 turns. Expenses' data test for
+the row is flawed as it stands (its observation is classed
+`invalid_test_or_result`, titled about payment vouchers), and the loop
+re-derives the breach with `run_python` before drafting. One run drafted the
+finding by hand on its last turns; the other ran out first.
 
 ## Capability backlog
 
@@ -887,7 +926,7 @@ stronger proof that the framework is general.
 | 6a | **The agent's vocabulary.** Refs, test links and skill runs that are not RCM-shaped | Built |
 | 6b | **Register and matrix actions.** Create a register; add items and columns; set a cell, leaving the auditor's cells alone. Create a matrix, move rows, and set the criteria-source declaration. All through `run_action`, since every top-level tool definition is paid for on each turn | Built |
 | 6c | **Files the agent writes.** Create and revise free files, stamped as the run's work and drafts until signed off | After 6d |
-| 6d | **The second spike run.** A second model, each request three times, chains of three or more dependent steps, and requests on a register-only engagement. Bills the provider, so it is run by hand | Done ([result](#step-6d-result-5-december-2026), [fixes and re-run](#step-6d-fixes-and-re-run-5-december-2026)); a scoped run rebuilding stale upstream is next |
+| 6d | **The second spike run.** A second model, each request three times, chains of three or more dependent steps, and requests on a register-only engagement. Bills the provider, so it is run by hand | Done ([result](#step-6d-result-5-december-2026), [fixes and re-run](#step-6d-fixes-and-re-run-5-december-2026), [targeted runs](#a-targeted-run-does-only-the-work-about-its-targets-5-december-2026)) |
 
 **6a built (5 December 2026).**
 

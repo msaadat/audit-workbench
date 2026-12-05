@@ -52,9 +52,12 @@ How to work:
   the workspace (durable analyses still go through data_analysis outcomes or
   actions).
 - Plan before running. Call run_outcomes with plan_only before your first real
-  run, and read what it would schedule: a stage redone because something
-  upstream is out of date is work the auditor did not ask for, so say so or
-  ask. If it reports a blocked capability, run the prerequisite or ask.
+  run, and read what it would schedule. With target_refs a run does only the
+  work about those targets; what else upstream is out of date comes back in
+  left_as_is. Say so in your summary, and request one of those outcomes
+  yourself only where the request needs it (include_upstream brings all of it
+  up to date, which is work the auditor did not ask for: ask first). If the
+  plan reports a blocked capability, run the prerequisite or ask.
 - Scope narrowly. When the request names a row, a test, a finding or a
   document, pass it in target_refs. Never widen a named request to the whole
   workspace.

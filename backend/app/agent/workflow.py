@@ -405,6 +405,18 @@ def materialize(
     ``scope["excluded_outcomes"]`` names capabilities such a request may not
     schedule or walk through at all — the producers of criteria files the
     engagement declared it does not use; they are reused as they stand.
+
+    ``scope["narrow_upstream"]`` keeps a request that names targets to the
+    work about them. A capability it did not request runs only if it accepts
+    one of the named ref kinds and what it makes for them is missing — the
+    extraction before one document's analysis, the tests of a row that has
+    none. Everything else upstream is reused as it stands, satisfied or not —
+    a stale cycle, and equally the row's own tests when they exist but are
+    flagged for review: asked to run them, the run redrafted them first — and
+    reported as ``outside_targets`` with its readiness. Asked to run one row's tests in an engagement whose
+    documents had no outlines and whose cycle was stale, the closure planned
+    14 outlines, a new cycle, a redrafted matrix and 18 promoted analyses
+    first (6d spike, E01).
     """
     scope = dict(scope or {})
     mode = normalize_generation_mode(generation_mode)
@@ -416,6 +428,8 @@ def materialize(
     named = tuple(
         dict.fromkeys(str(ref) for ref in scope.get("target_refs") or [] if ":" in str(ref))
     )
+    named_kinds = {ref.split(":", 1)[0] for ref in named} - {"workspace"}
+    narrow = bool(scope.get("narrow_upstream")) and bool(named_kinds) and not file_driven
     readiness_of: dict[str, Readiness] = {}
 
     def readiness(capability: Capability) -> Readiness:
@@ -452,8 +466,19 @@ def materialize(
                 if capability_id in requested_outcomes
                 else ()
             )
+            outside = (
+                narrow
+                and capability_id not in requested_outcomes
+                and (
+                    not named_kinds & set(capability.accepts_refs)
+                    # About the targets but already there: a stale or flagged
+                    # artifact is not redone on the way to something else.
+                    or state.state in _NARROW_LEAVES
+                )
+            )
             if (
                 capability_id in excluded
+                or outside
                 or (requested_only and capability_id not in requested_outcomes)
                 or (
                     mode == "reuse_existing"
@@ -468,6 +493,15 @@ def materialize(
                         "capability": capability_id,
                         "currency_status": _currency_status(state),
                         **({"excluded": True} if capability_id in excluded else {}),
+                        **(
+                            {
+                                "outside_targets": True,
+                                "state": state.state,
+                                "reasons": list(state.reasons),
+                            }
+                            if outside
+                            else {}
+                        ),
                     }
                 )
                 continue
@@ -520,6 +554,10 @@ def materialize(
         ]
     stages, reused, reused_details = plan(resolved)
     return Materialization(resolved, stages, reused, reused_details)
+
+
+#: Readiness states a narrowed run leaves upstream in: the artifact exists.
+_NARROW_LEAVES = frozenset({"stale", "review_required"})
 
 
 def _currency_status(readiness: Readiness) -> str:

@@ -218,9 +218,10 @@ def _results_rolled_up() -> Capability:
         _rollup_ready,
         _single("rollup", "Roll up RCM results"),
         invalidate_on=("execution",),
-    
         produces=("observation",),
-        accepts_refs=(),
+        # Its readiness reads the rows in scope, so a run naming rows rolls
+        # them up rather than leaving them for a scoped run to skip.
+        accepts_refs=("rcm",),
     )
 
 

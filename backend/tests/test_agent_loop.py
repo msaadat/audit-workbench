@@ -1840,3 +1840,36 @@ def test_a_wrong_outcome_name_is_answered_with_the_nearest_right_one(workspace_w
     tools = loop_tools.LoopTools.__new__(loop_tools.LoopTools)
     with pytest.raises(loop_tools.ToolError, match="Did you mean tests.specified"):
         tools.plan_outcomes({"requested_outcomes": ["tests.specify"]})
+
+
+def test_a_plan_naming_a_row_leaves_unrelated_upstream_as_it_stands(monkeypatch, workspace_with_data):
+    ws = workspace_with_data
+    row = ws.add_rcm({
+        "process": "Payments", "risk": "Payments may be released without approval",
+        "risk_rating": "medium", "control": "Dual release",
+    })
+    ws.save()
+    asked = {"requested_outcomes": ["tests.specified"], "target_refs": [f"rcm:{row['id']}"], "plan_only": True}
+    script = LoopScript(
+        tool_turn("run_outcomes", asked),
+        tool_turn("run_outcomes", {**asked, "include_upstream": True}, "call_2"),
+        finish_turn("Planned."),
+    )
+    configured(monkeypatch, script)
+
+    run = wait_run(ws, start_loop(ws)["id"], timeout=60)
+
+    assert run["status"] == "completed", run.get("summary_markdown")
+    conversation = agent_loop.ConversationStore(ws, run["id"]).load()["messages"]
+    narrowed, whole = (
+        json.loads(item["content"])
+        for item in conversation
+        if item["role"] == "tool" and '"stages"' in item["content"]
+    )
+    # Only the work about the row; the memorandum and matrix chain is listed, not run.
+    assert [stage["capability"] for stage in narrowed["stages"]] == ["tests.specified"]
+    left = {item["capability"] for item in narrowed["left_as_is"]}
+    assert "planning.apm_ready" in left
+    # Asked for, the whole closure plans as before.
+    assert "planning.apm_ready" in {stage["capability"] for stage in whole["stages"]}
+    assert not whole["left_as_is"]

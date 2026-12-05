@@ -24,6 +24,7 @@ from __future__ import annotations
 import difflib
 import json
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from .. import planning_delta
@@ -271,6 +272,15 @@ def tool_schemas() -> list[dict]:
                         "description": (
                             "Preview only. Do this before the first real run "
                             "of a request."
+                        ),
+                    },
+                    "include_upstream": {
+                        "type": "boolean",
+                        "description": (
+                            "With target_refs, a run does only the work about "
+                            "those targets, and lists what else upstream is out "
+                            "of date in left_as_is. True also brings all of that "
+                            "up to date first, across the engagement."
                         ),
                     },
                     "requested_outcomes": outcome_array,
@@ -647,6 +657,14 @@ class LoopTools:
                 f"Name at least one registered outcome to {verb}, or the files to "
                 "bring up to date."
             )
+        # Named targets keep the run to the work about them, unless asked for
+        # the whole closure (``workflow.materialize``, ``narrow_upstream``).
+        if (
+            not files
+            and any(ref != WORKSPACE_TARGET for ref in target_refs)
+            and not bool(args.get("include_upstream"))
+        ):
+            context["narrow_upstream"] = True
         return outcomes, target_refs or [WORKSPACE_TARGET], context, notes
 
     def plan_outcomes(self, args: dict) -> dict:
@@ -712,6 +730,7 @@ class LoopTools:
             "resolved": list(resolved),
             "reused": list(reused),
             "reused_details": list(plan.reused_details),
+            "left_as_is": _left_as_is(plan.reused_details),
             "blocked": blocked,
             # A stage that expands no units will run and change nothing. It is
             # not an error and it will report success, so it is named here
@@ -1155,6 +1174,7 @@ class LoopTools:
             "error": child.get("error"),
             "requested_outcomes": list(state.get("requested_outcomes") or []),
             "target_refs": list(state.get("target_refs") or []),
+            "left_as_is": _left_as_is(state.get("reused_capability_details") or []),
             "next_outcomes": list(state.get("next_outcomes") or []),
             "stages": stages,
             "unsettled_units": details,
@@ -1210,6 +1230,26 @@ def dispatch(tools: LoopTools, name: str, args: dict) -> dict:
     if name in callable_action_names():
         return tools.run_registered_action(name, args)
     raise ToolError(f"Unknown tool '{name}'.")
+
+
+def _left_as_is(details: object) -> list[dict]:
+    """Upstream a targeted run did not touch although it is not current.
+
+    Said so the loop can report it rather than imply the engagement is up to
+    date, and can request one of these itself where the request needs it.
+    """
+
+    return [
+        {
+            "capability": item.get("capability"),
+            "state": item.get("state"),
+            "reasons": list(item.get("reasons") or [])[:2],
+        }
+        for item in details or []
+        if isinstance(item, Mapping)
+        and item.get("outside_targets")
+        and item.get("state") != "satisfied"
+    ]
 
 
 #: How many items one request may remove before it must have asked.

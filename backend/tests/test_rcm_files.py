@@ -435,6 +435,37 @@ def test_the_gate_approves_each_matrixs_rules_in_auto_mode_only():
     assert test_capabilities._pending_ruleset(ws, matrix)["ruleset_id"] == pending["ruleset_id"]
 
 
+def test_the_gate_named_rows_approves_only_the_rules_they_are_tested_under():
+    """A run writing one row's tests approves that row's rules, not every matrix's."""
+
+    from app import cycle_rulesets
+
+    ws, matrix = _rules_engagement()
+    by_hand = rcm_files.create(ws, title="Vendor eligibility")["id"]
+    rows = {
+        name: ws.add_rcm({"process": "Settlement", "risk": f"{name} risk", "control": "Checked"})["id"]
+        for name in ("default", "drafted", "by_hand")
+    }
+    ws.save()
+    rcm_files.move(ws, [rows["drafted"]], matrix)
+    rcm_files.move(ws, [rows["by_hand"]], by_hand)
+    ws = workspaces.load_workspace(ws.id)
+    own = cycle_rulesets.save(ws, _rules("Dealing"), proposed_by="agent")["ruleset_id"]
+    other = cycle_rulesets.save(ws, _rules("Settlement"), proposed_by="agent", matrix=matrix)["ruleset_id"]
+    gate = audit_capabilities.REGISTRY.get("tests.cycle_ruleset_approved")
+
+    def approves(*names: str) -> list[str]:
+        scope = {"permission_mode": False, "target_refs": [f"rcm:{rows[name]}" for name in names]}
+        return [unit.input_payload["ruleset_id"] for unit in gate.expand_units(ws, scope)]
+
+    assert approves("default") == [own]
+    assert approves("drafted") == [other]
+    # A matrix kept by hand has no rules of its own: its rows answer to the default's.
+    assert approves("by_hand") == [own]
+    assert approves("default", "drafted", "by_hand") == [own, other]
+    assert not gate.readiness(ws, {"permission_mode": False, "target_refs": [f"rcm:{rows['drafted']}"]}).satisfied
+
+
 def test_a_rows_cycle_test_reads_its_own_matrixs_rules():
     from app import cycle_linking, cycle_rulesets
 

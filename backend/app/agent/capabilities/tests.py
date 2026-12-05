@@ -494,14 +494,17 @@ def _pending_ruleset(workspace: Workspace, matrix: str = rcm_files.DEFAULT) -> d
     return pending[-1] if pending else None
 
 
-def _gated_matrices(workspace: Workspace) -> list[str]:
+def _gated_matrices(workspace: Workspace, scope: dict | None = None) -> list[str]:
     """The matrices whose rules the gate answers for: the default, and every
-    other with rules proposed for its cycle (framework 4f)."""
+    other with rules proposed for its cycle (framework 4f) — of those, only
+    the ones whose rules the rows in scope are tested under, where the scope
+    names rows. A row in a matrix with no rules of its own answers to the
+    default's (``cycle_rulesets.effective``)."""
 
     held = {
         cycle_rulesets.matrix_of(record) for record in cycle_rulesets.list_rulesets(workspace)
     }
-    return [
+    gated = [
         rcm_files.DEFAULT,
         *(
             str(record["id"])
@@ -509,6 +512,15 @@ def _gated_matrices(workspace: Workspace) -> list[str]:
             if str(record["id"]) in held
         ),
     ]
+    in_scope = set(_target_rcm_ids(workspace, scope or {}))
+    if not scope or len(in_scope) == len(workspace.rcm):
+        return gated
+    wanted = {
+        rcm_files.instance_of(row) if rcm_files.instance_of(row) in gated else rcm_files.DEFAULT
+        for row in workspace.rcm
+        if row["id"] in in_scope
+    }
+    return [matrix for matrix in gated if matrix in wanted]
 
 
 #: Which matrix's gate speaks for the capability when more than one waits:
@@ -522,7 +534,7 @@ def _ruleset_approval_ready(workspace: Workspace, scope: dict) -> Readiness:
 
     results = [
         (matrix, _matrix_ruleset_ready(workspace, scope, matrix))
-        for matrix in _gated_matrices(workspace)
+        for matrix in _gated_matrices(workspace, scope)
     ]
     pending = [(matrix, result) for matrix, result in results if not result.satisfied]
     if not pending:
@@ -616,7 +628,7 @@ def _ruleset_approval_units(workspace: Workspace, scope: dict) -> list[UnitSpec]
     units = []
     # One per matrix with a proposal waiting (framework 4f); the default's
     # unit is what it always was.
-    for matrix in _gated_matrices(workspace):
+    for matrix in _gated_matrices(workspace, scope):
         pending = _pending_ruleset(workspace, matrix)
         if pending is None:
             continue
@@ -657,9 +669,10 @@ def _cycle_ruleset_approved() -> Capability:
         # shape. A run that redesigns the cycle has proposed new rules, and an
         # approval of the old ones is not an approval of these.
         invalidate_on=("planning:cycle",),
-    
         produces=("ruleset",),
-        accepts_refs=(),
+        # Narrowed to the rules the named rows are tested under, so a run
+        # writing one row's tests still makes them effective in auto mode.
+        accepts_refs=("rcm",),
     )
 
 
