@@ -100,8 +100,8 @@ function payload(items: AuditFinding[]): FindingsPayload {
 
 const workspace = { id: 'WS-1', name: 'Procurement' } as WorkspaceSummary
 
-async function mountTab(items: AuditFinding[]) {
-  vi.spyOn(api, 'get').mockResolvedValue(payload(items))
+async function mountTab(items: AuditFinding[], extra: Partial<FindingsPayload> = {}) {
+  vi.spyOn(api, 'get').mockResolvedValue({ ...payload(items), ...extra })
   const wrapper = mount(FindingsTab, {
     props: { workspace },
     global: {
@@ -177,6 +177,25 @@ describe('FindingsTab', () => {
       '/api/workspaces/WS-1/findings/F-1',
       expect.objectContaining({ auditor_confirmed: true }),
     )
+    // Links are written as typed criteria refs; the server derives the rows.
+    const sent = patch.mock.calls[0][1] as Record<string, unknown>
+    expect(sent.criteria_refs).toEqual(['rcm:RCM-1'])
+    expect(sent).not.toHaveProperty('rcm_refs')
+  })
+
+  it('resolves a cited criterion from the criteria the payload carries', async () => {
+    const wrapper = await mountTab([finding('F-1', { rcm_refs: [], criteria_refs: ['rcm:RCM-2'] })], {
+      criteria: [{
+        ref: 'rcm:RCM-2', kind: 'rcm', id: 'RCM-2', file_id: 'rcm.default',
+        criterion: 'Two people release each payment.', title: 'Payments released alone',
+        group: 'Payments', semantic_id: '', rating: 'high', procedures: [],
+        result: { state: 'no_conclusion', label: '', procedures: 0, completed: 0, exceptions: 0, open_exceptions: 0, limitation: '' },
+      }],
+    })
+
+    expect(wrapper.find('.rail .card-id').text()).toBe('RCM-2')
+    expect(wrapper.find('.rail .card-tag').text()).toBe('Payments')
+    expect(wrapper.find('.rail .missing').exists()).toBe(false)
   })
 
   it('offers the re-affirm beside the drift it settles, and re-pins the anchor', async () => {

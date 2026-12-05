@@ -1290,7 +1290,7 @@ FINDING_PROPERTIES = {
     "title": STR,
     "severity": {"type": "string", "enum": list(findings.SEVERITIES)},
     "narrative": STR, "cause_pending": {"type": "boolean"},
-    "management_response": STR, "rcm_refs": ARR_STR, "test_refs": ARR_STR,
+    "management_response": STR, "rcm_refs": ARR_STR, "criteria_refs": ARR_STR, "test_refs": ARR_STR,
     "procedure_refs": ARR_STR, "execution_refs": ARR_STR, "evidence_refs": ARR,
 }
 _register("create_finding", "Create an evidence-linked finding", "create", required=("title",), properties=FINDING_PROPERTIES, model="draft")

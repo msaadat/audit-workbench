@@ -227,3 +227,38 @@ def test_a_missing_criterion_is_a_broken_reference_in_the_report(workspace_with_
     issues = report.quality_checks(workspaces.load_workspace(ws.id))["issues"]
     broken = [issue for issue in issues if issue["code"] == "broken_rcm_ref"]
     assert broken and f"RCM row '{row['id']}'" in broken[0]["message"]
+
+
+def test_the_api_serves_typed_refs_and_the_criteria_in_scope(workspace_with_data):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    ws = workspace_with_data
+    row = _row(ws)
+    _polars_test(ws, row, title="Customer C1", code=_BY_CUSTOMER)
+    data_tests.run_all(ws)
+    ws.findings.append({"id": "F-OLD", "title": "Legacy", "rcm_refs": [row["id"]]})
+    ws.save()
+    client = TestClient(create_app())
+    base = f"/api/workspaces/{ws.id}"
+
+    listed = client.get(f"{base}/findings").json()
+    # A finding written before 4c is served with its typed refs, not rewritten.
+    assert listed["items"][0]["criteria_refs"] == [f"rcm:{row['id']}"]
+    (item,) = listed["criteria"]
+    assert item["ref"] == f"rcm:{row['id']}" and item["title"] == row["risk"]
+    assert item["procedures"] == []
+
+    full = client.get(f"{base}/criteria").json()["items"]
+    assert [value["ref"] for value in full] == [item["ref"]]
+    assert len(full[0]["procedures"]) == 1
+
+    # The Findings page writes typed refs only.
+    patched = client.patch(f"{base}/findings/F-OLD", json={"criteria_refs": []}).json()
+    assert patched["criteria_refs"] == [] and patched["rcm_refs"] == []
+
+    (observation,) = client.get(f"{base}/observations").json()["items"]
+    assert observation["criterion_ref"] == f"rcm:{row['id']}"
+    planning = client.get(f"{base}/planning").json()
+    assert planning["findings"][0]["criteria_refs"] == []

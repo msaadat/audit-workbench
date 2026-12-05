@@ -1509,6 +1509,39 @@ criterion.
   link, the roll-up itself, and the frontend, which reads `rcm_refs` and
   `by_rcm`.
 
+**4c, second part done (5 December 2026): the API and the Findings page on
+typed refs.**
+
+- **The API serves typed refs.** Every finding the API returns — the findings
+  list, add, promote, patch, re-affirm, consolidation, and the planning
+  payload — carries `criteria_refs` (`criteria.project_finding`), and every
+  observation `criterion_ref` (`project_observation`), whatever the stored
+  record was written with. The projection is on the way out, not on disk, for
+  the hash reason above.
+- **The criteria in scope are served.** The findings payload carries
+  `criteria`, the items without procedures, for the link picker; `GET
+  /criteria` returns every item with its procedures and result.
+- **The Findings page reads and writes typed refs.** Its link picker lists
+  criteria items and binds to `criteria_refs`; a save sends `criteria_refs`
+  and no `rcm_refs`, which the server derives; the link cards resolve against
+  the payload's criteria, and only an RCM item opens the matrix. The status
+  lanes count a finding as linked by `findingCriteria`, so a finding citing
+  only a checklist item is not "not linked". The filter key stays
+  `no_rcm_link`, so a saved filter still works.
+- **The loop and the index.** `create_finding` and `update_finding` accept
+  `criteria_refs`; `promote_observation` passes the observation's criterion.
+  The artifact index links data tests, document tests and observations to
+  their criterion by ref.
+- **The RCM item's title is its risk**, which is how an auditor names a row
+  ("link to a risk"); the criterion stays the row's stated criteria, else its
+  control.
+- **Still RCM-shaped, deliberately.** The matrix surfaces (Planning, the RCM
+  grid and row view, the chain) read `by_rcm` under row ids: they are the
+  RCM's own pages. The finding-drafting context still projects the RCM row to
+  the model; changing a worker's input is its own step and belongs with the
+  checklist provider (4d), which is the first to need another shape. Tests'
+  `rcm_id` link and the roll-up are the third part.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

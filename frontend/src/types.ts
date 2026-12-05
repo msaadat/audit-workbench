@@ -1870,6 +1870,8 @@ export interface RcmCompletion {
 
 export interface AuditObservation {
   id: string
+  /** The criterion it was raised under, typed (`rcm:RCM-1`). */
+  criterion_ref?: string
   rcm_id: string
   test_id: string
   execution_ref: string
@@ -1902,7 +1904,14 @@ export interface AuditFinding {
   /** Report-ready Markdown; its `##` sections come from the workspace finding template. */
   narrative: string
   management_response: string
+  /** Bare RCM row ids: the RCM part of `criteria_refs`, kept for the matrix. */
   rcm_refs: string[]
+  /**
+   * The criteria the finding cites, typed (`rcm:RCM-1`). The server always
+   * sends it; read it through `findingCriteria`, which tolerates a payload
+   * that predates it.
+   */
+  criteria_refs?: string[]
   /** `rcm:<process>:<risk>` identities that survive a regenerated matrix. */
   rcm_semantic_refs?: string[]
   procedure_refs: string[]
@@ -2035,7 +2044,37 @@ export interface FindingSummary {
   severity: FindingSeverity
 }
 
+/** A criterion's result in the vocabulary every criteria source shares. */
+export type CriterionState = 'met' | 'partly_met' | 'not_met' | 'not_applicable' | 'no_conclusion'
+
+/** One item of a criteria file in scope — an RCM row today (framework 4c). */
+export interface CriteriaItem {
+  ref: string
+  kind: string
+  id: string
+  file_id: string
+  criterion: string
+  title: string
+  group: string
+  semantic_id: string
+  rating: string
+  procedures: Array<{ ref: string; kind: string; id: string; title: string; status: string }>
+  result: {
+    state: CriterionState
+    /** The source's own word for the result (an RCM row's control conclusion). */
+    label: string
+    procedures: number
+    completed: number
+    exceptions: number
+    open_exceptions: number
+    limitation: string
+  }
+}
+
 export interface FindingRollups {
+  /** Findings by the typed criterion they cite. */
+  by_criterion?: Record<string, FindingSummary[]>
+  /** The RCM part of `by_criterion`, under bare row ids. */
   by_rcm: Record<string, FindingSummary[]>
   by_test: Record<string, FindingSummary[]>
   by_procedure: Record<string, FindingSummary[]>
@@ -2043,6 +2082,8 @@ export interface FindingRollups {
 
 export interface FindingsPayload {
   items: AuditFinding[]
+  /** The criteria a finding can cite, from every source in scope. */
+  criteria?: CriteriaItem[]
   rcm: RcmRow[]
   procedures: AuditProcedure[]
   data_tests: DataTest[]

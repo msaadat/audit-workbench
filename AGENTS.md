@@ -308,7 +308,11 @@ backend/app/
 |                                criteria through it. A finding's
 |                                ``criteria_refs`` and an observation's
 |                                ``criterion_ref`` stand beside ``rcm_refs`` /
-|                                ``rcm_id``, which stay authoritative for rows
+|                                ``rcm_id``, which stay authoritative for rows;
+|                                the API always serves the typed refs
+|                                (``project_finding``), ``GET /criteria`` lists
+|                                the items, and the Findings page writes only
+|                                ``criteria_refs``
 |- findings.py                 - evidence-linked findings CRUD, promotion, and
 |                                template-derived narrative completeness
 |- report.py                   - draft report generation, reconciliation, QA

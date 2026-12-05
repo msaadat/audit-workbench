@@ -118,7 +118,7 @@ def _build(workspace: Workspace) -> dict:
         entries.append(_entry("doctest", test["id"], test.get("title") or test["id"], test,
                               body=str(test.get("kind") or ""), linked=[
                                   *[f"procedure:{v}" for v in test.get("procedure_refs") or []],
-                                  *([f"rcm:{test['rcm_id']}"] if test.get("rcm_id") else []),
+                                  *([criteria.test_criterion(test)] if criteria.test_criterion(test) else []),
                               ]))
         for item in test.get("items") or []:
             item_id = f"{test['id']}:{item['id']}"
@@ -148,14 +148,14 @@ def _build(workspace: Workspace) -> dict:
         entries.append(_entry(
             "datatest", item["id"], item.get("title") or item["id"], item,
             body=" ".join(str(item.get(k) or "") for k in ("objective", "engine", "status")),
-            linked=[f"rcm:{item['rcm_id']}"] if item.get("rcm_id") else [],
+            linked=[criteria.test_criterion(item)] if criteria.test_criterion(item) else [],
         ))
     for item in workspace.observations:
         entries.append(_entry(
             "observation", item["id"], item.get("summary") or item["id"], item,
             body=" ".join(str(item.get(k) or "") for k in ("outcome", "classification", "summary")),
             linked=[
-                *([f"rcm:{item['rcm_id']}"] if item.get("rcm_id") else []),
+                *([criteria.observation_ref(item)] if criteria.observation_ref(item) else []),
                 str(item.get("execution_ref") or ""),
             ],
         ))

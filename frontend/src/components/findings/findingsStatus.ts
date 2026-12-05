@@ -49,10 +49,19 @@ function hasText(value: unknown): boolean {
   return Boolean(String(value ?? '').trim())
 }
 
+/**
+ * The criteria a finding cites, typed (`rcm:RCM-1`). The server sends
+ * `criteria_refs` on every finding; a payload from before it carried only the
+ * bare RCM row ids.
+ */
+export function findingCriteria(item: Pick<AuditFinding, 'rcm_refs' | 'criteria_refs'>): string[] {
+  return item.criteria_refs ?? (item.rcm_refs ?? []).map(id => `rcm:${id}`)
+}
+
 /** A finding nothing in the file stands behind is not reportable. */
 function unsupported(item: AuditFinding): boolean {
   return !item.evidence_refs.length
-    || !item.rcm_refs.length
+    || !findingCriteria(item).length
     || !item.test_refs.length
     || Boolean(item.evidence_warnings?.length)
 }
@@ -85,7 +94,7 @@ function tally(items: AuditFinding[]): Counts {
     if (item.auditor_confirmed) counts.confirmed += 1
     else counts.unconfirmed.push(item.id)
     if (!item.evidence_refs.length) counts.noEvidence += 1
-    if (!item.rcm_refs.length) counts.noRcmLink += 1
+    if (!findingCriteria(item).length) counts.noRcmLink += 1
     if (!item.test_refs.length) counts.noTestLink += 1
     if (item.evidence_warnings?.length) counts.evidenceWarnings += 1
     if (unsupported(item)) counts.unsupported += 1
@@ -333,7 +342,7 @@ export interface FindingOpenItem {
 
 export function openItems(item: AuditFinding): FindingOpenItem[] {
   const items: FindingOpenItem[] = []
-  if (!item.rcm_refs.length) {
+  if (!findingCriteria(item).length) {
     items.push({ key: 'no_rcm_link', short: 'no risk', label: 'not linked to a risk', tone: 'bad' })
   }
   if (!item.evidence_refs.length) {
@@ -379,7 +388,7 @@ export function filterFindings(
       case 'confirmed': return item.auditor_confirmed
       case 'unconfirmed': return !item.auditor_confirmed
       case 'no_evidence': return !item.evidence_refs.length
-      case 'no_rcm_link': return !item.rcm_refs.length
+      case 'no_rcm_link': return !findingCriteria(item).length
       case 'no_test_link': return !item.test_refs.length
       case 'evidence_warning': return Boolean(item.evidence_warnings?.length)
       case 'cause_pending': return item.cause_pending

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AuditFinding } from '../../types'
-import { FINDING_CHIPS, filterFindings, findingsStatus, openItems } from './findingsStatus'
+import { FINDING_CHIPS, filterFindings, findingCriteria, findingsStatus, openItems } from './findingsStatus'
 
 function finding(id: string, overrides: Partial<AuditFinding> = {}): AuditFinding {
   return {
@@ -170,5 +170,16 @@ describe('what one finding still owes', () => {
       'root cause pending', 'no management response',
     ])
     expect(items.map(item => item.tone)).toEqual(['bad', 'bad', 'warn', 'warn'])
+  })
+})
+
+describe('findingCriteria', () => {
+  it('reads the typed refs the server sends, and bare row ids from an older payload', () => {
+    expect(findingCriteria(finding('F-1', { criteria_refs: ['rcm:RCM-2', 'checklist:C-1'] })))
+      .toEqual(['rcm:RCM-2', 'checklist:C-1'])
+    expect(findingCriteria(finding('F-1'))).toEqual(['rcm:RCM-1'])
+    // A finding citing only a checklist item is linked, though it names no row.
+    const linked = finding('F-2', { rcm_refs: [], criteria_refs: ['checklist:C-1'] })
+    expect(filterFindings([linked], 'no_rcm_link')).toEqual([])
   })
 })

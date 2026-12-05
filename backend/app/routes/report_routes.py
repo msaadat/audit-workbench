@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body
 
-from .. import doc_tests, finding_consolidation, findings, report, workspaces
+from .. import criteria, doc_tests, finding_consolidation, findings, report, workspaces
 from ..agent import runner
 from ..workspaces import WorkspaceError
 
@@ -55,10 +55,10 @@ def list_findings(workspace_id: str):
                 {"anchor": anchor, "label": f"{data_test['id']} · durable result {last_run['id']}"}
             )
         return {
-            "items": [
-                {**item, "evidence_warnings": findings.evidence_warnings(ws, item)}
-                for item in ws.findings
-            ],
+            "items": [_finding_payload(ws, item) for item in ws.findings],
+            # The criteria a finding can cite, from every source in scope
+            # (framework 4c); ``rcm`` stays for the rows' own fields.
+            "criteria": [item.as_dict() for item in criteria.items(ws, procedures=False)],
             "rcm": ws.rcm,
             "procedures": ws.work_program,
             "data_tests": ws.data_tests,
@@ -68,23 +68,31 @@ def list_findings(workspace_id: str):
         }
 
 
+@router.get("/criteria")
+def list_criteria(workspace_id: str):
+    """Every criterion in scope, with its procedures and result (framework 4c)."""
+    ws = _ws(workspace_id)
+    with doc_tests.request_cache_scope():
+        return {"items": [item.as_dict() for item in criteria.items(ws)]}
+
+
 @router.post("/findings")
 def add_finding(workspace_id: str, payload: dict = Body(...)):
-    return findings.add(_ws(workspace_id), payload, source="manual")
+    return criteria.project_finding(findings.add(_ws(workspace_id), payload, source="manual"))
 
 
 @router.post("/findings/promote")
 def promote_finding(workspace_id: str, payload: dict = Body(...)):
-    return findings.promote(
+    return criteria.project_finding(findings.promote(
         _ws(workspace_id), str(payload.get("run_id") or ""), str(payload.get("finding_id") or "")
-    )
+    ))
 
 
 @router.patch("/findings/{finding_id}")
 def patch_finding(workspace_id: str, finding_id: str, payload: dict = Body(...)):
     ws = _ws(workspace_id)
     item = findings.update(ws, finding_id, payload)
-    return {**item, "evidence_warnings": findings.evidence_warnings(ws, item)}
+    return _finding_payload(ws, item)
 
 
 @router.post("/findings/{finding_id}/evidence/reaffirm")
@@ -93,7 +101,7 @@ def reaffirm_finding_evidence(workspace_id: str, finding_id: str, payload: dict 
     item = findings.reaffirm_evidence(
         ws, finding_id, str(payload.get("evidence_id") or "") or None
     )
-    return {**item, "evidence_warnings": findings.evidence_warnings(ws, item)}
+    return _finding_payload(ws, item)
 
 
 @router.delete("/findings/{finding_id}")
@@ -107,7 +115,7 @@ def delete_finding(workspace_id: str, finding_id: str):
 # Consolidation: suggestions the model made, decisions the auditor makes
 # --------------------------------------------------------------------------- #
 def _finding_payload(ws, item: dict) -> dict:
-    return {**item, "evidence_warnings": findings.evidence_warnings(ws, item)}
+    return {**criteria.project_finding(item), "evidence_warnings": findings.evidence_warnings(ws, item)}
 
 
 @router.get("/findings/consolidation")

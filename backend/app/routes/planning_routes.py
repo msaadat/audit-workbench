@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, File, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from .. import (
+    criteria,
     analysis_memos,
     apm_analytics,
     doc_tests,
@@ -92,9 +93,10 @@ def get_planning(workspace_id: str):
             rcm_execution.rollup(ws, persist=False)
             return {
                 "planning": _planning(ws), "rcm": ws.rcm, "procedures": ws.work_program,
-                "data_tests": ws.data_tests, "observations": ws.observations,
+                "data_tests": ws.data_tests,
+                "observations": [criteria.project_observation(item) for item in ws.observations],
                 "document_tests": doc_tests.list_tests(ws),
-                "findings": ws.findings,
+                "findings": [criteria.project_finding(item) for item in ws.findings],
                 "finding_rollups": findings.rollups(ws),
                 # Which rows have a paper, so the matrix can open one directly.
                 "working_papers": working_papers.rcm_paper_index(ws),
@@ -259,7 +261,7 @@ def generate_rcm_working_paper(workspace_id: str, row_id: str):
 
 @router.get("/observations")
 def list_observations(workspace_id: str):
-    return {"items": _ws(workspace_id).observations}
+    return {"items": [criteria.project_observation(item) for item in _ws(workspace_id).observations]}
 
 
 @router.get("/procedures")

@@ -230,7 +230,8 @@ class RcmProvider:
             id=row_id,
             file_id=located[0] if located else "",
             criterion=str(row.get("criteria") or row.get("control") or "").strip(),
-            title=str(row.get("control") or row.get("risk") or "").strip(),
+            # What an auditor calls a row by: its risk ("link to a risk").
+            title=str(row.get("risk") or row.get("control") or "").strip(),
             group=str(row.get("process") or "").strip(),
             semantic_id=str(row.get("semantic_id") or ""),
             rating=str(row.get("risk_rating") or ""),
@@ -327,6 +328,17 @@ def sync_finding_refs(finding: dict, criteria_refs: Iterable[object] | None = No
     finding["criteria_refs"] = refs
     finding["rcm_refs"] = ids_of_kind(refs, LEGACY_KIND)
     return finding
+
+
+def project_finding(finding: Mapping) -> dict:
+    """A finding as the API serves it: ``criteria_refs`` always present, so a
+    client reads one field whatever the record was written with."""
+
+    return {**finding, "criteria_refs": finding_refs(finding)}
+
+
+def project_observation(observation: Mapping) -> dict:
+    return {**observation, "criterion_ref": observation_ref(observation)}
 
 
 def observation_ref(observation: Mapping) -> str:

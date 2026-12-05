@@ -18,8 +18,8 @@ import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type {
-  AuditFinding, ConsolidationAcceptResult, ConsolidationGroup, ConsolidationPayload, ConsolidationRelation, EvidenceRef,
-  FindingsPayload, WorkspaceSummary,
+  AuditFinding, ConsolidationAcceptResult, ConsolidationGroup, ConsolidationPayload, ConsolidationRelation, CriteriaItem,
+  EvidenceRef, FindingsPayload, WorkspaceSummary,
 } from '../types'
 import EvidenceAnchorDialog from './EvidenceAnchorDialog.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
@@ -32,7 +32,7 @@ import UiOverflowMenu from './ui/UiOverflowMenu.vue'
 import UiReviewBar from './ui/UiReviewBar.vue'
 import UiVerdictBar from './ui/UiVerdictBar.vue'
 import {
-  FINDING_CHIPS, SEVERITY_ORDER, filterFindings, findingsStatus, openItems,
+  FINDING_CHIPS, SEVERITY_ORDER, filterFindings, findingCriteria, findingsStatus, openItems,
 } from './findings/findingsStatus'
 import type { FindingsFilter } from './findings/findingsStatus'
 import { plural, sentenceCase } from '../format'
@@ -134,7 +134,22 @@ const filtered = computed(() => {
     item => `${item.id} ${item.title} ${item.narrative}`.toLowerCase().includes(needle),
   )
 })
-const rcmOptions = computed(() => (data.value?.rcm ?? []).map(item => ({ label: `${item.id} · ${item.risk}`, value: item.id })))
+/**
+ * The criteria a finding can cite, from every source in scope. A payload
+ * without `criteria` (one from before it) is read from its matrix rows.
+ */
+const criteriaInScope = computed<CriteriaItem[]>(() => data.value?.criteria ?? (data.value?.rcm ?? []).map(row => ({
+  ref: `rcm:${row.id}`, kind: 'rcm', id: row.id, file_id: 'rcm.default',
+  criterion: row.criteria ?? row.control ?? '', title: row.risk ?? '', group: row.process ?? '',
+  semantic_id: row.semantic_id ?? '', rating: row.risk_rating ?? '', procedures: [],
+  result: { state: 'no_conclusion', label: '', procedures: 0, completed: 0, exceptions: 0, open_exceptions: 0, limitation: '' },
+})))
+const criteriaOptions = computed(() => criteriaInScope.value.map(item => ({ label: `${item.id} · ${item.title}`, value: item.ref })))
+/** The selected finding's criteria, written back as typed refs. */
+const linkedCriteria = computed<string[]>({
+  get: () => (selected.value ? findingCriteria(selected.value) : []),
+  set: value => { if (selected.value) selected.value.criteria_refs = value },
+})
 const testOptions = computed(() => [
   ...(data.value?.data_tests ?? []).map(item => ({ label: `${item.id} · ${item.title}`, value: item.id })),
   ...(data.value?.document_tests ?? []).map(item => ({ label: `${item.id} · ${item.title}`, value: item.id })),
@@ -145,14 +160,17 @@ const availableEvidence = computed(() => (data.value?.evidence_options ?? []).fi
 const unconfirmed = computed(() => items.value.filter(item => !item.auditor_confirmed))
 const agentBusy = computed(() => isActive.value || !agent.state.status?.configured)
 
-/** The risks a finding names, resolved against the matrix this payload carries. */
-const riskLinks = computed(() => (selected.value?.rcm_refs ?? []).map(id => {
-  const row = (data.value?.rcm ?? []).find(item => item.id === id)
+/** The criteria a finding names, resolved against those this payload carries. */
+const riskLinks = computed(() => linkedCriteria.value.map(ref => {
+  const item = criteriaInScope.value.find(value => value.ref === ref)
+  const [kind, ...rest] = ref.split(':')
   return {
-    id,
-    risk: row?.risk ?? '',
-    process: row?.process ?? '',
-    rating: row?.risk_rating ?? '',
+    ref,
+    kind: item?.kind ?? kind,
+    id: item?.id ?? rest.join(':'),
+    risk: item?.title ?? '',
+    process: item?.group ?? '',
+    rating: item?.rating ?? '',
   }
 }))
 const owed = computed(() => (selected.value ? openItems(selected.value) : []))
@@ -399,7 +417,7 @@ async function save(changes?: Partial<AuditFinding>): Promise<boolean> {
     const saved = await api.patch<AuditFinding>(`/api/workspaces/${props.workspace.id}/findings/${item.id}`, {
       title: item.title, severity: item.severity, narrative: item.narrative,
       management_response: item.management_response,
-      rcm_refs: item.rcm_refs, test_refs: item.test_refs,
+      criteria_refs: findingCriteria(item), test_refs: item.test_refs,
       execution_refs: item.execution_refs, cause_pending: item.cause_pending,
       auditor_confirmed: item.auditor_confirmed,
       evidence_refs: item.evidence_refs,
@@ -911,7 +929,7 @@ const staleSentence = computed(() => {
               @click="reaffirmEvidence"
             />
             <Button
-              v-if="!selected.rcm_refs.length"
+              v-if="!linkedCriteria.length"
               label="Link to a risk"
               icon="aw-icon aw-icon-map"
               iconPos="left"
@@ -1055,10 +1073,10 @@ const staleSentence = computed(() => {
               <template v-if="riskLinks.length">
                 <button
                   v-for="link in riskLinks"
-                  :key="link.id"
+                  :key="link.ref"
                   type="button"
                   class="card"
-                  @click="openPlanning(link.id)"
+                  @click="link.kind === 'rcm' && openPlanning(link.id)"
                 >
                   <span class="card-top">
                     <span class="card-id">{{ link.id }}</span>
@@ -1160,8 +1178,8 @@ const staleSentence = computed(() => {
     <template v-if="selected">
       <Popover ref="riskPicker">
         <Listbox
-          v-model="selected.rcm_refs"
-          :options="rcmOptions"
+          v-model="linkedCriteria"
+          :options="criteriaOptions"
           optionLabel="label"
           optionValue="value"
           multiple
