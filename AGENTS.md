@@ -159,10 +159,11 @@ backend/app/
 |                                file kind the roles it provides (criteria,
 |                                procedure), its content needs, and the
 |                                capabilities that produce and revise it.
-|                                Nothing reads it yet; test_file_types holds
-|                                it to the registries and audit_workflow_v3,
-|                                and GRAPH_MISFITS records the edges that do
-|                                not follow from it
+|                                Read by agent/file_graph (a named file's
+|                                writers) and by the record's phases;
+|                                test_file_types holds it to the registries
+|                                and audit_workflow_v3, and GRAPH_MISFITS
+|                                records the edges that do not follow from it
 |- artifact_provenance.py      - the provenance block: ``stamp`` (an
 |                                executor's commit: run, capability, unit,
 |                                worker and its hash, proposal hash, and the
@@ -331,7 +332,12 @@ backend/app/
 |                                and stores its result (``conclude`` /
 |                                ``store``; the RCM's evidence ceiling).
 |                                Tests link by ``rcm_id`` or, for another
-|                                kind, ``criterion_ref``
+|                                kind, ``criterion_ref``. ``sources`` names
+|                                the criteria files the report draws on: the
+|                                engagement's declaration
+|                                (``criteria_sources`` on the manifest, set
+|                                from the registers page), else every file
+|                                holding items, else the matrix
 |- findings.py                 - evidence-linked findings CRUD, promotion, and
 |                                template-derived narrative completeness
 |- report.py                   - draft report generation, reconciliation, QA
@@ -415,6 +421,16 @@ backend/app/
    |                             analysis, doc_tests for document tests) with
    |                             startup validation against the authoritative
    |                             graphs
+   |- file_graph.py            - make a file current (framework 4e): file
+   |                             ids to the outcomes that write them, and the
+   |                             run context (``current_files``) under which
+   |                             materialize leaves an unstamped (imported or
+   |                             hand-made) file as it stands and does not walk
+   |                             through it; ``excluded_outcomes`` keeps the
+   |                             producers of undeclared criteria kinds out.
+   |                             The loop's ``plan_outcomes``/``run_outcomes``
+   |                             take ``files``; ``/engagement/current``
+   |                             previews and starts one
    |- routing.py               - the only classifier: pure deterministic
    |                             precedence over four cases, no model turn, and
    |                             route/engine persistence

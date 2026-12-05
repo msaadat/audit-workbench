@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Query
+import asyncio
+
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from .. import (
+    criteria,
     engagement,
     engagement_progress,
     engagement_record,
     projection_cache,
     workspaces,
 )
+from ..agent import file_graph, runner
 
 router = APIRouter(prefix="/api", tags=["engagement"])
 
@@ -69,3 +73,58 @@ def put_engagement_brief(workspace_id: str, brief: dict = Body(...)):
     """
     ws = workspaces.load_workspace(workspace_id)
     return engagement.apply_brief(ws, brief)
+
+
+@router.get("/workspaces/{workspace_id}/engagement/current")
+def preview_current(
+    workspace_id: str,
+    files: list[str] = Query(...),
+    mode: str = Query("auto"),
+    force: bool = Query(False),
+):
+    """What bringing these files up to date would run, and what it would leave
+    as it stands. Reads only."""
+
+    ws = workspaces.load_workspace(workspace_id)
+    plan = file_graph.plan(ws, files)
+    return file_graph.preview(ws, plan, mode=mode, force=force)
+
+
+@router.post("/workspaces/{workspace_id}/engagement/current")
+async def make_current(workspace_id: str, payload: dict = Body(...)):
+    """Bring the files named up to date (framework 4e): a run planned from each
+    file backwards, which stops at whatever already meets a need, however it
+    was made."""
+
+    ws = workspaces.load_workspace(workspace_id)
+    plan = file_graph.plan(ws, list(payload.get("files") or []))
+    if not plan.outcomes:
+        raise workspaces.WorkspaceError(" ".join(plan.notes) or "Nothing brings these files up to date.")
+    mode = str(payload.get("mode") or "auto")
+    try:
+        return await asyncio.to_thread(
+            runner.start_command_run,
+            ws,
+            mode if mode in {"auto", "permission"} else "auto",
+            file_graph.command(plan, force=bool(payload.get("force"))),
+            context=dict(plan.context),
+        )
+    except runner.AgentBusyError as error:
+        raise HTTPException(409, detail=str(error)) from error
+
+
+@router.get("/workspaces/{workspace_id}/engagement/criteria-sources")
+def get_criteria_sources(workspace_id: str):
+    """The files this engagement's criteria come from, and every file that
+    could be one."""
+
+    return criteria.sources_payload(workspaces.load_workspace(workspace_id))
+
+
+@router.put("/workspaces/{workspace_id}/engagement/criteria-sources")
+def put_criteria_sources(workspace_id: str, payload: dict = Body(...)):
+    """Declare which files hold the criteria: the report reads only these, and
+    bringing the report up to date never drafts a file of another kind."""
+
+    ws = workspaces.load_workspace(workspace_id)
+    return criteria.set_sources(ws, list(payload.get("sources") or []))

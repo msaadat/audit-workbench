@@ -390,76 +390,135 @@ def materialize(
     satisfied or not. "Regenerate the report" means the report, and an
     out-of-date matrix upstream of it is not a reason to redraft the matrix
     first — the report states what it was drawn from instead.
+
+    ``scope["current_files"]`` is a request that named files rather than
+    outcomes (framework 4e, ``agent.file_graph``), and it plans around a file
+    made outside the graph — imported from a workbook, or written by hand —
+    in two ways. Such a file is *unstamped*: it records no parents, because it
+    read none. So the walk back from the requested outcomes does not enter
+    what an unstamped, satisfied file would have been made from: an imported
+    matrix meets the need for criteria, and the memorandum and cycle behind a
+    drafted one are not needs of this request on its account (they still are
+    where something else reads them — the report reads the memorandum). And
+    an unstamped file is never rescheduled because a producer of its would-be
+    parent runs in the same request. Everything else plans as it always has.
+    ``scope["excluded_outcomes"]`` names capabilities such a request may not
+    schedule or walk through at all — the producers of criteria files the
+    engagement declared it does not use; they are reused as they stand.
     """
     scope = dict(scope or {})
     mode = normalize_generation_mode(generation_mode)
     requested_only = bool(scope.get("requested_only"))
-    resolved = registry.closure(requested_outcomes)
+    file_driven = bool(scope.get("current_files"))
+    excluded = {
+        str(value) for value in scope.get("excluded_outcomes") or ()
+    } - {str(value) for value in requested_outcomes}
     named = tuple(
         dict.fromkeys(str(ref) for ref in scope.get("target_refs") or [] if ":" in str(ref))
     )
-    stages: list[dict] = []
-    reused: list[str] = []
-    reused_details: list[dict] = []
-    scheduled: set[str] = set()
-    for capability_id in resolved:
-        capability = registry.get(capability_id)
-        readiness = capability.readiness(workspace, scope)
-        # Producers of this capability's declared parents that this run is
-        # already rewriting. Ordered and de-duplicated so the recorded reason
-        # reads the same on every resolution of the same closure.
-        invalidated_by = tuple(
-            dict.fromkeys(
-                producer
-                for key in capability.invalidate_on
-                for producer in registry.producers_of(key)
-                if producer in scheduled
+    readiness_of: dict[str, Readiness] = {}
+
+    def readiness(capability: Capability) -> Readiness:
+        if capability.id not in readiness_of:
+            readiness_of[capability.id] = capability.readiness(workspace, scope)
+        return readiness_of[capability.id]
+
+    def plan(order: list[str]) -> tuple[list[dict], list[str], list[dict]]:
+        stages: list[dict] = []
+        reused: list[str] = []
+        reused_details: list[dict] = []
+        scheduled: set[str] = set()
+        for capability_id in order:
+            capability = registry.get(capability_id)
+            state = readiness(capability)
+            unstamped = file_driven and _currency_status(state) == "unstamped"
+            # Producers of this capability's declared parents that this run is
+            # already rewriting. Ordered and de-duplicated so the recorded
+            # reason reads the same on every resolution of the same closure.
+            invalidated_by = () if unstamped else tuple(
+                dict.fromkeys(
+                    producer
+                    for key in capability.invalidate_on
+                    for producer in registry.producers_of(key)
+                    if producer in scheduled
+                )
             )
-        )
-        redrafts = (
-            tuple(
-                ref
-                for ref in named
-                if ref.split(":", 1)[0] in capability.redoes_named
+            redrafts = (
+                tuple(
+                    ref
+                    for ref in named
+                    if ref.split(":", 1)[0] in capability.redoes_named
+                )
+                if capability_id in requested_outcomes
+                else ()
             )
-            if capability_id in requested_outcomes
-            else ()
-        )
-        if (requested_only and capability_id not in requested_outcomes) or (
-            mode == "reuse_existing"
-            and readiness.satisfied
-            and not invalidated_by
-            and not redrafts
-        ):
-            reused.append(capability_id)
-            reused_details.append(
+            if (
+                capability_id in excluded
+                or (requested_only and capability_id not in requested_outcomes)
+                or (
+                    mode == "reuse_existing"
+                    and state.satisfied
+                    and not invalidated_by
+                    and not redrafts
+                )
+            ):
+                reused.append(capability_id)
+                reused_details.append(
+                    {
+                        "capability": capability_id,
+                        "currency_status": _currency_status(state),
+                        **({"excluded": True} if capability_id in excluded else {}),
+                    }
+                )
+                continue
+            # Fan the capability out into concrete units against the *current*
+            # workspace. Unit ids are semantic (semantic_unit_id), so
+            # re-expanding after a resume produces the same ids and the same work.
+            specs = capability.expand_units(workspace, scope)
+            because, because_refs = _scheduled_because(
+                mode, state, invalidated_by, redrafts
+            )
+            stages.append(
                 {
-                    "capability": capability_id,
-                    "currency_status": _currency_status(readiness),
+                    "id": capability.stage_id,
+                    "capability": capability.id,
+                    "title": capability.title,
+                    "status": "queued",
+                    "barrier": capability.barrier,
+                    "units": [new_unit(spec, capability.id) for spec in specs],
+                    "readiness_before": state.payload(),
+                    "scheduled_because": because,
+                    "scheduled_because_refs": list(because_refs),
                 }
             )
-            continue
-        # Fan the capability out into concrete units against the *current*
-        # workspace. Unit ids are semantic (semantic_unit_id), so re-expanding
-        # after a resume produces the same ids and the same work.
-        specs = capability.expand_units(workspace, scope)
-        because, because_refs = _scheduled_because(
-            mode, readiness, invalidated_by, redrafts
-        )
-        stages.append(
-            {
-                "id": capability.stage_id,
-                "capability": capability.id,
-                "title": capability.title,
-                "status": "queued",
-                "barrier": capability.barrier,
-                "units": [new_unit(spec, capability.id) for spec in specs],
-                "readiness_before": readiness.payload(),
-                "scheduled_because": because,
-                "scheduled_because_refs": list(because_refs),
-            }
-        )
-        scheduled.add(capability_id)
+            scheduled.add(capability_id)
+        return stages, reused, reused_details
+
+    if not file_driven:
+        resolved = registry.closure(requested_outcomes)
+    else:
+        needed: set[str] = set()
+        pending = [str(value) for value in requested_outcomes]
+        while pending:
+            capability_id = pending.pop()
+            if capability_id in needed:
+                continue
+            needed.add(capability_id)
+            if capability_id in excluded:
+                continue
+            capability = registry.get(capability_id)
+            state = readiness(capability)
+            made_outside = (
+                mode == "reuse_existing"
+                and state.satisfied
+                and _currency_status(state) == "unstamped"
+            )
+            if not made_outside:
+                pending.extend(capability.depends_on)
+        resolved = [
+            item for item in registry.closure(sorted(needed)) if item in needed
+        ]
+    stages, reused, reused_details = plan(resolved)
     return Materialization(resolved, stages, reused, reused_details)
 
 

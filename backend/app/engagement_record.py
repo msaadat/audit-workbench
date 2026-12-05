@@ -38,10 +38,12 @@ from . import (
     findings as findings_service,
     rcm_execution,
     report,
+    requirement_registers,
     stage_status,
     working_papers,
 )
 from .agent import capabilities as audit_capabilities
+from .agent import file_graph
 from .agent import store
 from .agent.capabilities.documents import has_generated_analysis
 from .agent.workflows import audit as audit_workflow
@@ -173,6 +175,14 @@ _SPINE: dict[str, dict[str, Any]] = {
         "headline": "Build the risk and control matrix",
         "prompt": "Generate the RCM.", "live_body": True, "live_status": True,
     },
+    # The criteria a checklist or a gap assessment answers (framework 4d),
+    # beside the matrix as the engagement's other source of criteria. Drawn
+    # only where a register exists (`_hidden`), and never offered as a run:
+    # one is made from a regulation, a workbook or by hand on its own page.
+    "documents.requirements_registered": {
+        "label": "Requirement registers", "destination": "registers",
+        "unit": "register", "count": "registers", "readiness": False,
+    },
     # Two registers, one programme. The row is sized by both — `tests` is the
     # data and document registers added together — so a single door to one of
     # them said 54 and opened 32. It gets the treatment `sources.imported`
@@ -290,6 +300,9 @@ _SPINE: dict[str, dict[str, Any]] = {
 _FILED_UNDER = {
     "doc_tests.definitions_ready": "tests.specified",
     "doc_tests.executed": "fieldwork.executed",
+    # A gap assessment fills a register's column: its account belongs on the
+    # registers' row, not on a row of its own among the document reading.
+    "documents.requirements_mapped": "documents.requirements_registered",
 }
 
 # Part of drafting, not a step of its own. Finding consolidation runs ahead of
@@ -334,7 +347,16 @@ def _counts(workspace: Workspace) -> dict[str, int]:
             if not finding_consolidation.is_absorbed(item)
         ),
         "working_papers": _working_papers(workspace),
+        "registers": _registers(workspace),
     }
+
+
+def _registers(workspace: Workspace) -> int:
+    """How many requirement registers the engagement keeps; 0 where it cannot say."""
+    try:
+        return len(requirement_registers.registers(workspace))
+    except Exception:
+        return 0
 
 
 def _working_papers(workspace: Workspace) -> int:
@@ -916,7 +938,12 @@ def _dependencies(capability: str) -> tuple[str, ...]:
         return ()
 
 
-def _blocked_by(workspace: Workspace, capability: str, counts: dict[str, int]) -> str:
+def _blocked_by(
+    workspace: Workspace,
+    capability: str,
+    counts: dict[str, int],
+    hidden: frozenset[str] = frozenset(),
+) -> str:
     """Why a stage cannot start, or '' when nothing holds it.
 
     Read from the authoritative graph rather than restated here, the way the
@@ -946,6 +973,10 @@ def _blocked_by(workspace: Workspace, capability: str, counts: dict[str, int]) -
             if dependency in seen:
                 continue
             seen.add(dependency)
+            # A stage the engagement does not keep (`_hidden`) is nothing to
+            # wait for: a checklist engagement's tests do not wait on a matrix.
+            if dependency in hidden:
+                continue
             if dependency not in _NOUNS:
                 # Unnameable. A stage the ledger does not draw at all is a
                 # machine step standing between two things it does draw, so the
@@ -1017,6 +1048,34 @@ _AWAITS_AUDITOR = {"results.rolled_up": _rollup_awaits_auditor}
 def _awaits_auditor(workspace: Workspace, capability: str) -> str:
     hook = _AWAITS_AUDITOR.get(capability)
     return hook(workspace) if hook else ""
+
+
+#: Rows about the matrix's own file, which an engagement that declared it
+#: draws its criteria from elsewhere does not keep: the matrix, the cycle it is
+#: written against, and a working paper per matrix row.
+_MATRIX_ROWS = frozenset({"planning.cycle_ready", "planning.rcm_ready", "working_papers.generated"})
+
+
+def _hidden(workspace: Workspace, counts: dict[str, int]) -> frozenset[str]:
+    """Spine rows this engagement's files leave out (framework 4e).
+
+    The record draws the files the report is reached through. Registers are
+    drawn once one exists. The matrix's rows are left out only where the
+    engagement *declared* criteria sources without it
+    (``file_graph.excluded_outcomes``) — an undeclared engagement may simply
+    not have drafted its matrix yet, and is drawn as a controls audit.
+    """
+
+    hidden: set[str] = set()
+    if not counts.get("registers"):
+        hidden.add("documents.requirements_registered")
+    try:
+        excluded = file_graph.excluded_outcomes(workspace)
+    except Exception:
+        excluded = frozenset()
+    if "planning.rcm_ready" in excluded:
+        hidden |= _MATRIX_ROWS
+    return frozenset(hidden)
 
 
 def _holds(workspace: Workspace, capability: str, counts: dict[str, int]) -> bool | None:
@@ -1092,21 +1151,34 @@ def _stages(
     order = _positions()
     readiness = _readiness(workspace)
     bodies = _live_bodies(workspace)
+    hidden = _hidden(workspace, counts)
     rows = []
     for capability, spec in _SPINE.items():
+        if capability in hidden:
+            continue
         holds = _holds(workspace, capability, counts)
         # Only a stage known to be absent is owed. `None` — a presence test that
         # could not answer — is neither held nor owed.
         owed = holds is False
-        blocked = _blocked_by(workspace, capability, counts) if owed else ""
+        blocked = _blocked_by(workspace, capability, counts, hidden) if owed else ""
         # A dependency outranks it: a stage waiting on earlier work is waiting
         # on that, whatever its own rows would need afterwards.
         if owed and not blocked:
             blocked = _awaits_auditor(workspace, capability)
         headline = str(spec.get("headline") or "")
         count_key = spec.get("count")
-        state = readiness.get(capability) or {}
-        reasons = list(state.get("reasons") or []) or _inherited_reasons(readiness, capability)
+        # A row whose capability is one way of making its work product, and
+        # not the only one, does not carry that capability's readiness: a
+        # register written by hand is held, whatever making one from a
+        # regulation would still need.
+        state = (
+            (readiness.get(capability) or {}) if spec.get("readiness", True)
+            else {"state": "satisfied"} if holds is True else {}
+        )
+        reasons = (
+            list(state.get("reasons") or []) or _inherited_reasons(readiness, capability)
+            if spec.get("readiness", True) else []
+        )
         unit = str(spec.get("unit") or "")
         # Live where the projection can answer, the milestone's own account
         # otherwise — a stage narrated by another workflow has no audit

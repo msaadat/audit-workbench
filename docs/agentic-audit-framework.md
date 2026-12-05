@@ -1748,6 +1748,86 @@ requirement mappings are registers.**
 - The Documents tab's *Requirement mapping* button is now *Gap assessment*
   and opens this page; `RequirementMappingPanel.vue` is deleted.
 
+**4e design (5 December 2026): make a file current.** Three slices.
+
+- **(1) A request names a file.** `agent/file_graph.py` turns file ids
+  (`planning.apm`, `rcm.default`, `finding.default`, `report.default`,
+  `requirement_register.<id>`, …) into the outcomes that write them — every
+  writer of the file's kind in one workflow (`file_types.writers` ∩ the
+  registry) — and the run carries `current_files` in its context. Under it
+  `materialize` **plans from the file backwards and stops at what is
+  satisfied**: a capability whose own readiness is satisfied and not stale
+  is reused *and its dependencies are not walked*, so an imported RCM leaves
+  the memorandum, the cycle and the document reading behind it alone; a
+  capability that must run pulls its dependencies in, to a fixed point (a
+  dependency scheduled late can reschedule a satisfied reader through
+  `invalidate_on`, which pulls in *its* dependencies). And **an unstamped
+  artifact is never `parent_rescheduled`**: it was made by hand or
+  imported, read nothing, and a producer rewriting its would-be parent is
+  no reason to redraft it. Both rules apply only under `current_files`;
+  every other request plans exactly as before, which is what keeps the
+  controls audit behaving as today. Entry points: a `files` argument on the
+  loop's `plan_outcomes` and `run_outcomes`, and `GET`/`POST
+  /engagement/current` (preview, run).
+- **(2) The criteria-source declaration.** A manifest field,
+  `criteria_sources`: the criteria file ids the engagement's findings
+  register and report draw on (`rcm.default`,
+  `requirement_register.<id>`). Not in the planning context, which is the
+  memorandum's hashed parent. Absent, it is every criteria file that holds
+  items, and `rcm.default` when none does — today's behaviour. Only a
+  declaration excludes anything, since an undeclared engagement may be
+  part-way to a matrix it has not drafted. Declared, it (a) excludes from a `current_files` plan the producers of criteria
+  kinds it does not name, so "make the report current" on a checklist
+  engagement never drafts a matrix, and (b) is the report's criteria scope.
+  The "methodology declaration" it replaces was never built; this is all
+  that is left of it. `GET`/`PUT /engagement/criteria-sources`.
+- **(3) The record's phases from the file graph.** A capability's phase is
+  the place of the kinds it writes: criteria providers and planning are
+  *planning*, procedures and their outcomes *fieldwork*, findings and the
+  report *write-up*, inputs *sources*; the domain table stays as the
+  fallback for a capability that writes no file. The record draws only the
+  rows the report's file closure reaches under the declaration, so a
+  register-only engagement shows its registers, the fieldwork, findings and
+  the report instead of an empty memorandum, cycle and matrix; registers get
+  a row of their own.
+
+**4e built (5 December 2026).** All three slices, with two departures from
+the design above.
+
+- **The walk stops only at an unstamped file.** The design stopped at any
+  satisfied capability. Probed on an engagement with an imported matrix, that
+  stopped at `fieldwork.executed` — satisfied because it had no tests to run —
+  and never reached `tests.specified`, which the matrix's row still needed.
+  What a file "made however it was made" means is *unstamped*: it records no
+  parents, so what it would have been made from is no need of this request on
+  its account. A satisfied, stamped capability is walked through as before.
+  No fixed point is needed: whether a capability is walked depends only on
+  its own readiness. On that engagement "bring the report up to date" keeps
+  the matrix and schedules the memorandum (the report reads it), the cycle
+  and the tests; asked by outcome, the same request redrafts the matrix.
+  "Bring the matrix up to date" runs nothing.
+- **Only a declaration excludes.** An undeclared engagement holding a
+  register and no matrix may be part-way to one, so it is planned and drawn
+  as a controls audit; declaring sources (the registers page's *Choose*, or
+  `PUT /engagement/criteria-sources`) is what leaves the matrix, the cycle
+  and the cycle-ruleset approval out of a `current_files` run, hides the
+  matrix, cycle and working-paper rows on the record, and stops a stage
+  being shown as waiting for them.
+- The loop reaches it as a `files` argument on `plan_outcomes` and
+  `run_outcomes` rather than a fifth tool (each definition is paid on every
+  turn). The report's criteria are `criteria.items(files=sources)`.
+- Phases: `engagement.PHASE_OF_KIND`, the earliest phase among the kinds a
+  capability *produces*, else its domain. Two capabilities move: making a
+  register is planning, and defining document tests is planning (as writing
+  any test is). The registers' row is drawn once one exists, holds its own
+  state rather than the regulation pipeline's readiness, and carries the gap
+  assessment's account (`_FILED_UNDER`).
+- Not done: a "make current" button anywhere in the UI (the record's rows
+  still request outcomes); the home card's phases (`engagement_progress`)
+  are untouched; `tests.specified` still reads "0 RCM rows need…" as
+  missing on an engagement without a matrix, and stages with nothing to do
+  run and say so.
+
 ### Alongside
 
 - **The quick fixes** from [tool-loop-evaluation.md](tool-loop-evaluation.md)

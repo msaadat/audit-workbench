@@ -18,7 +18,7 @@ import statistics
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import llm, workspaces
+from . import file_types, llm, workspaces
 from .agent import store
 from .agent.capabilities import REGISTRY_BY_WORKFLOW
 from .agent.workflows import audit as audit_workflow
@@ -114,14 +114,58 @@ PLAN_PHASES: tuple[dict[str, str], ...] = (
 )
 
 
+#: The phase each file kind is made in (framework 4e). Criteria and the
+#: planning file are planned; so is the test programme, which is written
+#: before it is run. What running it yields is fieldwork; what is written up
+#: from that is the write-up; what is brought in, and read before anything is
+#: planned, is the sources. A kind left out (free files) places nothing.
+PHASE_OF_KIND: dict[str, str] = {
+    "document": "sources",
+    "document_analysis": "sources",
+    "table": "sources",
+    "join": "sources",
+    "analysis": "sources",
+    "analysis_summary": "sources",
+    "ruleset": "sources",
+    "planning": "planning",
+    "rcm": "planning",
+    "cycle_ruleset": "planning",
+    "requirement_register": "planning",
+    "procedure": "planning",
+    "datatest": "planning",
+    "doctest": "planning",
+    "doctest_item": "planning",
+    "evidence_request": "planning",
+    "observation": "fieldwork",
+    "working_paper": "fieldwork",
+    "consolidation": "writeup",
+    "finding": "writeup",
+    "report": "writeup",
+}
+
+
 def phase_of_capability(capability: str) -> str:
-    """The phase a capability belongs to, by the domain its id starts with.
+    """The phase a capability belongs to: where the files it makes are made.
+
+    The earliest phase among the kinds it produces (``file_types``), so a
+    register made from a regulation is planning, wherever the document
+    pipeline runs it. A capability that produces no file — it executes,
+    revises or checks one — falls back to the domain its id starts with.
 
     The brief's preview and the engagement record both group by phase, and they
     must group identically: a stage the record files under *Do the fieldwork*
     and the brief lists under *Further steps* is one step described two ways.
     """
-    domain = str(capability).split(".", 1)[0]
+    capability = str(capability)
+    order = [phase["id"] for phase in PLAN_PHASES]
+    made = {
+        PHASE_OF_KIND[item.kind]
+        for item in file_types.FILE_TYPES
+        if capability in item.produced_by and item.kind in PHASE_OF_KIND
+    }
+    if made:
+        return min(made, key=order.index)
+    domain = capability.split(".", 1)[0]
     return _PHASE_OF_DOMAIN.get(domain, _UNGROUPED_PHASE)
 
 

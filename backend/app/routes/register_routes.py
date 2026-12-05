@@ -23,6 +23,14 @@ def _ws(workspace_id: str):
     return workspaces.load_workspace(workspace_id)
 
 
+def _column_spec(spec: object) -> dict:
+    """A column as a client may define it. ``assessment`` is left out: only a
+    gap assessment makes a column it fills (``gap_column``), so a column a
+    person adds is never mistaken for one the model owns."""
+
+    return {key: value for key, value in dict(spec or {}).items() if key != "assessment"}
+
+
 def _assessment(ws, record: dict, column: dict) -> dict:
     """Where one gap assessment stands, and the documents it is judged
     against (a target since removed keeps the title it had)."""
@@ -115,7 +123,10 @@ def create_register(workspace_id: str, payload: dict = Body(...)):
         ws,
         title=str(payload.get("title") or ""),
         description=str(payload.get("description") or ""),
-        columns=payload.get("columns"),
+        columns=(
+            [_column_spec(column) for column in payload["columns"]]
+            if isinstance(payload.get("columns"), list) else payload.get("columns")
+        ),
         items=payload.get("items"),
     )
     return _payload(ws, record)
@@ -272,7 +283,7 @@ def remove_item(workspace_id: str, register_id: str, item_id: str):
 @router.post("/{register_id}/columns")
 def add_column(workspace_id: str, register_id: str, payload: dict = Body(...)):
     ws = _ws(workspace_id)
-    requirement_registers.add_column(ws, register_id, payload)
+    requirement_registers.add_column(ws, register_id, _column_spec(payload))
     return _payload(ws, requirement_registers.get(ws, register_id))
 
 

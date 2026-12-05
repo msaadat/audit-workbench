@@ -1439,6 +1439,12 @@ class Workspace:
         self.created: str = definition.get("created") or ""
         self.tables: list[dict] = list(definition.get("tables") or [])
         self.joins: list[dict] = list(definition.get("joins") or [])
+        # The criteria files the findings register and the report draw on
+        # (framework 4e); empty means every criteria file that holds items.
+        # See ``criteria.sources``.
+        self.criteria_sources: list[str] = [
+            str(value) for value in definition.get("criteria_sources") or [] if str(value).strip()
+        ]
         self._manifest_snapshot = self._manifest_state()
         # Artifact collections, objects, and planning are deliberately not read
         # here.  Most routes name one or two of the thirteen, and an agent run
@@ -1452,6 +1458,7 @@ class Workspace:
         return copy.deepcopy((
             self.name, self.description, self.created, self.owner_id,
             self.legacy_slug, self.status_store, self.tables, self.joins,
+            self.criteria_sources,
         ))
 
     def has_unsaved_changes(self) -> bool:
@@ -1584,6 +1591,7 @@ class Workspace:
             "created": self.created,
             "tables": self.tables,
             "joins": self.joins,
+            **({"criteria_sources": list(self.criteria_sources)} if self.criteria_sources else {}),
         }
         before = on_disk if isinstance(on_disk, dict) else None
         before_artifacts = self._artifact_snapshot

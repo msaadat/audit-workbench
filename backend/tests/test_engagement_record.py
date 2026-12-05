@@ -168,7 +168,11 @@ def test_every_stage_is_drawn_whether_or_not_a_run_filed_it(stub_store):
     stub_store([])
     rows = _rows(engagement_record.record(_Workspace()))
 
+    # Every row but the registers', which is drawn once a register exists.
     for capability in engagement_record._SPINE:
+        if capability == "documents.requirements_registered":
+            assert capability not in rows
+            continue
         assert capability in rows, capability
 
 
@@ -1788,8 +1792,9 @@ def test_a_finished_and_reviewed_engagement_proposes_nothing(stub_store, tmp_pat
     assert _owed(result) == set()
     assert result["open_points"] == []
     assert result["next"] is None
-    # ...and the ledger still draws every stage, now reporting what it holds.
-    assert len(result["stages"]) == len(engagement_record._SPINE)
+    # ...and the ledger still draws every stage, now reporting what it holds
+    # (all but the registers', for an engagement that keeps none).
+    assert len(result["stages"]) == len(engagement_record._SPINE) - 1
 
 
 # --------------------------------------------------------------------------- #
@@ -2160,3 +2165,28 @@ def test_the_controls_awaiting_a_conclusion_are_named_and_capped(stub_store):
     assert "5 controls have reached no conclusion" in point["message"]
     assert "R1, R2, R3 and 2 more" in point["message"]
     assert "linked to each" in point["message"]
+
+
+def test_registers_are_drawn_once_held_and_a_declared_checklist_hides_the_matrix():
+    """Framework 4e: the record draws the files the engagement keeps."""
+    from app import criteria, requirement_registers, workspaces
+
+    ws = workspaces.create_workspace("Checklist record")
+    record = requirement_registers.create(
+        ws, title="Policy checklist", items=[{"id": "1", "requirement": "Two approvers."}]
+    )
+    rows = _rows(engagement_record.record(ws))
+    assert rows["documents.requirements_registered"]["held"] is True
+    assert rows["documents.requirements_registered"]["filed"]["destination"] == "registers"
+    assert rows["documents.requirements_registered"]["phase"] == "planning"
+    # Undeclared, the matrix is still owed: it may not be drafted yet.
+    assert "planning.rcm_ready" in rows
+
+    criteria.set_sources(ws, [f"requirement_register.{record['id']}"])
+    rows = _rows(engagement_record.record(workspaces.load_workspace(ws.id)))
+    assert not {"planning.rcm_ready", "planning.cycle_ready", "working_papers.generated"} & set(rows)
+    assert {"planning.apm_ready", "findings.drafted", "report.working_draft"} <= set(rows)
+    # Nothing waits on the matrix it no longer keeps, and a hand-made register
+    # is not held to what making one from a regulation would need.
+    assert "matrix" not in rows["tests.specified"]["blocked_reason"]
+    assert rows["documents.requirements_registered"]["readiness"]["reasons"] == []

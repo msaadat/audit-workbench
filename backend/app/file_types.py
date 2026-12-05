@@ -23,9 +23,12 @@ Staleness is not declared here: it comes from what an artifact recorded
 (``artifact_provenance``, ``artifact_currency``), and the one parent that never
 holds anything stale is ``artifact_kinds.LIVE_REFS``.
 
-Declarations only, and no behaviour reads them yet: chunk 4c builds the
-``criteria`` interface and 4e schedules from these needs. Until then
-``tests/test_file_types.py`` holds them to the registries and to
+Read since 4e: ``agent.file_graph`` turns a named file into the capabilities
+that write it (``writers``) and keeps the producers of criteria kinds an
+engagement declared it does not use out of a run (``providers``), and
+``engagement.phase_of_capability`` places a capability by the kinds it
+produces. Scheduling still follows ``depends_on``, not these needs:
+``tests/test_file_types.py`` holds the declarations to the registries and to
 ``audit_workflow_v3``, and :data:`GRAPH_MISFITS` records, edge by edge, where
 today's capability graph does not follow from the file graph.
 

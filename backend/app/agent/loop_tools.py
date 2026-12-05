@@ -29,7 +29,7 @@ from .. import planning_delta
 from ..workspaces import Workspace, WorkspaceError
 from . import actions as action_catalog
 from . import capabilities as audit_capabilities
-from . import ledger, narration, routing, store, workflow
+from . import file_graph, ledger, narration, routing, store, workflow
 from .runtime.unit_pipeline import UnitSidecarStore, UnitSidecarValidationError
 
 #: How much of a rejected response the loop is shown. Enough to see the shape
@@ -211,6 +211,17 @@ def tool_schemas() -> list[dict]:
             "assess_change returned, to apply that assessment's changes."
         ),
     }
+    files_field = {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "Instead of outcomes, the files to bring up to date, by engagement "
+            "file id: planning.apm, rcm.default, finding.default, "
+            "report.default, requirement_register.<id>, document.<id>. The "
+            "plan walks back from each file and stops at what is already "
+            "current, however it was made, so an imported matrix is left alone."
+        ),
+    }
     return [
         _function(
             "plan_outcomes",
@@ -228,8 +239,8 @@ def tool_schemas() -> list[dict]:
                     "generation_mode": generation_mode,
                     "instruction": instruction_field,
                     "from_assessment": from_assessment_field,
+                    "files": files_field,
                 },
-                "required": ["requested_outcomes"],
             },
         ),
         _function(
@@ -253,8 +264,8 @@ def tool_schemas() -> list[dict]:
                         ),
                     },
                     "from_assessment": from_assessment_field,
+                    "files": files_field,
                 },
-                "required": ["requested_outcomes"],
             },
         ),
         _function(
@@ -558,11 +569,41 @@ class LoopTools:
         return child
 
     # -- tools ------------------------------------------------------------- #
-    def plan_outcomes(self, args: dict) -> dict:
+    def _request(self, args: dict, verb: str) -> tuple[list[str], list[str], dict, list[str]]:
+        """Outcomes, targets, child context and notes for a plan or a run.
+
+        Named by outcome, or by the files to bring up to date
+        (``file_graph.plan``), whose context tells the scheduler to walk back
+        from them and stop at what is current.
+        """
+
         outcomes = _string_list(args.get("requested_outcomes"))
+        target_refs = _string_list(args.get("target_refs"))
+        files = _string_list(args.get("files"))
+        context = self._child_context(args)
+        notes: list[str] = []
+        if files:
+            if outcomes:
+                raise ToolError("Name outcomes or files, not both.")
+            try:
+                plan = file_graph.plan(self.ws, files)
+            except WorkspaceError as error:
+                raise ToolError(str(error)) from error
+            notes = list(plan.notes)
+            if not plan.outcomes:
+                raise ToolError(" ".join(notes) or "Nothing brings these files up to date.")
+            outcomes = list(plan.outcomes)
+            target_refs = list(dict.fromkeys([*plan.target_refs, *target_refs]))
+            context.update(plan.context)
         if not outcomes:
-            raise ToolError("Name at least one registered outcome to plan.")
-        target_refs = _string_list(args.get("target_refs")) or [WORKSPACE_TARGET]
+            raise ToolError(
+                f"Name at least one registered outcome to {verb}, or the files to "
+                "bring up to date."
+            )
+        return outcomes, target_refs or [WORKSPACE_TARGET], context, notes
+
+    def plan_outcomes(self, args: dict) -> dict:
+        outcomes, target_refs, child_context, notes = self._request(args, "plan")
         mode = _generation_mode(args.get("generation_mode"))
         definition_id = routing.validate_requested_outcomes(outcomes)
         # Previewed under the context the child would run with, not the loop's
@@ -571,7 +612,7 @@ class LoopTools:
             **self.run,
             "context": {
                 **(self.run.get("context") or {}),
-                **self._child_context(args),
+                **child_context,
             },
         }
         _, scope = routing.resolution_scope(
@@ -603,6 +644,7 @@ class LoopTools:
             )
         return {
             "definition": definition_id,
+            **({"requested_outcomes": outcomes, "notes": notes} if args.get("files") else {}),
             "stages": [
                 {
                     "capability": stage.get("capability"),
@@ -652,10 +694,7 @@ class LoopTools:
         return context
 
     def run_outcomes(self, args: dict) -> dict:
-        outcomes = _string_list(args.get("requested_outcomes"))
-        if not outcomes:
-            raise ToolError("Name at least one registered outcome to run.")
-        target_refs = _string_list(args.get("target_refs")) or [WORKSPACE_TARGET]
+        outcomes, target_refs, context, notes = self._request(args, "run")
         mode = _generation_mode(args.get("generation_mode"))
         instruction = str(args.get("instruction") or "").strip()
         definition_id = routing.validate_requested_outcomes(outcomes)
@@ -668,12 +707,12 @@ class LoopTools:
             "target_refs": target_refs,
             "generation_mode": mode,
         }
-        context = self._child_context(args)
         if bool(args.get("review_each_stage")):
             context["review_each_stage"] = True
         child = self.loop.child_run(command, context)
         return {
             "definition": definition_id,
+            **({"notes": notes} if notes else {}),
             **self._run_report(child),
         }
 

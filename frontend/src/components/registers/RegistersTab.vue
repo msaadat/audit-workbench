@@ -26,6 +26,7 @@ import UiEmptyState from '../ui/UiEmptyState.vue'
 import UiMasterDetail from '../ui/UiMasterDetail.vue'
 import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
 import AssessDialog from './AssessDialog.vue'
+import CriteriaSources from './CriteriaSources.vue'
 import RegisterGrid from './RegisterGrid.vue'
 import {
   FILTER_LABEL,
@@ -68,6 +69,10 @@ const documents = ref<AuditDocument[]>([])
 const loading = ref(true)
 const busy = ref(false)
 
+// Which criteria files the report draws on; asked again whenever a register
+// comes or goes, since an undeclared engagement uses every one.
+const sources = ref<InstanceType<typeof CriteriaSources> | null>(null)
+
 const selectedId = computed(() => {
   const asked = String(route.query.register ?? '')
   return registers.value.some(entry => entry.id === asked) ? asked : registers.value[0]?.id ?? ''
@@ -94,6 +99,7 @@ async function load(options: { quiet?: boolean } = {}) {
   if (!options.quiet) loading.value = true
   try {
     await loadList()
+    void sources.value?.load()
     await loadRegister(selectedId.value)
   } catch (error) {
     if (!options.quiet) fail('Could not load the requirement registers', error)
@@ -129,6 +135,7 @@ function accept(payload: RegisterPayload) {
   const index = registers.value.findIndex(entry => entry.id === payload.id)
   if (index >= 0) registers.value.splice(index, 1, summary)
   else registers.value.push(summary)
+  void sources.value?.load()
   emit('changed')
 }
 
@@ -212,6 +219,7 @@ function removeRegister() {
       try {
         await api.del(`${base.value}/${target.id}`)
         registers.value = registers.value.filter(entry => entry.id !== target.id)
+        void sources.value?.load()
         register.value = null
         emit('changed')
         select(registers.value[0]?.id ?? '')
@@ -463,6 +471,8 @@ function sourceTitle(entry: RegisterSummary): string {
         @click="openAssess()"
       />
     </header>
+
+    <CriteriaSources v-if="registers.length" ref="sources" :workspace-id="workspace.id" @changed="emit('changed')" />
 
     <UiEmptyState
       v-if="!loading && !registers.length"

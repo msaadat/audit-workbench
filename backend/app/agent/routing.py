@@ -674,6 +674,22 @@ def resolution_scope(
         scope["from_assessment"] = assessment
     if (run.get("context") or {}).get("requested_only"):
         scope["requested_only"] = True
+    # A request that named files rather than outcomes (``agent.file_graph``):
+    # the scheduler plans backwards from them and stops at what is satisfied,
+    # and never enters the producers of criteria files the engagement does not
+    # use.
+    current_files = [
+        str(value) for value in (run.get("context") or {}).get("current_files") or [] if value
+    ]
+    if current_files:
+        scope["current_files"] = current_files
+        excluded = [
+            str(value)
+            for value in (run.get("context") or {}).get("excluded_outcomes") or []
+            if value
+        ]
+        if excluded:
+            scope["excluded_outcomes"] = excluded
     if document_scope_route:
         # A resolved document scope is durable on the workflow record, so a
         # checkpoint answer or an explicitly selected document survives a resume.

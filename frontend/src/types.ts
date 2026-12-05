@@ -2128,6 +2128,22 @@ export interface RegisterAssessment {
   target_documents: Array<{ document_id: string; title: string; missing: boolean }>
 }
 
+/** The files an engagement's findings register and report draw criteria
+ * from (framework 4e). Undeclared, every criteria file holding items. */
+export interface CriteriaSourceFile {
+  id: string
+  kind: 'rcm' | 'requirement_register'
+  title: string
+  items: number
+  used: boolean
+}
+
+export interface CriteriaSourcesPayload {
+  sources: string[]
+  declared: boolean
+  files: CriteriaSourceFile[]
+}
+
 export interface RegisterPayload extends RegisterSummary {
   content: { columns: RegisterColumn[]; items: RegisterItem[] }
   assessments: Record<string, RegisterAssessment>

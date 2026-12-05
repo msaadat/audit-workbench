@@ -273,6 +273,13 @@ def test_the_api_creates_answers_and_exports_a_register(workspace_with_data):
     ]
 
     client.post(f"{base}/{rid}/columns", json={"title": "Comment", "type": "text"})
+    # Only a gap assessment makes a column it fills; a client cannot claim one.
+    claimed = client.post(f"{base}/{rid}/columns", json={
+        "title": "Coverage", "type": "result", "scale": "coverage",
+        "assessment": {"kind": "gap", "target_document_ids": ["DOC-1"]},
+    }).json()
+    assert [column.get("assessment") for column in claimed["content"]["columns"]] == [None, None, None]
+    assert claimed["assessments"] == {}
     answered = client.put(f"{base}/{rid}/items/4.2/cells/response", json={"value": "No"}).json()
     item = answered["content"]["items"][1]
     assert item["cells"]["response"]["value"] == "no"

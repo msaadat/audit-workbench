@@ -577,22 +577,108 @@ def items(
     workspace: Workspace,
     *,
     kinds: Iterable[str] | None = None,
+    files: Iterable[str] | None = None,
     procedures: bool = True,
     tests: Tests | None = None,
     document_tests: object | None = None,
 ) -> list[Item]:
     """The criteria items of every file in scope, in each file's own order.
 
-    ``procedures=False`` reads no test at all and leaves every item's
-    ``procedures`` empty — for a caller that only places or names items.
+    ``files`` narrows to those criteria files (``sources`` gives the
+    engagement's). ``procedures=False`` reads no test at all and leaves every
+    item's ``procedures`` empty — for a caller that only places or names items.
     """
 
     if not procedures:
         tests = _NO_TESTS
     tests = tests or Tests(workspace, document_tests)
+    wanted = None if files is None else set(files)
     return [
-        item for kind in (kinds or KINDS) for item in PROVIDERS[kind].items(workspace, tests)
+        item
+        for kind in (kinds or KINDS)
+        for item in PROVIDERS[kind].items(workspace, tests)
+        if wanted is None or item.file_id in wanted
     ]
+
+
+# -- the engagement's criteria sources (framework 4e) ---------------------------
+
+#: The RCM's one file until 4f gives it instances.
+RCM_FILE = f"{LEGACY_KIND}.{engagement_files.DEFAULT_INSTANCE}"
+
+
+def present_sources(workspace: Workspace) -> list[str]:
+    """The criteria files that hold at least one item, RCM first."""
+
+    held = [RCM_FILE] if PROVIDERS[LEGACY_KIND].ids(workspace) else []
+    return held + [
+        f"{requirement_registers.KIND}.{record['id']}"
+        for record in requirement_registers.registers(workspace)
+        if requirement_registers.items(record)
+    ]
+
+
+def _exists(workspace: Workspace, file_id: str) -> bool:
+    kind, _, instance = file_id.partition(".")
+    if file_id == RCM_FILE:
+        return True
+    return kind == requirement_registers.KIND and requirement_registers.find(workspace, instance) is not None
+
+
+def declared_sources(workspace: Workspace) -> list[str]:
+    """The engagement's own declaration, less any file since removed; empty
+    when it made none."""
+
+    return [value for value in workspace.criteria_sources if _exists(workspace, value)]
+
+
+def sources(workspace: Workspace) -> list[str]:
+    """The criteria files the findings register and the report draw on.
+
+    The engagement's declaration where it made one, less any file since
+    removed; otherwise every criteria file that holds items, and the RCM's
+    when none does — so an engagement nobody declared anything for is planned
+    as a controls audit, as it always was. That declaration is all that is
+    left of a "methodology".
+    """
+
+    return declared_sources(workspace) or present_sources(workspace) or [RCM_FILE]
+
+
+def sources_payload(workspace: Workspace) -> dict:
+    """The declaration as the page reads it: what is used, whether by choice,
+    and every criteria file that could be."""
+
+    used = sources(workspace)
+    files = [{"id": RCM_FILE, "kind": LEGACY_KIND, "title": "Risk and control matrix",
+              "items": len(PROVIDERS[LEGACY_KIND].ids(workspace))}]
+    files += [
+        {
+            "id": f"{requirement_registers.KIND}.{record['id']}",
+            "kind": requirement_registers.KIND,
+            "title": str(record.get("title") or record["id"]),
+            "items": len(requirement_registers.items(record)),
+        }
+        for record in requirement_registers.registers(workspace)
+    ]
+    return {
+        "sources": used,
+        "declared": bool(declared_sources(workspace)),
+        "files": [{**entry, "used": entry["id"] in used} for entry in files],
+    }
+
+
+def set_sources(workspace: Workspace, file_ids: Iterable[object]) -> dict:
+    """Declare the engagement's criteria files; an empty list returns to the
+    default (every criteria file that holds items)."""
+
+    chosen = list(dict.fromkeys(str(value).strip() for value in file_ids or () if str(value).strip()))
+    for value in chosen:
+        if not _exists(workspace, value):
+            raise WorkspaceError(f"'{value}' is not a criteria file of this engagement.")
+    workspace.criteria_sources = chosen
+    workspace.save()
+    return sources_payload(workspace)
 
 
 def by_ref(workspace: Workspace, **kwargs) -> dict[str, Item]:

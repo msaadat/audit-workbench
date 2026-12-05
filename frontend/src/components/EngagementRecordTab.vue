@@ -61,7 +61,7 @@ const loading = ref(true)
 const starting = ref('')
 
 const KNOWN_DESTINATIONS: readonly string[] = [
-  'apm', 'cycle', 'rcm', 'chain', 'doc-tests', 'data-tests',
+  'apm', 'cycle', 'rcm', 'registers', 'chain', 'doc-tests', 'data-tests',
   'findings', 'report', 'documents', 'data', 'query', 'analysis',
 ]
 

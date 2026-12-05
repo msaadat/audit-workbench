@@ -39,7 +39,11 @@ class _Criteria:
         workspace: Workspace,
         document_tests: rcm_execution.DocumentTestIndex,
     ) -> None:
-        self.items = criteria.items(workspace, document_tests=document_tests)
+        # Only the files the engagement draws its criteria from: a register
+        # kept for reference is not reported against.
+        self.items = criteria.items(
+            workspace, document_tests=document_tests, files=criteria.sources(workspace)
+        )
         self.records = {
             **{f"datatest:{item['id']}": item for item in workspace.data_tests},
             **{f"doctest:{item['id']}": item for item in document_tests.tests},
@@ -1880,7 +1884,9 @@ def _quality_checks(
         # Read after the roll-up, which leaves each row's result current.
         "criteria": [
             item.as_dict()
-            for item in criteria.items(workspace, procedures=False)
+            for item in criteria.items(
+                workspace, procedures=False, files=criteria.sources(workspace)
+            )
         ],
     })
     claim = _RATING_CLAIM.search(text)
