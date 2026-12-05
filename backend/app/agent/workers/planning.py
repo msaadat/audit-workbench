@@ -3289,8 +3289,11 @@ auditor's instruction. Decide something about every row in scope:
   in `into`; that row must itself be kept or revised. Merge only the same
   failure. Never widen the survivor's risk into a list of what it absorbs: a
   row that lists several failures cannot be tested or reported, and a shorter
-  matrix of bundles is worse than a longer one. A risk that is real but not
-  worth a row of its own is retired, with the reason it needs none.
+  matrix of bundles is worse than a longer one. When the two rows sit in
+  different processes, revise the survivor so its control says it operates at
+  both points; kept as it is, the absorbed row's place in the cycle is lost. A
+  risk that is real but not worth a row of its own is retired, with the reason
+  it needs none.
 - retire: the row leaves the matrix.
 
 Return an object with:
@@ -3462,10 +3465,13 @@ def _revision_attributes(
     had, an added row gets the manual default — and the auditor is told.
     """
 
-    if value in (None, []):
+    if value in (None, [], ()):
         return None
     try:
-        return cycle_vouching.validate_control_attributes(value)
+        # The proposal reaches the validator frozen (tuples, read-only maps);
+        # handed over as it came, every attribute set read as "not an array",
+        # and every revised control kept the attributes it had before.
+        return cycle_vouching.validate_control_attributes(_plain_json(value))
     except cycle_vouching.CycleSchemaError as error:
         flags.append({"row": label, "message": f"control attributes not applied: {error}"})
         return None
@@ -3487,6 +3493,10 @@ def validate_rcm_revision_proposal(
     scope = _rcm_revision_scope(request)
     known = set(scope)
     process_names = set(_rcm_process_names(request))
+    process_of = {
+        str(row.get("id")): str(row.get("process") or "").strip()
+        for row in _rcm_revision_rows(request)
+    }
     errors: list[str] = []
     flags: list[dict] = []
     summary = str(proposal.get("summary") or "").strip()
@@ -3551,6 +3561,21 @@ def validate_rcm_revision_proposal(
         elif survivor is not None and survivor["decision"] not in ("keep", "revise"):
             errors.append(
                 f"row '{rcm_id}' merges into '{into}', which is not kept or revised"
+            )
+        elif (
+            survivor is not None
+            and survivor["decision"] == "keep"
+            and process_of.get(rcm_id)
+            and process_of.get(into)
+            and process_of[rcm_id].casefold() != process_of[into].casefold()
+        ):
+            # Measured in the 6d spike: two segregation rows, one at the
+            # requisition and one at the invoice, merged into a survivor kept
+            # word for word, and the invoice point left the matrix unannounced.
+            errors.append(
+                f"row '{rcm_id}' ({process_of[rcm_id]}) merges into '{into}' "
+                f"({process_of[into]}), which is kept as it is: revise '{into}' so "
+                f"its control covers both points, or keep '{rcm_id}'"
             )
     additions: list[dict] = []
     raw_additions = proposal.get("additions") or []

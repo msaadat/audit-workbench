@@ -85,6 +85,21 @@ def test_drafting_reads_and_matches_the_default_matrix_only():
     assert "nothing in a workflow drafts it" in plan.notes[0]
 
 
+def test_rows_in_a_matrix_kept_by_hand_draft_nothing():
+    """6d re-run, P10: testing two rows just moved into an undrafted matrix
+    redrafted the default matrix, because the default held none of them."""
+
+    ws, matrix, drafted, imported = _engagement()
+    rcm_ready = audit_capabilities.REGISTRY.get("planning.rcm_ready")
+    scope = {"target_refs": [f"rcm:{imported['id']}"]}
+
+    assert rcm_ready.readiness(ws, scope).satisfied
+    assert rcm_ready.expand_units(ws, scope) == []
+    # A row of the default in scope is still the default's to draft.
+    both = {"target_refs": [f"rcm:{imported['id']}", f"rcm:{drafted['id']}"]}
+    assert [unit.id for unit in rcm_ready.expand_units(ws, both)] == ["rcm"]
+
+
 def test_rows_move_and_a_matrix_goes_only_once_empty():
     ws, matrix, drafted, imported = _engagement()
 

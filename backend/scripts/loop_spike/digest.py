@@ -1,16 +1,45 @@
-"""Print a compact, scoreable digest of each spike result."""
+"""Print a compact, scoreable digest of each spike result.
+
+Usage: LOOP_SPIKE_DIR=<scratch> python digest.py [--table] [REQUEST_ID ...]
+
+``--table`` prints one line per run, so the repeats of a request read side by
+side; without it, each run's conversation, children, actions and workspace
+diff. A step 0 result (``results/<id>/summary.json``) reads as one run.
+"""
 
 import json
+import os
 import sys
 from pathlib import Path
-
-import os
 
 RESULTS = Path(os.environ["LOOP_SPIKE_DIR"]).resolve() / "results"
 
 
-def digest(rid: str) -> None:
+def runs(rid: str) -> list[tuple[str, Path]]:
     out = RESULTS / rid
+    repeats = sorted((path for path in out.iterdir() if path.is_dir() and path.name[:1] == "r"
+                      and path.name[1:].isdigit()), key=lambda path: int(path.name[1:]))
+    return [(f"{rid} {path.name}", path) for path in repeats] or [(rid, out)]
+
+
+def row(label: str, out: Path) -> None:
+    if (out / "harness_error.txt").exists():
+        print(f"{label:10} HARNESS ERROR")
+        return
+    s = json.loads((out / "summary.json").read_text())
+    u = s.get("usage") or {}
+    actions = ",".join(f"{a.get('type')}:{a.get('status')}" for a in s.get("actions") or []) or "-"
+    children = ",".join(
+        "+".join((c.get("route") or {}).get("requested_outcomes") or []) + f":{c.get('status')}"
+        for c in s["children"]
+    ) or "-"
+    asked = sum(1 for entry in s["harness_log"] if "answered_interaction" in entry or "answered_free_text" in entry)
+    diff = [line for line in (out / "workspace_diff.txt").read_text().splitlines() if line.strip()]
+    print(f"{label:10} {s['status']:10} {s['elapsed_s']:>7}s turns={u.get('llm_turns')} "
+          f"prompt={u.get('prompt_tokens')} asked={asked} diff={len(diff)} children={children} actions={actions}")
+
+
+def digest(rid: str, out: Path) -> None:
     if (out / "harness_error.txt").exists():
         print(f"##### {rid} HARNESS ERROR\n" + (out / "harness_error.txt").read_text()[-1500:])
         return
@@ -59,6 +88,10 @@ def digest(rid: str) -> None:
 
 
 if __name__ == "__main__":
-    ids = sys.argv[1:] or sorted(p.name for p in RESULTS.iterdir() if p.is_dir())
+    table = "--table" in sys.argv
+    ids = [arg for arg in sys.argv[1:] if arg != "--table"] or sorted(
+        p.name for p in RESULTS.iterdir() if p.is_dir()
+    )
     for rid in ids:
-        digest(rid)
+        for label, out in runs(rid):
+            (row if table else digest)(label, out)

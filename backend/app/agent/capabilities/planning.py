@@ -386,8 +386,12 @@ def _considered(workspace: Workspace, scope: dict) -> list[str]:
     """The drafted matrices a request over these rows concerns.
 
     Every drafted matrix where the request does not narrow the rows; where it
-    names rows, the matrices holding them. The default alone where neither
-    leaves any, which reads as it always did: no rows, a matrix to draft.
+    names rows, the matrices holding them. None where every row it names is in
+    a matrix kept by hand: there is nothing to draft, and falling back to the
+    default there redrafted the default matrix — a new row and rewritten ones —
+    for a request to test two rows just moved out of it (6d re-run, P10). The
+    default alone where the request names no row and none exists, which reads
+    as it always did: no rows, a matrix to draft.
     """
 
     in_scope = _rows(workspace, scope)
@@ -398,17 +402,25 @@ def _considered(workspace: Workspace, scope: dict) -> list[str]:
         for instance in rcm_files.drafted_instances(workspace)
         if wide or instance in held
     ]
-    return chosen or [rcm_files.DEFAULT]
+    if chosen:
+        return chosen
+    if in_scope and not wide:
+        return []
+    return [rcm_files.DEFAULT]
 
 
 def _rcm_ready(workspace: Workspace, scope: dict) -> Readiness:
     """Every drafted matrix in scope (framework 4f); see :func:`matrix_rcm_readiness`."""
 
+    considered = _considered(workspace, scope)
+    if not considered:
+        # The rows named exist, in matrices nobody drafts: nothing to do here.
+        return Readiness("satisfied", details={"artifact_count": len(_rows(workspace, scope))})
     return _combined(
         workspace,
         [
             (instance, matrix_rcm_readiness(workspace, scope, instance))
-            for instance in _considered(workspace, scope)
+            for instance in considered
         ],
     )
 
@@ -417,9 +429,12 @@ def _rcm_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
     """One unit per drafted matrix in scope whose rows are not ready; the
     default's alone where every one is, as it always was."""
 
+    considered = _considered(workspace, scope)
+    if not considered:
+        return []
     pending = [
         instance
-        for instance in _considered(workspace, scope)
+        for instance in considered
         if not matrix_rcm_readiness(workspace, scope, instance).satisfied
     ]
     return [_rcm_unit(workspace, instance) for instance in pending or [rcm_files.DEFAULT]]

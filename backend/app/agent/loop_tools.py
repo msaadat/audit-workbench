@@ -21,6 +21,7 @@ The three rules the guards exist to keep, none of which is left to the prompt:
 
 from __future__ import annotations
 
+import difflib
 import json
 import uuid
 from typing import Any
@@ -191,12 +192,18 @@ def accepted_ref_forms() -> list[str]:
 def tool_schemas() -> list[dict]:
     """Wire schemas for the loop's own tools, in a stable order."""
 
-    outcomes = sorted(routing.supported_outcomes())
-    callable_actions = sorted(callable_action_names())
+    # No enum on outcome or action names: each list is ~1,100 characters and
+    # was sent up to three times on every turn. Names are validated where they
+    # are used and a wrong one fails back with the valid set; artifacts' own
+    # ``operations`` and ``describe_action()`` say which apply.
     outcome_array = {
         "type": "array",
-        "items": {"type": "string", "enum": outcomes},
-        "description": "Registered workflow outcome ids, all from one workflow.",
+        "items": {"type": "string"},
+        "description": (
+            "Registered workflow outcome ids, all from one workflow — "
+            + ", ".join(_OUTCOME_EXAMPLES)
+            + " and the rest the artifacts' operations name."
+        ),
     }
     target_array = {
         "type": "array",
@@ -217,8 +224,8 @@ def tool_schemas() -> list[dict]:
             "it. Name targets whenever you force."
         ),
     }
-    # Shared by plan_outcomes and run_outcomes: a revision is blocked until it
-    # is told what to change, so a plan previewed without these reported every
+    # Read by a plan as well as a run: a revision is blocked until it is told
+    # what to change, so a plan previewed without these reported every
     # revision blocked and the loop, told to plan first, stopped there.
     instruction_field = {
         "type": "string",
@@ -247,34 +254,25 @@ def tool_schemas() -> list[dict]:
     }
     return [
         _function(
-            "plan_outcomes",
-            "Show what running these outcomes would schedule: the stages, how "
-            "many units each would expand into, why each one is scheduled "
-            "(missing, out of date, or being redone because something it reads "
-            "is being rewritten), what is already done and would be reused, and "
-            "what is blocked and why. Reads only; starts nothing. Call this "
-            "before the first run_outcomes.",
-            {
-                "type": "object",
-                "properties": {
-                    "requested_outcomes": outcome_array,
-                    "target_refs": target_array,
-                    "generation_mode": generation_mode,
-                    "instruction": instruction_field,
-                    "from_assessment": from_assessment_field,
-                    "files": files_field,
-                },
-            },
-        ),
-        _function(
             "run_outcomes",
-            "Run these outcomes as a durable child run and wait for it. The "
-            "registry decides what actually executes: prerequisites are "
-            "scheduled, satisfied work is reused. Returns the finished run's "
-            "status, stages, and any failed or blocked units.",
+            "Run outcomes as a durable child run and wait for it, or with "
+            "plan_only preview what a run would schedule and start nothing. The "
+            "registry decides what executes: prerequisites are scheduled, "
+            "satisfied work is reused. A plan lists the stages, how many units "
+            "each would expand into, why each is scheduled (missing, out of "
+            "date, or redone because something it reads is being rewritten), "
+            "what would be reused, and what is blocked. A run returns its "
+            "status, stages, what it committed, and any failed or blocked units.",
             {
                 "type": "object",
                 "properties": {
+                    "plan_only": {
+                        "type": "boolean",
+                        "description": (
+                            "Preview only. Do this before the first real run "
+                            "of a request."
+                        ),
+                    },
                     "requested_outcomes": outcome_array,
                     "target_refs": target_array,
                     "generation_mode": generation_mode,
@@ -293,19 +291,24 @@ def tool_schemas() -> list[dict]:
         ),
         _function(
             "inspect_run",
-            "Read a finished child run: its status, its stages, and for every "
-            "unit that failed or is blocked, the validator's own errors and an "
-            "excerpt of the rejected response.",
+            "Read a run: its status, its stages, what it committed, and for "
+            "every unit that failed or is blocked, the validator's own errors "
+            "and an excerpt of the rejected response.",
             {
                 "type": "object",
                 "properties": {
-                    "run_id": {"type": "string"},
+                    "run_id": {
+                        "type": "string",
+                        "description": (
+                            "Omit for this request's latest run, else the "
+                            "workspace's latest."
+                        ),
+                    },
                     "unit_id": {
                         "type": "string",
                         "description": "Limit the detail to one unit.",
                     },
                 },
-                "required": ["run_id"],
             },
         ),
         _function(
@@ -356,7 +359,7 @@ def tool_schemas() -> list[dict]:
                 "properties": {
                     "action_types": {
                         "type": "array",
-                        "items": {"type": "string", "enum": callable_actions},
+                        "items": {"type": "string"},
                         "description": (
                             "Action names from artifact operations or creating "
                             "actions. Omit to list all callable actions."
@@ -376,8 +379,10 @@ def tool_schemas() -> list[dict]:
                 "properties": {
                     "action_type": {
                         "type": "string",
-                        "enum": callable_actions,
-                        "description": "Registered action type to execute.",
+                        "description": (
+                            "Registered action type, as artifact operations or "
+                            "describe_action name it."
+                        ),
                     },
                     "target": {
                         "type": "object",
@@ -433,7 +438,7 @@ def tool_schemas() -> list[dict]:
                                 "label": {"type": "string"},
                                 "requested_outcomes": {
                                     "type": "array",
-                                    "items": {"type": "string", "enum": outcomes},
+                                    "items": {"type": "string"},
                                 },
                                 "target_refs": {"type": "array", "items": {"type": "string"}},
                                 "message": {"type": "string"},
@@ -518,7 +523,6 @@ def action_tool_names() -> set[str]:
 
 
 TOOL_LABELS = {
-    "plan_outcomes": "Working out what this would run",
     "run_outcomes": "Running audit work",
     "inspect_run": "Reading what happened",
     "rerun_units": "Trying the failed work again",
@@ -530,6 +534,14 @@ TOOL_LABELS = {
 }
 
 LOOP_TOOL_NAMES = tuple(TOOL_LABELS)
+#: Retired tool names a conversation recorded before they merged, answered so a
+#: resumed request carries on: ``plan_outcomes`` is ``run_outcomes`` with
+#: ``plan_only``.
+_RETIRED_TOOLS = {"plan_outcomes": ("run_outcomes", {"plan_only": True})}
+#: The outcomes named in the tool description, to show the id's shape.
+_OUTCOME_EXAMPLES = (
+    "tests.specified", "fieldwork.executed", "planning.rcm_revised", "skills.ran",
+)
 
 
 class LoopTools:
@@ -573,6 +585,18 @@ class LoopTools:
             return store.load_run(self.ws, wanted)
         except WorkspaceError as error:
             raise ToolError(str(error)) from error
+
+    def _latest_run_id(self) -> str:
+        """This request's latest child, else the workspace's latest other run."""
+
+        children = list(self.run.get("children") or [])
+        if children:
+            return str(children[-1])
+        # Newest first.
+        for item in store.list_runs(self.ws):
+            if item.get("id") != self.run["id"]:
+                return str(item["id"])
+        raise ToolError("There is no run to inspect yet.")
 
     def _writable_run(self, run_id: str) -> dict:
         """Load a run this loop may run part of again.
@@ -628,7 +652,7 @@ class LoopTools:
     def plan_outcomes(self, args: dict) -> dict:
         outcomes, target_refs, child_context, notes = self._request(args, "plan")
         mode = _generation_mode(args.get("generation_mode"))
-        definition_id = routing.validate_requested_outcomes(outcomes)
+        definition_id = _validated_outcomes(outcomes)
         # Previewed under the context the child would run with, not the loop's
         # own: a revision reads its instruction and assessment from there.
         preview = {
@@ -717,11 +741,14 @@ class LoopTools:
         return context
 
     def run_outcomes(self, args: dict) -> dict:
+        if bool(args.get("plan_only")):
+            return self.plan_outcomes(args)
         outcomes, target_refs, context, notes = self._request(args, "run")
         mode = _generation_mode(args.get("generation_mode"))
         instruction = str(args.get("instruction") or "").strip()
-        definition_id = routing.validate_requested_outcomes(outcomes)
+        definition_id = _validated_outcomes(outcomes)
         self._guard_force(mode, target_refs)
+        self._guard_whole_matrix(outcomes, target_refs, context)
         self._guard_child_budget()
         command = {
             "source": "follow_up",
@@ -740,7 +767,7 @@ class LoopTools:
         }
 
     def inspect_run(self, args: dict) -> dict:
-        child = self._readable_run(str(args.get("run_id") or ""))
+        child = self._readable_run(str(args.get("run_id") or "") or self._latest_run_id())
         only = str(args.get("unit_id") or "").strip() or None
         report = self._run_report(child, unit_id=only)
         self._stamp_reviewed(child)
@@ -822,19 +849,35 @@ class LoopTools:
         """Return compact summaries or full definitions for callable actions."""
         from . import action_tools
 
-        catalog = action_tools.action_catalog_entries(callable_action_names())
+        known = callable_action_names()
+        catalog = action_tools.action_catalog_entries(known)
         wanted = _string_list(args.get("action_types"))
+        unknown = [name for name in wanted if name not in known]
+        # Names are guessed in batches ("run_data_test, execute_data_test"):
+        # refusing the batch for one guess left the real one undescribed.
+        described = [name for name in wanted if name in known]
+        if unknown and not described:
+            raise ToolError(_not_available("Action", unknown[0], known))
         try:
-            return action_tools.describe_action_definitions(catalog, wanted)
+            result = action_tools.describe_action_definitions(catalog, described)
         except WorkspaceError as error:
             raise ToolError(str(error)) from error
+        if unknown:
+            result = {
+                **result,
+                "not_available": {
+                    name: difflib.get_close_matches(name, sorted(known), n=3, cutoff=0.5)
+                    for name in unknown
+                },
+            }
+        return result
 
     def run_action(self, args: dict) -> dict:
         """Run one callable registered action by name through the action ledger."""
 
         action_type = str(args.get("action_type") or "").strip()
         if not action_type or action_type not in callable_action_names():
-            raise ToolError(f"Action '{action_type}' is not available.")
+            raise ToolError(_not_available("Action", action_type, callable_action_names()))
         action_args = args.get("args")
         if action_args is not None and not isinstance(action_args, dict):
             raise ToolError("Action args must be a JSON object.")
@@ -855,12 +898,40 @@ class LoopTools:
                 )
             if not target_id and not raw_target.get("selector"):
                 raise ToolError(f"Action '{action_type}' requires target.id.")
+        if definition.risk == "destructive":
+            self._guard_destructive(action_type)
         return self.run_registered_action(
             action_type,
             {
                 "target": raw_target,
                 "args": dict(action_args or {}),
             },
+        )
+
+    def _guard_destructive(self, action_type: str) -> None:
+        """Removing several things is the auditor's to confirm.
+
+        Each destructive action removes one item and is fine alone. Refused a
+        whole-matrix revision, the 6d spike's loop drafted a second matrix and
+        then deleted the first one's 35 rows one ``delete_rcm_row`` at a time,
+        never asking. So a request that has already removed
+        ``DESTRUCTIVE_BEFORE_ASKING`` items asks before it removes another.
+        """
+
+        removed = sum(
+            1
+            for item in self.run.get("actions") or []
+            if item.get("status") == "succeeded"
+            and _action_risk(str(item.get("type") or "")) == "destructive"
+        )
+        if removed < DESTRUCTIVE_BEFORE_ASKING:
+            return
+        if self._used("auditor_questions") or (self.run.get("context") or {}).get("force_confirmed"):
+            return
+        raise ToolError(
+            f"This request has already removed {removed} items, and {action_type} "
+            "would remove another. Ask the auditor to confirm what should go "
+            "before removing more."
         )
 
     def run_registered_action(self, name: str, args: dict) -> dict:
@@ -1017,6 +1088,31 @@ class LoopTools:
             "they want everything redone."
         )
 
+    def _guard_whole_matrix(self, outcomes: list[str], target_refs: list[str], context: dict) -> None:
+        """A revision of a whole matrix is the auditor's to confirm.
+
+        ``planning.rcm_revised`` with no rows named decides about every row in
+        the matrix, and an instruction to start again retires all of them. It
+        is not a forced run, so the force guard never saw it: asked to "throw
+        the matrix away", the loop did exactly that, three times out of three.
+        Naming the rows, applying an assessment, or having asked the auditor in
+        this request lets it through.
+        """
+
+        if "planning.rcm_revised" not in outcomes:
+            return
+        if any(ref.startswith("rcm:") for ref in target_refs):
+            return
+        if context.get("from_assessment"):
+            return
+        if self._used("auditor_questions") or (self.run.get("context") or {}).get("force_confirmed"):
+            return
+        raise ToolError(
+            "A matrix revision with no rows named decides about every row, and "
+            "can retire all of them. Name the rows (rcm:<id>), or ask the "
+            "auditor to confirm the whole matrix is meant and then run it."
+        )
+
     def _guard_child_budget(self) -> None:
         allowed = self._limit("max_child_runs")
         started = len(self.run.get("children") or [])
@@ -1106,11 +1202,46 @@ class LoopTools:
 def dispatch(tools: LoopTools, name: str, args: dict) -> dict:
     """Run one loop tool by name, or raise :class:`ToolError` for an unknown."""
 
+    if name in _RETIRED_TOOLS:
+        name, extra = _RETIRED_TOOLS[name]
+        args = {**(args or {}), **extra}
     if name in LOOP_TOOL_NAMES:
         return getattr(tools, name)(args)
     if name in callable_action_names():
         return tools.run_registered_action(name, args)
     raise ToolError(f"Unknown tool '{name}'.")
+
+
+#: How many items one request may remove before it must have asked.
+DESTRUCTIVE_BEFORE_ASKING = 3
+
+
+def _action_risk(action_type: str) -> str:
+    try:
+        return action_catalog.REGISTRY.get(action_type).risk
+    except Exception:  # an action no longer registered removes nothing now
+        return ""
+
+
+def _not_available(kind: str, name: str, known: set[str]) -> str:
+    """A wrong name, answered with the nearest right ones and where to look."""
+
+    close = difflib.get_close_matches(name, sorted(known), n=3, cutoff=0.5)
+    hint = f" Did you mean {', '.join(close)}?" if close else ""
+    where = (
+        "describe_action() lists every action."
+        if kind == "Action"
+        else "Valid outcomes: " + ", ".join(sorted(known)) + "."
+    )
+    return f"{kind} '{name}' is not available.{hint} {where}"
+
+
+def _validated_outcomes(outcomes: list[str]) -> str:
+    supported = routing.supported_outcomes()
+    unknown = [item for item in outcomes if item not in supported]
+    if unknown:
+        raise ToolError(_not_available("Outcome", unknown[0], supported))
+    return routing.validate_requested_outcomes(outcomes)
 
 
 def _string_list(value: object) -> list[str]:
@@ -1212,6 +1343,8 @@ def describe_tool_call(name: str, args: dict) -> str:
                     descriptions.append(narration.humanize(action_name))
             return f"Checking action details: {', '.join(descriptions)}"
     label = TOOL_LABELS.get(name)
+    if name in _RETIRED_TOOLS or (name == "run_outcomes" and args.get("plan_only")):
+        label = "Working out what this would run"
     if label is None:
         from ..assistant_tools import TOOL_LABELS as READ_LABELS
 

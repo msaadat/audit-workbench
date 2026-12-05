@@ -325,7 +325,9 @@ backend/app/
 |                                description as the focus, and a draft reads
 |                                and revises only its own matrix's rows
 |                                (``drafted_rows(ws, matrix)``); an undrafted
-|                                one is never drafted. Each has its own cycle
+|                                one is never drafted, and a request naming
+|                                only its rows drafts nothing (not the
+|                                default in its place). Each has its own cycle
 |                                (``cycle``, ref ``cycle_ref``): the default's
 |                                is ``planning["cycle"]``, another's is in its
 |                                record — drafted with roles, or steps only,
@@ -466,8 +468,9 @@ backend/app/
    |                             hand-made) file as it stands and does not walk
    |                             through it; ``excluded_outcomes`` keeps the
    |                             producers of undeclared criteria kinds out.
-   |                             The loop's ``plan_outcomes``/``run_outcomes``
-   |                             take ``files``; ``/engagement/current``
+   |                             The loop's ``run_outcomes`` (and its
+   |                             ``plan_only`` preview) takes ``files``;
+   |                             ``/engagement/current``
    |                             previews and starts one
    |- routing.py               - the only classifier: pure deterministic
    |                             precedence over four cases, no model turn, and
@@ -832,8 +835,10 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   their instruction (or a change assessment by `from_assessment`), and one worker
   sees the whole artifact in scope. A matrix revision returns exactly one
   decision per row — keep, revise, merge into a survivor, retire — plus any
-  additions; a memorandum revision returns replacement bodies for named sections
-  and the commit refuses any change to the heading set. Both are filed in
+  additions (a merge from another process must revise its survivor, or the
+  absorbed row's place in the cycle is lost); a memorandum revision returns
+  replacement bodies for named sections and the commit refuses any change to
+  the heading set. Both are filed in
   `Planning/.revisions/` by the request they answer. Neither declares an edge: a
   matrix revision refuses a stale matrix rather than redrafting it first. Every
   row removal is recorded in `Planning/.retired_rcm.json`, and
@@ -860,9 +865,20 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   distinction that matters: four outcomes accept a `doctest:` ref and exactly
   one of them redrafts a test that already looks usable. Registering an action
   or a capability publishes it; there is no second list to keep in step.
-- The refs the loop is offered are derived too: `plan_outcomes` and
-  `run_outcomes` describe `target_refs` from every registered capability's
-  `accepts_refs` (`loop_tools.accepted_ref_forms`). A test is linked to any
+- The refs the loop is offered are derived too: `run_outcomes` describes
+  `target_refs` from every registered capability's `accepts_refs`
+  (`loop_tools.accepted_ref_forms`). The loop's tool schemas repeat no
+  registry as an enum — outcomes, actions and suggestions are named in prose,
+  and a wrong name is answered with the nearest right ones (`_not_available`)
+  — which halved the eight loop tools' definitions. Previewing is
+  `run_outcomes` with `plan_only` (the retired `plan_outcomes` name still
+  dispatches to it), and `inspect_run` with no id reads the request's latest
+  run, so the loop has no `get_latest_run`. A `planning.rcm_revised` naming no
+  row decides about the whole matrix and is refused until the loop has asked
+  the auditor (`_guard_whole_matrix`): asked to throw the matrix away, the 6d
+  spike's loop retired every row three times out of three. So does a fourth
+  destructive action in one request (`_guard_destructive`), since refused the
+  revision it deleted the rows one at a time instead. A test is linked to any
   criterion with `link_test_to_criterion` (`rcm:<id>` or
   `requirement:<register>/<item>`), a gap assessment names its register as a
   `requirement_register:` ref, and a skill is run as its record's `run_with`

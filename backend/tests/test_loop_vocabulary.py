@@ -27,9 +27,11 @@ def test_the_loop_is_offered_every_ref_an_outcome_accepts():
     assert {"rcm:<id>", "requirement_register:<id>", "skill:<name>", "table:<name>",
             "document:<id>"} <= set(forms)
     by_name = {schema["function"]["name"]: schema for schema in loop_tools.tool_schemas()}
-    for tool in ("plan_outcomes", "run_outcomes"):
-        described = by_name[tool]["function"]["parameters"]["properties"]["target_refs"]["description"]
-        assert all(form in described for form in forms)
+    # One tool previews and runs: plan_outcomes became run_outcomes(plan_only).
+    assert "plan_outcomes" not in by_name
+    run_outcomes = by_name["run_outcomes"]["function"]["parameters"]["properties"]
+    assert run_outcomes["plan_only"]["type"] == "boolean"
+    assert all(form in run_outcomes["target_refs"]["description"] for form in forms)
     # The RCM-only link is gone; the link names any criterion.
     callable_actions = loop_tools.callable_action_names()
     assert "link_test_to_criterion" in callable_actions

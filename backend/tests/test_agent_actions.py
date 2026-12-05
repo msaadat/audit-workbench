@@ -654,10 +654,41 @@ def test_every_registered_action_is_reachable_as_a_loop_tool():
         properties = schema["function"]["parameters"]["properties"]
         assert properties["args"]["type"] == definition.input_schema["type"]
         assert bool(definition.target_kinds) == ("target" in properties)
-    # describe_action and run_action expose every callable action in their enum.
+    # The names are not repeated as enums (describe_action lists them): a
+    # wrong one is answered with the nearest right ones instead.
     by_name = {schema["function"]["name"]: schema for schema in loop_tools.tool_schemas()}
-    assert set(by_name["run_action"]["function"]["parameters"]["properties"]["action_type"]["enum"]) == callable_actions
-    assert set(by_name["describe_action"]["function"]["parameters"]["properties"]["action_types"]["items"]["enum"]) == callable_actions
+    assert "enum" not in by_name["run_action"]["function"]["parameters"]["properties"]["action_type"]
+    assert "enum" not in by_name["describe_action"]["function"]["parameters"]["properties"]["action_types"]["items"]
+    tools = loop_tools.LoopTools.__new__(loop_tools.LoopTools)
+    with pytest.raises(loop_tools.ToolError, match="Did you mean create_data_test"):
+        tools.describe_action({"action_types": ["create_datatest"]})
+    # A batch of guesses describes the real ones and names the rest.
+    described = tools.describe_action({"action_types": ["run_data_test", "execute_data_test"]})
+    assert [item["type"] for item in described["actions"]] == ["run_data_test"]
+    assert described["not_available"]["execute_data_test"]
+    with pytest.raises(loop_tools.ToolError, match="describe_action\\(\\) lists every action"):
+        tools.run_action({"action_type": "make_coffee"})
+
+
+def test_create_data_test_spells_out_the_polars_spec(workspace_with_data):
+    """The loop learned the spec one refusal at a time until the schema said it."""
+
+    schema = actions.REGISTRY.get("create_data_test").input_schema
+    step = schema["properties"]["spec"]["properties"]["steps"]["items"]
+    assert set(step["required"]) == {"label", "instruction", "code"}
+    assert "result" in step["properties"]["code"]["description"]
+    assert "polars" in schema["properties"]["engine"]["enum"]
+    action = {
+        "type": "create_data_test",
+        "args": {
+            "title": "Self-approval", "objective": "No approver approves their own item",
+            "engine": "polars", "table_refs": ["transactions"],
+            "spec": {"schema_version": 2, "steps": [{"label": "Self-approval"}]},
+        },
+    }
+    with pytest.raises(workspaces.WorkspaceError, match="instruction is required"):
+        actions.validate_action(action)
+
 
 
 def test_describe_action_and_run_action_execute_through_the_loop(
@@ -689,6 +720,32 @@ def test_describe_action_and_run_action_execute_through_the_loop(
         entry["tool"] == "describe_action" and entry["ok"]
         for entry in completed.get("loop_trace") or []
     )
+
+
+def test_removing_more_than_three_items_needs_the_auditor(monkeypatch, workspace_with_data):
+    """The 6d spike's loop deleted a whole matrix row by row once the revision was refused."""
+
+    ids = [findings.add(workspace_with_data, {"title": f"Draft {n}"})["id"] for n in range(4)]
+    _configured_loop(
+        monkeypatch,
+        *[
+            _loop_action_turn(
+                "run_action",
+                {"action_type": "delete_finding", "target": {"kind": "finding", "id": finding_id}, "args": {}},
+            )
+            for finding_id in ids
+        ],
+        _finish_turn("Deleted what I could."),
+    )
+
+    completed = wait_run(workspace_with_data, _start_loop(workspace_with_data, "delete the drafts")["id"])
+
+    assert completed["status"] == "completed", completed.get("summary_markdown")
+    assert [item["status"] for item in completed["actions"]] == ["succeeded"] * 3
+    remaining = workspaces.load_workspace(workspace_with_data.id).findings
+    assert [item["id"] for item in remaining] == ids[3:]
+    refused = [entry for entry in completed.get("loop_trace") or [] if entry["tool"] == "run_action" and not entry["ok"]]
+    assert len(refused) == 1
 
 
 def test_a_destructive_action_runs_without_confirmation_in_auto_mode(

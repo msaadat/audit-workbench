@@ -29,9 +29,10 @@ from .workspaces import Workspace
 #: action reachable through ``run_action``). These calls run locally with
 #: ``record_artifacts=False`` and return bounded model previews without creating
 #: chat artifacts or mutating the workspace.
+#: ``get_latest_run`` stays the chat's: the loop reads runs with its own
+#: ``inspect_run``, whose run id may be omitted for the latest.
 LOOP_READ_TOOL_NAMES = (
     "get_audit_progress",
-    "get_latest_run",
     "inspect_audit_artifacts",
     "search_documents",
     "get_document_records",

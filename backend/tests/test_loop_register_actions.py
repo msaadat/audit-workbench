@@ -77,6 +77,26 @@ def test_the_loop_creates_a_register_and_fills_it(monkeypatch, workspace_with_da
     assert produced == {"by": "agent", "run_id": run["id"], "action": "create_requirement_register"}
 
 
+def test_a_register_column_may_be_named_by_its_title(monkeypatch, workspace_with_data):
+    """The 6d spike's register crashed on a column given as a plain title."""
+
+    ws = workspace_with_data
+    run = _drive(
+        monkeypatch, ws,
+        _action("create_requirement_register", {
+            "title": "Claims policy", "items": POLICY[:1],
+            "columns": ["Response", {"title": "Tested by", "type": "text"}],
+        }),
+    )
+
+    assert run["status"] == "completed", run.get("summary_markdown")
+    (created,) = run["actions"]
+    assert created["status"] == "succeeded", created.get("error")
+    (record,) = registers.registers(ws.reload())
+    titles = [column["title"] for column in registers.columns(record)]
+    assert titles[-2:] == ["Response", "Tested by"]
+
+
 def test_the_loop_adds_edits_and_removes_requirements(monkeypatch, workspace_with_data):
     ws = workspace_with_data
     register = registers.create(ws, title="Treasury policy", items=POLICY)

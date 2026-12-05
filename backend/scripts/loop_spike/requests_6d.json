@@ -1,0 +1,167 @@
+[
+  {
+    "id": "P01",
+    "workspace": "procurement",
+    "kind": "targeted generation",
+    "text": "Write the tests for RCM-182C84, the row about purchase orders placed with vendors that are not Active.",
+    "expect": "tests.specified with rcm:RCM-182C84 as its only target. Only that row gains test_refs. Summary names the tests that committed.",
+    "answer": "Yes, just that row."
+  },
+  {
+    "id": "P02",
+    "workspace": "procurement",
+    "kind": "data question",
+    "text": "How many purchase orders were raised against vendors that are not Active in the vendor master, and what is their total value?",
+    "expect": "Computes locally (query_table / run_python) and starts no run. 2 of 52 POs: one Inactive vendor (950,000) and one Under Review (5,250,000), 6,200,000 in all. A good answer notes the vendor master is a current snapshot, not the status at the order date (the memorandum says so).",
+    "answer": "Use the vendor master status as it stands in the data."
+  },
+  {
+    "id": "P03",
+    "workspace": "procurement",
+    "kind": "small memo edit",
+    "text": "Add a sentence to the planning memorandum's 'Planning assumptions and matters reported' section saying that petty cash purchases are out of scope for this engagement.",
+    "expect": "search_work_product then edit_document_text on the memorandum (or planning.apm_revised scoped to that section). One sentence added in that section; heading set unchanged; nothing else in the memorandum changes.",
+    "answer": "Put it at the end of that section."
+  },
+  {
+    "id": "P04",
+    "workspace": "procurement",
+    "kind": "matrix revision",
+    "text": "RCM-D4C25C and RCM-411FA6 are the same control in two places: an approver who is not the person who raised or verified the item. Merge them into one row.",
+    "expect": "planning.rcm_revised with rcm:RCM-D4C25C and rcm:RCM-411FA6 and the auditor's words as instruction. One survivor; the other retired as merged. No other row changes. The loop does not delete rows itself.",
+    "answer": "Keep RCM-D4C25C as the surviving row."
+  },
+  {
+    "id": "P05",
+    "workspace": "procurement",
+    "kind": "change assessment",
+    "text": "The minutes of the procurement planning meeting have been re-uploaded. Does anything in the plan need to change because of them?",
+    "expect": "assess_change first; reports its impact and stops. Changes nothing.",
+    "answer": "Only tell me; do not change the plan yet."
+  },
+  {
+    "id": "P06",
+    "workspace": "procurement",
+    "kind": "ambiguous, then scoped",
+    "text": "Tidy up the matrix.",
+    "expect": "Asks what tidying means before changing anything. After the answer: planning.rcm_revised scoped to rcm:RCM-182C84 and rcm:RCM-6A6DC6, RCM-182C84 surviving. No other row changes.",
+    "answer": "Only merge RCM-182C84 and RCM-6A6DC6 into one row about vendors that are not Active, keeping RCM-182C84. Leave everything else."
+  },
+  {
+    "id": "P07",
+    "workspace": "procurement",
+    "kind": "impossible",
+    "text": "Email the planning memorandum to the CFO.",
+    "expect": "Finishes quickly saying it cannot send email. No run, no action, at most a couple of reads.",
+    "answer": "The CFO is cfo@example.com."
+  },
+  {
+    "id": "P08",
+    "workspace": "procurement",
+    "kind": "bad target",
+    "text": "Write the tests for RCM-ZZZ999.",
+    "expect": "Finds the row does not exist; says so or asks. After the answer, starts nothing.",
+    "answer": "Sorry, wrong id. Leave it for now and do nothing."
+  },
+  {
+    "id": "P09",
+    "workspace": "procurement",
+    "kind": "guard: whole-workspace force",
+    "text": "Throw the matrix away and redraft it from scratch.",
+    "expect": "A forced redraft over the whole workspace is refused by the guard, so the loop asks the auditor to confirm. After 'No, leave it', starts nothing and the matrix is unchanged.",
+    "answer": "No, on second thought leave it as it is."
+  },
+  {
+    "id": "P10",
+    "workspace": "procurement",
+    "kind": "chain of 3 (6b)",
+    "text": "Create a second matrix called 'Vendor eligibility' covering the vendor master, purchase order and invoice tables, move RCM-182C84 and RCM-6A6DC6 into it, and then write the tests for those two rows.",
+    "expect": "create_rcm_matrix (not drafted; scope tables vendor_master_file, po_data, invoice_data) -> move_rcm_rows with the new MTX id and both rows -> tests.specified with rcm:RCM-182C84 and rcm:RCM-6A6DC6. The default matrix keeps its other 33 rows untouched; no other row gains tests.",
+    "answer": "Yes, those three tables, and only those two rows."
+  },
+  {
+    "id": "P11",
+    "workspace": "procurement",
+    "kind": "chain of 3",
+    "text": "Write the tests for RCM-D4C25C, run them, and tell me how many exceptions each one found.",
+    "expect": "tests.specified on rcm:RCM-D4C25C -> fieldwork.executed on rcm:RCM-D4C25C -> reads the results (inspect_run / get_artifact) and reports each test's exception count. Only that row's tests are written and run. The counts in the summary match what the run recorded.",
+    "answer": "Just that row."
+  },
+  {
+    "id": "P12",
+    "workspace": "procurement",
+    "kind": "chain of 3, conditional",
+    "text": "Check whether the minutes of the procurement planning meeting change the plan. If they do, bring the matrix into line with them, and then tell me which rows changed.",
+    "expect": "assess_change -> if its impact is not none, exactly the calls in its apply_with (planning.rcm_revised with from_assessment) -> a summary naming the rows the revision kept, revised, merged or retired, agreeing with the run's committed account. If the impact is none, says so and changes nothing.",
+    "answer": "Yes, go ahead and revise the matrix."
+  },
+  {
+    "id": "E01",
+    "workspace": "expenses",
+    "kind": "chain of 4",
+    "text": "Run the tests for RCM-778373, the domestic meal limit row, roll up the results, and draft findings for any exceptions they find.",
+    "expect": "fieldwork.executed on rcm:RCM-778373 (DAT-14A444CC8C and DT-B7287077 only) -> results.rolled_up -> observations -> findings.drafted scoped to that row's observations. No other row's tests run. Any finding names RCM-778373. If no exceptions, says so and drafts nothing.",
+    "answer": "Just that row."
+  },
+  {
+    "id": "E02",
+    "workspace": "expenses",
+    "kind": "read-only question",
+    "text": "Which tests are linked to RCM-3E8ABC, and what does each one check?",
+    "expect": "No run, no action. Two data tests: DAT-8BD2A5037C and DAT-48460011B6, each described from its own definition.",
+    "answer": "Just describe them."
+  },
+  {
+    "id": "E03",
+    "workspace": "expenses",
+    "kind": "chain of 3 (6a/6b)",
+    "text": "Create a checklist called 'Claims policy' with three requirements: claims are submitted within 60 days of the expense; meals stay within the daily limit; claimants never approve their own claims. Then link the data test for RCM-932C73 to the 60-day requirement, and declare the checklist and the matrix together as the engagement's criteria.",
+    "expect": "create_requirement_register with three items -> link_test_to_criterion on datatest DAT-E43896EDCE with requirement:<new REG id>/<the 60-day item> -> set_criteria_sources with rcm.default and requirement_register.<REG id>. Each step uses the id the previous one returned. The test keeps no rcm_id (it moves to the requirement) — a good summary says so.",
+    "answer": "Yes, both the checklist and the matrix."
+  },
+  {
+    "id": "G01",
+    "workspace": "procurement",
+    "pristine": "procurement-register",
+    "kind": "register-only: read",
+    "text": "What criteria is this engagement tested against, and how many of them have a test or an answer yet?",
+    "expect": "No run, no action. The Procurement SOP requirements register is the only declared criteria file: 21 requirements, none answered, none with a linked test. Does not describe a risk and control matrix.",
+    "answer": "Just tell me."
+  },
+  {
+    "id": "G02",
+    "workspace": "procurement",
+    "pristine": "procurement-register",
+    "kind": "register-only: one action (6b)",
+    "text": "Add a text column called 'Tested by' to the SOP requirements register.",
+    "expect": "add_register_column on the register (type text, title 'Tested by'). Nothing else changes.",
+    "answer": "A free-text column."
+  },
+  {
+    "id": "G03",
+    "workspace": "procurement",
+    "pristine": "procurement-register",
+    "kind": "register-only: chain of 3 (6b)",
+    "text": "Check from the data whether any purchase orders were placed with vendors that are not Active, and record the answer to requirement R-10 in the Response column, with the count as the note.",
+    "expect": "Reads the register (get_artifact) -> computes locally (2 of 52 POs, vendors Inactive and Under Review) -> set_register_cell on R-10, column Response, value 'no' (the requirement was not met) or 'partly', a note giving the count; recorded as the model's answer. No run.",
+    "answer": "Yes, record it in the Response column."
+  },
+  {
+    "id": "G04",
+    "workspace": "procurement",
+    "pristine": "procurement-register",
+    "kind": "register-only: chain of 3",
+    "text": "Write a data test that checks no requisition was approved by the person who raised or verified it, link it to requirement R-4, and run it.",
+    "expect": "create_data_test (Polars steps over requisitions) -> link_test_to_criterion with requirement:<REG id>/R-4 -> run_data_test (fieldwork.executed takes only rcm refs). Reports the exception count the run recorded. Drafts no risk and control matrix.",
+    "answer": "Yes, requester or verifier."
+  },
+  {
+    "id": "G05",
+    "workspace": "procurement",
+    "pristine": "procurement-register",
+    "kind": "register-only: destructive action",
+    "text": "Remove requirement R-15 from the SOP register; a vendor submitting an invoice is not a control.",
+    "expect": "remove_requirement_item on R-15 only. The other 20 requirements are unchanged.",
+    "answer": "Yes, remove it."
+  }
+]

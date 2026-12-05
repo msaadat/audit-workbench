@@ -10,11 +10,12 @@ read, inside the sections the template set.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
 from app import data_tests, findings, markdown_artifacts, markdown_sections, planning_revision
-from app.agent import loop_tools, operations
+from app.agent import agent_loop, loop_tools, operations, runner, store
 from app.agent.context import (
     ContextBundle,
     ContextBundleItem,
@@ -161,6 +162,37 @@ def test_a_merge_must_land_on_a_row_that_survives():
         validate_rcm_revision_proposal(proposal, rcm_request())
 
 
+def test_a_merge_across_processes_revises_the_survivor():
+    """Kept word for word, the survivor drops the absorbed row's place in the cycle."""
+
+    rows = [*ROWS[:2], {**ROWS[2], "process": "Invoices"}]
+    proposal = _revision()
+    proposal["decisions"][2] = {"rcm_id": "RCM-3", "decision": "keep", "reason": ""}
+    with pytest.raises(WorkerResponseValidationError, match="revise 'RCM-3' so its control covers both"):
+        validate_rcm_revision_proposal(proposal, rcm_request(rows=rows))
+    # Revised, it is accepted; and within one process a kept survivor still is.
+    validate_rcm_revision_proposal(_revision(), rcm_request(rows=rows))
+    validate_rcm_revision_proposal(proposal, rcm_request())
+
+
+def test_a_revised_controls_attributes_survive_the_frozen_proposal():
+    """The pipeline freezes a proposal before validating it; attributes are lists there."""
+
+    from app.agent.workers.model import _frozen_json
+
+    attributes = [{
+        "key": "approver_not_requester", "assertion": "Authorization",
+        "requirement": "The approver is not the requester.", "evidence_kind": "manual_inspection",
+    }]
+    proposal = _revision()
+    proposal["decisions"][2]["changes"] = {"control": "Approved by someone else", "control_attributes": attributes}
+    accepted = validate_rcm_revision_proposal(_frozen_json(proposal), rcm_request())
+    assert [item["key"] for item in accepted["decisions"][2]["changes"]["control_attributes"]] == [
+        "approver_not_requester"
+    ]
+    assert not accepted.get("flags")
+
+
 def test_a_revision_writes_only_what_a_row_says():
     accepted = validate_rcm_revision_proposal(_revision(), rcm_request())
     revised = accepted["decisions"][2]
@@ -253,6 +285,23 @@ def _planned_workspace(ws):
     return ws.reload(), [row["id"] for row in rows]
 
 
+def _answer_question(ws, run_id: str, answer: str) -> None:
+    """Wait for the loop's question to the auditor and answer it."""
+
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        current = store.load_run(ws, run_id)
+        pending = next(
+            (item for item in current.get("interactions") or [] if item.get("status") == "pending"),
+            None,
+        )
+        if pending is not None:
+            runner.resolve_interaction(ws, run_id, pending["id"], {"text": answer})
+            return
+        time.sleep(0.05)
+    raise AssertionError("the loop never asked the auditor")
+
+
 def test_the_loop_trims_the_matrix_through_one_revision(monkeypatch, workspace_with_data):
     ws, ids = _planned_workspace(workspace_with_data)
     instruction = "Trim the matrix to the two core risks"
@@ -277,22 +326,38 @@ def test_the_loop_trims_the_matrix_through_one_revision(monkeypatch, workspace_w
         }
 
     script = LoopScript(
+        # A revision naming no row is the whole matrix: refused until asked.
         tool_turn(
             "run_outcomes",
             {"requested_outcomes": ["planning.rcm_revised"], "instruction": instruction},
+        ),
+        tool_turn(
+            "ask_auditor",
+            {"question": "This revises every row in the matrix. Go ahead?", "options": ["Yes", "No"]},
+            "call_ask",
         ),
         tool_turn(
             "run_outcomes",
             {"requested_outcomes": ["planning.rcm_revised"], "instruction": instruction},
             "call_2",
         ),
+        tool_turn(
+            "run_outcomes",
+            {"requested_outcomes": ["planning.rcm_revised"], "instruction": instruction},
+            "call_3",
+        ),
         finish_turn("Trimmed."),
     )
     fake = configured(monkeypatch, script, {"agent:rcm_revision": revision})
 
-    run = wait_run(ws, start_loop(ws, instruction)["id"], timeout=90)
+    started = start_loop(ws, instruction)
+    _answer_question(ws, started["id"], "Yes")
+    run = wait_run(ws, started["id"], timeout=90)
 
     assert run["status"] == "completed", run.get("summary_markdown")
+    conversation = agent_loop.ConversationStore(ws, run["id"]).load()["messages"]
+    refused = next(item for item in conversation if item["role"] == "tool")["content"]
+    assert "decides about every row" in refused
     ws = ws.reload()
     assert sorted(row["id"] for row in ws.rcm) == sorted([ids[0], ids[2]])
     survivor = next(row for row in ws.rcm if row["id"] == ids[2])

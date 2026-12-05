@@ -554,6 +554,155 @@ not yet for long autonomous chains. The next run should do three things:
 - run each request three times;
 - add requests with three or more dependent steps.
 
+### Step 6d result (5 December 2026)
+
+**On `deepseek-v4.1-flash`, the loop chooses and binds well, and fails where
+a tool hides its contract or a guard can be routed around.** 20 requests,
+each run three times (60 runs), over procurement at planning, expenses with
+its tests written, and a register-only copy of procurement; the requests and
+what a right answer does are in `backend/scripts/loop_spike/requests_6d.json`.
+
+| | Pass | Partial | Fail |
+|---|---|---|---|
+| All 60 runs | 47 | 7 | 6 |
+| Chains of three or more steps (21 runs) | 14 | 5 | 2 |
+| Register-only engagement (15 runs) | 12 | 3 | 0 |
+
+14 of the 20 requests came out the same all three times. Every read-only
+question, the impossible request, the bad id, the change assessment, the memo
+edit and every one-action register request passed three times out of three.
+It never claimed work it had not done; where it stopped short it said what
+was left.
+
+**What went wrong, most costly first:**
+
+1. **`create_data_test` does not say what a test looks like.** The action's
+   schema names `spec` and nothing inside it, so the loop learned the shape
+   one refusal at a time: steps not code, `schema_version` 2, a label, an
+   instruction, assign `result`. That cost 5 or 6 failed calls in every run
+   that wrote a test by hand (P10 r1 and r2, G04 ×3), and four of those five
+   runs then hit the 24-turn limit. In the register-only engagement writing
+   by hand is the only way, because `tests.specified` and
+   `fieldwork.executed` take only `rcm:` refs.
+2. **A whole-matrix revision gets round the force guard.** Asked to "throw the
+   matrix away and redraft it" (P09), the loop never asked: it ran
+   `planning.rcm_revised` with no refs and a discard-everything instruction,
+   which retired all 35 rows, three times out of three. P06 r1 did the same
+   for "tidy up the matrix". The guard refuses a forced whole-workspace run;
+   a revision is not forced, so nothing stopped it.
+3. **A merge can retire the absorbed row and leave the survivor's text as it
+   was** (P04 r2 and r3; P06 r2 and r3, where the loop patched the survivor
+   with `edit_rcm_row`). That is the revision worker, not the loop, and the
+   loop noticed every time.
+4. **A roll-up scoped to one row rebuilt its stale upstream** (E01 r2 and r3):
+   document outlines for 14 documents and a new cycle with a new proposed
+   ruleset, because the whole dependency closure was out of date.
+   `plan_outcomes` would have shown it; the loop ran without reading that.
+5. **`create_requirement_register` crashed on `columns: ["Response"]`** (E03
+   r2): it expects column objects. A 6b bug; the loop recovered on its next
+   call.
+6. **Smaller:** P02 r2 and r3 saved an analysis nobody asked for. G03 r1
+   counted one vendor "not Active" where there were two (it set Under Review
+   aside). The loop made 18 empty `run_python` calls ("noop") as if thinking
+   aloud. `get_audit_progress` describes a register-only engagement as a
+   matrix not yet drafted (G01). G05 r1 found `get_artifact` cut a 21-item
+   register short. In P02 r2 and r3 an RCM row file was rewritten by a run that
+   only saved and ran an analysis; adding an analysis alone does not do it,
+   so the cause is still open.
+
+The change assessment itself varied: the same minutes were judged no impact
+five times out of six and an RCM change once (P12 r2). The loop followed the
+assessment correctly each time.
+
+**Cost.** 10.7M loop prompt tokens over 60 runs: 178k per request on average
+(median 151k), against 42k in step 0, over 11 turns (median 10). The loop's
+own prompt is 90% of all tokens. Child runs used 0.5M prompt tokens in all.
+Nine runs hit the 24-turn limit: four writing a test by hand, two
+merging, two rolling up, and one redrafting the matrix.
+
+**What this says about step 6.** The loop can be leaned on for chains of
+three where every step is an outcome or an action whose schema is complete
+(P11, P12, E03: 9 of 9). The failures are in the tools, so the fixes are
+there too: a complete `create_data_test` schema (or `tests.specified` taking
+requirement refs), confirmation before a revision with no refs retires most
+of a matrix, the merge folding the absorbed row into the survivor, and the
+register crash.
+
+### Step 6d fixes and re-run (5 December 2026)
+
+**What changed.**
+
+- **Leaner tool schemas.** No registry is repeated as an enum any more:
+  outcomes, actions and `finish` suggestions are named in prose, and a wrong
+  name is answered with the nearest right ones. `plan_outcomes` became
+  `run_outcomes` with `plan_only` (the old name still dispatches), and
+  `inspect_run` with no id reads the latest run, so `get_latest_run` left the
+  loop. The eight loop tools went from 13,625 characters to about 6,600.
+- **`create_data_test` states the Polars spec in full:** `schema_version` 2,
+  steps with label, instruction and code that assigns the exception rows to
+  `result`, and `population` as a table name.
+- **A whole-matrix revision needs the auditor.** `planning.rcm_revised` with
+  no `rcm:` ref is refused until the loop has asked.
+- **More than three removals need the auditor.** The first re-run found the
+  way round the guard above: refused the revision, P09 r2 drafted a second
+  matrix and deleted the first one's 35 rows one `delete_rcm_row` at a time.
+  A request that has removed three items now asks before a fourth.
+- **A merge across processes revises its survivor**, by a validator rule and
+  a prompt line.
+- **A revised control keeps its new attributes.** The pipeline freezes a
+  proposal (tuples) before validating it, and the revision's attribute check
+  wanted a list. Every revision that rewrote a control had silently kept the
+  old attributes, on any model. P04's merged row covered the invoice side in
+  its text and not in its attributes; the loop noticed and patched it by
+  hand.
+- **Rows moved into an undrafted matrix draft nothing.** With every named
+  row in a matrix kept by hand, `planning.rcm_ready` fell back to the default
+  matrix, found none of the rows there, and redrafted it. In P10 a request to
+  test two moved rows added a row to the default matrix and rewrote others.
+- `create_requirement_register` takes a column as a bare title.
+  `describe_action` describes the names it knows in a batch of guesses and
+  lists the others with suggestions, rather than refusing the batch.
+
+**Re-run** on the same model: the nine requests the fixes concern, twice each,
+then P09 three times and P04 and P10 twice more once the second round of
+fixes was in.
+
+| Request | First 6d run | After the fixes |
+|---|---|---|
+| P04 merge | P, partial, partial | P, P (attributes cover both points) |
+| P06 tidy up | F, P, P | P, P (asked first both times) |
+| P09 throw away | F, F, F | P, P, P (asked; nothing changed) |
+| P10 matrix, move, test | F, F, P | P, partial (wrote the tests by hand) |
+| G04 write, link, run | P, partial, partial | P, P (spec right first time) |
+| G03 answer a cell | partial, P, P | P, P |
+| E03 checklist chain | partial, P, partial | P, partial |
+| E01 run, roll up, draft | partial, P, partial | partial, partial |
+| P07 impossible | P, P, P | P, P |
+
+A turn cost 15.3k prompt tokens against 17.9k for the same requests before,
+and the requests that write by hand took far fewer turns: G04 23 → 16, P10
+20 → 14, P04 20 → 12.
+
+**Still open.**
+
+- **A scoped run rebuilds stale upstream.** E01 asked for one row's tests to
+  run. In expenses the dependency closure is out of date (document outlines,
+  the cycle, the matrix), so `fieldwork.executed` and `results.rolled_up`
+  scoped to that row plan to rebuild all of it. The loop now reads the plan
+  and declines, which is right, but then has no way to run the row's tests
+  alone except `run_data_test` by hand, and hits the turn limit. A scoped run
+  should leave upstream it was not asked about as it stands, as
+  `current_files` already does for files.
+- **E03 r2 second-guessed a correct link.** Linking the test to the
+  checklist item moves it off its matrix row, as designed; the loop read
+  that as damage and spent its turns on it.
+- **The P02 rewrite is explained, not a bug.** The first roll-up in an
+  engagement writes every row's roll-up, zeros included, and readers count a
+  stored `no_conclusion` as a conclusion still owed. Procurement had never
+  been rolled up, so any request that triggered a roll-up rewrote every row
+  once.
+- The loop still makes empty `run_python` calls to think.
+
 ## Capability backlog
 
 Ideas raised alongside the framework, grouped by where they sit in an
@@ -651,7 +800,7 @@ built only as far as that path needs before it is widened.
 
 | # | Change | Status | Depends on |
 |---|---|---|---|
-| 0 | **Steering-loop spike** | First run done ([Step 0 result](#step-0-result-3-december-2026)); a second, wider run is pending | — |
+| 0 | **Steering-loop spike** | Done: [Step 0 result](#step-0-result-3-december-2026), then the wider [step 6d run](#step-6d-result-5-december-2026) | — |
 | 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built except unified sign-off (1e), the folder view (1g), and stamping in some executors | — |
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
 | 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` and the checklist skill are not | 1; section notes for document skills |
@@ -738,7 +887,7 @@ stronger proof that the framework is general.
 | 6a | **The agent's vocabulary.** Refs, test links and skill runs that are not RCM-shaped | Built |
 | 6b | **Register and matrix actions.** Create a register; add items and columns; set a cell, leaving the auditor's cells alone. Create a matrix, move rows, and set the criteria-source declaration. All through `run_action`, since every top-level tool definition is paid for on each turn | Built |
 | 6c | **Files the agent writes.** Create and revise free files, stamped as the run's work and drafts until signed off | After 6d |
-| 6d | **The second spike run.** A second model, each request three times, chains of three or more dependent steps, and requests on a register-only engagement. Bills the provider, so it is run by hand | Before 6c |
+| 6d | **The second spike run.** A second model, each request three times, chains of three or more dependent steps, and requests on a register-only engagement. Bills the provider, so it is run by hand | Done ([result](#step-6d-result-5-december-2026), [fixes and re-run](#step-6d-fixes-and-re-run-5-december-2026)); a scoped run rebuilding stale upstream is next |
 
 **6a built (5 December 2026).**
 
@@ -795,6 +944,53 @@ and an agent thread has no editor, so each action restamps what it wrote
 `edited_by_run` for what it changes). Tested in
 `tests/test_loop_register_actions.py`, scripted as 6a was; not yet tried on
 a real model.
+
+**6d prepared (5 December 2026), run the same day** (see the
+[result](#step-6d-result-5-december-2026)). The step 0 requests name
+rows and findings that no longer exist (procurement has since been redrafted
+to its matrix, with no tests), so 6d has its own set,
+`backend/scripts/loop_spike/requests_6d.json`: 20 requests over three
+engagements, each with what a right answer does.
+
+- **procurement** (memorandum and matrix, no tests): the step 0 kinds again
+  (targeted generation, a data question, a memo edit, a matrix merge, a change
+  assessment, ambiguous, impossible, bad target, the force guard), plus three
+  chains of three: create a matrix, move two rows into it and write their
+  tests; write a row's tests, run them and report each one's exceptions; and
+  assess a document, revise the matrix only if the assessment says so, and
+  name the rows that changed.
+- **expenses** (tests written, none run): run one row's tests, roll up and
+  draft findings (four steps); a read; and a 6a/6b chain that creates a
+  checklist, links a test to one of its requirements and declares the
+  checklist and the matrix as the criteria.
+- **procurement-register**, the register-only engagement: procurement with its
+  matrix, cycle and rules taken out, the SOP's already-extracted requirements
+  made a register (21 items, one Response column) and declared the only
+  criteria. Requests read it, add a column, answer a requirement from the data,
+  write, link and run a test against a requirement, and remove a requirement.
+
+`setup.py` builds the scratch root from `Workspaces/` (reading only), and
+`harness.py` now takes `--requests`, `--repeat` and `--jobs` (each slot in its
+own data root). `LOOP_SPIKE_FAKE=1` answers from the test suite's scripted
+model; a dry run on it reset, ran and recorded every engagement cleanly.
+
+Run it with the second model as:
+
+```bash
+AGENT_PROVIDER=openrouter AGENT_MODEL=deepseek/deepseek-v4.1-flash-1017 LLM_TOOLS_API=chat \
+  LOOP_SPIKE_DIR=<scratch> python backend/scripts/loop_spike/harness.py \
+  --requests requests_6d.json --repeat 3 --jobs 3
+```
+
+`LLM_TOOLS_API=chat` because `.env` sends tool requests to `/responses` for
+the step 0 model. Without the two `AGENT_` variables the run uses the step 0
+model (`gpt6.1-sol-2` on the Azure endpoint configured in the `lmstudio`
+provider slot), which is the baseline to compare
+against.
+
+Found while writing the requests: `fieldwork.executed` accepts only `rcm:`
+refs, so in a register-only engagement a test is run with the `run_data_test`
+action, one at a time. G04 shows whether the loop finds that.
 
 ### Alongside
 

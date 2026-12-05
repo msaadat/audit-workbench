@@ -623,7 +623,7 @@ def resolution_scope(
     """The workflow definition and the scope a resolution would materialize.
 
     Split out of :func:`install_resolution` so that a caller who wants to know
-    what a request *would* schedule — the steering loop's ``plan_outcomes`` —
+    what a request *would* schedule — the steering loop's ``run_outcomes`` with ``plan_only`` —
     reads the same scope the run would execute under. A preview built from its
     own idea of scope would be a second answer to a question that already has
     one, and would drift the first time a capability learned a new narrowing.

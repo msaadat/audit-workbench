@@ -1,16 +1,28 @@
-"""Step 0 spike: drive the steering loop over a disposable copy of a workspace.
+"""The steering-loop spike: drive the loop over disposable copies of workspaces.
 
-Usage: LOOP_SPIKE_DIR=<scratch> python harness.py [REQUEST_ID ...]
+Usage:
+  LOOP_SPIKE_DIR=<scratch> python setup.py            # once: build the scratch root
+  LOOP_SPIKE_DIR=<scratch> python harness.py [--requests requests_6d.json]
+      [--repeat 3] [--jobs 3] [REQUEST_ID ...]
 
-Setup, once, in a scratch directory (see docs/steering-loop-spike-2026-12.md):
-  sqlite3 Workspaces/workbench.db ".backup '<scratch>/data/workbench.db'"
-  cp -a Workspaces/Users/local/Workspaces/procurement <scratch>/pristine/
+Step 0 used ``requests.json`` against ``procurement`` as it stood on
+3 December 2026; its ids no longer exist there. Step 6d uses
+``requests_6d.json`` over the three engagements ``setup.py`` prepares.
 
-Each request gets a fresh copy of the pristine workspace, is started exactly as
-the chat's take_action hand-off starts it (source=loop, conversation seed), runs
-in auto mode, and has any auditor question answered from the request's scripted
-answer. The run record, its conversation, its children and a timing summary are
-saved under results/<id>/.
+Each run gets a fresh copy of its request's pristine workspace (``pristine``,
+else ``workspace``), restored into ``Workspaces/<workspace>``; is started
+exactly as the chat's take_action hand-off starts it (source=loop,
+conversation seed); runs in auto mode; and has any auditor question answered
+from the request's scripted answer. The run record, its conversation, its
+children and a timing summary are saved under ``results/<id>/r<n>/``.
+
+The model is whatever the environment resolves for the agent profile; set
+``AGENT_PROVIDER`` / ``AGENT_MODEL`` to pick another. ``LOOP_SPIKE_FAKE=1``
+answers every call from the test suite's scripted model instead (the loop
+reads progress and finishes), which checks the plumbing and bills nothing.
+
+``--jobs N`` runs N requests at once, each slot in its own data root
+(``data-<slot>/``, seeded from ``data/``), since a run resets its workspace.
 """
 
 from __future__ import annotations
@@ -29,12 +41,12 @@ REPO = HERE.parents[2]
 #: under ``data/workbench.db``), ``pristine/<workspace>/`` and ``results/``.
 #: Never point this at the real data root: every request resets the workspace.
 SPIKE = Path(os.environ["LOOP_SPIKE_DIR"]).resolve()
-WORKSPACE = os.environ.get("LOOP_SPIKE_WORKSPACE", "procurement")
-DATA = SPIKE / "data"
-PRISTINE = SPIKE / "pristine" / WORKSPACE
-TARGET = DATA / "Users" / "local" / "Workspaces" / WORKSPACE
+#: This process's data root: ``data/``, or a slot's ``data-<n>/`` under --jobs.
+DATA = Path(os.environ.get("LOOP_SPIKE_DATA") or SPIKE / "data").resolve()
+PRISTINE_ROOT = SPIKE / "pristine"
 RESULTS = SPIKE / "results"
 WALL_LIMIT_S = 40 * 60
+FAKE = os.environ.get("LOOP_SPIKE_FAKE") == "1"
 
 sys.path.insert(0, str(REPO / "backend"))
 from dotenv import load_dotenv  # noqa: E402
@@ -48,15 +60,44 @@ from app.agent import store  # noqa: E402
 from app import llm  # noqa: E402
 
 
-def reset_workspace() -> None:
-    TARGET.parent.mkdir(parents=True, exist_ok=True)
+def paths(request: dict) -> tuple[Path, Path]:
+    workspace = request.get("workspace") or "procurement"
+    pristine = PRISTINE_ROOT / (request.get("pristine") or workspace)
+    return pristine, DATA / "Users" / "local" / "Workspaces" / workspace
+
+
+def reset_workspace(request: dict) -> None:
+    pristine, target = paths(request)
+    target.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        ["rsync", "-a", "--delete", f"{PRISTINE}/", f"{TARGET}/"], check=True
+        ["rsync", "-a", "--delete", f"{pristine}/", f"{target}/"], check=True
     )
 
 
-def open_ws():
-    return workspaces.open_workspace(auth.local_principal(), WORKSPACE)
+def open_ws(request: dict):
+    return workspaces.open_workspace(auth.local_principal(), request.get("workspace") or "procurement")
+
+
+def install_fake_model() -> None:
+    """Every call answered by the test suite's scripted model: the loop reads
+    progress once and finishes. Nothing reaches a provider."""
+
+    sys.path.insert(0, str(REPO / "backend" / "tests"))
+    from helpers.fake_llm import FakeAgentLLM
+
+    turns = {"count": 0}
+
+    def loop(_seen: str) -> dict:
+        turns["count"] += 1
+        name, args = (("get_audit_progress", {}) if turns["count"] == 1
+                      else ("finish", {"summary": "Dry run: read progress, changed nothing."}))
+        return {"content": "", "tool_calls": [{
+            "id": f"call_{name}", "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)},
+        }]}
+
+    llm.chat = FakeAgentLLM({"agent:loop": loop})
+    llm.agent_status = lambda: {"configured": True, "backend": "fake", "model": "fake"}
 
 
 #: Interactions already answered. A live run saves its in-memory record over
@@ -109,10 +150,10 @@ def child_answers(ws, run: dict, request: dict, log: list) -> None:
             answer_pending(ws, child, request, log)
 
 
-def run_one(request: dict) -> dict:
-    reset_workspace()
-    ws = open_ws()
-    out = RESULTS / request["id"]
+def run_one(request: dict, repeat: int) -> dict:
+    reset_workspace(request)
+    ws = open_ws(request)
+    out = RESULTS / request["id"] / f"r{repeat}"
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -161,14 +202,19 @@ def run_one(request: dict) -> dict:
         except Exception:
             pass
     # A diff of what changed in the workspace, by file.
+    pristine, target = paths(request)
     diff = subprocess.run(
         ["diff", "-rq", "--exclude=AgentRuns", "--exclude=telemetry.db*",
-         "--exclude=.status", "--exclude=AssistantChats", str(PRISTINE), str(TARGET)],
+         "--exclude=.status", "--exclude=AssistantChats", str(pristine), str(target)],
         capture_output=True, text=True,
     ).stdout
     (out / "workspace_diff.txt").write_text(diff)
     summary = {
         "id": request["id"],
+        "repeat": repeat,
+        "workspace": request.get("pristine") or request.get("workspace"),
+        "kind": request.get("kind"),
+        "model": "fake" if FAKE else json.loads(json.dumps(llm.model_profile_snapshot(), default=str)).get("agent"),
         "run_id": run_id,
         "status": run.get("status"),
         "elapsed_s": round(elapsed, 1),
@@ -191,31 +237,85 @@ def run_one(request: dict) -> dict:
     return summary
 
 
+def _slot_data(slot: int) -> Path:
+    """A slot's own data root, seeded with the control plane and settings."""
+
+    root = SPIKE / f"data-{slot}"
+    (root / "Users" / "local" / "Workspaces").mkdir(parents=True, exist_ok=True)
+    for name in ("workbench.db", "settings.json"):
+        if (SPIKE / "data" / name).exists() and not (root / name).exists():
+            shutil.copy2(SPIKE / "data" / name, root / name)
+    return root
+
+
+def _arguments(argv: list[str]) -> dict:
+    options = {"requests": "requests.json", "repeat": 1, "jobs": 1, "ids": [], "one": None}
+    items = iter(argv)
+    for item in items:
+        if item in ("--requests", "--repeat", "--jobs", "--one"):
+            value = next(items)
+            options[item[2:]] = value if item in ("--requests", "--one") else int(value)
+        else:
+            options["ids"].append(item)
+    return options
+
+
 def main(argv: list[str]) -> None:
-    requests = json.loads((HERE / "requests.json").read_text())
-    wanted = set(argv[1:])
-    if len(wanted) != 1:
-        # One process per request: resetting the workspace replaces telemetry.db
-        # under a SQLite connection the previous run's process still holds.
-        for request in requests:
-            if wanted and request["id"] not in wanted:
-                continue
-            subprocess.run([sys.executable, __file__, request["id"]], check=False)
-        return
-    for request in requests:
-        if wanted and request["id"] not in wanted:
-            continue
-        print(f"== {request['id']}: {request['text']}", flush=True)
+    options = _arguments(argv[1:])
+    requests = json.loads((HERE / options["requests"]).read_text())
+    if options["one"]:
+        # A child process: exactly one run. One process per run, because
+        # resetting a workspace replaces telemetry.db under a SQLite
+        # connection the previous run's process would still hold.
+        request_id, _, repeat = options["one"].partition("#")
+        request = next(item for item in requests if item["id"] == request_id)
+        if FAKE:
+            install_fake_model()
+        print(f"== {request_id} r{repeat}: {request['text']}", flush=True)
         try:
-            summary = run_one(request)
-            print(f"   -> {summary['status']} in {summary['elapsed_s']}s", flush=True)
+            summary = run_one(request, int(repeat))
+            print(f"   -> {request_id} r{repeat} {summary['status']} in {summary['elapsed_s']}s", flush=True)
         except Exception as error:  # keep going; record it
             import traceback
-            (RESULTS / request["id"]).mkdir(parents=True, exist_ok=True)
-            (RESULTS / request["id"] / "harness_error.txt").write_text(traceback.format_exc())
-            print(f"   !! harness error: {error}", flush=True)
+            out = RESULTS / request_id / f"r{repeat}"
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "harness_error.txt").write_text(traceback.format_exc())
+            print(f"   !! {request_id} r{repeat} harness error: {error}", flush=True)
+        return
+
+    wanted = set(options["ids"])
+    jobs = [
+        f"{request['id']}#{repeat}"
+        for repeat in range(1, options["repeat"] + 1)
+        for request in requests
+        if not wanted or request["id"] in wanted
+    ]
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+
+    slots: Queue = Queue()
+    for slot in range(1, options["jobs"] + 1):
+        slots.put(slot)
+
+    def launch(job: str) -> None:
+        slot = slots.get()
+        env = dict(os.environ)
+        if options["jobs"] > 1:
+            env["LOOP_SPIKE_DATA"] = str(_slot_data(slot))
+        try:
+            subprocess.run(
+                [sys.executable, __file__, "--requests", options["requests"], "--one", job],
+                env=env, check=False,
+            )
+        finally:
+            slots.put(slot)
+
+    with ThreadPoolExecutor(max_workers=options["jobs"]) as pool:
+        list(pool.map(launch, jobs))
 
 
 if __name__ == "__main__":
-    print("agent model:", json.dumps(llm.model_profile_snapshot(), default=str)[:400], flush=True)
+    if "--one" not in sys.argv:
+        model = "fake (LOOP_SPIKE_FAKE=1)" if FAKE else json.dumps(llm.model_profile_snapshot(), default=str)[:400]
+        print("agent model:", model, flush=True)
     main(sys.argv)

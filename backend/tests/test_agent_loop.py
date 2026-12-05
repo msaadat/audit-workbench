@@ -192,9 +192,17 @@ def test_plan_then_run_produces_one_child_run_and_a_closing_summary(
     assert workspace_with_data.reload().planning.get("apm_markdown")
 
 
-def test_plan_outcomes_reads_without_starting_anything(monkeypatch, workspace_with_data):
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("run_outcomes", {"requested_outcomes": [APM_OUTCOME], "plan_only": True}),
+        # The retired name still answers, for a conversation that predates it.
+        ("plan_outcomes", {"requested_outcomes": [APM_OUTCOME]}),
+    ],
+)
+def test_a_plan_reads_without_starting_anything(monkeypatch, workspace_with_data, tool, args):
     script = LoopScript(
-        tool_turn("plan_outcomes", {"requested_outcomes": [APM_OUTCOME]}),
+        tool_turn(tool, args),
         finish_turn("Here is what that would involve."),
     )
     configured(monkeypatch, script)
@@ -1806,3 +1814,29 @@ def test_loop_records_tool_trace_and_ui_context(monkeypatch, workspace_with_data
     conversation = agent_loop.ConversationStore(workspace_with_data, run["id"]).load()["messages"]
     first_user = next(item for item in conversation if item["role"] == "user")["content"]
     assert "Currently viewing in UI: RCM-4 · rcm:RCM-4" in first_user
+
+
+def test_inspect_run_without_an_id_reads_the_latest_run(monkeypatch, workspace_with_data):
+    script = LoopScript(
+        tool_turn("inspect_run", {}),
+        tool_turn("run_outcomes", {"requested_outcomes": [APM_OUTCOME]}, "call_run"),
+        tool_turn("inspect_run", {}, "call_inspect"),
+        finish_turn("Drafted the memorandum."),
+    )
+    configured(monkeypatch, script)
+
+    run = wait_run(workspace_with_data, start_loop(workspace_with_data)["id"], timeout=60)
+
+    assert run["status"] == "completed", run.get("summary_markdown")
+    conversation = agent_loop.ConversationStore(workspace_with_data, run["id"]).load()["messages"]
+    replies = [item["content"] for item in conversation if item["role"] == "tool"]
+    # Nothing has run yet, and the request's own run is not the answer.
+    assert "There is no run to inspect yet" in replies[0]
+    inspected = json.loads(replies[2])
+    assert inspected["run_id"] == run["children"][0]
+
+
+def test_a_wrong_outcome_name_is_answered_with_the_nearest_right_one(workspace_with_data):
+    tools = loop_tools.LoopTools.__new__(loop_tools.LoopTools)
+    with pytest.raises(loop_tools.ToolError, match="Did you mean tests.specified"):
+        tools.plan_outcomes({"requested_outcomes": ["tests.specify"]})

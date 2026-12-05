@@ -1249,14 +1249,66 @@ _register(
         "params": OBJ,
     },
 )
+#: The shape a Polars Data Test's spec must have, stated in full because the
+#: loop otherwise learns it one refusal at a time: in the 6d spike every test
+#: written by hand cost five or six failed calls before this was spelled out.
+#: Nothing at the top is required: the analytics and validation engines, kept
+#: for definitions an auditor wrote, take their own specs.
+DATA_TEST_SPEC = {
+    "type": "object",
+    "description": (
+        "For engine polars: {schema_version: 2, steps: [...]}, each step run on "
+        "its own; the test's exceptions are the rows the steps return. A single "
+        "spec.code is refused."
+    ),
+    "properties": {
+        "schema_version": {"type": "integer", "enum": [2]},
+        "steps": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["label", "instruction", "code"],
+                "properties": {
+                    "label": {"type": "string", "description": "A short name for the step."},
+                    "instruction": {
+                        "type": "string",
+                        "description": "What the step checks, in one sentence an auditor can follow.",
+                    },
+                    "code": {
+                        "type": "string",
+                        "description": (
+                            "In-memory Polars: pl and every workspace table (by "
+                            "name, or tables['name']) are already defined; no "
+                            "imports or file I/O. Assign only the exception rows "
+                            "(the rows that fail the check) to result; an empty "
+                            "frame means no exceptions."
+                        ),
+                    },
+                    "population": {
+                        "type": "string",
+                        "description": (
+                            "The name of the one workspace table the step makes "
+                            "a statement about, exactly as named. Optional."
+                        ),
+                    },
+                },
+            },
+        },
+    },
+}
 _register(
-    "create_data_test", "Create an exploratory or RCM-linked durable Data Test definition", "create",
+    "create_data_test",
+    "Create a durable Data Test definition. Link it to an RCM row with rcm_id, "
+    "or to any criterion afterwards with link_test_to_criterion",
+    "create",
     required=("title", "objective", "engine", "table_refs", "spec"),
     properties={
         "rcm_id": STR, "title": STR, "objective": STR, "criteria": STR,
-        "steps": ARR,
-        "engine": {"type": "string", "enum": sorted(data_tests.ENGINES)},
-        "table_refs": ARR_STR, "spec": OBJ,
+        "engine": {
+            "type": "string", "enum": sorted(data_tests.ENGINES),
+            "description": "polars for a test you write.",
+        },
+        "table_refs": ARR_STR, "spec": DATA_TEST_SPEC,
     },
 )
 _register("edit_data_test", "Edit a durable Data Test definition", "reversible_mutation", ("datatest",), ("changes",), {"changes": OBJ})
@@ -1324,11 +1376,16 @@ def _register_column(record: dict, value: object) -> dict:
 
 def _create_requirement_register(workspace, action, run, _target_id) -> dict:
     args = action.get("args") or {}
+    # A column may be named by its title alone, as the loop first wrote it.
+    columns = [
+        {"title": column} if isinstance(column, str) else column
+        for column in args.get("columns") or ()
+    ]
     record = requirement_registers.create(
         workspace,
         title=args.get("title"),
         description=args.get("description") or "",
-        columns=args.get("columns") or None,
+        columns=columns or None,
         items=args.get("items") or (),
         register_id=args["id"],
     )
@@ -1496,7 +1553,10 @@ _register(
     properties={
         "title": STR, "description": STR,
         "items": {"type": "array", "items": REQUIREMENT_ITEM},
-        "columns": ARR,
+        "columns": {
+            "type": "array",
+            "description": "Answer columns, each a title or {title, type: result|text, scale}.",
+        },
     },
 )
 _register(
