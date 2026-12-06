@@ -1186,23 +1186,95 @@ supervisory notification, and exit plans with no testing.
 
 **What is still wrong:**
 
-- **The verdicts reach for operating evidence.** Three gaps add "no records
-  of annual Board review are supplied" or "retain dated exit-plan test
-  records" — the requirement's evidence expected, read as something the
-  policy must hold. The findings carry it into conditions and
-  recommendations. It is the gap-assessment worker's wording, not the
-  draft's.
-- **"Excerpts" and "page 1".** Two conditions say "the excerpts of the
-  outsourcing policy did not…", which describes the retrieval rather than
-  the policy, and every criteria section opens "Page 1 of the outsourcing and
-  cloud regulation requires…" — the habit the checklist run showed, now in
-  every finding.
-- **Names from file names lose their capitals:** "cloud onboarding sop".
-- **The requirements register repeats the checklist's faults:** four actors
-  are "Not stated", and the supervisory notification's 30 days left the
-  requirement's wording.
-- **An observation's summary shows the stored value** ("partly_covered"),
-  not its label. Not in the report; seen on the Findings page.
+All five were fixed after the run; none is re-run live yet.
+
+- **The verdicts reach for operating evidence** (fixed). Three gaps add "no
+  records of annual Board review are supplied" or "retain dated exit-plan
+  test records" — the requirement's evidence expected, read as something the
+  policy must hold — and the findings carried it into conditions and
+  recommendations. The gap-assessment prompt
+  (`REQUIREMENT_MAPPING_SYSTEM`) now says the reading is of design: never
+  judge, ask for or mention records or proof that the requirement was
+  carried out, and write about the documents by name, never "the excerpts".
+  The finding prompt leaves out anything a gap says about records.
+- **"Excerpts" and "page 1"** (fixed). Two conditions said "the excerpts of
+  the outsourcing policy did not…", the gap verdicts' own phrase, and every
+  criteria section opened "Page 1 of the outsourcing and cloud regulation
+  requires…". The regulation's numbered clauses were not taken for headings,
+  so every item's section was the outline's fallback, "Page 1". A register
+  item no longer takes a "Page N" heading as its section (the page stays in
+  its citation), and a finding reads stored items the same way
+  (`requirement_registers.section_name`). The finding prompt says to
+  attribute the criterion to its document and section, never leading with a
+  page. The finding material gives the policies' wording as
+  `policy_wording` with no page, and the verdict's `[T1]` marks are taken
+  out.
+- **Names from file names lost their capitals** (fixed): "cloud onboarding
+  sop". A document that states its title on its first line is now called by
+  it (`documents.prose_name`): "Cloud Onboarding Standard Operating
+  Procedure". The line must read as a title (short, not a sentence,
+  capitalised) and share a word with the file name, so a running head such
+  as "Confidential" is not taken for one.
+- **"Not stated" actors** (fixed). Four actors were "Not stated", which a
+  finding could carry as a name. A register item now leaves blank what the
+  analysis said the regulation does not state (`requirement_registers.stated`),
+  and findings read stored items the same way. The supervisory
+  notification's 30 days were not lost: the analysis put them in the
+  item's timing ("At least 30 days before entering the arrangement"), which
+  findings are given.
+- **An observation's summary showed the stored value** (fixed):
+  "partly_covered" is now "Partly covered", and a checklist answer reads
+  "Response: No". The verdict the finding is given is the label too.
+
+**Re-run after the fixes** (same model, documents and regulation; 182 s in
+all, about 20k prompt tokens for the assessment and 58k for the report, no
+warnings). The verdicts are the same: three covered, one not found, six
+partly covered. No verdict mentions records or excerpts, the four actors
+the regulation does not name are blank, no section reads "Page 1", and the
+summaries read "Design coverage: Partly covered — …". The seven findings
+name the policies by their titles ("the Outsourcing Policy", "the Cloud
+Onboarding Standard Operating Procedure"). Every criteria section opens "The
+Regulation on Outsourcing and Cloud Services requires…", and none says
+excerpt, page or record. The recommendations still ask for "documented
+results" of a review, which is design. The verdicts named the documents by
+their intake slugs ("the outsourcing-policy", "cloud-onboarding-sop"): the
+retrieval candidates the gap assessment reads carried the slug as their
+title. They now carry `documents.prose_name`, and a register made from a
+document is titled the same way; not re-run live.
+
+**The design-only limitations** (fixed, and re-run live below). The report's
+scope limitations listed "operating evidence was not supplied",
+"transaction populations… were not supplied", the entity's name and period,
+and a missing methodology, over a scope that already said it assessed design
+only. Nothing was recorded against a test, so the opening wrote its
+limitations from what the context lacked. What a design assessment leaves
+open is now recorded once, beside the limitations tests record: "10
+requirements were assessed against the policies for design only: whether
+they are met in operation was not tested" (`report._design_only_limitation`,
+counting requirements read in the policies and neither answered nor tested,
+`requirements_design_only`). The opening, the conclusion and the
+deterministic draft all receive it. The opening's prompt now says to
+disclose only what `scope_limitations` holds: a blank field in the context
+is not a limitation of the work, evidence the scope never called for is not
+missing, and an empty list is the one bullet "No scope limitations were
+recorded." That also stops the conclusion saying none were reported under
+an opening that lists several, where nothing was recorded.
+
+**Third live run** (same model and documents; 182 s, about 20k prompt tokens
+for the assessment and 58k for the report, no warnings). The verdicts are
+the same, three covered, one not found and six partly covered, and they now
+name the documents as the findings do: "The Outsourcing Policy requires…",
+"The Cloud Onboarding Standard Operating Procedure requires…". None mentions
+records or excerpts. The report's scope limitations are the one bullet: "All
+10 requirements were assessed for design only; the review cannot conclude
+whether they were met in operation or whether the related controls operated
+effectively." The scope says the work compared the regulation with the
+policy and the procedure for design, and that operating effectiveness was
+not tested. The introduction still says the entity's name and the period
+were not stated, which they were not, and the conclusion repeats that no
+period was established: true, and now said as a fact about the planning
+basis rather than as a limitation of the work. The rating is Fair, as before,
+and the seven findings carry no file name, excerpt or page.
 
 ### Step 4 in chunks: files define the graph
 

@@ -99,6 +99,12 @@ actionable:
   the requirement was not met in practice, that a control failed, or that any
   transaction or record was affected, and recommend amending the policy (and
   then testing it in operation) rather than correcting past transactions.
+  Write about the policies, never about the excerpts, passages or text that
+  were read; leave out anything the gap or rationale says about records or
+  evidence, which a design reading never examined.
+- Write the criteria section as what the requirement says, attributed to
+  its source document by name and, where given, its section; never lead
+  with a page number.
 
 When SIBLING OBSERVATIONS is supplied, the finding is a consolidated one: the
 observation and its siblings are instances of one issue, reported once, and

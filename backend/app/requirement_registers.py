@@ -685,8 +685,10 @@ def _document(workspace: Workspace, document_id: str) -> dict | None:
     )
 
 
-def _document_title(document: Mapping) -> str:
-    return str(document.get("title") or document.get("source") or document.get("id") or "")
+def _document_title(workspace: Workspace, document: Mapping) -> str:
+    from . import documents
+
+    return documents.prose_name(workspace, document, str(document.get("id") or ""))
 
 
 def document_register(workspace: Workspace, document_id: str) -> dict | None:
@@ -701,17 +703,45 @@ def document_register(workspace: Workspace, document_id: str) -> dict | None:
     )
 
 
-def item_from_extracted(requirement: Mapping, document_id: str) -> dict:
-    """One requirement the document analysis extracted, as a register item."""
+_UNSTATED = {"not stated", "not specified", "unspecified", "none stated", "n/a", "none"}
+_PAGE_HEADING = re.compile(r"(?i)^page\s+\d+$")
 
-    heading = [str(part).strip() for part in requirement.get("heading_path") or () if str(part).strip()]
+
+def stated(value: object) -> str:
+    """A field the analysis filled, or ``""`` where it wrote that the
+    document does not say: a register cell left blank reads as unstated, and
+    "Not stated" in the actor column was carried into findings as a name."""
+
+    text = str(value or "").strip()
+    return "" if text.rstrip(".").lower() in _UNSTATED else text
+
+
+def section_name(value: object) -> str:
+    """A section path without the "Page N" parts an outline falls back to."""
+
+    parts = [part.strip() for part in str(value or "").split("›")]
+    return " › ".join(part for part in parts if part and not _PAGE_HEADING.match(part))
+
+
+def item_from_extracted(requirement: Mapping, document_id: str) -> dict:
+    """One requirement the document analysis extracted, as a register item.
+
+    A heading the outline fell back to ("Page 1") is a citation, not a
+    section, and stays in ``citation``: as the section it led findings to
+    open "Page 1 of the regulation requires…".
+    """
+
+    heading = [
+        str(part).strip() for part in requirement.get("heading_path") or ()
+        if str(part).strip() and not _PAGE_HEADING.match(str(part).strip())
+    ]
     pages = [int(page) for page in requirement.get("pages") or () if int(page or 0) >= 1]
     return {
         "requirement": requirement.get("action"),
-        "actor": requirement.get("actor"),
-        "timing": requirement.get("timing_or_frequency"),
-        "threshold": requirement.get("threshold"),
-        "evidence_expected": requirement.get("evidence_expected"),
+        "actor": stated(requirement.get("actor")),
+        "timing": stated(requirement.get("timing_or_frequency")),
+        "threshold": stated(requirement.get("threshold")),
+        "evidence_expected": stated(requirement.get("evidence_expected")),
         "section": " › ".join(heading),
         "citation": f"p. {', '.join(str(page) for page in pages)}" if pages else "",
         "origin": {
@@ -743,7 +773,7 @@ def from_document(workspace: Workspace, document_id: str) -> dict:
     if existing is not None and (existing.get("source") or {}).get("complete", True):
         return existing
     extracted = document_requirements.requirements_from_section_notes(workspace, str(document_id))
-    title = _document_title(document)
+    title = _document_title(workspace, document)
     if existing is None:
         if not extracted:
             raise WorkspaceError(
@@ -1007,7 +1037,7 @@ def gap_column(workspace: Workspace, register_id: str, target_document_ids: Iter
         document = _document(workspace, target)
         if document is None:
             raise WorkspaceError(f"Document '{target}' not found.")
-        titles.append(_document_title(document))
+        titles.append(_document_title(workspace, document))
     held = {str(column.get("title")) for column in columns(record)}
     title = GAP_COLUMN_TITLE if GAP_COLUMN_TITLE not in held else f"{GAP_COLUMN_TITLE} — {', '.join(titles)}"
     return add_column(workspace, register_id, {

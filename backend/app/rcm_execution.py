@@ -500,8 +500,10 @@ def _answer_evidence(
 def _answer_summary(material: Mapping) -> str:
     requirement = str(material.get("requirement") or "").strip().rstrip(".")
     note = str(material.get("note") or "").strip()
+    value = str(material.get("value") or "")
+    label = requirement_registers.VALUE_LABELS.get(value, value)
     text = (
-        f"{material.get('column') or 'Answer'}: {material.get('value')} — "
+        f"{material.get('column') or 'Answer'}: {label} — "
         f"{requirement or 'requirement ' + str(material.get('item_id'))}."
     )
     return f"{text} {note}" if note else text

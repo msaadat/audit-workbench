@@ -72,7 +72,7 @@ def test_a_no_is_an_observation_raised_under_the_requirement(workspace_with_data
     assert observation["criterion_ref"] == f"requirement:{record['id']}/4.3"
     assert observation["outcome"] == "exception" and observation["exception_count"] == 1
     assert observation["rcm_id"] == "" and observation["test_id"] == ""
-    assert observation["summary"] == f"Response: no — Petty cash is counted daily. {NOTE}"
+    assert observation["summary"] == f"Response: No — Petty cash is counted daily. {NOTE}"
     # The answer itself, then the document named beside it.
     assert [(anchor["source_kind"], anchor["source_id"]) for anchor in observation["evidence_refs"]] == [
         ("answer", answer.partition(":")[2]), ("document", visit["id"]),

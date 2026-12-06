@@ -211,7 +211,9 @@ def test_a_regulation_assessed_against_the_policies_reports_its_gap_as_a_finding
     material = json.loads(call["messages"][-1]["content"])
     text = json.dumps(material)
     assert "design coverage" in text and GAP in text
-    assert "outsourcing policy" in text and "outsourcing sop" in text
+    # Each named by the title it states, not its file name read as words.
+    assert "Outsourcing Policy" in text and "Outsourcing SOP" in text
+    assert "outsourcing sop" not in text and "[T1]" not in text
     assert "outsourcing-policy.txt" not in text
     assert "design coverage" in call["messages"][0]["content"]
     # Carried into the report, confirmed on the run's authority.
@@ -225,13 +227,30 @@ def test_a_regulation_assessed_against_the_policies_reports_its_gap_as_a_finding
         "requirements_assessed_against_policies_for_design_only": 3,
         "criteria_concluded": 3, "criteria": 3,
     }
+    # What a design assessment leaves open is said once, and is all the
+    # opening is given to disclose: not "operating evidence was not supplied".
+    design_only = (
+        "3 requirements were assessed against the policies for design only: "
+        "whether they are met in operation was not tested."
+    )
+    assert overview["scope_limitations"] == [design_only]
     conclusion = _payload(fake, "agent:report_conclusion")
+    assert conclusion["scope_limitations"] == [design_only]
     assert conclusion["requirements"]["answered_during_fieldwork"] == 0
     assert conclusion["requirements"]["assessed_against_policies_for_design_only"] == 3
     assert report._recorded_work(conclusion["statistics"]) == (
         "Fieldwork recorded 1 confirmed finding across a design assessment of 3 of "
         "3 requirements against the policies named."
     )
+
+
+def test_only_requirements_read_in_the_policies_alone_carry_the_design_limitation():
+    assert report._design_only_limitation({"requirements_design_only": 0}) == []
+    assert report._design_only_limitation(None) == []
+    assert report._design_only_limitation({"requirements_design_only": 1}) == [
+        "1 requirement was assessed against the policies for design only: "
+        "whether it is met in operation was not tested."
+    ]
 
 
 # --------------------------------------------------------------------------- #

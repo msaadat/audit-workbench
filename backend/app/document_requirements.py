@@ -379,7 +379,9 @@ def retrieve_candidates_for_requirement(
             candidate: dict[str, object] = {
                 "candidate_id": f"T{counter}",
                 "document_id": target_id,
-                "title": str(item.get("title") or doc.get("title") or doc.get("source") or target_id),
+                # The name prose gives the document, which the verdict repeats:
+                # handed the intake slug, it wrote "the outsourcing-policy".
+                "title": documents.prose_name(workspace, doc, target_id),
                 "category": str(doc.get("category") or ""),
                 "page": int(item.get("page") or 1),
                 "start_character": int(item.get("start_character") or 0),

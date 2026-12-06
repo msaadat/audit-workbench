@@ -2749,7 +2749,7 @@ def _document_titles(workspace: Workspace, document_ids: Iterable[str]) -> list[
         if key and key not in named:
             named[key] = {
                 "id": key,
-                "title": documents.reference_name(document, key),
+                "title": documents.prose_name(workspace, document, key),
                 "sha1": (document or {}).get("sha1"),
             }
     return list(named.values())
@@ -3023,10 +3023,14 @@ def _finding_criterion(
                 {
                     "id": reference,
                     "source": (
-                        documents.reference_name(source) if source is not None
+                        documents.prose_name(workspace, source) if source is not None
                         else str(register.get("title") or register_id)
                     ),
-                    **{key: item.get(key) for key in _FINDING_REQUIREMENT_FIELDS},
+                    **{
+                        key: requirement_registers.stated(item.get(key))
+                        if key != "section" else requirement_registers.section_name(item.get(key))
+                        for key in _FINDING_REQUIREMENT_FIELDS
+                    },
                 },
                 reference,
                 {"criterion_ref": reference},
@@ -3099,6 +3103,14 @@ _GAP_CITATIONS = 4
 _GAP_EXCERPT_CHARACTERS = 400
 
 
+def _without_candidate_marks(value: object) -> str:
+    """A gap verdict's text without the ``[T1]`` marks that tie it to the
+    candidates it was judged on; a finding names the policy instead."""
+
+    text = re.sub(r"\s*\[T\d+(?:\s*,\s*T\d+)*\]", "", str(value or ""))
+    return " ".join(text.split())
+
+
 def _finding_gap_material(
     workspace: Workspace,
     observation: Mapping[str, object],
@@ -3114,6 +3126,8 @@ def _finding_gap_material(
     result is what those policies were found to require, or not, with the
     passages the verdict cited.
     """
+
+    from ... import requirement_registers
 
     target_ids = list((column.get("assessment") or {}).get("target_document_ids") or ())
     policies = _document_titles(workspace, target_ids)
@@ -3135,19 +3149,20 @@ def _finding_gap_material(
     }
     result = {
         "assessment": "design coverage",
-        "verdict": cell.get("value"),
+        "verdict": requirement_registers.VALUE_LABELS.get(
+            str(cell.get("value") or ""), cell.get("value")
+        ),
         "state": cell.get("state"),
         "assessed_by": "auditor" if cell.get("by") != "model" else "assistant",
         "assessed_at": cell.get("at"),
         "policies_read": policies,
-        "rationale": str(detail.get("rationale") or ""),
-        "gap": str(detail.get("gap") or cell.get("note") or ""),
-        "passages": [
+        "rationale": _without_candidate_marks(detail.get("rationale")),
+        "gap": _without_candidate_marks(detail.get("gap") or cell.get("note")),
+        "policy_wording": [
             {
-                "document": names.get(str(citation.get("document_id")))
+                "policy": names.get(str(citation.get("document_id")))
                 or str(citation.get("title") or ""),
-                "page": int(citation.get("page") or 1),
-                "excerpt": str(citation.get("excerpt") or "")[:_GAP_EXCERPT_CHARACTERS],
+                "wording": str(citation.get("excerpt") or "")[:_GAP_EXCERPT_CHARACTERS],
             }
             for citation in (detail.get("target_citations") or ())[:_GAP_CITATIONS]
             if isinstance(citation, Mapping)

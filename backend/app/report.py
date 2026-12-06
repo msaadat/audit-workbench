@@ -116,8 +116,36 @@ def _coverage(workspace: Workspace, in_scope: _Criteria) -> dict:
             _assessed_for_design(workspace, item) for item in requirements
         ),
         "requirements_tested": sum(bool(item.procedures) for item in requirements),
+        # Read in the policies and nothing else: neither answered on a visit
+        # nor tested. Their operation is the one limitation the work states.
+        "requirements_design_only": sum(
+            _assessed_for_design(workspace, item)
+            and not _answered(workspace, item)
+            and not item.procedures
+            for item in requirements
+        ),
         "requirement_results": requirement_results,
     }
+
+
+def _design_only_limitation(coverage: dict | None) -> list[str]:
+    """The limitation a design assessment carries, stated once.
+
+    With nothing recorded against a test, the opening wrote its own
+    limitations from what the context lacked — "operating evidence was not
+    supplied", "transaction populations were not supplied" — over a scope that
+    already said the work read policies for design. What such work leaves
+    open is one thing, and it is said once.
+    """
+
+    count = int((coverage or {}).get("requirements_design_only") or 0)
+    if not count:
+        return []
+    return [
+        f"{counted(count, 'requirement')} {verb(count, 'was', 'were')} assessed against "
+        "the policies for design only: whether "
+        f"{verb(count, 'it is', 'they are')} met in operation was not tested."
+    ]
 
 _PLANNING_FIELDS = ("objective", "entity", "period", "scope", "materiality")
 
@@ -977,6 +1005,7 @@ def _limitation_texts(context: dict) -> list[str]:
             if str(item.get("text") or "").strip()
         )
     )
+    texts.extend(_design_only_limitation(context.get("coverage")))
     if context.get("preliminary"):
         texts.extend(_coverage_warnings(context.get("incomplete_coverage") or {}))
     return texts
@@ -1354,7 +1383,12 @@ OVERVIEW_SYSTEM = (
     "words, so group them by what was missing — operating evidence, approval "
     "records, sourcing documentation, and so on — and say what each gap prevents "
     "the report from concluding. Reproducing the list is not a disclosure; a "
-    "reader will not read twenty bullets.\n"
+    "reader will not read twenty bullets. Disclose only what "
+    "`scope_limitations` holds: a field the context leaves blank — the "
+    "entity's name, the period, a methodology — is not a limitation of the "
+    "work, and evidence the scope never called for is not missing. Where "
+    "`scope_limitations` is empty, write the one bullet `No scope limitations "
+    "were recorded.`\n"
     "`coverage` counts what the work concluded on: controls tested, and "
     "requirements answered by the auditor during fieldwork. An answered "
     "requirement is performed work with a result, and is coverage as a test "

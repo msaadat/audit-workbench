@@ -65,6 +65,47 @@ def reference_name(document: object, fallback: str = "") -> str:
     return stem
 
 
+_TITLE_WORDS = re.compile(r"[A-Za-z][A-Za-z'&-]*")
+_TITLE_FILLER = {"a", "an", "and", "for", "in", "of", "on", "the", "to", "with", "or", "by"}
+
+
+def stated_title(workspace: Workspace, document: Mapping[str, Any] | None) -> str:
+    """The title a document gives itself on its first line, or ``""``.
+
+    A file named "cloud-onboarding-sop.txt" reads in prose as "cloud
+    onboarding sop"; its first line says "Cloud Onboarding Standard Operating
+    Procedure". The line is taken only when it reads as a title — short, not
+    a sentence, its words capitalized — and shares a word with the file name,
+    so a running head ("Confidential", "Page 1 of 3") is never taken for one.
+    """
+
+    if not isinstance(document, Mapping) or not document.get("id"):
+        return ""
+    extracted = cached_extraction(workspace, str(document["id"]))
+    pages = (extracted or {}).get("pages") or []
+    first = pages[0] if pages and isinstance(pages[0], Mapping) else None
+    text, _origin = page_effective_text(first)
+    line = next((value.strip(" #*\t") for value in text.splitlines() if value.strip(" #*\t")), "")
+    words = _TITLE_WORDS.findall(line)
+    if not line or len(line) > 100 or not 2 <= len(words) <= 14 or line[-1] in ".:;,":
+        return ""
+    significant = [word for word in words if word.lower() not in _TITLE_FILLER]
+    capitalized = all(word[0].isupper() for word in significant)
+    if not significant or not words[0][0].isupper() or not (capitalized or len(words) <= 8):
+        return ""
+    stem = {word.lower() for word in _TITLE_WORDS.findall(reference_name(document))}
+    if not stem & {word.lower() for word in significant}:
+        return ""
+    return line
+
+
+def prose_name(workspace: Workspace, document: Mapping[str, Any] | None, fallback: str = "") -> str:
+    """The name report prose gives a document: its own title, else its file
+    name read as words (:func:`reference_name`)."""
+
+    return stated_title(workspace, document) or reference_name(document, fallback)
+
+
 MIN_TEXT_CHARACTERS = 40
 #: Fraction of a PDF page covered by picture/diagram regions above which the
 #: page is treated as visual-layout (e.g. swimlane flowcharts) and routed to
