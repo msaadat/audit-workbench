@@ -80,8 +80,8 @@ population. It is stored in the result's evidence sidecar under the same
 
 The choke points are the assistant context builders and the bounded agent
 context bundles. The machinery is named `ContextPrivacy` in code, which predates
-this framing. Interactive scratch compute (`query_table` and `run_python`) in
-both the assistant coordinator and `AgentLoop`'s `ReadToolSession` runs outside
+this framing. Interactive scratch compute (`query_table` and `run_python` in
+the assistant coordinator, `run_python` in `AgentLoop`'s `ReadToolSession`) runs outside
 the worker `ContextPrivacy` bundles: computation still runs locally in Polars or
 the guarded sandbox and returns bounded `model_context.project_frame` previews
 (capped at `MODEL_PREVIEW_ROWS = 40`, reporting `truncated`), while durable
@@ -751,7 +751,8 @@ frontend/src/
     back into the transcript.
 - The read tools are registered once in `assistant.READ_TOOLS`; the steering
   loop shares the same registry through `assistant_tools`, including bounded
-  read-only local compute (`query_table`, `run_python`) run with
+  read-only local compute (`run_python`; `query_table` stays the chat's, its
+  spec the largest read schema and seldom called by the loop) run with
   `record_artifacts=False` and `isolate_python=True` (enforcing subprocess
   timeout isolation even in single-user mode so a runaway snippet cannot wedge
   the workspace worker thread). `run_analytics` remains a registered compute

@@ -1405,7 +1405,6 @@ def test_agent_loop_can_run_bounded_read_only_compute_without_chat_artifacts(
 ):
     ws = workspace_with_data
     script = LoopScript(
-        tool_turn("query_table", {"table": "transactions", "limit": 5}, "call_q"),
         tool_turn(
             "run_python",
             {"title": "Row count", "code": "result = transactions.select(pl.len().alias('n'))"},
@@ -1420,17 +1419,22 @@ def test_agent_loop_can_run_bounded_read_only_compute_without_chat_artifacts(
 
     assert run["status"] == "completed"
     trace = run.get("loop_trace") or []
-    assert [item["tool"] for item in trace[:2]] == ["query_table", "run_python"]
-    assert all(item["ok"] for item in trace[:2])
+    assert [item["tool"] for item in trace[:1]] == ["run_python"]
+    assert trace[0]["ok"]
     # ReadToolSession runs with record_artifacts=False and isolate_python=True.
     loop_instance = agent_loop.AgentLoop(ws, run, None)
     assert loop_instance.reads._assistant.record_artifacts is False
     assert loop_instance.reads._assistant.isolate_python is True
-    loop_instance.reads.dispatch("query_table", {"table": "transactions", "limit": 2})
+    loop_instance.reads.dispatch(
+        "run_python", {"code": "result = transactions.head(2)"}
+    )
     assert loop_instance.reads._assistant.artifacts == []
-    # Compute tools do not count toward max_read_turns.
-    assert "query_table" not in loop_instance._read_only_turn_names
+    # Compute does not count toward max_read_turns.
     assert "run_python" not in loop_instance._read_only_turn_names
+    # The declarative query stays the chat's; the loop asks run_python.
+    assert "query_table" not in loop_instance._read_names
+    with pytest.raises(LookupError):
+        loop_instance.reads.dispatch("query_table", {"table": "transactions"})
     # Isolated subprocess enforces timeout even in single-user mode.
     monkeypatch.setenv("WORKBENCH_SANDBOX_TIMEOUT_SECONDS", "1")
     with pytest.raises(Exception, match="longer than 1s|stopped"):

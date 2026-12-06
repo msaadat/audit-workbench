@@ -23,12 +23,15 @@ from typing import Any
 from .workspaces import Workspace
 
 #: The reads the loop is given. Includes bounded read-only local compute
-#: (``query_table``, ``run_python``) so the steering loop can inspect data
-#: hypotheses or test Polars logic before authoring or editing Data Tests,
-#: findings, or revisions (``run_analytics`` is already a registered compute
-#: action reachable through ``run_action``). These calls run locally with
-#: ``record_artifacts=False`` and return bounded model previews without creating
-#: chat artifacts or mutating the workspace.
+#: (``run_python``) so the steering loop can inspect data hypotheses or test
+#: Polars logic before authoring or editing Data Tests, findings, or revisions
+#: (``run_analytics`` is already a registered compute action reachable through
+#: ``run_action``). It runs locally with ``record_artifacts=False`` and returns
+#: bounded model previews without creating chat artifacts or mutating the
+#: workspace. ``query_table`` stays the chat's: its declarative spec is the
+#: largest read schema (1,101 characters, resent every turn) and the 6d spike's
+#: loop called it 8 times against 110 for ``run_python``, which answers the
+#: same questions.
 #: ``get_latest_run`` stays the chat's: the loop reads runs with its own
 #: ``inspect_run``, whose run id may be omitted for the latest.
 LOOP_READ_TOOL_NAMES = (
@@ -40,7 +43,6 @@ LOOP_READ_TOOL_NAMES = (
     "read_document",
     "get_table_schemas",
     "get_table_profile",
-    "query_table",
     "run_python",
     "list_artifacts",
     "get_artifact",

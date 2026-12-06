@@ -138,12 +138,12 @@ class AgentLoop(BaseRunner):
         self._read_names = {
             str(schema["function"]["name"]) for schema in loop_tool_schemas()
         }
-        # Exploratory compute tools (query_table, run_python) are active work
-        # (e.g., refining a Polars check before editing a Data Test) rather than
-        # passive workspace reads, so they do not trip the read-only nudge; the
-        # loop's turn and tool-call budgets still cap them.
+        # Exploratory compute (run_python) is active work (e.g., refining a
+        # Polars check before editing a Data Test) rather than a passive
+        # workspace read, so it does not trip the read-only nudge; the loop's
+        # turn and tool-call budgets still cap it.
         self._read_only_turn_names = (
-            self._read_names - {"query_table", "run_python"}
+            self._read_names - {"run_python"}
         ) | {"describe_action"}
         self._finish: dict | None = None
         # Consecutive turns whose every tool call was a read. Reading is the

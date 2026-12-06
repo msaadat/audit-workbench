@@ -5,7 +5,7 @@ import urllib.error
 import polars as pl
 import pytest
 
-from app import analysis_results, assistant, assistant_settings, documents, llm, tooling, workspaces
+from app import analysis_results, assistant, assistant_settings, data_tests, documents, llm, tooling, workspaces
 from app.agent import store
 from app.analysis_payloads import compute_payload
 from app.routes import assistant_routes
@@ -507,6 +507,45 @@ def test_analysis_area_reports_recorded_outcomes_without_re_running(workspace_wi
     assert sum(content["counts"][name] for name in buckets) == 1
     assert content["counts"]["current"] == 1
     assert content["counts"]["stale"] == 0
+
+
+def test_fieldwork_area_reads_the_tests_and_their_results(workspace_with_data):
+    """Fieldwork is the tests; the legacy work program left it always empty."""
+    ws = workspace_with_data
+    row = ws.add_rcm({"risk": "Duplicate invoices may be paid"})
+    ws.save()
+    ran = data_tests.create(ws, {
+        "title": "Duplicate invoices", "objective": "Identify duplicate invoices",
+        "rcm_id": row["id"],
+        "engine": "analytics", "table_refs": ["transactions"],
+        "spec": {"test_id": "duplicates", "params": {"columns": ["invoice_no"]}},
+    })
+    data_tests.run(ws, ran["id"])
+    unrun = data_tests.create(ws, {
+        "title": "Invoice numbers", "objective": "Identify reused invoice numbers",
+        "engine": "analytics", "table_refs": ["transactions"],
+        "spec": {"test_id": "duplicates", "params": {"columns": ["invoice_no"]}},
+    })
+    current = workspaces.load_workspace(ws.id)
+    before_revision = current.revision
+
+    content, artifact = assistant._Session(current).inspect_audit_artifacts(
+        {"area": "fieldwork"}
+    )
+
+    assert artifact is None
+    assert "legacy_work_program_items" not in content
+    tests = {test["id"]: test for test in content["data_tests"]["tests"]}
+    assert content["data_tests"]["total"] == 2
+    assert tests[ran["id"]]["rcm_id"] == row["id"]
+    assert tests[ran["id"]]["status"] == "completed_with_exception"
+    assert tests[ran["id"]]["exception_count"] > 0
+    assert tests[ran["id"]]["result_stale"] is False
+    assert tests[unrun["id"]]["status"] == "ready"
+    assert "exception_count" not in tests[unrun["id"]]
+    assert sum(content["data_tests"]["by_status"].values()) == 2
+    assert content["document_tests"]["total"] == 0
+    assert workspaces.load_workspace(ws.id).revision == before_revision
 
 
 def test_query_tool_shows_bounded_rows_for_aggregated_and_raw_results(workspace_with_data):

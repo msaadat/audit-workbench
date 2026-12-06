@@ -845,26 +845,7 @@ class _Session:
                 "truncated": len(self.workspace.rcm) > 50,
             }, None
         if area == "fieldwork":
-            return {
-                "total": len(self.workspace.work_program),
-                "items": [
-                    {
-                        key: self._text(item.get(key), 1_500)
-                        for key in (
-                            "id",
-                            "title",
-                            "objective",
-                            "procedure",
-                            "status",
-                            "conclusion",
-                            "review_status",
-                        )
-                        if item.get(key) not in (None, "")
-                    }
-                    for item in self.workspace.work_program[:50]
-                ],
-                "truncated": len(self.workspace.work_program) > 50,
-            }, None
+            return self._fieldwork(), None
         if area == "findings":
             return {
                 "total": len(self.workspace.findings),
@@ -932,6 +913,96 @@ class _Session:
             "Audit artifact area must be overview, planning, rcm, fieldwork, "
             "findings, report, or analysis."
         )
+
+    def _fieldwork(self) -> dict:
+        """The tests and what their runs concluded, one line each.
+
+        Fieldwork is the Data and Document Tests linked to criteria; the
+        legacy work program is counted only where a workspace still holds one.
+        Reading it here reported every engagement's fieldwork as empty.
+        """
+
+        from . import data_tests, doc_tests
+
+        def link(test: dict) -> dict:
+            return {
+                key: test.get(key)
+                for key in ("rcm_id", "criterion_ref")
+                if test.get(key)
+            }
+
+        stored_data = list(self.workspace.data_tests)
+        data_rows = []
+        for test in stored_data[:50]:
+            evaluation = test.get("evaluation") or {}
+            ran = str(evaluation.get("state") or "not_run") != "not_run"
+            data_rows.append(
+                {
+                    "id": test.get("id"),
+                    "title": self._text(test.get("title"), 300),
+                    **link(test),
+                    "status": data_tests.project_status(test),
+                }
+                | (
+                    {
+                        "ran_at": evaluation.get("ran_at"),
+                        "exception_count": int(evaluation.get("exception_count") or 0),
+                        "open_exceptions": data_tests.open_exception_count(test),
+                        "result_stale": data_tests.result_stale(self.workspace, test),
+                    }
+                    if ran
+                    else {}
+                )
+            )
+        stored_documents = doc_tests.list_tests(self.workspace)
+        document_rows = []
+        for test in stored_documents[:50]:
+            states: dict[str, int] = {}
+            for item in test.get("items") or []:
+                state = doc_tests.project_item_state(item)
+                states[state] = states.get(state, 0) + 1
+            document_rows.append(
+                {
+                    "id": test.get("id"),
+                    "title": self._text(test.get("title"), 300),
+                    "kind": test.get("kind"),
+                    **link(test),
+                    "status": test.get("status"),
+                    "items_by_state": states,
+                }
+            )
+
+        def by_status(tests: list[dict], status) -> dict:
+            counts: dict[str, int] = {}
+            for test in tests:
+                key = str(status(test) or "draft")
+                counts[key] = counts.get(key, 0) + 1
+            return counts
+
+        payload = {
+            "data_tests": {
+                "total": len(stored_data),
+                "by_status": by_status(stored_data, data_tests.project_status),
+                "tests": data_rows,
+                "truncated": len(stored_data) > 50,
+            },
+            "document_tests": {
+                "total": len(stored_documents),
+                "by_status": by_status(stored_documents, lambda test: test.get("status")),
+                "tests": document_rows,
+                "truncated": len(stored_documents) > 50,
+            },
+            "note": (
+                "'ready' means written and never run. A data test's "
+                "exception_count is what its run flagged; open_exceptions is "
+                "what still stands after the auditor's rulings; result_stale "
+                "means its tables or definition changed after the run. Read "
+                "one test with get_artifact for its definition and results."
+            ),
+        }
+        if self.workspace.work_program:
+            payload["legacy_work_program_items"] = len(self.workspace.work_program)
+        return payload
 
     def get_table_schemas(self, args: dict):
         return {
