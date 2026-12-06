@@ -222,6 +222,9 @@ def hydrate(workspace: Workspace) -> dict:
         "updated": None,
         "generation_warnings": [],
         "workflow_parent_sha1": None,
+        # Who generated it and from what (framework 1c); outside the material
+        # projection, so carrying it changes no hash.
+        "provenance": None,
     }
     stored = workspace.report or {}
     current = {**defaults, **{key: stored[key] for key in defaults if key in stored}}
@@ -1756,8 +1759,20 @@ def generate(
     current = hydrate(workspace)
     had_edits = bool(current["markdown"] and current["edited"])
     timestamp = _now()
+    from .artifact_provenance import computed
+
+    # What the draft was assembled from that a reader can check against: the
+    # findings it carries and the memorandum (live, so never held stale).
+    carried = [
+        f"finding:{item['id']}"
+        for item in workspace.findings
+        if item.get("auditor_confirmed") and item.get("id")
+    ]
     workspace.report = {
         **current,
+        "provenance": computed(
+            workspace, computation="report", derived_from=["planning:apm", *carried]
+        ),
         "generated_markdown": candidate,
         "generated_at": timestamp,
         "generated_by_run": run_id,
@@ -1788,8 +1803,12 @@ def update(workspace: Workspace, changes: dict) -> dict:
         raise WorkspaceError(f"Unknown report field: {sorted(unknown)[0]}.")
     current = hydrate(workspace)
     if "markdown" in changes:
+        from .artifact_provenance import edited_by_person
+        from .workspaces import _editor_id
+
         current["markdown"] = str(changes["markdown"] or "")
         current["edited"] = current["markdown"] != current["generated_markdown"]
+        current["provenance"] = edited_by_person(current, user_id=_editor_id())
     current["updated"] = _now()
     workspace.report = current
     workspace.save()

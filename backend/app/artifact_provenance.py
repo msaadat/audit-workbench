@@ -41,7 +41,9 @@ pretended to be a parent.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
@@ -123,6 +125,90 @@ def stamp(
         "derived_from": {str(ref): str(value) for ref, value in dict(parents or {}).items()},
         "at": _now(),
     }
+
+
+#: The run unit executing on this thread, if any: set by the scheduler around
+#: every unit (``WorkflowRunner``), read by :func:`computed`. A deterministic
+#: computation is reached both by a run's unit and by a person's request (the
+#: roll-up button, regenerating the report), and only the caller knows which.
+_ACTING: ContextVar[dict | None] = ContextVar("artifact_provenance_acting", default=None)
+
+
+@contextmanager
+def acting(*, run_id: str | None, capability: str, unit_id: str) -> Iterator[None]:
+    """Mark what runs inside as one run unit's work."""
+
+    token = _ACTING.set(
+        {"run_id": str(run_id) if run_id else None, "capability": str(capability), "unit_id": str(unit_id)}
+    )
+    try:
+        yield
+    finally:
+        _ACTING.reset(token)
+
+
+def acting_unit() -> dict | None:
+    """The run unit executing on this thread, or ``None`` for a person's request."""
+
+    unit = _ACTING.get()
+    return dict(unit) if unit else None
+
+
+def computed(
+    workspace: Any,
+    *,
+    computation: str,
+    derived_from: Iterable[str] = (),
+    memo: dict[str, str | None] | None = None,
+) -> dict:
+    """The block a deterministic computation writes on what it commits.
+
+    No worker and no proposal: the producer is the run unit executing it (see
+    :func:`acting`), else the person whose request ran it, and ``computation``
+    names what was computed (``rollup``, ``working_paper``, ``report``). The
+    parents are hashed now, through the projection every commit guard uses; a
+    ref that no longer projects is left out rather than stamped with nothing.
+    ``memo`` shares the hashes across a batch (a roll-up's observations).
+    """
+
+    from .artifact_hashes import parent_hashes
+
+    cache = memo if memo is not None else {}
+    parents: dict[str, str] = {}
+    for ref in dict.fromkeys(str(value) for value in derived_from if str(value or "").strip()):
+        if ref not in cache:
+            try:
+                cache[ref] = parent_hashes(workspace, [ref])[ref]
+            except Exception:
+                cache[ref] = None
+        if cache[ref]:
+            parents[ref] = str(cache[ref])
+    unit = _ACTING.get()
+    if unit:
+        produced_by = {"by": "agent", **unit, "computation": str(computation)}
+    else:
+        from .workspaces import _editor_id
+
+        produced_by = {"by": "person", "user_id": _editor_id() or None, "computation": str(computation)}
+    return {
+        "schema": STAMP_SCHEMA,
+        "produced_by": produced_by,
+        "derived_from": parents,
+        "at": _now(),
+    }
+
+
+def edited(record: Mapping | None) -> dict:
+    """The block after a write whose caller does not say whose it is: the
+    executing run unit's (:func:`acting`) when there is one, else the person's.
+    For shared writers that both a run and a person reach."""
+
+    unit = _ACTING.get()
+    if unit:
+        return _edited(record, {"by": "agent", **unit, "at": _now()}, author={"by": "unknown"})
+    from .workspaces import _editor_id
+
+    return edited_by_person(record, user_id=_editor_id())
 
 
 def authored_by_person(*, user_id: str | None = None) -> dict:
@@ -405,6 +491,10 @@ def coverage_by_kind(entries: Iterable[Mapping]) -> dict[str, dict[str, int]]:
 __all__ = [
     "FIELD",
     "STAMP_SCHEMA",
+    "acting",
+    "acting_unit",
+    "computed",
+    "edited",
     "authored_by_person",
     "authored_by_run",
     "coverage_by_kind",

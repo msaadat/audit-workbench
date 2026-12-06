@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from . import (
     analysis_promotion,
+    artifact_provenance,
     control_gaps,
     column_coverage,
     criteria,
@@ -1140,6 +1141,13 @@ def rollup(
             "requirement_registers": workspace.requirement_registers,
         })
     )
+    # Each observation as it stood, so only those this pass raises or changes
+    # are stamped as its work (framework 1c): a save for one changed
+    # observation must not re-attribute every other to this roll-up.
+    observations_before = {
+        str(item.get("id")): canonical_sha1(material_projection(item))
+        for item in workspace.observations
+    }
     documents_to_write: dict[str, dict] = {}
     rows = []
     selected_rcm_ids = None if rcm_ids is None else set(rcm_ids)
@@ -1237,6 +1245,7 @@ def rollup(
         })
     )
     if persist and after_sha1 != before_sha1:
+        _stamp_observations(workspace, observations_before)
         # Document Tests are separate files, so their recomputed outcome is
         # written back explicitly rather than riding the workspace save. The
         # single coordinated revision bump is the workspace save below.
@@ -1244,6 +1253,38 @@ def rollup(
             doc_tests.write_test(workspace, test)
         workspace.save()
     return {"rows": rows, "coverage": coverage(workspace, document_tests=test_index)}
+
+
+def observation_parents(observation: Mapping) -> list[str]:
+    """What an observation was raised from: the procedure whose result it
+    reports, else the criterion it stands on (a risk with no control, a
+    register's answer or a gap verdict)."""
+
+    execution_ref = str(observation.get("execution_ref") or "")
+    kind = execution_ref.split(":", 1)[0]
+    test_id = str(observation.get("test_id") or "")
+    if kind in ("datatest", "doctest") and test_id:
+        return [f"{kind}:{test_id}"]
+    criterion = str(observation.get("criterion_ref") or "")
+    if criterion:
+        return [criterion]
+    rcm_id = str(observation.get("rcm_id") or "")
+    return [f"rcm:{rcm_id}"] if rcm_id else []
+
+
+def _stamp_observations(workspace: Workspace, before: Mapping[str, str]) -> None:
+    """Stamp the observations this roll-up raised or changed."""
+
+    memo: dict[str, str | None] = {}
+    for item in workspace.observations:
+        if before.get(str(item.get("id"))) == canonical_sha1(material_projection(item)):
+            continue
+        item["provenance"] = artifact_provenance.computed(
+            workspace,
+            computation="rollup",
+            derived_from=observation_parents(item),
+            memo=memo,
+        )
 
 
 def _tally(test_rollups: list[dict]) -> dict:

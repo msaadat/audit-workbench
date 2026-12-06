@@ -566,9 +566,17 @@ def rcm_paper_index(workspace: Workspace) -> dict[str, str]:
 def generate_rcm(workspace: Workspace, rcm_id: str) -> dict:
     from .workspace_transactions import mutate, parent_hashes
 
+    from .artifact_provenance import computed
+
     paper = render_rcm(workspace, rcm_id)
     expected = parent_hashes(workspace, [f"rcm:{rcm_id}"])
     paper["workflow_parent_sha1"] = expected[f"rcm:{rcm_id}"]
+    # Who generated it (a run's unit or a person) and the row it was guarded
+    # on — the same hash the commit below checks (framework 1c).
+    paper["provenance"] = {
+        **computed(workspace, computation="working_paper"),
+        "derived_from": dict(expected),
+    }
 
     def commit(fresh: Workspace) -> dict:
         path = fresh.root / "WorkingPapers" / f"{rcm_id}.json"

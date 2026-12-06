@@ -1593,7 +1593,7 @@ def validate_analysis_map(payload: dict, chunks: list[dict], source_sha1: str) -
 def persist_analysis(workspace: Workspace, document: dict, extracted: dict, output: dict,
                      *, provider: str | None, model: str | None, action: str = "analyze",
                      coverage: dict | None = None, agent_run_id: str | None = None,
-                     unit_id: str | None = None) -> dict:
+                     unit_id: str | None = None, provenance: dict | None = None) -> dict:
     from .documents import utcnow
     document_id = document["id"]
     with document_lock(workspace, document_id):
@@ -1629,6 +1629,9 @@ def persist_analysis(workspace: Workspace, document: dict, extracted: dict, outp
             # this artifact, so an interrupted commit is proven applied rather
             # than repeated into a second artifact.
             "agent_run_id": agent_run_id, "unit_id": unit_id,
+            # The file model's block (framework 1c): the run unit's stamp, with
+            # its worker and the parents its commit was guarded on.
+            **({"provenance": dict(provenance)} if provenance else {}),
             "abstract_markdown": str(output.get("abstract_markdown") or "").strip(),
             "summary_markdown": str(output.get("summary_markdown") or "").strip(),
             "summary_origin": str(output.get("summary_origin") or "model"),

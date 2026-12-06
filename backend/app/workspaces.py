@@ -192,6 +192,8 @@ def _apply_provenance(item: dict, payload: dict) -> dict:
         item["created_by"] = "agent"
     if payload.get("semantic_id"):
         item["semantic_id"] = str(payload["semantic_id"])
+    if isinstance(payload.get("provenance"), dict):
+        item["provenance"] = dict(payload["provenance"])
     return item
 
 
@@ -2422,6 +2424,7 @@ class Workspace:
         allowed = {
             "context", "apm_markdown", "cycle", "agent_run_id", "created_by",
             "workflow_basis_sha1", "workflow_parents", "provenance",
+            "context_provenance",
         }
         unknown = set(changes) - allowed
         if unknown:
@@ -2431,7 +2434,10 @@ class Workspace:
         # commit was guarded on. It is provenance, so an auditor's own save
         # never touches it and never clears it.
         if not agent and (
-            {"agent_run_id", "created_by", "workflow_basis_sha1", "workflow_parents", "provenance"}
+            {
+                "agent_run_id", "created_by", "workflow_basis_sha1", "workflow_parents",
+                "provenance", "context_provenance",
+            }
             & set(changes)
         ):
             raise WorkspaceError("Planning provenance is managed by the workbench.")
@@ -2445,6 +2451,19 @@ class Workspace:
             if not isinstance(context, dict):
                 raise WorkspaceError("Planning context must be an object.")
             self.planning["context"].update(context)
+            # The context's own provenance (framework 1c), beside the
+            # memorandum's: the run that synthesised it, or the person who
+            # edited it. Kept outside the context's fields, which are what
+            # the context page draws and what ``planning:context`` hashes.
+            if "context_provenance" in changes:
+                self.planning["context_provenance"] = dict(changes["context_provenance"] or {})
+            elif not agent:
+                self.planning["context_provenance"] = artifact_provenance.edited_by_person(
+                    {"provenance": self.planning.get("context_provenance")}
+                    if self.planning.get("context_provenance")
+                    else None,
+                    user_id=_editor_id(),
+                )
         if "cycle" in changes:
             self.planning["cycle"] = self._stamped_cycle(changes["cycle"], agent=agent)
         for key in (

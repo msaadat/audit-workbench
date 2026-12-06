@@ -1734,6 +1734,19 @@ def commit_result(
                 "dataset_fingerprints", "source_sha1", "result_sha1",
             )
         }
+        # Who ran it, from which frames. On ``last_run``, not the result file,
+        # whose ``result_sha1`` covers every key; and not derived from the
+        # test, whose projection carries ``last_run`` and would read the run
+        # stale the moment it was recorded.
+        joins = {str(join.get("name")) for join in fresh.joins}
+        latest["provenance"] = artifact_provenance.computed(
+            fresh,
+            computation="data_test_run",
+            derived_from=[
+                f"join:{name}" if name in joins else f"table:{name}"
+                for name in sorted(candidate.get("dataset_fingerprints") or {})
+            ],
+        )
         item.pop("runs", None)
         item["last_run"] = latest
         # Running records what the run found and nothing else. Concluding is a

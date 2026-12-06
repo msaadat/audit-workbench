@@ -448,9 +448,11 @@ def test_execute_endpoint_records_the_same_contract_as_a_workflow_run(
     assert stored["input_sha1"] == analysis_input_sha1(fresh, fresh.analyses[0])
     # The durable record is the bounded contract and nothing else: result rows
     # live in the evidence sidecar, never on the definition.
+    # The provenance block (framework 1c) is written at the record, beside it.
     assert set(stored) == set(
         run_analysis(fresh, fresh.analyses[0], run_id="run-1").result
-    )
+    ) | {"provenance"}
+    assert stored["provenance"]["produced_by"]["by"] == "person"
     assert "frame" not in stored and "exceptions" not in stored
     assert analyses_summary_payload(fresh)["counts"]["not_run"] == 0
 

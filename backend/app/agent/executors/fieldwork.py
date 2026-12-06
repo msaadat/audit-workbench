@@ -27,6 +27,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ... import (
+    artifact_provenance,
     cycle_vouching,
     data_tests,
     doc_tests,
@@ -348,6 +349,27 @@ def run_document_test(
 # --------------------------------------------------------------------------- #
 # fieldwork.document_qa executor (P7F.3)
 # --------------------------------------------------------------------------- #
+def _stamp_item(
+    workspace: Workspace, test_id: str, item_id: str, request: ExecutorRequest, run_id: str | None
+) -> dict:
+    """Record on a Document Test item which run unit evaluated it (framework 1c).
+
+    The item was made by the test's generation; answering or vouching it
+    revises it, so the block keeps that producer and names this unit as the
+    edit, with its worker and proposal.
+    """
+
+    test = doc_tests.load_test(workspace, test_id)
+    item = next(
+        (value for value in test.get("items") or [] if str(value.get("id")) == item_id), None
+    )
+    if item is None:
+        return {}
+    item["provenance"] = artifact_provenance.revised_by_run(item, request, run_id=run_id)
+    doc_tests.save_test(workspace, test)
+    return item
+
+
 DOCUMENT_QA_EXECUTOR_ID = "fieldwork.document_qa"
 def document_qa_answer_ref(
     test_id: str,
@@ -558,7 +580,7 @@ def execute_document_qa(request: ExecutorRequest, raw_target: object) -> Executo
                     generated_by=target.run_id,
                 )
             )
-        return doc_tests.commit_llm_assessment(
+        doc_tests.commit_llm_assessment(
             fresh,
             target.test_id,
             target.item_id,
@@ -572,6 +594,7 @@ def execute_document_qa(request: ExecutorRequest, raw_target: object) -> Executo
             },
             record_index=target.record_index,
         )
+        return _stamp_item(fresh, target.test_id, target.item_id, request, target.run_id)
 
     committed = mutate(
         target.workspace,
@@ -791,7 +814,8 @@ def execute_cycle_vouch(request: ExecutorRequest, raw_target: object) -> Executo
             fresh, test, judgments={target.item_id: judgments}
         )
         doc_tests.save_test(fresh, evaluated)
-        return next(
+        stamped = _stamp_item(fresh, target.test_id, target.item_id, request, target.run_id)
+        return stamped or next(
             (
                 item
                 for item in evaluated.get("items") or []

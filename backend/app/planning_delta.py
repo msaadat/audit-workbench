@@ -141,6 +141,7 @@ def save(
     *,
     document_ids: list[str],
     run_id: str,
+    provenance: dict | None = None,
 ) -> dict:
     """Write one assessment, keyed by the basis it was made against."""
 
@@ -160,6 +161,7 @@ def save(
         "summary": str(assessment.get("summary") or ""),
         "apm_changes": _plain(assessment.get("apm_changes") or []),
         "rcm_changes": _plain(assessment.get("rcm_changes") or []),
+        **({"provenance": dict(provenance)} if provenance else {}),
     }
     write_json_atomic(path(workspace, basis), payload)
     return payload

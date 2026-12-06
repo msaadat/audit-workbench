@@ -1506,6 +1506,11 @@ def _evidence_request(
             "next_action": "Request the listed evidence and attach it to this test item.",
             "created": utcnow(),
             "updated": utcnow(),
+            # Raised by the run unit vouching the test, or the person who
+            # prepared it (framework 1c).
+            "provenance": artifact_provenance.computed(
+                workspace, computation="evidence_request"
+            ),
         }
         workspace.evidence_requests.append(existing)
     else:
@@ -1667,6 +1672,7 @@ def update_evidence_request(
         raise WorkspaceError(f"Evidence request '{request_id}' not found.")
     if status not in {"open", "received", "cancelled"}:
         raise WorkspaceError("Unknown evidence-request status.")
+    request["provenance"] = artifact_provenance.edited_by_person(request, user_id=_editor_id())
     request["status"] = status
     request["auditor_note"] = str(note or "")
     request["updated"] = utcnow()

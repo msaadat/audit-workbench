@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ... import artifact_provenance
 from .. import narration, workflow
 from ...text import plural_word
 from .run_runtime import Cancelled, LimitExceeded, RunRuntime
@@ -679,7 +680,8 @@ class WorkflowRunner:
         for unit in pending:
             self.runtime.checkpoint()
             self.set_unit(stage, unit, "running")
-            self._run_one_pipeline_unit(execution, capability, stage, unit)
+            with self._acting(capability, unit):
+                self._run_one_pipeline_unit(execution, capability, stage, unit)
             # Serialized units can commit workspace state. Rebind the next
             # unit against that committed state instead of retaining a stale
             # stage-start subject and producing a false parent conflict.
@@ -711,13 +713,14 @@ class WorkflowRunner:
         for unit in units:
             self.set_unit(stage, unit, "running")
             try:
-                binding = execution.pipeline_binder(
-                    self.subject,
-                    self.run,
-                    capability,
-                    stage,
-                    unit,
-                )
+                with self._acting(capability, unit):
+                    binding = execution.pipeline_binder(
+                        self.subject,
+                        self.run,
+                        capability,
+                        stage,
+                        unit,
+                    )
             except (Cancelled, LimitExceeded):
                 raise
             except Exception as error:
@@ -741,6 +744,12 @@ class WorkflowRunner:
             runnable.append(unit)
 
         def execute(unit: dict[str, Any]) -> UnitPipelineOutcome:
+            # Set on the thread that runs the unit: a context variable does
+            # not follow work into a pool thread on its own.
+            with self._acting(capability, unit):
+                return run_unit(unit)
+
+        def run_unit(unit: dict[str, Any]) -> UnitPipelineOutcome:
             bound = bindings[str(unit["id"])]
             assert self.unit_pipeline is not None
             return self.unit_pipeline.run(
@@ -1016,13 +1025,14 @@ class WorkflowRunner:
             self.runtime.checkpoint()
             self.set_unit(stage, unit, "running")
             try:
-                result = execution.deterministic_executor(
-                    self.subject,
-                    self.run,
-                    capability,
-                    stage,
-                    unit,
-                )
+                with self._acting(capability, unit):
+                    result = execution.deterministic_executor(
+                        self.subject,
+                        self.run,
+                        capability,
+                        stage,
+                        unit,
+                    )
                 if not isinstance(result, DeterministicUnitResult):
                     raise ValueError(
                         "Deterministic executor must return DeterministicUnitResult."
@@ -1032,6 +1042,16 @@ class WorkflowRunner:
                 raise
             except Exception as error:
                 self.set_unit(stage, unit, "failed", error=str(error))
+
+    def _acting(self, capability: workflow.Capability, unit: Mapping[str, Any]):
+        """What a unit commits is the run's: the stamp a deterministic writer
+        reads (``artifact_provenance.computed``) names this run and unit."""
+
+        return artifact_provenance.acting(
+            run_id=str(self.run.get("id") or "") or None,
+            capability=str(capability.id),
+            unit_id=str(unit.get("id") or ""),
+        )
 
     def _set_deterministic_unit(
         self,

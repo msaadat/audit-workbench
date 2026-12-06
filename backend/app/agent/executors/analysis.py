@@ -297,6 +297,7 @@ def execute_join(request: ExecutorRequest, raw_target: object) -> ExecutorResult
                 "name": join_name(fresh, spec["left"], spec["right"]),
                 "agent_run_id": target.run_id,
                 "semantic_id": join_semantic_id(spec),
+                "provenance": artifact_provenance.stamp(request, run_id=target.run_id),
             }
         )
 
@@ -1100,7 +1101,18 @@ def execute_analysis_run(request: ExecutorRequest, raw_target: object) -> Execut
             expected = str(result.get("input_sha1") or "")
             if actual != expected:
                 raise ParentConflict(f"analysis_input:{target.analysis_id}", expected, actual, fresh.revision)
-        analysis["last_result"] = dict(result)
+        # The result's own stamp (framework 1c): the definition keeps who
+        # made it; this says which run unit computed the conclusion.
+        analysis["last_result"] = {
+            **dict(result),
+            "provenance": artifact_provenance.stamp(
+                request,
+                run_id=target.run_id,
+                derived_from=parent_hashes(
+                    fresh, analysis_results.result_parents(fresh, analysis)
+                ),
+            ),
+        }
         writer.stage(fresh, target.analysis_id, evidence)
         return analysis
 
@@ -1434,6 +1446,7 @@ def execute_analysis_promotion(
                 # Provenance the report and the coverage assertion both read:
                 # this test exists because a saved procedure found something.
                 "source_analysis_id": target.analysis_id,
+                "provenance": artifact_provenance.stamp(request, run_id=target.run_id),
             },
         )
         analysis = _promotion_analysis(fresh, target.analysis_id)

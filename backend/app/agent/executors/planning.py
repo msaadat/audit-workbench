@@ -702,7 +702,13 @@ def execute_planning_context(request: ExecutorRequest, raw_target: object) -> Ex
     target, context, recovered = _validated_context(request, raw_target)
 
     def commit(fresh: Workspace) -> None:
-        fresh.update_planning({"context": context}, agent=True)
+        fresh.update_planning(
+            {
+                "context": context,
+                "context_provenance": artifact_provenance.stamp(request, run_id=target.run_id),
+            },
+            agent=True,
+        )
 
     committed = mutate(
         target.workspace,
@@ -1541,6 +1547,7 @@ def execute_delta(request: ExecutorRequest, raw_target: object) -> ExecutorResul
                 proposal,
                 document_ids=list(target.document_ids),
                 run_id=target.run_id,
+                provenance=artifact_provenance.stamp(request, run_id=target.run_id),
             )
         )
 

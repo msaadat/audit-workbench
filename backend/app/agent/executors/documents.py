@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from collections.abc import Sequence
 
 from ... import (
+    artifact_provenance,
     cycle_vouching,
     document_analysis,
     document_classification,
@@ -346,6 +347,7 @@ def execute_document_analysis(
             coverage=dict(payload["coverage"]),
             agent_run_id=target.run_id,
             unit_id=request.unit_id,
+            provenance=artifact_provenance.stamp(request, run_id=target.run_id),
         )
         return document_analysis.generated_record(fresh, target.document_id) or {}
 
@@ -1229,6 +1231,7 @@ def execute_document_read(
             coverage=coverage,
             agent_run_id=target.run_id,
             unit_id=request.unit_id,
+            provenance=artifact_provenance.stamp(request, run_id=target.run_id),
         )
         state["master"] = master
         return document_analysis.generated_record(fresh, target.document_id) or {}
@@ -1365,6 +1368,7 @@ def execute_document_stamp(
             # produced when ``fx_contract`` induced 29 fields from one document.
             low_confidence=len(read) < 2,
             held_fields=held_entries,
+            provenance=artifact_provenance.stamp(request, run_id=target.run_id),
         )
         stamp = {
             "document_type": record["document_type"],

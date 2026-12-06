@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .text import counted
+from . import artifact_provenance
 from .workspace_transactions import (
     complete_linked_write,
     mutate,
@@ -619,6 +620,24 @@ def read_result_aggregate(workspace: Workspace, analysis: Mapping[str, object]) 
     return dict(aggregate) if isinstance(aggregate, Mapping) else None
 
 
+def result_parents(workspace: Workspace, analysis: Mapping) -> list[str]:
+    """What a result was computed from: the frames its analysis read.
+
+    Not the analysis itself — its projection carries the result, so a result
+    stamped against it would read as stale the moment it was recorded.
+    """
+
+    from .analysis_inputs import frame_names, source_refs
+
+    if analysis.get("alignment"):
+        return list(source_refs(analysis["alignment"]))
+    joins = {str(item.get("name")) for item in workspace.joins}
+    return [
+        f"join:{name}" if name in joins else f"table:{name}"
+        for name in frame_names(workspace, analysis)
+    ]
+
+
 def record_analysis_result(
     workspace: Workspace,
     analysis_id: str,
@@ -647,7 +666,14 @@ def record_analysis_result(
         )
         if analysis is None:
             raise WorkspaceError("Analysis not found.")
-        analysis["last_result"] = record
+        # Who ran it (framework 1c): the person who pressed Run, or the run
+        # unit this was reached from.
+        analysis["last_result"] = {
+            **record,
+            "provenance": artifact_provenance.computed(
+                fresh, computation="analysis_execution", derived_from=result_parents(fresh, analysis)
+            ),
+        }
         writer.stage(fresh, analysis_id, evidence)
         return analysis
 

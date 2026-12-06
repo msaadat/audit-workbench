@@ -1475,7 +1475,9 @@ def test_execution_is_local_and_persists_only_the_bounded_result(
     # ``exception_count``, ``exception_rows_retained``, and the denominators
     # are counts, not data — the flagged rows themselves live in the evidence
     # sidecar, never here.
+    assert result["provenance"]["produced_by"]["run_id"] == run["id"]
     assert set(result) == {
+        "provenance",
         "run_id",
         "executed_at",
         "status",

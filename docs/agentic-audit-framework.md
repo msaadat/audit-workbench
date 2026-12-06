@@ -840,7 +840,7 @@ built only as far as that path needs before it is widened.
 | # | Change | Status | Depends on |
 |---|---|---|---|
 | 0 | **Steering-loop spike** | Done: [Step 0 result](#step-0-result-3-december-2026), then the wider [step 6d run](#step-6d-result-5-december-2026) | — |
-| 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built except stamping in some executors (1c) | — |
+| 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built | — |
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
 | 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | Built: `single`, `script` and `over_notes` skills ([S4](#s4-built-a-skill-over-section-notes-6-december-2026)). A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026). Writing a skill with the agent (S6) moves to step 7 | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
@@ -854,7 +854,7 @@ built only as far as that path needs before it is widened.
 |---|---|---|
 | 1a | **Kind registry and one index.** One declaration per kind (`artifact_kinds.py`), read by `artifact_index` and `artifact_projection`. `test_artifact_kinds` fails when a workspace folder is claimed by no kind | Built |
 | 1b | **Provenance, read side.** One block (`produced_by`, `derived_from`, `stamps`, `revision`) read from the scattered legacy fields (`artifact_provenance.py`), shown on index entries and by `get_artifact` | Built |
-| 1c | **Provenance on write.** Executors stamp run, capability, unit, worker and its hash, proposal hash, and parents. Person edits record `edited_by`. Legacy fields are still written, and `parents_of` reads the block first. `provenance` is outside the material projection, so stamping never reads as a change | Built for the memorandum, cycle and rulesets, RCM rows, generated tests, drafted findings, saved analyses and the EDA memo. Not yet stamped: the planning-context and change-assessment executors, the document executors, the analysis join, profile, execution and promotion executors, the fieldwork executors, and the deterministic computations (observations, report, working papers, evidence requests) |
+| 1c | **Provenance on write.** Executors stamp run, capability, unit, worker and its hash, proposal hash, and parents. Person edits record `edited_by`. Legacy fields are still written, and `parents_of` reads the block first. `provenance` is outside the material projection, so stamping never reads as a change | Built. Every executor that commits an artifact a reader sees stamps it, and the deterministic computations (observations, report, working papers, evidence requests, Data Test and analysis results) stamp whoever is acting — the run unit, else the person. Not stamped: the pipeline's own sidecars (categories, classifications, transcripts, section notes), which keep their legacy run fields |
 | 1d | **Currency for every kind.** Every kind has a material projection, and `artifact_currency.assess` is shared with capability readiness. `get_artifact` returns the verdict, and `list_artifacts` marks only stale entries | Built |
 | 1e | **Sign-off, unified.** A sign-off projection per file: prepared by, reviewed by, when, and the content hash at review, so "changed since review" comes for free. First adapters over the four existing shapes, then one write route. The adapters must not flatten the difference between a confirmed finding and a reviewed RCM row | Built ([below](#1e-and-1g-built-sign-off-read-as-one-and-the-folder-view-6-december-2026)) |
 | 1f | **Free files.** Now native files: a row in `workspace.sqlite` and content under `Files/Skill outputs/` | Built (as part of 4a′) |
@@ -909,6 +909,37 @@ bare refs). A working file is signed off there.
 Measured against the running app: the tree answers in 10–90 ms on the three
 local engagements (27 files on procurement). Tested in `tests/test_sign_off.py`,
 `tests/test_file_tree.py` and `components/files/fileTree.test.ts`.
+
+### 1c finished: every executor stamps (6 December 2026)
+
+The rest of the executors now write the block. The planning context and the
+change assessment, the document analysis and reading and the stamped schema,
+the joins, the promoted Data Tests, analysis results, and the document Q&A
+and cycle-vouch items stamp from their request, as the first slice did.
+
+- **A computation stamps whoever is acting.** The roll-up, a working paper,
+  the report, an evidence request and a Data Test run are reached both by a
+  run's unit and by a person's button, and only the caller knows which. The
+  scheduler marks every unit it executes (`artifact_provenance.acting`, a
+  context variable set around the binder, the deterministic executor and the
+  pool thread), and `computed(...)` reads it: the unit and the `computation`
+  it ran, else the person. `edited(record)` does the same for an edit.
+- **Parents are what the computation read, never what carries it.** An
+  analysis result derives from the frames its analysis read, and a Data Test
+  run from the frames it fingerprinted: the analysis's and the test's own
+  projections carry the result, so a result stamped against either would read
+  stale the moment it was recorded. An observation derives from the test that
+  raised it, the report from the memorandum and the findings it carries, a
+  working paper from its row.
+- **Only a change is restamped.** A roll-up stamps an observation it created
+  or changed; one it recomputed to the same thing keeps the stamp of the run
+  that raised it.
+- **A Data Test run's stamp is on `last_run`**, not on the stored result,
+  whose `result_sha1` covers every key it holds.
+
+Readiness reads `parents_of` for planning, the cycle and matrix rows only, so
+none of this changes what a run reschedules; it changes what a listing can say
+about where a file came from. Tested in `tests/test_provenance_stamping.py`.
 
 ### The vertical slice
 

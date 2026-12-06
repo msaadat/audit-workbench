@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Mapping
 
-from . import document_types
+from . import artifact_provenance, document_types
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
 
 _DIRNAME = "DocumentSchemas"
@@ -425,8 +425,13 @@ def save_schema(
     held_fields: Iterable[Mapping[str, object]] | None = None,
     rejected_fields: Iterable[str] | None = None,
     accepted_held_fields: Iterable[str] | None = None,
+    provenance: Mapping[str, object] | None = None,
 ) -> dict:
     """Freeze one type's schema, bumping its version only if the meaning moved.
+
+    ``provenance`` is the stamp of the run unit that induced it (framework
+    1c); without one, a change records whose edit it was and keeps who made
+    the schema.
 
     Re-inducing a type that yields the same fields is a no-op by design: the
     version and hash are what extractions are stamped with, so bumping them on an
@@ -505,6 +510,9 @@ def save_schema(
             else:
                 updated.pop("accepted_held_fields", None)
             updated["updated"] = utcnow()
+            updated["provenance"] = (
+                dict(provenance) if provenance else artifact_provenance.edited(prior)
+            )
             write_json_atomic(path, updated)
             _reindex(workspace)
             return updated
@@ -529,6 +537,10 @@ def save_schema(
             record["rejected_fields"] = next_rejected
         if next_accepted_held:
             record["accepted_held_fields"] = next_accepted_held
+        if provenance:
+            record["provenance"] = dict(provenance)
+        elif prior:
+            record["provenance"] = artifact_provenance.edited(prior)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json_atomic(path, record)
         _reindex(workspace)

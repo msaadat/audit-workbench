@@ -167,9 +167,12 @@ backend/app/
 |- artifact_provenance.py      - the provenance block: ``stamp`` (an
 |                                executor's commit: run, capability, unit,
 |                                worker and its hash, proposal hash, and the
-|                                parents it was guarded on), the person and
-|                                run edit stamps, ``parents_of``, and the one
-|                                read shape carried on index entries. Not
+|                                parents it was guarded on), ``computed``
+|                                for a deterministic computation (the run
+|                                unit the scheduler marks with ``acting``,
+|                                else the person), the person and run edit
+|                                stamps, ``parents_of``, and the one read
+|                                shape carried on index entries. Not
 |                                app/provenance.py, which reads back a unit's
 |                                manifest, proposal and receipt
 |- engagement_files.py         - the engagement's files (framework 4a): every
