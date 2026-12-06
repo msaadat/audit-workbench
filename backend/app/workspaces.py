@@ -319,6 +319,33 @@ RCM_IMPORT_FIELDS = (
 # the data root.  Nothing here should reconstruct a root from an ID.
 
 
+_REVIEW_FIELDS = ("reviewed_by", "reviewed_by_kind", "reviewed_at", "reviewed_sha1")
+
+
+def _record_review(item: dict, *, was_reviewed: bool, agent: bool, now: str) -> None:
+    """Who reviewed a row, when, and what it said then (framework 1e).
+
+    Marking a row reviewed records the reviewer and the row's content hash, so
+    an edit afterwards reads as changed since review; marking it draft again
+    clears them. Saving a reviewed row as reviewed again — the grid sends the
+    status with every edit — is not a new review, and must not hide the edit.
+    """
+
+    if item.get("review_status") != "reviewed":
+        for key in _REVIEW_FIELDS:
+            item.pop(key, None)
+        return
+    if was_reviewed:
+        return
+    from .sign_off import rcm_row_sha1
+
+    sha1 = rcm_row_sha1(item)
+    item["reviewed_by"] = _editor_id()
+    item["reviewed_by_kind"] = "agent" if agent else "person"
+    item["reviewed_at"] = now
+    item["reviewed_sha1"] = sha1
+
+
 def _editor_id() -> str | None:
     """The person making the current request, for an edit's provenance.
 
@@ -2659,6 +2686,7 @@ class Workspace:
                 "attributes_error": candidate["attributes_error"],
             }
         from .evidence import normalize_many
+        was_reviewed = item.get("review_status") == "reviewed"
         for key, value in changes.items():
             if key in ("test_refs", "criteria_refs"):
                 item[key] = [str(ref) for ref in (value or [])]
@@ -2677,6 +2705,8 @@ class Workspace:
                 item[key] = dict(value or {})
             else:
                 item[key] = str(value or "")
+        if "review_status" in changes:
+            _record_review(item, was_reviewed=was_reviewed, agent=agent, now=self._updated_now())
         if edited is not None:
             item["provenance"] = edited
         elif "workflow_parents" in changes and "provenance" not in changes:

@@ -1807,17 +1807,55 @@ def patch_review(workspace: Workspace, document_id: str, payload: dict) -> dict:
             if request_key in payload:
                 value = payload[request_key]
                 review[storage_key] = None if value is None else str(value)
+        from .documents import utcnow
         if "review_state" in payload:
             state = str(payload["review_state"])
             if state not in {"needs_review", "reviewed"}:
                 raise WorkspaceError("Unknown document analysis review state.")
             review["review_state"] = state
-        from .documents import utcnow
-        review.update(revision=review["revision"] + 1, updated_at=utcnow(),
-                      reviewed_at=utcnow() if review.get("review_state") == "reviewed" else review.get("reviewed_at"))
+            if state == "reviewed":
+                # The person's act (framework 1e): who reviewed it, and what
+                # the analysis said then, so a later regeneration or edit
+                # reads as changed since review.
+                from .workspaces import _editor_id
+
+                review["reviewed_by"] = _editor_id()
+                review["reviewed_at"] = utcnow()
+                review["reviewed_sha1"] = reviewed_content_sha1(workspace, document_id, review)
+            else:
+                for key in ("reviewed_by", "reviewed_sha1"):
+                    review.pop(key, None)
+        review.update(revision=review["revision"] + 1, updated_at=utcnow())
         write_json_atomic(_review_path(workspace, document_id), review)
         update_status(workspace, document_id, **_authoritative_status(workspace, document))
         return load_analysis(workspace, document_id, document=document)
+
+
+def reviewed_content_sha1(workspace: Workspace, document_id: str, review: Mapping) -> str:
+    """What a reviewer of a document's analysis reads: the generated analysis
+    and the auditor's overrides of it, not when or by whom."""
+
+    return hashlib.sha1(
+        json.dumps(
+            {
+                "generated": generated_projection(workspace, document_id),
+                "summary_override": review.get("summary_override"),
+                "audit_notes_override": review.get("audit_notes_override"),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def set_review_state(workspace: Workspace, document_id: str, state: str) -> dict:
+    """Mark a document's analysis reviewed, or as needing review again."""
+
+    review = load_review(workspace, document_id)
+    return patch_review(
+        workspace, document_id, {"review_revision": review["revision"], "review_state": state}
+    )
 
 
 def accept_candidate(workspace: Workspace, document_id: str, payload: dict) -> dict:

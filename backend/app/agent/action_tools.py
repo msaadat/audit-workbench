@@ -340,6 +340,12 @@ class ActionToolSession:
             # Whether those inputs still hash to what they did (file model 1d).
             "currency": _currency(self.workspace, entry, built["entries"]),
         }
+        signed = _sign_off(self.workspace, str(entry["kind"]), str(entry["ref"]))
+        if signed is not None:
+            # Whether a person has reviewed, confirmed, approved or signed it
+            # off, and whether it changed since (file model 1e). The loop
+            # reads this; it never signs anything off.
+            result["sign_off"] = signed
         if self.include_operations:
             # What may be done to this artifact, from the action catalog and
             # the capability registry rather than from a name. ``outcomes``
@@ -409,6 +415,17 @@ def describe_action_definitions(
 def prompts_checks() -> list[dict]:
     """Avoid importing prompt builders into this transport-neutral tool module."""
     return validation.registry_payload()
+
+
+def _sign_off(workspace: Workspace, kind: str, ref: str) -> dict | None:
+    from .. import sign_off
+
+    if not sign_off.signable(kind):
+        return None
+    try:
+        return sign_off.of(workspace, ref)
+    except WorkspaceError:
+        return None
 
 
 def _currency(workspace, entry: dict, entries: list[dict], *, memo: dict | None = None) -> dict:

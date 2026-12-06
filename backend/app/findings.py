@@ -774,6 +774,7 @@ def add(workspace: Workspace, payload: dict, *, source: str = "manual") -> dict:
             )
         item["confirmed_by_kind"] = "auditor"
         item["confirmed_at"] = created
+        _record_confirmed_content(item)
     workspace.findings.append(item)
     workspace.save()
     return item
@@ -879,8 +880,9 @@ def update(
             # confirmation, and it replaces a run's: a finding a run confirmed
             # in auto mode is reviewed exactly when a person confirms it again.
             item["confirmed_by_kind"] = "auditor"
-            item["confirmed_by"] = None
+            item["confirmed_by"] = _editor_id()
             item["confirmed_at"] = _now(workspace)
+            _record_confirmed_content(item)
     if item.get("created_by") == "agent":
         item["created_by"] = "user"
     item["updated"] = _now(workspace)
@@ -892,13 +894,33 @@ def update(
 #: auto-mode run confirmed reach the report the same way; the record keeps
 #: which it was so the report and the record can say so.
 CONFIRMATION_KINDS = ("auditor", "agent")
-_CONFIRMATION_FIELDS = ("confirmed_by", "confirmed_by_kind", "confirmed_at")
+_CONFIRMATION_FIELDS = ("confirmed_by", "confirmed_by_kind", "confirmed_at", "confirmed_sha1")
 
 
 def clear_confirmation(item: dict) -> None:
     item["auditor_confirmed"] = False
     for key in _CONFIRMATION_FIELDS:
         item.pop(key, None)
+
+
+def _record_confirmed_content(item: dict) -> None:
+    """What the finding said when it was confirmed (framework 1e), so an edit
+    afterwards reads as changed since confirmation."""
+
+    from .sign_off import finding_sha1
+
+    item["confirmed_sha1"] = finding_sha1(item)
+
+
+def withdraw_confirmation(workspace: Workspace, finding_id: str) -> dict:
+    """A person withdraws a confirmation: the finding is a draft again, and
+    leaves the report. Nothing it says changes."""
+
+    item = _record(workspace, finding_id)
+    clear_confirmation(item)
+    item["updated"] = _now(workspace)
+    workspace.save()
+    return item
 
 
 def confirm(
@@ -935,6 +957,7 @@ def confirm(
     item["confirmed_by_kind"] = confirmed_by_kind
     item["confirmed_at"] = _now(workspace)
     item["updated"] = item["confirmed_at"]
+    _record_confirmed_content(item)
     if persist:
         workspace.save()
     return item

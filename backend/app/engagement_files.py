@@ -234,16 +234,22 @@ def list_files(workspace: Workspace) -> list[dict]:
 def get_file(workspace: Workspace, file_id: str) -> dict:
     """One file: a projected file's members, or a native file's record."""
 
+    from . import sign_off
+
     for file in list_files(workspace):
         if file["id"] == file_id:
+            # Who has signed it off and whether it changed since (1e): a
+            # native file's own, or a projected file's records counted.
+            signed = sign_off.of(workspace, f"file:{file_id}")
             if file["mode"] == "native":
                 from . import free_files
 
-                return {**file, "record": free_files.get(workspace, file_id)}
+                return {**file, "record": free_files.get(workspace, file_id), "sign_off": signed}
             return {
                 **file,
                 "members": file["members"][:MAX_LISTED_MEMBERS],
                 "members_withheld": max(0, len(file["members"]) - MAX_LISTED_MEMBERS),
+                "sign_off": signed,
             }
     raise WorkspaceError(f"File '{file_id}' not found.")
 
