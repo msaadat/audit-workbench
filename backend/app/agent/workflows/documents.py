@@ -49,7 +49,8 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
         "documents.pages_transcribed",
     ),
     "documents.categorized": ("documents.pages_transcribed",),
-    "documents.types_classified": ("documents.categorized",),
+    "documents.segmented": ("documents.pages_transcribed", "documents.categorized"),
+    "documents.types_classified": ("documents.segmented",),
     "documents.evidence_read": ("documents.types_classified",),
     "documents.schemas_stamped": ("documents.evidence_read",),
     # The *schema* edge is gone, and its absence is the point: this capability
@@ -88,6 +89,7 @@ AUDIT_CAPABILITY_IDS: tuple[str, ...] = (
     "documents.pages_transcribed",
     "documents.outline_ready",
     "documents.categorized",
+    "documents.segmented",
     "documents.types_classified",
     "documents.evidence_read",
     "documents.schemas_stamped",
@@ -111,6 +113,7 @@ BASIS_PRODUCERS: dict[str, tuple[str, ...]] = {
 FULL_DOCUMENT_OUTCOMES = [
     "documents.outline_ready",
     "documents.categorized",
+    "documents.segmented",
     "documents.types_classified",
     "documents.schemas_stamped",
     "documents.analysis_generated",

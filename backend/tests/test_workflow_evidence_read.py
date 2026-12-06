@@ -847,3 +847,254 @@ def test_a_document_over_the_read_window_is_reported_rather_than_truncated(
     reason = document_capabilities.read_over_window(ws, document["id"], scope)
     assert reason is not None
     assert "characters" in reason
+
+
+def test_evidence_coverage_marks_supplied_pages_without_cited_fields_partial(
+    monkeypatch,
+):
+    """V2: a three-page reading citing only page 1 commits partial with pages 2-3 as supplied_not_read."""
+    ws = workspaces.create_workspace("Evidence coverage V2")
+    document = documents.add_document(ws, "pack-c.pdf", b"%PDF-1.4\n%%EOF", category="evidence")
+    p1 = "Payment Voucher PV-105\nAmount USD 1,500.00"
+    p2 = "Payment Voucher PV-105\nSupporting Schedule Line 1: Office Supplies USD 1,500.00"
+    p3 = "Payment Voucher PV-105\nApproval Sign-off: Finance Controller Approved"
+    extracted = {
+        "document_id": document["id"],
+        "source_sha1": document["sha1"],
+        "source_suffix": ".pdf",
+        "state": "extracted",
+        "extracted_text_sha1": "pack-c-sha1",
+        "pages": [
+            {"page": 1, "text": p1, "characters": len(p1), "image_only": False, "no_usable_text_no_image": False},
+            {"page": 2, "text": p2, "characters": len(p2), "image_only": False, "no_usable_text_no_image": False},
+            {"page": 3, "text": p3, "characters": len(p3), "image_only": False, "no_usable_text_no_image": False},
+        ],
+    }
+    documents.write_json_atomic(documents.cache_path(ws, document["id"]), extracted)
+    monkeypatch.setattr(documents, "extract_document", lambda _ws, _id, force=False: extracted)
+    monkeypatch.setattr(documents, "ensure_structure", lambda _ws, _id: extracted)
+
+    _fake(
+        monkeypatch,
+        [
+            {
+                "records": [{"fields": []}],
+                "new_fields": [
+                    _declared(
+                        "voucher_number",
+                        values=[{"record": 1, "entry": 1, "value": "PV-105", "citation": "1"}],
+                    )
+                ],
+                "renames": [],
+                "audit_notes": [],
+                "citations": [{"id": "1", "page": 1, "excerpt": "Payment Voucher PV-105"}],
+            }
+        ],
+        classify="payment_voucher",
+    )
+    finished = _run(ws, [document])
+    assert finished["status"] == "completed"
+
+    reloaded = workspaces.load_workspace(ws.id)
+    record = document_analysis.generated_record(reloaded, document["id"])
+    coverage = record["coverage"]
+    assert coverage["state"] == "partial"
+    assert coverage["analyzed_pages"] == [1]
+    assert coverage["omitted_pages"] == [2, 3]
+    assert coverage["omissions"] == [
+        {"page": 2, "reason": "supplied_not_read"},
+        {"page": 3, "reason": "supplied_not_read"},
+    ]
+    assert any(
+        "2 of 3 pages produced no fields" in str(w) and "supplied_not_read" in str(w)
+        for w in finished.get("warnings") or []
+    )
+
+
+def test_schema_guard_holds_cross_type_and_single_doc_growth_fields_and_supports_review(
+    monkeypatch,
+):
+    """V4: cross-type fields and large single-document additions are held without bumping schema version."""
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    ws = workspaces.create_workspace("Schema guard V4")
+    # 1. Seed a frozen vendor_invoice schema owning 'invoice_amount' and a 14-field payment_voucher schema.
+    invoice_doc = documents.add_document(
+        ws, "inv-1.txt", b"Vendor Invoice INV-1\nAmount 500", category="evidence"
+    )
+    dc.assign(ws, invoice_doc["id"], "vendor_invoice", assigned_by="auditor", confidence="high")
+    document_schemas.save_schema(
+        ws,
+        "vendor_invoice",
+        [
+            {
+                "name": "invoice_amount",
+                "role": "attribute",
+                "value_type": "amount",
+                "cardinality": "one",
+                "verbatim": True,
+                "confidence": "high",
+                "label": "Invoice amount",
+            }
+        ],
+        derived_from=[invoice_doc["id"]],
+    )
+
+    pv_doc = documents.add_document(
+        ws, "pv-1.txt", b"Payment Voucher PV-1\nPaid 500", category="evidence"
+    )
+    dc.assign(ws, pv_doc["id"], "payment_voucher", assigned_by="auditor", confidence="high")
+    base_pv_fields = [
+        {
+            "name": f"pv_field_{i:02d}",
+            "role": "identifier" if i == 1 else "attribute",
+            "value_type": "identifier" if i == 1 else "text",
+            "cardinality": "one",
+            "verbatim": True,
+            "confidence": "high",
+            "label": f"PV field {i}",
+        }
+        for i in range(1, 15)
+    ]
+    document_masters.apply_reading(
+        ws,
+        "payment_voucher",
+        document_id=pv_doc["id"],
+        new_fields=[
+            {**f, "values": [{"record": 1, "entry": 1, "value": "x", "citation": "1"}]}
+            for f in base_pv_fields
+        ],
+    )
+    initial_pv = document_schemas.save_schema(
+        ws, "payment_voucher", base_pv_fields, derived_from=[pv_doc["id"]]
+    )
+    assert initial_pv["schema_version"] == 1
+    assert len(initial_pv["fields"]) == 14
+
+    # 2. A second payment voucher (simulating unsplit Pack B) adds 'invoice_amount' (owned by
+    #    vendor_invoice) plus 29 extra fields (30 total -> >50% growth of the 14-field schema).
+    pack_b = documents.add_document(
+        ws, "pack-b.txt", b"Payment Voucher PV-2\nAttached Invoice + GRN + PO", category="evidence"
+    )
+    dc.assign(ws, pack_b["id"], "payment_voucher", assigned_by="auditor", confidence="high")
+    extra_fields = [
+        {
+            "name": "invoice_amount",
+            "role": "attribute",
+            "value_type": "amount",
+            "cardinality": "one",
+            "verbatim": True,
+            "confidence": "high",
+            "label": "Invoice amount",
+            "values": [{"record": 1, "entry": 1, "value": "500", "citation": "1"}],
+        },
+        *[
+            {
+                "name": f"pack_extra_{i:02d}",
+                "role": "attribute",
+                "value_type": "text",
+                "cardinality": "one",
+                "verbatim": True,
+                "confidence": "high",
+                "label": f"Extra {i}",
+                "values": [{"record": 1, "entry": 1, "value": "v", "citation": "1"}],
+            }
+            for i in range(1, 30)
+        ],
+    ]
+    document_masters.apply_reading(
+        ws,
+        "payment_voucher",
+        document_id=pack_b["id"],
+        new_fields=extra_fields,
+        filled={"pv_field_01": 1},
+    )
+
+    master = document_masters.master(ws, "payment_voucher")
+    accepted, held = document_schemas.partition_candidate_fields(
+        ws, "payment_voucher", master, prior=initial_pv
+    )
+    assert len(accepted) == 14
+    assert len(held) == 30
+    held_by_name = {item["name"]: item for item in held}
+    assert held_by_name["invoice_amount"]["reason"] == "owned_by_other_type"
+    assert held_by_name["invoice_amount"]["other_types"] == ["vendor_invoice"]
+    assert held_by_name["invoice_amount"]["source_document_id"] == pack_b["id"]
+    assert held_by_name["pack_extra_01"]["reason"] == "single_document_growth"
+    assert held_by_name["pack_extra_01"]["source_document_id"] == pack_b["id"]
+
+    # Saving the guarded stamp leaves schema_version at 1 and schema_hash unchanged,
+    # while recording all 30 held fields and settling _stamp_current.
+    stamped = document_schemas.save_schema(
+        ws,
+        "payment_voucher",
+        accepted,
+        derived_from=master["documents_read"],
+        held_fields=held,
+    )
+    assert stamped["schema_version"] == 1
+    assert stamped["schema_hash"] == initial_pv["schema_hash"]
+    assert len(stamped["fields"]) == 14
+    assert len(stamped["held_fields"]) == 30
+    assert document_capabilities._stamp_current(ws, "payment_voucher") is True
+
+    # 3. Auditor reviews held fields via REST API: reject keeps v1, accept bumps to v2.
+    client = TestClient(create_app())
+    rej = client.post(
+        f"/api/workspaces/{ws.id}/documents/schemas/payment_voucher/held-fields/invoice_amount",
+        json={"decision": "reject"},
+    )
+    assert rej.status_code == 200
+    after_reject = rej.json()["schema"]
+    assert after_reject["schema_version"] == 1
+    assert len(after_reject["fields"]) == 14
+    assert len(after_reject["held_fields"]) == 29
+    assert "invoice_amount" in after_reject["rejected_fields"]
+    # Rejected field stays out on subsequent stamp checks.
+    assert document_capabilities._stamp_current(ws, "payment_voucher") is True
+
+    acc = client.post(
+        f"/api/workspaces/{ws.id}/documents/schemas/payment_voucher/held-fields/pack_extra_01",
+        json={"decision": "accept"},
+    )
+    assert acc.status_code == 200
+    after_accept = acc.json()["schema"]
+    assert after_accept["schema_version"] == 2
+    assert len(after_accept["fields"]) == 15
+    assert any(f["name"] == "pack_extra_01" for f in after_accept["fields"])
+    assert len(after_accept["held_fields"]) == 28
+    assert document_capabilities._stamp_current(ws, "payment_voucher") is True
+
+
+def test_a_page_supplied_only_as_an_image_counts_as_supplied():
+    """V2: a scan page with no transcript reaches the reader as an image, so
+    a reading that cites nothing on it reports it ``supplied_not_read`` rather
+    than leaving it out of coverage altogether."""
+    ws = workspaces.create_workspace("Evidence coverage image page")
+    document = documents.add_document(ws, "pack-c.pdf", b"%PDF-1.4\n%%EOF", category="evidence")
+    p1 = "Payment Voucher PV-105\nAmount USD 1,500.00"
+    extracted = {
+        "document_id": document["id"],
+        "source_sha1": document["sha1"],
+        "source_suffix": ".pdf",
+        "state": "extracted",
+        "extracted_text_sha1": "pack-c-image-sha1",
+        "pages": [
+            {"page": 1, "text": p1, "characters": len(p1), "image_only": False, "no_usable_text_no_image": False},
+            {"page": 2, "text": "", "characters": 0, "image_only": True, "no_usable_text_no_image": False},
+        ],
+    }
+    documents.write_json_atomic(documents.cache_path(ws, document["id"]), extracted)
+    loaded = workspaces.load_workspace(ws.id)
+
+    media = document_capabilities.evidence_read_media(loaded, document["id"], {})
+    assert [spec["page"] for spec in media] == [2]
+    assert document_capabilities.evidence_read_pages(loaded, document["id"]) == [1]
+    assert document_capabilities.evidence_read_supplied_pages(
+        loaded, document["id"], media
+    ) == [1, 2]
+    # With no vision model the image is never sent, so it was not supplied.
+    assert document_capabilities.evidence_read_supplied_pages(
+        loaded, document["id"], ()
+    ) == [1]

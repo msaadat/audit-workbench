@@ -459,12 +459,100 @@ def cached_extraction(workspace: Workspace, doc_id: str) -> dict | None:
     return payload
 
 
+def is_sub_document(document: Mapping[str, Any] | None) -> bool:
+    """True when ``document`` is a page-range sub-document split from a parent pack."""
+    return bool(isinstance(document, Mapping) and str(document.get("parent_id") or "").strip())
+
+
+def sub_document_pages(document: Mapping[str, Any] | None) -> list[int] | None:
+    """Sorted physical 1-based page numbers owned by a sub-document, or None."""
+    if not is_sub_document(document):
+        return None
+    raw = document.get("page_range") or document.get("pages")
+    if isinstance(raw, list):
+        return sorted({int(p) for p in raw if int(p) >= 1})
+    return None
+
+
+def sub_document_ids(workspace: Workspace, parent_id: str) -> list[str]:
+    """Sub-document IDs belonging to ``parent_id``, in page order."""
+    children = [
+        doc
+        for doc in workspace.documents
+        if str(doc.get("parent_id") or "") == str(parent_id)
+    ]
+    children.sort(
+        key=lambda item: (
+            min(sub_document_pages(item) or [0]),
+            str(item.get("id") or ""),
+        )
+    )
+    return [str(item.get("id")) for item in children]
+
+
+def is_segmented_parent(workspace: Workspace, doc_id: str) -> bool:
+    """True when ``doc_id`` has been segmented into 2+ child sub-documents."""
+    return bool(sub_document_ids(workspace, doc_id))
+
+
+def remove_sub_document_sidecars(workspace: Workspace, sub_id: str) -> None:
+    """Remove per-sub-document sidecars without deleting the parent's source file."""
+    from . import (
+        document_analysis,
+        document_classification,
+        document_outline,
+        document_search,
+    )
+
+    cache_path(workspace, sub_id).unlink(missing_ok=True)
+    document_analysis.remove_sidecars(workspace, sub_id)
+    document_classification.remove_sidecars(workspace, sub_id)
+    document_outline.remove_sidecars(workspace, sub_id)
+    document_search.remove_sidecars(workspace, sub_id)
+
+
+def _slice_sub_document_extraction(
+    sub_doc: Mapping[str, Any], parent_extracted: Mapping[str, Any]
+) -> dict:
+    """Project a parent extraction onto a sub-document's physical page range."""
+    allowed = set(sub_document_pages(sub_doc) or [])
+    pages = [
+        dict(page)
+        for page in parent_extracted.get("pages") or []
+        if isinstance(page, Mapping)
+        and (not allowed or int(page.get("page") or 0) in allowed)
+    ]
+    digest = hashlib.sha1()
+    for page in pages:
+        digest.update(f"\n\fPAGE:{int(page.get('page') or 0)}\n".encode())
+        digest.update(str(page.get("text") or "").encode("utf-8"))
+    sliced = {
+        **dict(parent_extracted),
+        "document_id": str(sub_doc.get("id") or ""),
+        "parent_document_id": str(sub_doc.get("parent_id") or ""),
+        "pages": pages,
+        "extracted_text_sha1": digest.hexdigest(),
+    }
+    t_sha = transcript_sha1(sliced)
+    if t_sha:
+        sliced["transcript_sha1"] = t_sha
+    else:
+        sliced.pop("transcript_sha1", None)
+    return sliced
+
+
 def _read_extraction(workspace: Workspace, doc_id: str) -> dict | None:
     document = next(
         (item for item in workspace.documents if item.get("id") == doc_id), None
     )
     if document is None:
         return None
+    if is_sub_document(document):
+        parent_id = str(document.get("parent_id") or "")
+        parent_extracted = _read_extraction(workspace, parent_id)
+        if parent_extracted is None:
+            return None
+        return _slice_sub_document_extraction(document, parent_extracted)
     path = cache_path(workspace, doc_id)
     if not path.is_file():
         return None
@@ -692,7 +780,12 @@ def replace_document(workspace: Workspace, doc_id: str, filename: str, content: 
     The stable document ID lets existing links resolve to the current file while
     their stored source hash continues to reveal that the evidence has changed.
     """
-    from . import document_analysis, document_outline, document_search
+    from . import (
+        document_analysis,
+        document_outline,
+        document_search,
+        document_segmentation,
+    )
     with document_analysis.document_lock(workspace, doc_id):
         doc = _document(workspace, doc_id)
         source, suffix, _ = _validate_upload(filename, str(doc.get("category") or ""))
@@ -709,6 +802,14 @@ def replace_document(workspace: Workspace, doc_id: str, filename: str, content: 
             old_path.unlink(missing_ok=True)
         cache_path(workspace, doc_id).unlink(missing_ok=True)
         document_outline.remove_sidecars(workspace, doc_id)
+        document_segmentation.remove_sidecars(workspace, doc_id)
+        for child_id in sub_document_ids(workspace, doc_id):
+            remove_sub_document_sidecars(workspace, child_id)
+        workspace.documents = [
+            item
+            for item in workspace.documents
+            if str(item.get("parent_id") or "") != str(doc_id)
+        ]
         doc.update(
             file=target.name,
             source=source,
@@ -752,6 +853,11 @@ def update_document(workspace: Workspace, doc_id: str, changes: dict) -> dict:
 
 def remove_document(workspace: Workspace, doc_id: str) -> None:
     doc = _document(workspace, doc_id)
+    if is_sub_document(doc):
+        remove_sub_document_sidecars(workspace, doc_id)
+        workspace.documents.remove(doc)
+        workspace.save()
+        return
     try:
         document_path(workspace, doc).unlink(missing_ok=True)
     except WorkspaceError:
@@ -762,11 +868,20 @@ def remove_document(workspace: Workspace, doc_id: str) -> None:
         document_classification,
         document_outline,
         document_search,
+        document_segmentation,
     )
+    for child_id in sub_document_ids(workspace, doc_id):
+        remove_sub_document_sidecars(workspace, child_id)
+    workspace.documents = [
+        item
+        for item in workspace.documents
+        if str(item.get("parent_id") or "") != str(doc_id)
+    ]
     document_analysis.remove_sidecars(workspace, doc_id)
     document_classification.remove_sidecars(workspace, doc_id)
     document_outline.remove_sidecars(workspace, doc_id)
     document_search.remove_sidecars(workspace, doc_id)
+    document_segmentation.remove_sidecars(workspace, doc_id)
     workspace.documents.remove(doc)
     workspace.save()
     # The import ledger would otherwise keep calling this file "unchanged" and
@@ -889,6 +1004,17 @@ def ensure_structure(workspace: Workspace, doc_id: str) -> dict | None:
     """
     from . import document_analysis
 
+    doc = next(
+        (item for item in workspace.documents if str(item.get("id")) == str(doc_id)),
+        None,
+    )
+    if is_sub_document(doc):
+        parent_id = str(doc.get("parent_id") or "")
+        parent_payload = ensure_structure(workspace, parent_id)
+        if parent_payload is None:
+            return None
+        return _slice_sub_document_extraction(doc, parent_payload)
+
     payload = _read_extraction(workspace, doc_id)
     if not extraction_needs_structure(payload):
         return payload
@@ -1001,6 +1127,10 @@ def _docx_page(path: Path) -> list[dict]:
 
 def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) -> dict:
     doc = _document(workspace, doc_id)
+    if is_sub_document(doc):
+        parent_id = str(doc.get("parent_id") or "")
+        parent_extracted = extract_document(workspace, parent_id, force=force)
+        return _slice_sub_document_extraction(doc, parent_extracted)
     cache = cache_path(workspace, doc_id)
     previous_transcripts: dict[int, dict] = {}
     previous_structure: dict[int, dict] = {}

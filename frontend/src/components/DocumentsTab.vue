@@ -144,6 +144,36 @@ const vocabularyByType = computed(
 const selectedVocabulary = computed(() =>
   vocabularyByType.value.get(String(selected.value?.classification?.document_type || '')) || null,
 )
+const heldFieldBusy = ref<string | null>(null)
+const selectedHeldFields = computed(() => selectedVocabulary.value?.schema?.held_fields || [])
+
+function documentTitleById(id: string): string {
+  const doc = documents.value.find(item => item.id === id)
+  return doc ? (doc.title || doc.source || id) : id
+}
+
+async function decideHeldField(fieldName: string, decision: 'accept' | 'reject') {
+  const vocab = selectedVocabulary.value
+  if (!vocab) return
+  heldFieldBusy.value = fieldName
+  try {
+    await api.post(
+      `/api/workspaces/${props.workspace.id}/documents/schemas/${encodeURIComponent(vocab.document_type)}/held-fields/${encodeURIComponent(fieldName)}`,
+      { decision },
+    )
+    await loadVocabulary()
+    toast.add({
+      severity: 'success',
+      summary: decision === 'accept' ? 'Field accepted' : 'Field rejected',
+      detail: `'${fieldName}' was ${decision === 'accept' ? 'added to' : 'dismissed from'} the ${vocab.document_type} schema.`,
+      life: 3500,
+    })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Schema update failed', detail: String(error), life: 5000 })
+  } finally {
+    heldFieldBusy.value = null
+  }
+}
 
 async function loadVocabulary() {
   try {
@@ -1795,12 +1825,51 @@ onUnmounted(() => {
                       <i class="aw-icon" :class="fieldsOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" />
                     </button>
                     <span class="aw-type-meta">from {{ plural(selectedVocabulary.documents_read.length, 'document') }}</span>
+                    <template v-if="selectedHeldFields.length">
+                      <span aria-hidden="true">·</span>
+                      <span class="aw-type-meta held-count">{{ plural(selectedHeldFields.length, 'held field') }}</span>
+                    </template>
                   </template>
                 </div>
                 <p v-if="selectedVocabulary?.thin" class="strip warn inline">
                   <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
                   <span>{{ thinReason(selectedVocabulary) }}</span>
                 </p>
+                <div v-if="selectedHeldFields.length" class="held-fields-box">
+                  <p class="strip warn inline">
+                    <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
+                    <span>{{ plural(selectedHeldFields.length, 'candidate field') }} held for auditor review — schema version stays unchanged until accepted.</span>
+                  </p>
+                  <table class="vocabulary-fields">
+                    <tbody>
+                      <tr v-for="held in selectedHeldFields" :key="held.name">
+                        <td class="vf-name">{{ held.name }}</td>
+                        <td class="vf-role">{{ held.source_document_id ? documentTitleById(held.source_document_id) : '' }}</td>
+                        <td class="vf-unread">{{ held.detail || held.reason }}</td>
+                        <td class="vf-actions">
+                          <Button
+                            label="Accept"
+                            size="small"
+                            text
+                            severity="success"
+                            :loading="heldFieldBusy === held.name"
+                            :disabled="heldFieldBusy !== null"
+                            @click="decideHeldField(held.name, 'accept')"
+                          />
+                          <Button
+                            label="Reject"
+                            size="small"
+                            text
+                            severity="secondary"
+                            :loading="heldFieldBusy === held.name"
+                            :disabled="heldFieldBusy !== null"
+                            @click="decideHeldField(held.name, 'reject')"
+                          />
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
                 <table v-if="selectedVocabulary && fieldsOpen" class="vocabulary-fields">
                   <tbody>
                     <tr v-for="field in selectedVocabulary.fields" :key="field.name">

@@ -56,6 +56,7 @@ STAMP_EXECUTOR_ID = "documents.stamp"
 DOCUMENT_TEXT_UNAVAILABLE = "document_has_no_extractable_text"
 DOCUMENT_TYPE_PRESERVED = "auditor_owned_document_type_preserved"
 DOCUMENT_REQUIRES_VISION = "document_requires_vision"
+SUPPLIED_NOT_READ = "supplied_not_read"
 DOCUMENT_VISUAL_SOURCE_UNSUPPORTED = "document_visual_source_unsupported"
 VISUAL_PREPARATION_FAILED = "visual_preparation_failed"
 # Coverage reason for pages whose chunks were analysed but whose consolidation
@@ -806,6 +807,7 @@ def _schema_result(
             "schema_version": record.get("schema_version"),
             "schema_hash": str(record.get("schema_hash") or ""),
             "fields": len(list(record.get("fields") or [])),
+            "held_fields": [dict(item) for item in record.get("held_fields") or []],
             # Both are how a reader tells a corroborated schema from a guess.
             "low_confidence": bool(record.get("low_confidence")),
             "reconciled": bool(record.get("reconciled")),
@@ -841,6 +843,9 @@ class DocumentReadExecutorTarget:
     #: Page number -> origin ("extracted_text" or "model_transcript") so citations
     #: landing on model-transcribed pages are stamped with provenance.
     page_origins: Mapping[int, str] = field(default_factory=dict)
+    #: Physical page numbers supplied to this reading (defaults to all pages in
+    #: ``extracted``; narrowed for a sub-document's page range).
+    supplied_pages: Sequence[int] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
@@ -961,6 +966,88 @@ def read_ref(document_id: str) -> str:
     return analysis_ref(document_id)
 
 
+def _evidence_reading_coverage(
+    extracted: Mapping[str, object],
+    payload: Mapping[str, object],
+    supplied_pages: Sequence[int] = (),
+) -> dict:
+    """Compute evidence-reading coverage from pages that actually produced cited fields.
+
+    A supplied non-blank page whose text or image produced no cited stated
+    value is recorded as omitted with reason ``supplied_not_read`` and marks
+    the reading ``partial``, preventing multi-page packs or mixed-scan vouchers
+    from falsely reporting unread pages as analysed.
+    """
+    blank_pages = {
+        int(page.get("page") or 0)
+        for page in extracted.get("pages") or []
+        if isinstance(page, Mapping) and document_service.page_is_blank_transcript(page)
+    }
+    if supplied_pages:
+        all_pages = sorted(
+            {
+                int(page_no)
+                for page_no in supplied_pages
+                if int(page_no) >= 1 and int(page_no) not in blank_pages
+            }
+        )
+    else:
+        all_pages = sorted(
+            {
+                int(page.get("page") or 0)
+                for page in extracted.get("pages") or []
+                if isinstance(page, Mapping)
+                and int(page.get("page") or 0) >= 1
+                and int(page.get("page") or 0) not in blank_pages
+            }
+        )
+
+    citation_page_by_id: dict[str, int] = {}
+    for citation in payload.get("citations") or []:
+        if not isinstance(citation, Mapping):
+            continue
+        cid = str(citation.get("id") or "").strip()
+        page_no = int(citation.get("page") or 0)
+        if cid and page_no >= 1:
+            citation_page_by_id[cid] = page_no
+
+    cited_pages: set[int] = set()
+    for field_entry in [
+        *(payload.get("document_fields") or []),
+        *(
+            item
+            for record in payload.get("records") or []
+            if isinstance(record, Mapping)
+            for item in record.get("fields") or []
+        ),
+    ]:
+        if not isinstance(field_entry, Mapping):
+            continue
+        cid = str(field_entry.get("citation") or "").strip()
+        page_no = citation_page_by_id.get(cid, 0)
+        if page_no >= 1:
+            cited_pages.add(page_no)
+
+    if not cited_pages and citation_page_by_id:
+        cited_pages = {p for p in citation_page_by_id.values() if p >= 1}
+
+    analyzed_pages = sorted(
+        (set(all_pages) & cited_pages) if all_pages else cited_pages
+    )
+    omitted_pages = sorted(p for p in all_pages if p not in cited_pages)
+    omissions = [
+        {"page": page_no, "reason": SUPPLIED_NOT_READ}
+        for page_no in omitted_pages
+    ]
+    return {
+        "state": "partial" if omitted_pages else "complete",
+        "analyzed_pages": analyzed_pages,
+        "omitted_pages": omitted_pages,
+        "omissions": omissions,
+        "reason": "partial_coverage" if omitted_pages else None,
+    }
+
+
 def _read_result(
     request: ExecutorRequest,
     workspace: Workspace,
@@ -989,6 +1076,7 @@ def _read_result(
             "content_sha1": str(artifact.get("content_sha1") or ""),
             "records": len(list(artifact.get("records") or [])),
             "citations": len(list(artifact.get("citations") or [])),
+            "coverage": dict(artifact.get("coverage") or {}),
             # What the vocabulary now is, and how much of it this document was
             # the first to state. Both are what a reader needs to tell an
             # accumulating master from a drifting one.
@@ -1125,6 +1213,11 @@ def execute_document_read(
                 [{"audit_notes": payload["audit_notes"]}]
             )
         )
+        coverage = _evidence_reading_coverage(
+            target.extracted,
+            payload,
+            supplied_pages=target.supplied_pages,
+        )
         document_analysis.persist_analysis(
             fresh,
             document,
@@ -1133,14 +1226,7 @@ def execute_document_read(
             provider=None,
             model=None,
             action=target.action,
-            coverage={
-                "state": "complete",
-                "analyzed_pages": [
-                    int(page.get("page") or 0)
-                    for page in target.extracted.get("pages") or []
-                ],
-                "omitted_pages": [],
-            },
+            coverage=coverage,
             agent_run_id=target.run_id,
             unit_id=request.unit_id,
         )
@@ -1262,11 +1348,15 @@ def execute_document_stamp(
                 f"'{target.document_type}' has no master to stamp; its documents "
                 "were never read."
             )
+        prior = document_schemas.load_schema(fresh, target.document_type)
+        accepted_fields, held_entries = document_schemas.partition_candidate_fields(
+            fresh, target.document_type, master, prior=prior
+        )
         read = [str(value) for value in master.get("documents_read") or []]
         record = document_schemas.save_schema(
             fresh,
             target.document_type,
-            fields,
+            accepted_fields,
             derived_from=read,
             reconciled=bool(master.get("renames")),
             # Not because a two-sample agreement check could not run — there is
@@ -1274,6 +1364,7 @@ def execute_document_stamp(
             # entire vocabulary, which is the same warning the live 4a run
             # produced when ``fx_contract`` induced 29 fields from one document.
             low_confidence=len(read) < 2,
+            held_fields=held_entries,
         )
         stamp = {
             "document_type": record["document_type"],
@@ -1336,12 +1427,15 @@ def reconcile_document_stamp(
     fields = document_masters.schema_fields(master)
     if not fields:
         return ExecutorReconciliation("not_applied")
+    accepted_fields, held_entries = document_schemas.partition_candidate_fields(
+        current, target.document_type, master, prior=stored
+    )
     expected = document_schemas.canonical_sha256(
-        document_schemas.meaning(
-            target.document_type, document_schemas.validate_fields(fields)
-        )
+        document_schemas.meaning(target.document_type, accepted_fields)
     )
     if str(stored.get("schema_hash") or "") != expected:
+        return ExecutorReconciliation("not_applied")
+    if document_schemas.held_signature(stored.get("held_fields")) != document_schemas.held_signature(held_entries):
         return ExecutorReconciliation("not_applied")
     for document_id in master.get("documents_read") or []:
         record = document_analysis.generated_record(current, str(document_id))
@@ -2039,6 +2133,149 @@ REQUIREMENT_MAPPING_EXECUTOR = ExecutorDefinition(
 EXECUTORS.register(REQUIREMENT_MAPPING_EXECUTOR)
 
 
+SEGMENT_EXECUTOR_ID = "documents.segment"
+
+
+@dataclass
+class DocumentSegmentExecutorTarget:
+    """Mutable target for segmenting one multi-page evidence document."""
+
+    workspace: Workspace
+    run_id: str
+    document_id: str
+    extracted: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workspace, Workspace):
+            raise ValueError("Document segment target requires a Workspace.")
+        for field_name in ("run_id", "document_id"):
+            value = str(getattr(self, field_name) or "").strip()
+            if not value:
+                raise ValueError(f"Document segment target requires a {field_name}.")
+            setattr(self, field_name, value)
+        if not isinstance(self.extracted, Mapping) or not self.extracted.get("pages"):
+            raise ValueError("Document segment target requires an extraction payload.")
+
+
+def _segment_result(
+    request: ExecutorRequest,
+    workspace: Workspace,
+    *,
+    revision_before: int,
+    document_id: str,
+    record: Mapping[str, object],
+) -> ExecutorResult:
+    sub_ids = [str(v) for v in record.get("sub_document_ids") or []]
+    refs = [document_ref(document_id), *(document_ref(sid) for sid in sub_ids)]
+    return ExecutorResult(
+        executor_id=request.executor_id,
+        capability_id=request.capability_id,
+        unit_id=request.unit_id,
+        workspace_revision_before=revision_before,
+        workspace_revision_after=workspace.revision,
+        artifact_refs=refs,
+        applied_parents=dict(request.expected_parents),
+        postcondition_hashes=parent_hashes(workspace, refs),
+        output={
+            "status": "committed",
+            "document_id": document_id,
+            "method": str(record.get("method") or "deterministic"),
+            "segmented": bool(record.get("segmented")),
+            "part_count": len(list(record.get("parts") or [])),
+            "sub_document_ids": sub_ids,
+            "segmentation_identity": str(record.get("segmentation_identity") or ""),
+        },
+    )
+
+
+def execute_document_segment(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorResult:
+    """Commit one evidence document's segmentation decision and sub-documents."""
+    from ... import document_segmentation
+
+    if not isinstance(raw_target, DocumentSegmentExecutorTarget):
+        raise WorkspaceError("Unsupported document segment target.")
+    target = raw_target
+    proposal = request.proposal
+    if not isinstance(proposal, Mapping):
+        raise WorkspaceError("Document segmentation requires a proposal.")
+    parent_ref = document_ref(target.document_id)
+    if set(request.expected_parents) != {parent_ref}:
+        raise WorkspaceError(
+            "Document segment executor requires exactly its document parent hash."
+        )
+    parts = list(proposal.get("parts") or [])
+    method = str(proposal.get("method") or "deterministic")
+    reason = str(proposal.get("reason") or "")
+    state: dict[str, object] = {}
+
+    def commit(fresh: Workspace) -> dict:
+        state["revision_before"] = fresh.revision
+        return document_segmentation.apply_segmentation(
+            fresh,
+            target.document_id,
+            target.extracted,
+            parts,
+            method=method,
+            reason=reason,
+        )
+
+    committed = mutate(
+        target.workspace,
+        commit,
+        expected_parents=request.expected_parents,
+    )
+    target.workspace = committed.workspace
+    return _segment_result(
+        request,
+        committed.workspace,
+        revision_before=int(state["revision_before"]),
+        document_id=target.document_id,
+        record=dict(committed.value),
+    )
+
+
+def reconcile_document_segment(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorReconciliation:
+    from ... import document_segmentation
+
+    if not isinstance(raw_target, DocumentSegmentExecutorTarget):
+        raise WorkspaceError("Unsupported document segment target.")
+    target = raw_target
+    current = Workspace(target.workspace.root)
+    if not document_segmentation.is_current(
+        current, target.document_id, target.extracted
+    ):
+        return ExecutorReconciliation("not_applied")
+    record = document_segmentation.load_segmentation(current, target.document_id)
+    if record is None:
+        return ExecutorReconciliation("not_applied")
+    target.workspace = current
+    return ExecutorReconciliation(
+        "already_applied",
+        result=_segment_result(
+            request,
+            current,
+            revision_before=current.revision,
+            document_id=target.document_id,
+            record=record,
+        ),
+        reason="This document's segmentation already holds.",
+    )
+
+
+SEGMENT_EXECUTOR = ExecutorDefinition(
+    executor_id=SEGMENT_EXECUTOR_ID,
+    concurrency=ExecutorConcurrency("parent_hashes"),
+    implementation=execute_document_segment,
+    reconciler=reconcile_document_segment,
+)
+
+EXECUTORS.register(SEGMENT_EXECUTOR)
+
+
 ANALYSIS_EXECUTOR = ExecutorDefinition(
     executor_id=ANALYSIS_EXECUTOR_ID,
     concurrency=ExecutorConcurrency("parent_hashes"),
@@ -2055,6 +2292,9 @@ __all__ = [
     "SECTION_NOTE_EXECUTOR",
     "SECTION_NOTE_EXECUTOR_ID",
     "DocumentSectionNoteExecutorTarget",
+    "SEGMENT_EXECUTOR",
+    "SEGMENT_EXECUTOR_ID",
+    "DocumentSegmentExecutorTarget",
     "REQUIREMENT_MAPPING_EXECUTOR",
     "REQUIREMENT_MAPPING_EXECUTOR_ID",
     "DocumentRequirementMappingExecutorTarget",

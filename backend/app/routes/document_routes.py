@@ -304,6 +304,23 @@ def list_document_schemas(workspace_id: str):
     return {"items": cycle_linking.schema_catalog(ws)}
 
 
+@router.post("/documents/schemas/{document_type}/held-fields/{field_name}")
+def resolve_held_schema_field(
+    workspace_id: str,
+    document_type: str,
+    field_name: str,
+    payload: dict = Body(...),
+):
+    """Accept or reject one schema field held by the single-document schema guard."""
+
+    ws = _ws(workspace_id)
+    decision = str(payload.get("decision") or "").strip().lower()
+    updated = document_schemas.resolve_held_field(
+        ws, document_type, field_name, decision
+    )
+    return {"schema": updated}
+
+
 @router.get("/documents/vocabulary")
 def list_document_vocabulary(workspace_id: str):
     """What each type is read under, and how well corroborated it is.

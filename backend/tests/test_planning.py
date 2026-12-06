@@ -370,7 +370,7 @@ def test_planning_rerun_receives_and_updates_current_drafts(monkeypatch):
     # cycle, and the matrix hands off to the approval of those rules.
     said = [item["content"] for item in completed["messages"] if item["role"] == "agent"]
     assert (
-        "Audit planning memorandum is done — now working on document types."
+        "Audit planning memorandum is done — now working on document segmentation."
         in said
     )
     assert (

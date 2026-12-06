@@ -5008,6 +5008,31 @@ def document_category_scope(
     )
 
 
+def document_segmentation_scope(
+    workspace: Workspace,
+    document_id: str,
+    openings: Sequence[Mapping[str, object]],
+) -> ContextScope:
+    """Build the local scope for one fallback multi-voucher segmentation call."""
+    payload = {
+        "document_id": str(document_id),
+        "page_count": len(list(openings)),
+        "pages": [dict(item) for item in openings],
+    }
+    return ContextScope(
+        candidates={
+            "document_segmentation": (
+                ContextCandidate(
+                    source_ref=f"document:{document_id}:openings",
+                    source=payload,
+                    representations={"raw_pages": payload},
+                    metadata={"document_id": str(document_id)},
+                ),
+            )
+        }
+    )
+
+
 def document_classification_scope(
     workspace: Workspace,
     document_id: str,

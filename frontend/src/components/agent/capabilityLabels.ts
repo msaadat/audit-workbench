@@ -16,6 +16,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   'documents.pages_transcribed': 'Document page transcription',
   'documents.outline_ready': 'Document outline',
   'documents.categorized': 'Document classification',
+  'documents.segmented': 'Document segmentation',
   'documents.types_classified': 'Document types',
   'documents.evidence_read': 'Evidence readings',
   'documents.schemas_stamped': 'Document schemas',

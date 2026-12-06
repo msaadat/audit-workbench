@@ -21,7 +21,7 @@ itself perform the work.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +33,7 @@ from ... import (
     document_outline,
     document_requirements,
     document_schemas,
+    document_segmentation,
     document_types,
     documents as document_service,
     intake,
@@ -55,6 +56,7 @@ CAPABILITY_IDS: tuple[str, ...] = (
     "documents.pages_transcribed",
     "documents.outline_ready",
     "documents.categorized",
+    "documents.segmented",
     "documents.types_classified",
     "documents.evidence_read",
     "documents.schemas_stamped",
@@ -201,6 +203,33 @@ def corpus_scope(workspace: Workspace, scope: dict) -> DocumentScope:
         unknown=(),
         ambiguity=None,
     )
+
+
+def _expand_segmented_ids(
+    workspace: Workspace, document_ids: Sequence[str]
+) -> list[str]:
+    """Replace any segmented parent pack with its child sub-documents in page order."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for raw_id in document_ids:
+        doc_id = str(raw_id)
+        children = document_service.sub_document_ids(workspace, doc_id)
+        targets = children if children else [doc_id]
+        for target_id in targets:
+            if target_id not in seen:
+                seen.add(target_id)
+                expanded.append(target_id)
+    return expanded
+
+
+def _top_level_ids(workspace: Workspace, document_ids: Sequence[str]) -> list[str]:
+    """Keep top-level uploaded documents only (excluding generated sub-documents)."""
+    known = {str(item.get("id")): item for item in workspace.documents}
+    return [
+        str(doc_id)
+        for doc_id in document_ids
+        if not document_service.is_sub_document(known.get(str(doc_id)))
+    ]
 
 
 def scoped_documents(workspace: Workspace, scope: dict) -> list[dict]:
@@ -403,11 +432,25 @@ def transcription_plan(
     a run-level cap bounds total vision calls across the corpus and every
     withheld page is accounted for rather than silently dropped.
     """
-    ordered_ids = sorted({str(item) for item in document_ids if str(item)})
+    # Sub-documents read their parent's pages, so routing them too would count
+    # (and transcribe) each of those pages twice against the visual budget.
+    ordered_ids = sorted(
+        {
+            str(item)
+            for item in _top_level_ids(workspace, document_ids)
+            if str(item)
+        }
+    )
+    # A page that has text but is laid out as a picture (a flowchart) is
+    # routed only when a vision model can read it. Without one it stays in the
+    # text chunks (``visual_layout_text_only``); routing it anyway would leave
+    # the stage missing forever and spend visual budget a scan needs.
+    vision_configured = bool(scope.get("vision_configured"))
     gathered = [
         spec
         for document_id in ordered_ids
         for spec in _routed_pdf_pages(workspace, document_id)
+        if vision_configured or not spec.get("visual_layout")
     ]
     limit = visual_page_limit(scope)
     return gathered[:limit], gathered[limit:]
@@ -474,6 +517,7 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
     if extracted is None:
         return []
     full_visual = _full_visual_coverage(scope, document_id)
+    vision_configured = bool(scope.get("vision_configured"))
     eligible_pages: list[dict] = []
     for page in extracted.get("pages") or []:
         text = str(page.get("text") or "")
@@ -496,6 +540,16 @@ def chunk_specs(workspace: Workspace, document_id: str, scope: dict) -> list[dic
                     "origin": "model_transcript",
                 }
             )
+        elif (
+            is_visual_layout
+            and not full_visual
+            and vision_configured
+            and str(extracted.get("source_suffix") or "").lower() == ".pdf"
+        ):
+            # When a vision model is configured, an untranscribed visual-layout
+            # page (e.g. a flowchart) is routed to vision rather than analysed
+            # as scrambled plain text.
+            continue
         elif not is_textless and markdown.strip():
             eligible_pages.append(
                 {
@@ -578,6 +632,18 @@ def _visual_page(
     if bool(page.get("image_only")):
         return True, None
     if suffix == ".pdf" and bool(page.get("no_usable_text_no_image")):
+        return True, None
+    if (
+        not keep_transcribed
+        and suffix == ".pdf"
+        and document_service.is_visual_layout_page(page)
+        and bool(scope.get("vision_configured"))
+    ):
+        # Layout routing (2.3) is for prose analysis: a flowchart's arrows. An
+        # evidence reading has the page's text already, and sending every
+        # picture-heavy voucher page as an image would re-read born-digital
+        # vouchers under new input and push a long pack over the reader's
+        # image cap (EVIDENCE_READ_VISUAL_MEDIA), leaving it unread.
         return True, None
     return False, None
 
@@ -853,7 +919,10 @@ def _pages_transcribed_ready(workspace: Workspace, scope: dict) -> Readiness:
     blocked = _unknown_documents(document_scope)
     if blocked is not None:
         return blocked
-    allowed, withheld = transcription_plan(workspace, document_scope.document_ids, scope)
+    doc_ids = _top_level_ids(workspace, document_scope.document_ids)
+    # ``_routed_pdf_pages`` runs on top-level uploaded documents only; sub-documents
+    # inherit transcriptions from their parent extraction.
+    allowed, withheld = transcription_plan(workspace, doc_ids, scope)
     pending = [spec for spec in allowed if not spec["has_transcript"]]
     withheld_by_document: dict[str, list[int]] = {}
     for spec in withheld:
@@ -897,7 +966,9 @@ def _pages_transcribed_units(workspace: Workspace, scope: dict) -> list[UnitSpec
     document_scope = corpus_scope(workspace, scope)
     known = {str(item.get("id")): item for item in workspace.documents}
     forced_transcription = bool(scope.get("force_transcription"))
-    allowed, _withheld = transcription_plan(workspace, document_scope.document_ids, scope)
+    allowed, _withheld = transcription_plan(
+        workspace, _top_level_ids(workspace, document_scope.document_ids), scope
+    )
     units: list[UnitSpec] = []
     for spec in allowed:
         if not forced_transcription and spec["has_transcript"]:
@@ -1124,6 +1195,114 @@ def _documents_categorized() -> Capability:
 
 
 # --------------------------------------------------------------------------- #
+# documents.segmented (V3)
+# --------------------------------------------------------------------------- #
+def _segmentable_evidence_ids(workspace: Workspace, scope: dict) -> list[str]:
+    """Multi-page top-level evidence documents eligible for pack segmentation."""
+    document_scope = corpus_scope(workspace, scope)
+    known = {str(item.get("id")): item for item in workspace.documents}
+    result: list[str] = []
+    for document_id in _top_level_ids(workspace, document_scope.document_ids):
+        doc = known.get(document_id)
+        if doc is None or document_service.is_sub_document(doc):
+            continue
+        cat = document_classification.category(workspace, document_id)
+        if cat not in intake.EVIDENCE_DOCUMENT_CATEGORIES:
+            continue
+        extracted = document_service.cached_extraction(workspace, document_id)
+        if extracted is None or str(extracted.get("state") or "") == "failed":
+            continue
+        pages = [
+            p
+            for p in extracted.get("pages") or []
+            if isinstance(p, dict)
+            and not document_service.page_is_blank_transcript(p)
+            and document_service.page_effective_text(p)[0].strip()
+        ]
+        if len(pages) < 2:
+            continue
+        result.append(document_id)
+    return result
+
+
+def _segmented_ready(workspace: Workspace, scope: dict) -> Readiness:
+    """Every multi-page evidence document has a current segmentation decision."""
+    document_scope = corpus_scope(workspace, scope)
+    blocked = _unknown_documents(document_scope)
+    if blocked is not None:
+        return blocked
+    candidates = _segmentable_evidence_ids(workspace, scope)
+    pending = [
+        doc_id
+        for doc_id in candidates
+        if not document_segmentation.is_current(
+            workspace, doc_id, document_service.cached_extraction(workspace, doc_id)
+        )
+    ]
+    details = {
+        "candidates": len(candidates),
+        "segmented": len(candidates) - len(pending),
+        "pending": len(pending),
+    }
+    if pending:
+        return Readiness(
+            "missing",
+            (
+                f"{counted(len(pending), 'multi-page evidence document')} "
+                "awaiting pack segmentation",
+            ),
+            details=details,
+        )
+    return Readiness("satisfied", details=details)
+
+
+def _segmented_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    """One unit per multi-page evidence file awaiting boundary detection."""
+    known = {str(item.get("id")): item for item in workspace.documents}
+    forced = _forced(scope)
+    units: list[UnitSpec] = []
+    for document_id in _segmentable_evidence_ids(workspace, scope):
+        extracted = document_service.cached_extraction(workspace, document_id)
+        if extracted is None:
+            continue
+        if not forced and document_segmentation.is_current(workspace, document_id, extracted):
+            continue
+        title = str((known.get(document_id) or {}).get("title") or document_id)
+        seg_id = document_segmentation.segmentation_identity(extracted)
+        units.append(
+            UnitSpec(
+                semantic_unit_id("document_segment", document_id, seg_id),
+                "document_segment",
+                f"Segment evidence pack — {title}",
+                (f"document:{document_id}",),
+                {
+                    "document_id": document_id,
+                    "title": title,
+                    "segmentation_identity": seg_id,
+                    "page_count": len(extracted.get("pages") or []),
+                },
+            )
+        )
+    return units
+
+
+def _documents_segmented() -> Capability:
+    return Capability(
+        "documents.segmented",
+        "document_segmentation",
+        "Document segmentation",
+        "document_segment",
+        documents_workflow.dependencies("documents.segmented"),
+        _segmented_ready,
+        _segmented_units,
+        context={"document_segment": "documents.segment_pack"},
+        invalidate_on=("documents",),
+        produces=("document",),
+        accepts_refs=("document",),
+    )
+
+
+# --------------------------------------------------------------------------- #
 # documents.types_classified
 # --------------------------------------------------------------------------- #
 def _classified_ready(workspace: Workspace, scope: dict) -> Readiness:
@@ -1140,7 +1319,7 @@ def _classified_ready(workspace: Workspace, scope: dict) -> Readiness:
     blocked = _unknown_documents(document_scope)
     if blocked is not None:
         return blocked
-    scoped = set(document_scope.document_ids)
+    scoped = set(_expand_segmented_ids(workspace, document_scope.document_ids))
     pending = [
         document_id
         for document_id in document_classification.unclassified_ids(workspace)
@@ -1177,7 +1356,8 @@ def _classified_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
 
     document_scope = corpus_scope(workspace, scope)
     known = {str(item.get("id")): item for item in workspace.documents}
-    scoped = set(document_scope.document_ids)
+    expanded_ids = _expand_segmented_ids(workspace, document_scope.document_ids)
+    scoped = set(expanded_ids)
     # Classification runs over transaction evidence only. A forced regeneration
     # widens *which* of those are re-asked, never what the question applies to —
     # otherwise `refresh` would classify the prose that the normal path, the
@@ -1194,7 +1374,7 @@ def _classified_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
         # which is exactly what one forced run did, failing the stage and
         # blocking every stage that depends on it.
         candidates = [
-            document_id for document_id in document_scope.document_ids
+            document_id for document_id in expanded_ids
             if document_id in known
             and document_id in evidence
             and not document_classification.is_auditor_assigned(workspace, document_id)
@@ -1334,6 +1514,25 @@ def evidence_read_pages(workspace: Workspace, document_id: str) -> list[int]:
     )
 
 
+def evidence_read_supplied_pages(
+    workspace: Workspace, document_id: str, media: Sequence[Mapping[str, Any]] = ()
+) -> list[int]:
+    """Every page a reading is given, as text or as an image.
+
+    A page reaches the reader as text, as an image, or both. One given only as
+    an image (a scan with no transcript) was supplied too, and producing
+    nothing from it is exactly what ``supplied_not_read`` reports; counting
+    only the text pages let such a page drop out of coverage unmentioned.
+    ``media`` is what the read actually sends: empty when no vision model will
+    see the images.
+    """
+
+    return sorted(
+        set(evidence_read_pages(workspace, document_id))
+        | {int(spec.get("page") or 0) for spec in media if int(spec.get("page") or 0) >= 1}
+    )
+
+
 def evidence_read_page_origins(
     workspace: Workspace, document_id: str
 ) -> dict[int, str]:
@@ -1461,7 +1660,9 @@ def _readable_evidence(workspace: Workspace, scope: dict) -> list[str]:
     # the honest price of rebuilding a vocabulary and the thing the action exists
     # to make deliberate. Every other pass reads what it was scoped to.
     widened = _revision_documents(workspace, scope) if _rebuilding(scope) else None
-    scoped = widened or set(corpus_scope(workspace, scope).document_ids)
+    scoped = widened or set(
+        _expand_segmented_ids(workspace, corpus_scope(workspace, scope).document_ids)
+    )
     return [
         str(document.get("id"))
         for document in document_classification.transaction_evidence(workspace)
@@ -1632,11 +1833,16 @@ def _stamp_current(workspace: Workspace, document_type: str) -> bool:
     if schema is None:
         return False
     master = document_masters.master(workspace, document_type)
-    return str(schema.get("schema_hash") or "") == document_schemas.canonical_sha256(
-        document_schemas.meaning(
-            document_type,
-            document_schemas.validate_fields(document_masters.schema_fields(master)),
-        )
+    accepted_fields, held_entries = document_schemas.partition_candidate_fields(
+        workspace, document_type, master, prior=schema
+    )
+    expected_hash = document_schemas.canonical_sha256(
+        document_schemas.meaning(document_type, accepted_fields)
+    )
+    return (
+        str(schema.get("schema_hash") or "") == expected_hash
+        and document_schemas.held_signature(schema.get("held_fields"))
+        == document_schemas.held_signature(held_entries)
     )
 
 
@@ -1754,7 +1960,7 @@ def preparation_model_turns(workspace: Workspace, scope: dict) -> int:
     """
 
     document_scope = resolve_document_scope(workspace, scope)
-    scoped = set(document_scope.document_ids)
+    scoped = set(_expand_segmented_ids(workspace, document_scope.document_ids))
     evidence_ids = {
         str(document.get("id"))
         for document in document_classification.transaction_evidence(workspace)
@@ -1785,12 +1991,13 @@ def preparation_model_turns(workspace: Workspace, scope: dict) -> int:
     # the split is for: re-reading eighteen payment instructions to fix one
     # document's vocabulary is expensive, and it is what the repair costs.
     transcriptions = len(_pages_transcribed_units(workspace, scope)) * 2
+    segmentations = len(_segmented_units(workspace, scope)) * 2
     readings = len(_evidence_read_units(workspace, scope)) * (
         1 + READ_REPAIR_ATTEMPTS
     )
     # The stamp is deliberately absent. It reads the finished master, calls
     # ``save_schema``, and back-stamps — no model sees any of it.
-    return transcriptions + classifications + readings
+    return transcriptions + segmentations + classifications + readings
 
 
 # --------------------------------------------------------------------------- #
@@ -2684,6 +2891,7 @@ _BUILDERS = {
     "documents.pages_transcribed": _documents_pages_transcribed,
     "documents.outline_ready": _documents_outline_ready,
     "documents.categorized": _documents_categorized,
+    "documents.segmented": _documents_segmented,
     "documents.types_classified": _documents_types_classified,
     "documents.evidence_read": _documents_evidence_read,
     "documents.schemas_stamped": _documents_schemas_stamped,
@@ -2720,6 +2928,7 @@ __all__ = [
     "evidence_read_media",
     "evidence_read_page_origins",
     "evidence_read_pages",
+    "evidence_read_supplied_pages",
     "evidence_read_text",
     "has_evidence_reading",
     "has_generated_analysis",

@@ -90,6 +90,7 @@ FILE_TYPES: tuple[FileType, ...] = (
             "documents.pages_transcribed",
             "documents.outline_ready",
             "documents.categorized",
+            "documents.segmented",
             "documents.types_classified",
             "documents.evidence_read",
             "documents.schemas_stamped",

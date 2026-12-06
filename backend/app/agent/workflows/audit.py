@@ -66,6 +66,9 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "documents.categorized": documents_workflow.dependencies(
         "documents.categorized"
     ),
+    "documents.segmented": documents_workflow.dependencies(
+        "documents.segmented"
+    ),
     "documents.types_classified": documents_workflow.dependencies(
         "documents.types_classified"
     ),

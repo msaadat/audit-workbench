@@ -209,7 +209,11 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
             "documents.pages_transcribed",
         ),
         "documents.categorized": ("documents.pages_transcribed",),
-        "documents.types_classified": ("documents.categorized",),
+        "documents.segmented": (
+            "documents.pages_transcribed",
+            "documents.categorized",
+        ),
+        "documents.types_classified": ("documents.segmented",),
         "documents.evidence_read": ("documents.types_classified",),
         "documents.schemas_stamped": ("documents.evidence_read",),
         "documents.analysis_chunks_ready": (
@@ -227,6 +231,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
     assert documents_workflow.FULL_DOCUMENT_OUTCOMES == [
         "documents.outline_ready",
         "documents.categorized",
+        "documents.segmented",
         "documents.types_classified",
         "documents.schemas_stamped",
         "documents.analysis_generated",
@@ -234,6 +239,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
     assert documents_workflow.outcomes_for_template("document_analysis") == [
         "documents.outline_ready",
         "documents.categorized",
+        "documents.segmented",
         "documents.types_classified",
         "documents.schemas_stamped",
         "documents.analysis_generated",
@@ -260,6 +266,7 @@ def test_document_graph_declares_a_linear_closure_with_a_stable_hash():
         "documents.text_ready",
         "documents.pages_transcribed",
         "documents.categorized",
+        "documents.segmented",
         "documents.types_classified",
         "documents.evidence_read",
         "documents.schemas_stamped",
@@ -1077,6 +1084,7 @@ def test_reuse_does_not_assess_currency(monkeypatch):
         "documents.pages_transcribed",
         "documents.outline_ready",
         "documents.categorized",
+        "documents.segmented",
         "documents.types_classified",
         "documents.evidence_read",
         "documents.schemas_stamped",
@@ -1193,18 +1201,20 @@ def test_standalone_and_planning_use_the_same_workers_and_executor():
         "documents.analysis_group_merge",
         "documents.analysis_reduction",
         "documents.category",
+        "documents.segment_pack",
         "documents.classification",
         "documents.evidence_read",
         "documents.analysis_structured",
         "documents.requirement_mapping",
     } <= workers
-    assert len({name for name in workers if name.startswith("documents.")}) == 10
+    assert len({name for name in workers if name.startswith("documents.")}) == 11
     assert {name for name in executors if name.startswith("documents.")} == {
         "documents.transcript",
         "documents.section_note",
         "documents.requirement_mapping",
         "documents.analysis",
         "documents.category",
+        "documents.segment",
         "documents.classification",
         # The read commits its reading and its type's master in one mutate;
         # the stamp writes the finished master into a schema and back-stamps
@@ -1846,7 +1856,9 @@ def test_one_failed_reading_no_longer_blocks_the_rest_of_the_corpus():
     assert may_proceed("documents.analysis_chunks_ready", "documents.categorized")
     assert may_proceed("documents.analysis_chunks_ready", "documents.pages_transcribed")
     assert may_proceed("documents.analysis_chunks_ready", "documents.text_ready")
-    assert may_proceed("documents.types_classified", "documents.categorized")
+    assert may_proceed("documents.types_classified", "documents.segmented")
+    assert may_proceed("documents.segmented", "documents.categorized")
+    assert may_proceed("documents.segmented", "documents.pages_transcribed")
     assert may_proceed("documents.categorized", "documents.pages_transcribed")
     assert may_proceed("documents.pages_transcribed", "documents.text_ready")
 
@@ -3496,15 +3508,50 @@ def test_visual_layout_page_routes_for_transcription_and_prefers_transcript():
     documents.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
     loaded = workspaces.load_workspace(ws.id)
 
-    routed = document_capabilities.transcribable_pages(loaded, doc["id"], {"document_ids": [doc["id"]]})
+    routed = document_capabilities.transcribable_pages(
+        loaded, doc["id"], {"document_ids": [doc["id"]], "vision_configured": True}
+    )
     assert [item["page"] for item in routed] == [2]
     assert routed[0]["visual_layout"] is True
 
-    # Before transcription: page 2 still stays in text chunks (fallback when no vision model).
-    chunks_before = document_capabilities.chunk_specs(loaded, doc["id"], {"document_ids": [doc["id"]]})
-    assert any(2 in c["pages"] for c in chunks_before)
+    # Without a vision model a page with text is not routed: it stays in the
+    # text chunks, so the stage is satisfied rather than waiting forever on a
+    # transcription nothing can make, and it spends none of the visual budget.
+    no_vision = {"document_ids": [doc["id"]], "vision_configured": False}
+    assert document_capabilities.transcribable_pages(loaded, doc["id"], no_vision) == []
+    assert capability_registries.build_documents_registry().get(
+        "documents.pages_transcribed"
+    ).readiness(loaded, no_vision).satisfied
 
-    # After transcription: page 2 enters chunks with its vision transcript, not scrambled picture text.
+    # Layout routing is for prose analysis only: an evidence reading of the
+    # same page gets its text, not an image of it.
+    assert document_capabilities.evidence_read_media(
+        loaded, doc["id"], {"document_ids": [doc["id"]], "vision_configured": True}
+    ) == []
+
+    # Before transcription with vision configured: page 2 expands a visual unit and NO text chunk.
+    vision_scope = {"document_ids": [doc["id"]], "vision_configured": True}
+    specs_with_vision = document_capabilities.analysis_unit_specs(loaded, doc["id"], vision_scope)
+    p2_text_with_vision = [
+        s for s in specs_with_vision if s["modality"] == "text" and 2 in (s.get("pages") or [s["page"]])
+    ]
+    p2_visual_with_vision = [
+        s for s in specs_with_vision if s["modality"] == "image" and s["page"] == 2
+    ]
+    assert p2_text_with_vision == []
+    assert len(p2_visual_with_vision) == 1
+
+    # Before transcription with no vision profile: page 2 stays in text chunks and no visual unit.
+    no_vision_scope = {"document_ids": [doc["id"]], "vision_configured": False}
+    specs_no_vision = document_capabilities.analysis_unit_specs(loaded, doc["id"], no_vision_scope)
+    assert any(
+        s["modality"] == "text" and 2 in (s.get("pages") or [s["page"]])
+        for s in specs_no_vision
+    )
+    assert not any(s["modality"] == "image" and s["page"] == 2 for s in specs_no_vision)
+
+    # After transcription: page 2 enters chunks with its vision transcript, not scrambled picture text,
+    # and expands no duplicate visual unit even with vision configured.
     extracted["pages"][1]["transcript"] = {
         "markdown": "## 9.6 IT Outsourcing Flowchart\n\nBusiness Unit -> BITC -> APPROVED or DEFERRED.",
         "blank_page": False,
@@ -3512,10 +3559,126 @@ def test_visual_layout_page_routes_for_transcription_and_prefers_transcript():
     }
     documents.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
     loaded2 = workspaces.load_workspace(ws.id)
-    chunks_after = document_capabilities.chunk_specs(loaded2, doc["id"], {"document_ids": [doc["id"]]})
+    chunks_after = document_capabilities.chunk_specs(loaded2, doc["id"], vision_scope)
     combined_text = "\n".join(c["text"] for c in chunks_after)
     assert "BITC -> APPROVED or DEFERRED" in combined_text
     assert "<!-- Start of picture text -->" not in combined_text
+    specs_after = document_capabilities.analysis_unit_specs(loaded2, doc["id"], vision_scope)
+    assert not any(s["modality"] == "image" and s["page"] == 2 for s in specs_after)
+
+
+def test_visual_layout_page_without_vision_records_text_only_coverage(monkeypatch):
+    """Stage J (2.3): without vision, a picture_share >= 0.25 page runs as text and notes visual_layout_text_only."""
+    ws = workspaces.create_workspace("Visual layout text-only coverage")
+    doc = documents.add_document(ws, "sop.pdf", b"%PDF-1.4\n%%EOF", category="policy")
+    p1 = "# 1. Scope\n\nThis procedure governs outsourcing arrangements."
+    p2 = "Step A -> Step B -> Committee approval of outsourcing requests."
+    extracted = {
+        "document_id": doc["id"],
+        "source_sha1": doc["sha1"],
+        "source_suffix": ".pdf",
+        "state": "extracted",
+        "layout_version": documents.LAYOUT_VERSION,
+        "extracted_text_sha1": "vis-text-only-sha1",
+        "pages": [
+            {
+                "page": 1,
+                "text": p1,
+                "markdown": p1,
+                "characters": len(p1),
+                "image_only": False,
+                "no_usable_text_no_image": False,
+                "picture_share": 0.04,
+                "headings": [{"text": "1. Scope", "level": 1}],
+            },
+            {
+                "page": 2,
+                "text": p2,
+                "markdown": p2,
+                "characters": len(p2),
+                "image_only": False,
+                "no_usable_text_no_image": False,
+                "picture_share": 0.60,
+                "headings": [],
+            },
+        ],
+    }
+    documents.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
+    monkeypatch.setattr(documents, "extract_document", lambda _ws, _id, force=False: extracted)
+    monkeypatch.setattr(documents, "ensure_structure", lambda _ws, _id: extracted)
+
+    def fake_chat(messages, **_kwargs):
+        system = messages[0]["content"]
+        if "[agent:document_analysis_map]" in system:
+            return {
+                "content": json.dumps(
+                    {
+                        "purpose": "Governs outsourcing steps.",
+                        "requirements": [
+                            {
+                                "actor": "Committee",
+                                "action": "Approve outsourcing requests.",
+                                "timing_or_frequency": "not stated",
+                                "threshold": "not stated",
+                                "evidence_expected": "Approval minutes",
+                                "citation_id": "c1",
+                                "citation_ids": ["c1"],
+                            }
+                        ],
+                        "defined_terms": [],
+                        "roles": [],
+                        "cross_references": [],
+                        "exceptions": [],
+                        "governance": {},
+                        "notes": "Committee approves requests [c1].",
+                        "citations": [
+                            {
+                                "id": "c1",
+                                "page": 2,
+                                "excerpt": "Committee approval of outsourcing requests.",
+                            }
+                        ],
+                    }
+                )
+            }
+        if "[agent:document_analysis_reduce]" in system:
+            user_text = messages[-1]["content"]
+            import re as _re
+            match = _re.search(r"\[(ac\d+-c\d+)\]", user_text)
+            cid = match.group(1) if match else "ac01-c1"
+            return {
+                "content": json.dumps(
+                    {
+                        "derived_text_markdown": "",
+                        "abstract_markdown": f"Outsourcing requires committee approval [{cid}].",
+                        "summary_markdown": f"Outsourcing requires committee approval [{cid}].",
+                        "audit_notes_markdown": f"Confirm committee approval operated [{cid}].",
+                    }
+                )
+            }
+        raise AssertionError(f"Unexpected worker prompt: {system[:80]}")
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    monkeypatch.setattr(
+        llm,
+        "agent_status",
+        lambda: {"configured": True, "provider": "local", "model": "test-text"},
+    )
+    for key in ("AGENT_VISION_PROVIDER", "AGENT_VISION_MODEL", "AGENT_VISION_CAPABILITIES"):
+        monkeypatch.delenv(key, raising=False)
+    run = _document_run(ws, [doc["id"]])
+    build_documents_workflow_runner(
+        ws, run, runner.RunHandle(ws.id, run["id"])
+    ).execute()
+    finished = store.load_run(ws, run["id"])
+    assert finished["status"] == "completed"
+    loaded_analysis = document_analysis.load_analysis(ws, doc["id"])
+    coverage = loaded_analysis["effective"]["coverage"]
+    assert coverage["state"] == "complete"
+    assert coverage["visual_layout_text_only"] is True
+    assert coverage["visual_layout_text_only_pages"] == [2]
+    assert {"page": 2, "reason": "visual_layout_text_only"} in (coverage.get("notes") or [])
+    assert any("visual_layout_text_only" in str(w) for w in finished.get("warnings") or [])
 
 
 def test_execute_document_analysis_enqueues_reindex_when_search_index_stale(monkeypatch):

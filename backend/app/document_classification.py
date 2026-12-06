@@ -430,7 +430,10 @@ def classifiable(workspace: Workspace) -> list[dict]:
 
     values = []
     for document in workspace.documents:
-        extraction = documents.cached_extraction(workspace, str(document.get("id")))
+        doc_id = str(document.get("id"))
+        if documents.is_segmented_parent(workspace, doc_id):
+            continue
+        extraction = documents.cached_extraction(workspace, doc_id)
         if not extraction:
             continue
         # Pages alone are not enough: an image-only PDF has pages carrying no

@@ -3067,6 +3067,11 @@ You are given the document's text and, where a page carries no usable text, that
 page as an image. A stamp, a signature block, or a countersigned approval is
 routinely on a scanned page, and it is evidence like any other — read it.
 
+Pages after the first may be attached supporting documents (such as an invoice,
+receipt, purchase order, or approval sheet bundled behind a cover voucher).
+Read every supplied page and report the values they state; do not stop after
+the first page.
+
 Report only what the document says. Do not infer a value from a filename, from
 metadata, or from what a document of this type usually contains. A field the
 document does not state is simply absent — never guess one to fill the
@@ -4291,6 +4296,168 @@ REQUIREMENT_MAPPING_WORKER = WorkerDefinition(
 WORKERS.register(REQUIREMENT_MAPPING_WORKER)
 
 
+SEGMENT_WORKER_ID = "documents.segment_pack"
+DOCUMENT_SEGMENTATION_SOURCE_ID = "document_segmentation"
+
+SEGMENT_SYSTEM = f"""[agent:document_pack_segmentation]
+You are inspecting the opening lines of every page in a multi-page evidence
+file to decide whether it is one document or a pack of separate vouchers
+(for example, a payment voucher followed by a vendor invoice, a goods receipt
+note, and a purchase order).
+
+Return one JSON object:
+  {{"parts": [{{"start_page": 1, "end_page": 1, "title": "Payment Voucher"}}, ...]}}
+
+Rules:
+- Every page from 1 through the last page must belong to exactly one part, in
+  ascending order, with no gaps and no overlaps.
+- Keep continuation pages of the same voucher together in one part.
+- Split whenever a new standalone voucher or supporting document begins on a
+  page.
+- If the whole file is one voucher, return a single part covering all pages.
+{JSON_RULES}"""
+
+
+def _segment_response_schema(response: str) -> dict:
+    raw = decode_json_response(response)
+    if not isinstance(raw, Mapping):
+        raise WorkerResponseValidationError("Segmentation response must be a JSON object.")
+    parts = raw.get("parts")
+    if not isinstance(parts, (list, tuple)) or not parts:
+        raise WorkerResponseValidationError("Segmentation response must include a non-empty 'parts' list.")
+    normalized = []
+    for index, item in enumerate(parts):
+        if not isinstance(item, Mapping):
+            raise WorkerResponseValidationError(f"parts[{index}] must be an object.")
+        try:
+            start_page = int(item.get("start_page") or 0)
+            end_page = int(item.get("end_page") or 0)
+        except (TypeError, ValueError) as error:
+            raise WorkerResponseValidationError(
+                f"parts[{index}] requires integer start_page and end_page."
+            ) from error
+        if start_page < 1 or end_page < start_page:
+            raise WorkerResponseValidationError(
+                f"parts[{index}] has invalid page range {start_page}..{end_page}."
+            )
+        normalized.append(
+            {
+                "start_page": start_page,
+                "end_page": end_page,
+                "title": str(item.get("title") or "").strip(),
+            }
+        )
+    return {"parts": normalized}
+
+
+def validate_segment_proposal(
+    proposal: Mapping[str, Any], request: WorkerRequest
+) -> dict:
+    payload = _resolved_item(request, DOCUMENT_SEGMENTATION_SOURCE_ID)
+    raw_pages = [
+        int(item.get("page") or 0)
+        for item in payload.get("pages") or []
+        if isinstance(item, Mapping) and int(item.get("page") or 0) >= 1
+    ]
+    ordered = sorted(set(raw_pages))
+    if not ordered:
+        raise WorkerResponseValidationError("Segmentation context supplied no pages.")
+    parts = list(proposal.get("parts") or [])
+    if not parts:
+        raise WorkerResponseValidationError("Segmentation proposal must list at least one part.")
+    normalized_parts = []
+    covered: list[int] = []
+    for index, raw in enumerate(parts):
+        start_page = int(raw.get("start_page") or 0)
+        end_page = int(raw.get("end_page") or 0)
+        part_pages = [p for p in ordered if start_page <= p <= end_page]
+        if not part_pages:
+            raise WorkerResponseValidationError(f"parts[{index}] covers no valid document pages.")
+        normalized_parts.append(
+            {
+                "start_page": part_pages[0],
+                "end_page": part_pages[-1],
+                "pages": part_pages,
+                "title": str(raw.get("title") or "").strip(),
+            }
+        )
+        covered.extend(part_pages)
+    if len(covered) != len(set(covered)):
+        raise WorkerResponseValidationError("Segmentation parts cannot overlap pages.")
+    if sorted(covered) != ordered:
+        raise WorkerResponseValidationError(
+            f"Segmentation parts must cover every page ({ordered[0]}..{ordered[-1]}) with no gaps."
+        )
+    normalized_parts.sort(key=lambda item: item["pages"][0])
+    return {
+        "document_id": str(payload.get("document_id") or request.unit_input.get("document_id") or ""),
+        "parts": normalized_parts,
+        "method": "model",
+    }
+
+
+def run_segment_worker(
+    request: WorkerRequest,
+    gateway: ModelGateway,
+    attempt: WorkerAttempt,
+) -> str:
+    payload = _resolved_item(request, DOCUMENT_SEGMENTATION_SOURCE_ID)
+    pages = list(payload.get("pages") or [])
+    lines: list[str] = [
+        f"Document has {len(pages)} pages. Opening lines per page:",
+        "",
+    ]
+    for entry in pages:
+        page_no = int(entry.get("page") or 0)
+        openings = [str(item) for item in entry.get("opening_lines") or []]
+        if entry.get("blank") or not openings:
+            lines.append(f"Page {page_no}: [blank]")
+        else:
+            lines.append(f"Page {page_no}:")
+            for text_line in openings:
+                lines.append(f"  {text_line}")
+    user = "\n".join(lines)
+    if attempt.is_repair:
+        errors_text = "; ".join(str(e) for e in attempt.validation_errors)
+        user += (
+            f"\n\nYour previous response could not be used: {errors_text}. "
+            "Return contiguous non-overlapping page ranges covering every page."
+        )
+    activity = dict(request.activity)
+    activity.setdefault(
+        "context_metrics",
+        {
+            "worker_kind": "document_pack_segmentation",
+            "total_characters": request.context.supplied_size.characters,
+            "estimated_tokens": request.context.supplied_size.estimated_tokens,
+            "selected_items": request.context.supplied_size.items,
+        },
+    )
+    return gateway.complete(SEGMENT_SYSTEM, user, activity, attempt=attempt.number)
+
+
+SEGMENT_RESPONSE_SCHEMA = WorkerResponseSchema(
+    schema_id="documents.segment_pack.response",
+    schema_hash=_sha256_text("v1:document-pack-segmentation"),
+    validator=_segment_response_schema,
+)
+SEGMENT_WORKER = WorkerDefinition(
+    worker_id=SEGMENT_WORKER_ID,
+    prompt_hash=_sha256_text(SEGMENT_SYSTEM),
+    response_schema=SEGMENT_RESPONSE_SCHEMA,
+    repair_policy=WorkerRepairPolicy(
+        max_repair_attempts=1,
+        guidance_hash=_sha256_text(
+            "Return contiguous non-overlapping page ranges covering every page."
+        ),
+    ),
+    implementation=run_segment_worker,
+    semantic_validator=validate_segment_proposal,
+)
+
+WORKERS.register(SEGMENT_WORKER)
+
+
 __all__ = [
     "CHUNK_ANALYSES_SOURCE_ID",
     "CHUNK_RESPONSE_SCHEMA",
@@ -4321,6 +4488,10 @@ __all__ = [
     "REQUIREMENT_MAPPING_SYSTEM",
     "REQUIREMENT_MAPPING_WORKER",
     "REQUIREMENT_MAPPING_WORKER_ID",
+    "SEGMENT_RESPONSE_SCHEMA",
+    "SEGMENT_SYSTEM",
+    "SEGMENT_WORKER",
+    "SEGMENT_WORKER_ID",
     "TRANSCRIBE_RESPONSE_SCHEMA",
     "TRANSCRIBE_SYSTEM",
     "TRANSCRIBE_WORKER",

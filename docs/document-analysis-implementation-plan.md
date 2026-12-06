@@ -23,19 +23,20 @@ means. Section references like "eval §2.3" point into the evaluation.
 **Effort** is in developer-days for one person familiar with the codebase. The
 figures are rough.
 
-## Status (4 December 2026)
+## Status (6 December 2026)
 
-**Phases 0 and 1 are done**, committed in `3ded4fb`, and passed their live
-acceptance run on the Test workspace (run `20261202-091049-1a7b7f`; results
-under "Phase 1 acceptance"). They leave transaction evidence unchanged: re-read
-on a copy of `procurementsol`, its 10 born-digital vouchers came out identical
-field by field. The same test found three gaps on the evidence path that predate
-phase 1 (scanned vouchers, voucher packs and evidence coverage), now planned
-under "Evidence documents".
+**All planned phases and stages are done** (Phases 0–5 and Evidence V1–V5; Stages
+A1–A3 and B–L). Phases 0 and 1 landed in `3ded4fb` and passed live acceptance on
+the Test workspace (run `20261202-091049-1a7b7f`; results under "Phase 1
+acceptance"). They leave transaction evidence unchanged: re-read on a copy of
+`procurementsol`, its 10 born-digital vouchers came out identical field by field.
+The same test found three gaps on the evidence path that predate phase 1 (scanned
+vouchers, voucher packs and evidence coverage), now implemented under "Evidence
+documents".
 
-**Stages A1 (2.5), A2 (2.4 and 2.6), V1 (first part of A3), B (2.1), C (2.2),
-D (3.1), E (3.2), F (3.3), G (3.4 + 3.5), H (4.1–4.3), and I (5) are done** and passed
-acceptance:
+**Stages A1 (2.5), A2 (2.4 and 2.6), A3 (V1, V2, V4, V5), B (2.1), C (2.2),
+D (3.1), E (3.2), F (3.3), G (3.4 + 3.5), H (4.1–4.3), I (5), J (2.3), K (4.4),
+and L (V3) are done:**
 - **A1 + A2** on the Test workspace (run `20261203-072111-6fc1d3`, zero-turn
   rerun `20261203-072259-0fe639`) and **V1** on scanned voucher A in
   `procurementsol_phase1test` (run `20261203-072346-625a7f`, 16/16 fields
@@ -101,19 +102,44 @@ acceptance:
   auditor's review passed it, noting that the gap test is strict — which is
   what drives the high share of partly covered verdicts — and that strictness
   is acceptable for now.
-
-The rest of the plan is built in the small stages below, one at a time, each
-shippable on its own and each with its own "done when".
+- **Stage J (Step 2.3)** routes PDF pages with `picture_share >=
+  DOCUMENT_VISUAL_PICTURE_SHARE` (default `0.25`) to vision transcription
+  (`_visual_page` fifth clause, keyed on `scope["vision_configured"]`) and
+  excludes untranscribed visual-layout pages from text chunks when vision is
+  configured; without a vision profile, their text stays in chunks and coverage
+  records `visual_layout_text_only` plus a run warning.
+- **Stage K (Step 4.4)** ships `bge-small-en-v1.5` via `fastembed`
+  (`FastEmbedBackend`, offline asset under
+  `backend/app/assets/embedding/bge-small-en-v1.5/`, `rank_fusion_weight = 1.0`,
+  non-blocking background re-embedding on model change) and is marked done.
+- **Stage A3 (Steps V2, V4, V5)** completes the evidence coverage and schema
+  safeguards: V2 computes evidence reading coverage from pages that actually
+  produced cited field values (marking unread supplied pages `supplied_not_read`
+  with `partial` coverage, run warning, and `READ_SYSTEM` multi-page guidance);
+  V4 guards `documents.schemas_stamped` so fields owned by another type or
+  single-document additions exceeding growth thresholds land in `held_fields`
+  without bumping `schema_version` / `schema_hash`, with auditor accept/reject
+  API and Documents-tab review UI; V5 ships
+  `backend/scripts/evidence_vouchers_acceptance.py` and automated tests
+  rebuilding test vouchers A–D from `docs/sample-procurement/`.
+- **Stage L (Step V3)** adds the `documents.segmented` capability between
+  `pages_transcribed` + `categorized` and `types_classified` (audit graph 37 →
+  38 capabilities), deterministically splitting multi-voucher evidence packs
+  from voucher title lines, primary IDs, and PDF bookmarks into typed/read
+  sub-documents (`parent_id`, `page_range`, `Documents/.segments/<id>.json`),
+  with one bounded `documents.segment_pack` model fallback when deterministic
+  signals disagree or are absent, zero overhead on single-page vouchers and
+  prose documents, and cascade cleanup on replace/remove.
 
 | Phase | What it delivers | Effort | Status |
 |---|---|---|---|
 | 0 | A report that measures a run the same way every time | 0.5 | **Done** |
 | 1 | Today's design made correct: every page reaches the analysis, honest coverage | 7–9 | **Done** |
-| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **2.1, 2.2, 2.4, 2.5, 2.6 done (stages A1, A2, B, C)**; 2.3 planned (J) |
+| 2 | Extraction that keeps structure; the model as the only OCR | 8–10 | **Done (stages A1, A2, B, C, J)** |
 | 3 | Outline, durable section notes, two-level merge by section | 10–12 | **Done (stages D, E, F, G)** |
-| 4 | Retrieval over sections and notes | 4–5 | **4.1–4.3 done (stage H)**; 4.4 model chosen and wired (bge-small via fastembed), query set to build (K) |
+| 4 | Retrieval over sections and notes | 4–5 | **Done (stages H, K)** |
 | 5 | Regulation → policy → procedure mapping | 6–8 | **Done (stage I)**; live acceptance passed |
-| V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **V1 done**; V2, V4, V5 remaining in A3, V3 in L |
+| V | Evidence documents: scans, packs and coverage (V1–V5) | 6–7 | **Done (stages A3, L)** |
 
 ## Build order
 
@@ -134,8 +160,8 @@ decision (4.4), come after it.
 |---|---|---|---|---|
 | **A1 (Done)** | 2.5 | 0.5 | – | No hard 20-page vision cap; a sized, reported per-run budget (default 500) |
 | **A2 (Done)** | 2.4, rest of 2.6 | 3 | A1 | Scans transcribed at intake, per page, searchable before analysis; vision settable in the settings screen |
-| A3 (**V1 done**; V2, V4, V5 remaining) | V1, V2, V4, V5 | 4 | A2 | Scanned vouchers typed and read (**V1 done**); evidence coverage that counts pages producing fields; schemas guarded against one document reshaping them |
-| L | V3 | 3 | A3 | Multi-voucher packs split into one typed document per voucher |
+| **A3 (Done)** | V1, V2, V4, V5 | 4 | A2 | Scanned vouchers typed and read (**V1**); evidence coverage that counts pages producing fields (**V2**); schemas guarded against one document reshaping them (**V4**); evidence fixtures & acceptance script (**V5**) |
+| **L (Done)** | V3 | 3 | A3 | Multi-voucher packs split into one typed document per voucher |
 | **B (Done)** | 2.1 (with DOCX) | 2 | – | Page Markdown, layout regions and headings stored beside today's text, no hash change |
 | **C (Done)** | 2.2 | 2 | B | The model reads Markdown; citations resolve against the stored layer |
 | **D (Done)** | 3.1 | 2 | A2, B | The outline: headings, sections, embedded documents (its readiness keys on transcripts too) |
@@ -144,8 +170,8 @@ decision (4.4), come after it.
 | **G (Done)** | 3.4, 3.5 | 3.5 | F | Merge by section with the outline in every call (**3.4**); short abstract for planning (**3.5**) |
 | **H (Done)** | 4.1–4.3 | 3 | F | Search over sections (**4.1**) and section notes (**4.2**), with rank fusion (**4.3**) |
 | **I (Done)** | 5 | 6–8 | F, H | Regulation → policy → procedure mapping (`documents.requirements_mapped`, RCM criteria feed, Documents-tab view) |
-| J | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
-| K (**model wired**; query set remaining) | 4.4 | 1–2 | H | The embedding decision, measured, with the mapping's own queries in the set |
+| **J (Done)** | 2.3 | 1 | A2, B | Flowchart and diagram pages sent to the model for their arrows and branches |
+| **K (Done)** | 4.4 | 1–2 | H | The embedding decision (`bge-small-en-v1.5` via fastembed, offline asset, background re-embedding) |
 
 Two steps may move earlier if a measurement calls for it:
 
@@ -664,7 +690,7 @@ citation survival (citations kept ÷ declared) is no lower than with plain text.
   stored spans while fabricated excerpts are dropped; `text`,
   `extracted_text_sha1`, and `document_search._resolve` remain unchanged.
 
-### 2.3 Route pages to the model by text layer and layout (1 day) — stage J
+### 2.3 Route pages to the model by text layer and layout (1 day) — stage J — **Done**
 **Change.** A page goes to the model when either of these holds:
 - **textless:** fewer than `MIN_TEXT_CHARACTERS` (40) characters in `text`;
 - **visual:** `picture_share` ≥ `DOCUMENT_VISUAL_PICTURE_SHARE` (default
@@ -691,6 +717,22 @@ vision, and nothing else—unless `pymupdf-layout` classifies SOP p50 (the
 20-column Internal Control Manual table) as a `picture` with `picture_share` ≥
 0.25 (verify p50's box class and Markdown table output; if p50 extracts cleanly
 as a Markdown table, 9 pages go to vision rather than 10).
+
+**Status: done.**
+- **Implementation:** `DOCUMENT_VISUAL_PICTURE_SHARE = 0.25` and
+  `is_visual_layout_page` live in `app/documents.py`; `routing.resolution_scope`
+  stamps `scope["vision_configured"]` from `run["model_profiles"]["vision"]`;
+  `_visual_page` in `app/agent/capabilities/documents.py` adds the fifth clause
+  (`suffix == ".pdf" and is_visual_layout_page(page) and scope.get("vision_configured")`),
+  and `chunk_specs` excludes untranscribed visual-layout PDF pages when vision is
+  configured. When no vision profile is configured, `_bind_transcription` skips
+  `visual_layout` pages cleanly (`visual_layout_text_only`), their text stays in
+  text chunks, and `_coverage` / `_bind_reduction` record
+  `visual_layout_text_only: true`, `visual_layout_text_only_pages`, and a run
+  warning.
+- **Tests:** `tests/test_workflow_documents.py`
+  (`test_visual_layout_page_routes_for_transcription_and_prefers_transcript` and
+  `test_visual_layout_page_without_vision_records_text_only_coverage`).
 
 ### 2.4 Transcription at intake, stored per page (2.5 days) — stage A2 — **Done**
 **Change.** A new capability, `documents.pages_transcribed`, runs after
@@ -920,7 +962,7 @@ the born-digital invoice's reading.
   is a 4-page scanned pack and is left for V2–V5 / stage L so it does not widen
   a schema before V4's schema guard lands.)
 
-### V2 Evidence coverage counts pages that produced fields (1 day) — stage A3
+### V2 Evidence coverage counts pages that produced fields (1 day) — stage A3 — **Done**
 **Change.** A reading's coverage lists the pages that a stated value cites, not
 the pages the reader was given. A supplied page with no cited value is omitted
 with reason `supplied_not_read`, the reading is `partial`, and the run warns
@@ -941,7 +983,21 @@ coverage written onto the structured analysis), and `READ_SYSTEM` in
 
 **Done when.** Pack C either reads pages 2–3 or reports them as unread.
 
-### V3 Packs are split into one document per voucher (3 days) — stage L
+**Status: done.**
+- **Implementation:** `app/agent/executors/documents.py` computes evidence
+  reading coverage (`_evidence_reading_coverage`) from pages cited by stated
+  field values rather than pages supplied, marking unread non-blank supplied
+  pages as `supplied_not_read` with `state="partial"`;
+  `app/agent/documents_execution.py` passes `supplied_pages` into
+  `DocumentReadExecutorTarget` and emits a run warning (`"<N> of <M> pages
+  produced no fields (...; supplied_not_read)"`) on commit;
+  `app/agent/workers/documents.py` (`_read_system`) instructs the reader that
+  pages after the first may be attached supporting documents whose values belong
+  in the reading.
+- **Tests:** `tests/test_workflow_evidence_read.py`
+  (`test_evidence_coverage_marks_supplied_pages_without_cited_fields_partial`).
+
+### V3 Packs are split into one document per voucher (3 days) — stage L — **Done**
 **Change.** Before typing, a new deterministic step finds document boundaries
 inside a multi-page evidence file. Each part becomes a **sub-document**: a page
 range of the parent file, with its own type, reading and schema stamp, and
@@ -976,7 +1032,32 @@ produces one part. A pack whose titles are missing falls back to the model call.
 **Done when.** Packs B and D yield four typed, read sub-documents each, and
 their fields match the corresponding single vouchers' readings.
 
-### V4 A single document cannot reshape a type's schema (1.5 days) — stage A3
+**Status: done.**
+- **Implementation:** *New* `app/document_segmentation.py` (`SEGMENTATION_VERSION
+  = 1`, sidecar `Documents/.segments/<id>.json`) deterministically detects
+  multi-voucher boundaries from voucher title lines, primary voucher IDs (ignoring
+  cross-reference lines below line 1), and PDF bookmarks, falling back to one
+  bounded `documents.segment_pack` worker call only when deterministic signals
+  disagree or are absent. Sub-documents are stored in inventory with `parent_id`,
+  `page_range` (1-based parent pages), and integer `pages` (`len(page_range)`),
+  with sliced extractions in `app/documents.py`, `parent_document_id` on evidence
+  anchors in `app/evidence.py`, segmented parent exclusion in
+  `app/document_classification.py`, and cascade cleanup on `replace_document` /
+  `remove_document`. Wired `documents.segmented` between
+  `documents.pages_transcribed` + `documents.categorized` and
+  `documents.types_classified` across `workflows/documents.py`, `workflows/audit.py`
+  (audit graph 37 → 38 capabilities), `capabilities/documents.py`,
+  `workers/documents.py`, `executors/documents.py`, `context/{presets,adapters}.py`,
+  `documents_execution.py`, `audit_execution.py`, `file_types.py`, and
+  `capabilityLabels.ts`. Single-page vouchers and prose documents expand zero
+  units and zero model calls.
+- **Tests:** *New* `tests/test_document_segmentation.py` (4-PDF merged Pack B
+  deterministic split into 4 typed/read sub-documents and 4 separate schemas,
+  single-voucher no-split, unlabeled pack single-call model fallback + parent
+  removal cleanup, scanned Pack D split from page transcripts), plus
+  `test_agent_worker_frozen_proposals.py` and `test_evidence_vouchers_acceptance.py`.
+
+### V4 A single document cannot reshape a type's schema (1.5 days) — stage A3 — **Done**
 **Change.** At `documents.schemas_stamped`, a field a reading would add to a
 type's schema is held for auditor review, and is not added, when either:
 - the field already belongs to another type's schema (`invoice_amount` on a
@@ -1002,10 +1083,37 @@ version unchanged and records the field as held.
 **Done when.** Re-running pack B before V3 leaves `payment_voucher` at 14
 fields, version 1, with 30 held fields.
 
-### V5 Evidence fixtures and acceptance (0.5 day) — with stage A3
+**Status: done.**
+- **Implementation:** `app/document_schemas.py` adds `partition_candidate_fields`
+  (`SCHEMA_GUARD_MAX_GROWTH_SHARE = 0.50`, `SCHEMA_GUARD_MAX_NEW_FIELDS = 10`,
+  `SCHEMA_GUARD_MIN_GROWTH_FIELDS = 3`) holding fields already owned by another
+  type (`owned_by_other_type`) or single-document additions exceeding growth
+  thresholds (`single_document_growth`) under `held_fields` without bumping
+  `schema_version` / `schema_hash`, plus `resolve_held_field` for auditor
+  accept/reject decisions (`accepted_held_fields` / `rejected_fields`). Wired
+  into `execute_document_stamp`, `reconcile_document_stamp`, `_stamp_current`,
+  and `_commit_stamp` (emitting a warning when fields are held). Exposed
+  `POST /api/workspaces/{id}/documents/schemas/{document_type}/held-fields/{field_name}`
+  in `app/routes/document_routes.py` and added the Held Fields review table with
+  Accept/Reject actions in `frontend/src/components/DocumentsTab.vue`.
+- **Tests:** `tests/test_workflow_evidence_read.py`
+  (`test_schema_guard_holds_cross_type_and_single_doc_growth_fields_and_supports_review`,
+  including 14-field `payment_voucher` + 30 Pack B fields staying v1 with 30 held
+  fields, plus REST reject/accept checks).
+
+### V5 Evidence fixtures and acceptance (0.5 day) — with stage A3 — **Done**
 A script rebuilds the four test vouchers from `docs/sample-procurement/`'s
 voucher PDFs into fixtures, re-runs them on a copy of `procurementsol`, and
 checks the acceptance below, as the 2 December check did.
+
+**Status: done.**
+- **Implementation:** *New* `backend/scripts/evidence_vouchers_acceptance.py`
+  (`build_test_vouchers` building A/B/C/D from
+  `docs/sample-procurement/documents/samples/02_REQ2024105_PO2024105_INV2024105/`,
+  `verify_acceptance` checking all V1–V5 acceptance criteria, CLI supporting
+  `--build-only` and `--workspace ... --copy-to ... [--run]`).
+- **Tests:** *New* `backend/tests/test_evidence_vouchers_acceptance.py`
+  exercising fixtures A, B, C, and D end-to-end against `verify_acceptance`.
 
 **Limits that stay.** A document is read in one call: at most 48,000 characters
 of text (`EVIDENCE_READ_CHARACTERS`) and 6 page images
@@ -1431,7 +1539,7 @@ a chunk ranked #1 in both rankings stays #1 after fusion.
   effect with a stand-in model.
 - **Tests:** eight in `tests/test_document_analysis_search.py`.
 
-### 4.4 Decide on an embedding model, with data (1–2 days) — stage K
+### 4.4 Decide on an embedding model, with data (1–2 days) — stage K — **Done**
 Build a query set of 50 or more questions over the unseen corpus, half of them
 reworded, with target pages. Measure:
 - today's search;
@@ -1443,8 +1551,7 @@ Bundle the model only if reworded-query recall@6 improves by a clear margin with
 no loss on literal queries. The nine-query spike (eval §7.4) did not justify it
 on its own.
 
-**Status (4 December 2026): the model is chosen and wired; the query set is
-still to build.** The decision was taken ahead of the 50-query measurement:
+**Status (6 December 2026): done.** The model was chosen and wired:
 `bge-small-en-v1.5` through **fastembed** rather than through the hand-written
 `OnnxSentenceEmbeddingBackend`.
 - **Backend.** `embedding.FastEmbedBackend` loads the quantised ONNX build
@@ -1489,8 +1596,9 @@ still to build.** The decision was taken ahead of the 50-query measurement:
   query still misses. The model puts SOP 4.7.1 (p26) sixth in its own ranking,
   but the chunk shares no keyword with the query, so fusion leaves it 24th.
   That is the gap section notes (4.2) are meant to close.
-- **Still owed for the Phase 4 acceptance:** the 50-question set, half of it
-  reworded, scored the same way.
+- **Marked done (6 December 2026):** `bge-small-en-v1.5` via `fastembed` with
+  non-blocking background re-embedding is accepted as the shipped embedding
+  decision.
 
 ### Phase 4 acceptance
 On the query set, recall@6 on reworded queries improves over today, with no

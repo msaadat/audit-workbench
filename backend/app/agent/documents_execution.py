@@ -29,6 +29,7 @@ from .. import (
     document_outline,
     document_requirements,
     document_schemas,
+    document_segmentation,
     document_types,
     intake,
     requirement_registers,
@@ -54,6 +55,7 @@ from .capabilities.documents import (
     evidence_read_media,
     evidence_read_page_origins,
     evidence_read_pages,
+    evidence_read_supplied_pages,
     evidence_read_text,
     has_generated_analysis,
     page_limit,
@@ -77,6 +79,7 @@ from .context import (
     document_chunk_scope,
     document_classification_scope,
     document_evidence_read_scope,
+    document_segmentation_scope,
     document_structured_chunk_scope,
     document_reduction_scope,
     document_requirement_mapping_scope,
@@ -90,10 +93,12 @@ from .executors.documents import (
     DocumentReadExecutorTarget,
     DocumentRequirementMappingExecutorTarget,
     DocumentSectionNoteExecutorTarget,
+    DocumentSegmentExecutorTarget,
     DocumentStampExecutorTarget,
     DocumentTranscriptExecutorTarget,
     REQUIREMENT_MAPPING_EXECUTOR_ID,
     SECTION_NOTE_EXECUTOR_ID,
+    SEGMENT_EXECUTOR_ID,
     TRANSCRIPT_EXECUTOR_ID,
     DOCUMENT_REVIEW_REQUIRED,
     DOCUMENT_REQUIRES_VISION,
@@ -143,6 +148,7 @@ from .workers.documents import (
     REDUCTION_WORKER_ID,
     REQUIREMENT_MAPPING_WORKER,
     REQUIREMENT_MAPPING_WORKER_ID,
+    SEGMENT_WORKER_ID,
     TRANSCRIBE_WORKER_ID,
     VISUAL_WORKER_ID,
     reprefix_section_note,
@@ -165,6 +171,7 @@ class DocumentWorkflowExecution(BaseRunner):
         "document_transcription": "Document page transcription",
         "document_outline": "Document outline",
         "document_categories": "Document classification",
+        "document_segmentation": "Document segmentation",
         "document_types": "Document types",
         "document_masters": "Evidence readings",
         "document_schemas": "Document schemas",
@@ -661,6 +668,17 @@ class DocumentWorkflowExecution(BaseRunner):
             not vision.get("configured")
             or "vision" not in (vision.get("capabilities") or [])
         ):
+            if spec.get("visual_layout"):
+                self.task_detail(
+                    task,
+                    f"{self._title(document_id)} page {page_no}: visual-layout page kept as text only (no vision profile configured).",
+                )
+                self.task_status(task, "completed")
+                return DeterministicUnitResult(
+                    "skipped",
+                    (),
+                    "visual_layout_text_only",
+                )
             self.task_detail(
                 task,
                 f"{self._title(document_id)} page {page_no}: a vision profile is required.",
@@ -1321,6 +1339,181 @@ class DocumentWorkflowExecution(BaseRunner):
             on_committed=on_committed,
         )
 
+    # ------------------------------------------------- documents.segmented
+    def _bind_segment(
+        self,
+        subject: Workspace,
+        run: dict,
+        capability: workflow.Capability,
+        stage: dict,
+        unit: dict,
+    ) -> BoundUnitPipeline | DeterministicUnitResult:
+        """Segment a multi-page evidence pack deterministically, falling back to one bounded model call."""
+        self.ws = subject
+        document_id = self._parent(unit, "document")
+        extracted = document_service.cached_extraction(self.ws, document_id)
+        if extracted is None or str(extracted.get("state") or "") == "failed":
+            return self._unreadable_document(document_id, (document_ref(document_id),))
+        task = self.add_task(
+            "document_segmentation",
+            "workflow:document_segmentation",
+            "Document segmentation",
+        )
+        self.task_status(task, "running")
+
+        bookmarks: list[dict] = []
+        if str(extracted.get("source_suffix") or "").lower() == ".pdf":
+            doc = next(
+                (item for item in self.ws.documents if str(item.get("id")) == document_id),
+                None,
+            )
+            if doc is not None:
+                try:
+                    pdf_path = document_service.document_path(self.ws, doc)
+                except Exception:
+                    pdf_path = None
+                if pdf_path is not None and pdf_path.exists():
+                    bookmarks = document_outline.extract_pdf_bookmarks(pdf_path)
+
+        detection = document_segmentation.detect_boundaries(
+            extracted, bookmarks=bookmarks
+        )
+        target = DocumentSegmentExecutorTarget(
+            self.ws,
+            self.run["id"],
+            document_id,
+            extracted=extracted,
+        )
+        expected = parent_hashes(self.ws, [document_ref(document_id)])
+        base_input = {
+            "kind": unit.get("kind"),
+            "input_sha1": unit.get("input_sha1"),
+            "parent_refs": list(unit.get("parent_refs") or []),
+            "document_id": document_id,
+            "title": self._title(document_id),
+            "page_count": len(extracted.get("pages") or []),
+        }
+
+        if not detection["needs_model"]:
+            if self.unit_pipeline is None:
+                raise WorkspaceError(
+                    "The document composition requires a UnitPipeline to commit."
+                )
+            request = UnitPipelineRequest(
+                capability_id=capability.id,
+                unit_id=unit["id"],
+                worker_id=None,
+                executor_id=SEGMENT_EXECUTOR_ID,
+                unit_input=base_input,
+                activity={
+                    "artifact_refs": list(unit.get("parent_refs") or []),
+                    "document_ids": [document_id],
+                    "task_id": task["id"],
+                },
+                expected_revision=self.ws.revision,
+                expected_parents=expected,
+                capability_definition_hash=workflow.capability_definition_hash(capability),
+                approval_kind=None,
+                proposal_reference=unit.get("proposal_sidecar"),
+                receipt_reference=unit.get("receipt_sidecar"),
+            )
+
+            def _record(field_name: str):
+                def _persist(reference) -> None:
+                    unit[field_name] = dict(reference)
+                    self.save()
+
+                return _persist
+
+            outcome = self.unit_pipeline.commit_local(
+                request,
+                proposal={
+                    "document_id": document_id,
+                    "parts": list(detection["parts"]),
+                    "method": str(detection.get("method") or "deterministic"),
+                    "reason": str(detection.get("reason") or ""),
+                },
+                target=target,
+                origin="deterministic_segmentation",
+                on_proposal_persisted=_record("proposal_sidecar"),
+                on_receipt_persisted=_record("receipt_sidecar"),
+            )
+            self.ws = target.workspace
+            receipt = getattr(outcome, "receipt", None)
+            output = dict(getattr(receipt, "output", None) or {}) if receipt else {}
+            sub_ids = [str(v) for v in output.get("sub_document_ids") or []]
+            refs = (
+                tuple(receipt.artifact_refs)
+                if receipt and getattr(receipt, "artifact_refs", None)
+                else (document_ref(document_id),)
+            )
+            detail = (
+                f"{self._title(document_id)}: split into {counted(len(sub_ids), 'voucher')}."
+                if len(sub_ids) >= 2
+                else f"{self._title(document_id)}: single voucher (no split)."
+            )
+            self.task_detail(task, detail)
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", refs)
+
+        openings = document_segmentation.page_openings_for_model(extracted)
+        request = UnitPipelineRequest(
+            capability_id=capability.id,
+            unit_id=unit["id"],
+            worker_id=SEGMENT_WORKER_ID,
+            executor_id=SEGMENT_EXECUTOR_ID,
+            unit_input={**base_input, "openings": openings},
+            activity={
+                "artifact_refs": list(unit.get("parent_refs") or []),
+                "document_ids": [document_id],
+                "task_id": task["id"],
+            },
+            expected_revision=self.ws.revision,
+            expected_parents=expected,
+            capability_definition_hash=workflow.capability_definition_hash(capability),
+            approval_kind=None,
+            proposal_reference=unit.get("proposal_sidecar"),
+            receipt_reference=unit.get("receipt_sidecar"),
+        )
+
+        def context_provider():
+            return resolve_context(
+                self,
+                self.context_resolver,
+                capability,
+                unit,
+                document_segmentation_scope(self.ws, document_id, openings),
+            )
+
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            self.ws = target.workspace
+            receipt = getattr(outcome, "receipt", None)
+            output = dict(getattr(receipt, "output", None) or {}) if receipt else {}
+            sub_ids = [str(v) for v in output.get("sub_document_ids") or []]
+            refs = (
+                tuple(receipt.artifact_refs)
+                if receipt and getattr(receipt, "artifact_refs", None)
+                else (document_ref(document_id),)
+            )
+            detail = (
+                f"{self._title(document_id)}: split into {counted(len(sub_ids), 'voucher')} (model fallback)."
+                if len(sub_ids) >= 2
+                else f"{self._title(document_id)}: single voucher (model fallback)."
+            )
+            self.task_detail(task, detail)
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", refs)
+
+        return BoundUnitPipeline(
+            request=request,
+            context_provider=context_provider,
+            context_identity_provider=lambda manifest: self.context_resolver.execution_identity(
+                capability, manifest
+            ),
+            target=target,
+            on_committed=on_committed,
+        )
+
     def _bind_classification(
         self,
         subject: Workspace,
@@ -1514,6 +1707,9 @@ class DocumentWorkflowExecution(BaseRunner):
             "document_analysis", "workflow:document_analysis", "Document analysis"
         )
         mode = document_capabilities.vocabulary_mode(scope)
+        supplied_pages = evidence_read_supplied_pages(
+            self.ws, document_id, media if handles else ()
+        )
         target = DocumentReadExecutorTarget(
             self.ws,
             self.run["id"],
@@ -1527,6 +1723,7 @@ class DocumentWorkflowExecution(BaseRunner):
             ),
             vocabulary_mode=mode,
             page_origins=evidence_read_page_origins(self.ws, document_id),
+            supplied_pages=supplied_pages,
         )
         request = UnitPipelineRequest(
             capability_id=capability.id,
@@ -1588,6 +1785,37 @@ class DocumentWorkflowExecution(BaseRunner):
                 ),
             )
 
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            self.ws = target.workspace
+            receipt = getattr(outcome, "receipt", None)
+            output = dict(getattr(receipt, "output", None) or {}) if receipt else {}
+            coverage = dict(output.get("coverage") or {})
+            omitted = [int(p) for p in coverage.get("omitted_pages") or []]
+            refs = (
+                tuple(receipt.artifact_refs)
+                if receipt and getattr(receipt, "artifact_refs", None)
+                else (analysis_ref(document_id),)
+            )
+            if coverage.get("state") == "partial" and omitted:
+                total = len(coverage.get("analyzed_pages") or []) + len(omitted)
+                pages_label = ", ".join(str(p) for p in omitted)
+                message = (
+                    f"'{self._title(document_id)}': {len(omitted)} of {total} "
+                    f"page{'s' if len(omitted) != 1 else ''} produced no fields "
+                    f"(page{'s' if len(omitted) != 1 else ''} {pages_label}; "
+                    "supplied_not_read)."
+                )
+                self.warn(message)
+                self.task_detail(task, message)
+            else:
+                self.task_detail(
+                    task,
+                    f"{self._title(document_id)}: read {int(output.get('records') or 0)} "
+                    f"record{'s' if int(output.get('records') or 0) != 1 else ''}.",
+                )
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", refs)
+
         return BoundUnitPipeline(
             request=request,
             context_provider=context_provider,
@@ -1595,6 +1823,7 @@ class DocumentWorkflowExecution(BaseRunner):
                 capability, manifest
             ),
             target=target,
+            on_committed=on_committed,
         )
 
     def _reset_master_once(self, document_type: str, scope: dict) -> None:
@@ -1774,7 +2003,7 @@ class DocumentWorkflowExecution(BaseRunner):
 
             return persist
 
-        self.unit_pipeline.commit_local(
+        outcome = self.unit_pipeline.commit_local(
             request,
             proposal=proposal,
             target=target,
@@ -1782,6 +2011,21 @@ class DocumentWorkflowExecution(BaseRunner):
             on_proposal_persisted=record("proposal_sidecar"),
             on_receipt_persisted=record("receipt_sidecar"),
         )
+        receipt = getattr(outcome, "receipt", None)
+        held = list(((getattr(receipt, "output", None) or {}).get("held_fields") or []))
+        if held:
+            sources = sorted(
+                {
+                    self._title(str(item.get("source_document_id") or ""))
+                    for item in held
+                    if str(item.get("source_document_id") or "")
+                }
+            )
+            source_note = f" from {', '.join(sources)}" if sources else ""
+            self.warn(
+                f"Schema '{target.document_type}' held {counted(len(held), 'candidate field')}"
+                f"{source_note} for auditor review; schema version left unchanged."
+            )
         return DeterministicUnitResult(
             "succeeded", (f"document_schema:{target.document_type}",)
         )
@@ -2229,6 +2473,15 @@ class DocumentWorkflowExecution(BaseRunner):
                 coverage = saved.get("coverage") or self._coverage(
                     document_id, extracted, chunks, analyses, missing
                 )
+            text_only_visual = list(coverage.get("visual_layout_text_only_pages") or [])
+            if text_only_visual:
+                pages_label = ", ".join(str(p) for p in text_only_visual)
+                self.warn(
+                    f"'{self._title(document_id)}': visual-layout "
+                    f"page{'s' if len(text_only_visual) != 1 else ''} {pages_label} "
+                    "analyzed as text only because no vision profile is configured "
+                    "(visual_layout_text_only)."
+                )
             if coverage.get("state") != "complete":
                 omitted_count = len(coverage.get("omitted_pages") or [])
                 total_pages = len(coverage.get("analyzed_pages") or []) + omitted_count
@@ -2490,6 +2743,7 @@ class DocumentWorkflowExecution(BaseRunner):
             VISUAL_PREPARATION_FAILED: "visual preparation failed",
             "vision_request_rejected": "vision request rejected",
             "map_unit_failed": "chunk analysis failed",
+            "supplied_not_read": "no fields extracted from supplied page",
         }
         seen: list[str] = []
         for item in omissions:
@@ -2603,6 +2857,10 @@ class DocumentWorkflowExecution(BaseRunner):
             for page_no in eligible_text_pages[limit:]:
                 _record_omission(page_no, "page_limit")
 
+        vision_configured = bool(
+            vision_profile.get("configured")
+            and "vision" in (vision_profile.get("capabilities") or [])
+        )
         suffix = str(extracted.get("source_suffix") or "")
         visual_candidates = [
             int(page.get("page") or 0)
@@ -2612,6 +2870,11 @@ class DocumentWorkflowExecution(BaseRunner):
                 or (
                     suffix == ".pdf"
                     and bool(page.get("no_usable_text_no_image"))
+                )
+                or (
+                    suffix == ".pdf"
+                    and vision_configured
+                    and document_service.is_visual_layout_page(page)
                 )
                 or document_id
                 in set(scope.get("full_visual_document_ids") or [])
@@ -2657,7 +2920,14 @@ class DocumentWorkflowExecution(BaseRunner):
             ),
             "reason": "partial_coverage" if omitted_pages else None,
             **(
-                {"visual_layout_text_only_pages": visual_layout_text_only_pages}
+                {
+                    "visual_layout_text_only": True,
+                    "visual_layout_text_only_pages": visual_layout_text_only_pages,
+                    "notes": [
+                        {"page": page_no, "reason": "visual_layout_text_only"}
+                        for page_no in visual_layout_text_only_pages
+                    ],
+                }
                 if visual_layout_text_only_pages
                 else {}
             ),
@@ -3116,7 +3386,8 @@ _PARTIAL_DEPENDENCIES = {
         "documents.pages_transcribed",
     },
     "documents.categorized": {"documents.pages_transcribed"},
-    "documents.types_classified": {"documents.categorized"},
+    "documents.segmented": {"documents.pages_transcribed", "documents.categorized"},
+    "documents.types_classified": {"documents.segmented"},
     "documents.evidence_read": {"documents.types_classified"},
     # Partial, and the guarantee it used to carry moved to where it belongs. A
     # master built from eight of eighteen documents is not the type's
@@ -3160,6 +3431,10 @@ _PIPELINE_BINDERS = {
     "documents.categorized": (
         "_bind_category",
         {"worker": CATEGORY_WORKER_ID, "executor": "documents.category"},
+    ),
+    "documents.segmented": (
+        "_bind_segment",
+        {"worker": SEGMENT_WORKER_ID, "executor": SEGMENT_EXECUTOR_ID},
     ),
     "documents.types_classified": (
         "_bind_classification",

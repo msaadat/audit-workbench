@@ -3432,6 +3432,8 @@ _PARTIAL_DEPENDENCIES = {
         "documents.pages_transcribed",
     },
     "documents.categorized": {"documents.pages_transcribed"},
+    "documents.segmented": {"documents.pages_transcribed", "documents.categorized"},
+    "documents.types_classified": {"documents.segmented"},
     "documents.analysis_chunks_ready": {
         "documents.text_ready",
         "documents.pages_transcribed",

@@ -51,6 +51,13 @@ CONFIDENCES = frozenset({"high", "medium", "low"})
 #: distinction keeps the hash it was stamped with.
 SCOPES = frozenset({"record", "document"})
 
+#: Guardrails preventing a single document (such as an unsplit multi-voucher
+#: pack or a voucher with an unusual attachment) from reshaping a type's frozen
+#: schema without auditor review.
+SCHEMA_GUARD_MAX_GROWTH_SHARE = 0.50
+SCHEMA_GUARD_MAX_NEW_FIELDS = 10
+SCHEMA_GUARD_MIN_GROWTH_FIELDS = 3
+
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 
@@ -208,6 +215,161 @@ def meaning(document_type: str, fields: Iterable[Mapping[str, object]]) -> dict:
     return {"document_type": document_type, "fields": [dict(field) for field in fields]}
 
 
+def held_signature(
+    held_fields: Iterable[Mapping[str, object]] | None,
+) -> list[tuple[str, str, str]]:
+    """Stable comparison key for a schema's ``held_fields`` list."""
+    entries: list[tuple[str, str, str]] = []
+    for item in held_fields or ():
+        if not isinstance(item, Mapping):
+            continue
+        entries.append(
+            (
+                str(item.get("name") or ""),
+                str(item.get("source_document_id") or ""),
+                str(item.get("reason") or ""),
+            )
+        )
+    return sorted(entries)
+
+
+def partition_candidate_fields(
+    workspace: Workspace,
+    document_type: str,
+    master: Mapping[str, object],
+    *,
+    prior: Mapping[str, object] | None = None,
+    max_growth_share: float = SCHEMA_GUARD_MAX_GROWTH_SHARE,
+    max_growth_fields: int = SCHEMA_GUARD_MAX_NEW_FIELDS,
+    min_growth_fields: int = SCHEMA_GUARD_MIN_GROWTH_FIELDS,
+) -> tuple[list[dict], list[dict]]:
+    """Split a master's fields into fields admitted to the schema and fields held for review.
+
+    On a type's first stamp (``prior is None``) every master field is admitted
+    so version 1 can be created. Once a schema exists, a newly introduced field
+    is held — leaving ``schema_version`` and ``schema_hash`` unchanged until an
+    auditor accepts or rejects it — when either:
+
+    - the field name already belongs to another type's frozen schema
+      (``owned_by_other_type``); or
+    - one source document would grow the schema by more than
+      ``max_growth_share`` (default 50%, at least ``min_growth_fields``) or
+      more than ``max_growth_fields`` (default 10) fields
+      (``single_document_growth``).
+    """
+    from . import document_masters
+
+    raw_master_fields = [
+        dict(field)
+        for field in master.get("fields") or []
+        if isinstance(field, Mapping)
+    ]
+    cleaned_fields = document_masters.schema_fields(master)
+    if prior is None:
+        return validate_fields(cleaned_fields), []
+
+    prior_fields = [
+        dict(field)
+        for field in prior.get("fields") or []
+        if isinstance(field, Mapping)
+    ]
+    prior_by_name = {str(field.get("name") or ""): field for field in prior_fields}
+    prior_count = len(prior_by_name)
+    rejected_names = {
+        str(name).strip()
+        for name in prior.get("rejected_fields") or []
+        if str(name).strip()
+    }
+    accepted_held_names = {
+        str(name).strip()
+        for name in prior.get("accepted_held_fields") or []
+        if str(name).strip()
+    }
+    existing_held_by_name = {
+        str(item.get("name") or ""): dict(item)
+        for item in prior.get("held_fields") or []
+        if isinstance(item, Mapping) and str(item.get("name") or "")
+    }
+    other_type_fields: dict[str, list[str]] = {}
+    for other in list_schemas(workspace):
+        other_type = str(other.get("document_type") or "")
+        if not other_type or other_type == str(document_type):
+            continue
+        for field in other.get("fields") or []:
+            fname = str(field.get("name") or "")
+            if fname:
+                other_type_fields.setdefault(fname, []).append(other_type)
+
+    documents_read = [str(value) for value in master.get("documents_read") or []]
+    accepted: list[dict] = []
+    proposed_by_doc: dict[str, list[dict]] = {}
+
+    for raw_field, clean_field in zip(raw_master_fields, cleaned_fields):
+        name = str(clean_field.get("name") or "")
+        if name in prior_by_name or name in accepted_held_names:
+            accepted.append(clean_field)
+            continue
+        if name in rejected_names:
+            continue
+        intro_idx = raw_field.get("introduced_at")
+        source_doc_id = ""
+        if isinstance(intro_idx, int) and 0 <= intro_idx < len(documents_read):
+            source_doc_id = documents_read[intro_idx]
+        elif documents_read:
+            source_doc_id = documents_read[-1]
+        proposed_by_doc.setdefault(source_doc_id, []).append(clean_field)
+
+    held: list[dict] = []
+    for source_doc_id, group in proposed_by_doc.items():
+        exceeds_growth = len(group) > int(max_growth_fields) or (
+            len(group) >= int(min_growth_fields)
+            and prior_count > 0
+            and len(group) > prior_count * float(max_growth_share)
+        )
+        for clean_field in group:
+            name = str(clean_field.get("name") or "")
+            validated_single = _validate_field(clean_field, f"held_fields[{name}]")
+            prior_held = existing_held_by_name.get(name)
+            held_at = str((prior_held or {}).get("held_at") or "") or utcnow()
+            owners = sorted(set(other_type_fields.get(name) or []))
+            if owners:
+                held.append(
+                    {
+                        "name": name,
+                        "field": validated_single,
+                        "source_document_id": source_doc_id,
+                        "reason": "owned_by_other_type",
+                        "other_types": owners,
+                        "detail": (
+                            f"Field '{name}' already belongs to "
+                            f"{', '.join(owners)}."
+                        ),
+                        "held_at": held_at,
+                    }
+                )
+            elif exceeds_growth:
+                held.append(
+                    {
+                        "name": name,
+                        "field": validated_single,
+                        "source_document_id": source_doc_id,
+                        "reason": "single_document_growth",
+                        "detail": (
+                            f"One document would add {len(group)} fields to a "
+                            f"{prior_count}-field schema."
+                        ),
+                        "held_at": held_at,
+                    }
+                )
+            else:
+                accepted.append(clean_field)
+
+    if not accepted and prior_fields:
+        accepted = list(prior_fields)
+    held.sort(key=lambda item: str(item.get("name") or ""))
+    return validate_fields(accepted), held
+
+
 # --------------------------------------------------------------------------- #
 # read and write
 # --------------------------------------------------------------------------- #
@@ -219,12 +381,17 @@ def save_schema(
     derived_from: Iterable[str] = (),
     reconciled: bool = False,
     low_confidence: bool = False,
+    held_fields: Iterable[Mapping[str, object]] | None = None,
+    rejected_fields: Iterable[str] | None = None,
+    accepted_held_fields: Iterable[str] | None = None,
 ) -> dict:
     """Freeze one type's schema, bumping its version only if the meaning moved.
 
     Re-inducing a type that yields the same fields is a no-op by design: the
     version and hash are what extractions are stamped with, so bumping them on an
-    identical result would invalidate a corpus for nothing.
+    identical result would invalidate a corpus for nothing. Bookkeeping fields
+    such as ``held_fields`` sit outside the schema's meaning hash, so recording
+    or rejecting held fields never bumps ``schema_version``.
     """
 
     type_id = document_types.validate(
@@ -237,14 +404,76 @@ def save_schema(
     with _lock(workspace, type_id):
         path = _schema_path(workspace, type_id)
         prior = _read_json(path, {}) if path.exists() else None
+        next_held = (
+            [dict(item) for item in held_fields]
+            if held_fields is not None
+            else [dict(item) for item in (prior or {}).get("held_fields") or []]
+        )
+        next_rejected = (
+            sorted({str(v).strip() for v in rejected_fields if str(v).strip()})
+            if rejected_fields is not None
+            else sorted(
+                {
+                    str(v).strip()
+                    for v in (prior or {}).get("rejected_fields") or []
+                    if str(v).strip()
+                }
+            )
+        )
+        next_accepted_held = (
+            sorted({str(v).strip() for v in accepted_held_fields if str(v).strip()})
+            if accepted_held_fields is not None
+            else sorted(
+                {
+                    str(v).strip()
+                    for v in (prior or {}).get("accepted_held_fields") or []
+                    if str(v).strip()
+                }
+            )
+        )
         if prior and str(prior.get("schema_hash") or "") == schema_hash:
-            return prior
+            prior_held = [dict(item) for item in prior.get("held_fields") or []]
+            prior_rejected = sorted(
+                {str(v).strip() for v in prior.get("rejected_fields") or [] if str(v).strip()}
+            )
+            prior_accepted = sorted(
+                {
+                    str(v).strip()
+                    for v in prior.get("accepted_held_fields") or []
+                    if str(v).strip()
+                }
+            )
+            derived_list = [str(value) for value in derived_from]
+            if (
+                held_signature(prior_held) == held_signature(next_held)
+                and prior_rejected == next_rejected
+                and prior_accepted == next_accepted_held
+                and (not derived_list or list(prior.get("derived_from") or []) == derived_list)
+            ):
+                return prior
+            updated = dict(prior)
+            if derived_list:
+                updated["derived_from"] = derived_list
+            updated["held_fields"] = next_held
+            if next_rejected:
+                updated["rejected_fields"] = next_rejected
+            else:
+                updated.pop("rejected_fields", None)
+            if next_accepted_held:
+                updated["accepted_held_fields"] = next_accepted_held
+            else:
+                updated.pop("accepted_held_fields", None)
+            updated["updated"] = utcnow()
+            write_json_atomic(path, updated)
+            _reindex(workspace)
+            return updated
         version = int(prior.get("schema_version") or 0) + 1 if prior else 1
         record = {
             "document_type": type_id,
             "schema_version": version,
             "schema_hash": schema_hash,
             "fields": validated,
+            "held_fields": next_held,
             "derived_from": [str(value) for value in derived_from],
             "reconciled": bool(reconciled),
             "low_confidence": bool(low_confidence),
@@ -255,10 +484,72 @@ def save_schema(
                 {"schema_version": version, "schema_hash": schema_hash, "created": utcnow()},
             ],
         }
+        if next_rejected:
+            record["rejected_fields"] = next_rejected
+        if next_accepted_held:
+            record["accepted_held_fields"] = next_accepted_held
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json_atomic(path, record)
         _reindex(workspace)
         return record
+
+
+def resolve_held_field(
+    workspace: Workspace,
+    document_type: str,
+    field_name: str,
+    decision: str,
+) -> dict:
+    """Auditor review of one held schema field: ``accept`` adds it; ``reject`` dismisses it."""
+    from . import document_analysis
+
+    action = str(decision or "").strip().lower()
+    if action not in {"accept", "reject"}:
+        raise WorkspaceError("Held field decision must be 'accept' or 'reject'.")
+    name = str(field_name or "").strip()
+    schema = get_schema(workspace, document_type)
+    held = [dict(item) for item in schema.get("held_fields") or [] if isinstance(item, Mapping)]
+    target = next((item for item in held if str(item.get("name") or "") == name), None)
+    if target is None:
+        raise WorkspaceError(
+            f"Field '{name}' is not held on schema '{document_type}'."
+        )
+    remaining_held = [item for item in held if str(item.get("name") or "") != name]
+    rejected = [str(v) for v in schema.get("rejected_fields") or []]
+    accepted_held = [str(v) for v in schema.get("accepted_held_fields") or []]
+    fields = [dict(item) for item in schema.get("fields") or []]
+    if action == "accept":
+        field_spec = dict(target.get("field") or {})
+        if not any(str(f.get("name")) == name for f in fields):
+            fields.append(field_spec)
+        if name not in accepted_held:
+            accepted_held.append(name)
+        rejected = [v for v in rejected if v != name]
+    else:
+        if name not in rejected:
+            rejected.append(name)
+        accepted_held = [v for v in accepted_held if v != name]
+
+    updated = save_schema(
+        workspace,
+        document_type,
+        fields,
+        derived_from=schema.get("derived_from") or (),
+        reconciled=bool(schema.get("reconciled")),
+        low_confidence=bool(schema.get("low_confidence")),
+        held_fields=remaining_held,
+        rejected_fields=rejected,
+        accepted_held_fields=accepted_held,
+    )
+    if action == "accept":
+        stamp = {
+            "document_type": updated["document_type"],
+            "schema_version": updated["schema_version"],
+            "schema_hash": updated["schema_hash"],
+        }
+        for doc_id in updated.get("derived_from") or []:
+            document_analysis.stamp_schema_ref(workspace, str(doc_id), stamp)
+    return updated
 
 
 def load_schema(workspace: Workspace, document_type: str) -> dict | None:

@@ -211,8 +211,11 @@ def test_named_documents_still_win_over_the_corpus():
 @pytest.mark.unit
 def test_the_audit_graph_waits_for_the_category():
     assert "documents.categorized" in audit_workflow.DEPENDENCIES
+    assert "documents.categorized" in audit_workflow.dependencies(
+        "documents.segmented"
+    )
     assert audit_workflow.dependencies("documents.types_classified") == (
-        "documents.categorized",
+        "documents.segmented",
     )
     assert "documents.categorized" in audit_workflow.dependencies(
         "planning.rcm_ready"

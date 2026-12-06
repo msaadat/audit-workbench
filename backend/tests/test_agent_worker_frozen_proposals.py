@@ -463,6 +463,56 @@ def _documents_request(worker_id, capability_id, *supplied):
     )
 
 
+@builds("documents.segment_pack")
+def _segment_pack(getfixture):
+    from app.agent.workers.documents import DOCUMENT_SEGMENTATION_SOURCE_ID
+    from app.agent.context import (
+        ContextBundle,
+        ContextBundleItem,
+        ContextRepresentation,
+        supplied_size,
+        total_supplied_size,
+    )
+    from app.agent.workers.model import WorkerRequest
+
+    content = {
+        "document_id": "d1",
+        "page_count": 2,
+        "pages": [
+            {"page": 1, "blank": False, "opening_lines": ["Document A", "Amount 100"]},
+            {"page": 2, "blank": False, "opening_lines": ["Document B", "Amount 200"]},
+        ],
+    }
+    items = (
+        ContextBundleItem(
+            source_id=DOCUMENT_SEGMENTATION_SOURCE_ID,
+            source_ref="document:d1:openings",
+            representation=ContextRepresentation("raw_pages"),
+            content=content,
+            supplied_size=supplied_size(content),
+        ),
+    )
+    request = WorkerRequest(
+        worker_id="documents.segment_pack",
+        capability_id="documents.segmented",
+        unit_id="document_segment:d1",
+        context=ContextBundle(
+            capability_id="documents.segmented",
+            unit_id="document_segment:d1",
+            items=items,
+            supplied_size=total_supplied_size(item.supplied_size for item in items),
+        ),
+        unit_input={"document_id": "d1", "page_count": 2},
+    )
+    proposal = {
+        "parts": [
+            {"start_page": 1, "end_page": 1, "title": "Voucher 1"},
+            {"start_page": 2, "end_page": 2, "title": "Voucher 2"},
+        ]
+    }
+    return proposal, request
+
+
 @builds("documents.classification")
 def _classification(getfixture):
     from app.agent.workers.documents import DOCUMENT_CLASSIFICATION_SOURCE_ID

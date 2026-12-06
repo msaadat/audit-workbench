@@ -2284,6 +2284,30 @@ PRESETS.register(
 
 PRESETS.register(
     ContextPreset(
+        preset_id="documents.segment_pack",
+        spec=ContextSpec(
+            sources=(
+                ContextSource(
+                    id="document_segmentation",
+                    source_type="documents",
+                    required=True,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    # Only each page's opening lines (bounded) so the fallback
+                    # segmentation call proposes clean page-range boundaries
+                    # without loading full multi-page body text.
+                    representations=(ContextRepresentation("raw_pages"),),
+                    budget=ContextBudget(max_items=1, max_characters=16_000),
+                ),
+            ),
+            budget=ContextBudget(max_items=1, max_characters=16_000),
+            privacy=ContextPrivacy(allow_document_text=True),
+        ),
+    )
+)
+
+
+PRESETS.register(
+    ContextPreset(
         preset_id="documents.classification",
         spec=ContextSpec(
             sources=(

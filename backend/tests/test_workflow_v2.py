@@ -237,6 +237,7 @@ def test_partial_goal_prunes_current_prerequisites():
         "documents.analysis_generated",
         "planning.context_ready",
         "planning.apm_ready",
+        "documents.segmented",
         "documents.types_classified",
         # The cycle's rules are written in the induced field vocabulary, so the
         # evidence read now stands in front of the cycle design — and so in

@@ -793,6 +793,11 @@ def resolution_scope(
         scope["visual_page_limit"] = (
             explicit_visual_limit or document_visual_page_limit()
         )
+        vision_profile = dict((run.get("model_profiles") or {}).get("vision") or {})
+        scope["vision_configured"] = bool(
+            vision_profile.get("configured")
+            and "vision" in (vision_profile.get("capabilities") or [])
+        )
         scope["full_visual_document_ids"] = [
             str(value)
             for value in (

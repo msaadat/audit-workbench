@@ -863,6 +863,7 @@ def test_next_steps_come_from_readiness_and_preserve_declared_outcomes():
             assert step["requested_outcomes"] == [
                 "documents.outline_ready",
                 "documents.categorized",
+                "documents.segmented",
                 "documents.types_classified",
                 "documents.schemas_stamped",
                 "documents.analysis_generated",

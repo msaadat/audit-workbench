@@ -4,7 +4,7 @@ What each stage of an audit run actually does: what it waits for, what it is
 shown, what it asks a model, what it writes back, and what it costs.
 
 This is a reference for the **executable** audit lifecycle as the code declares
-it today — `audit_workflow_v3`, 37 capabilities. It is derived from
+it today — `audit_workflow_v3`, 38 capabilities. It is derived from
 `backend/app/agent/workflows/audit.py`, the grouped capability declarations
 under `backend/app/agent/capabilities/`, the context presets in
 `backend/app/agent/context/presets.py`, and the execution bindings in
@@ -65,13 +65,13 @@ Capability modules attach behaviour to these IDs; they never restate an edge.
   documents.text_ready        │                        │
         ├──► documents.pages_transcribed               │
         │        ├──► documents.outline_ready ───┐     │
-        │        ├──► documents.categorized ──► documents.types_classified
-        │        │            │                  │       │      │
-        │        │            │                  │ documents.evidence_read
-        │        │            │                  │       │
-        │        │            │                  │ documents.schemas_stamped ──┐
-        │        │            │                  ▼                           │
-        └────────┴───► documents.analysis_chunks_ready                       │
+        │        ├──► documents.categorized ──► documents.segmented ──► documents.types_classified
+        │        │            │                  │                             │
+        │        │            │                  │                      documents.evidence_read
+        │        │            │                  │                             │
+        │        │            │                  │                      documents.schemas_stamped ──┐
+        │        │            │                  ▼                                                  │
+        └────────┴───► documents.analysis_chunks_ready                                              │
                               │                                              │
                       documents.analysis_groups_merged                       │
                               │                                              │
@@ -210,7 +210,7 @@ one:
 | Workflow | Chain |
 | --- | --- |
 | `analysis_workflow_v1` | `data.relationships_inferred` → `data.join_utility_ready` → `data.joins_ready`; `analysis.register_ready` → `analysis.definitions_ready` → `analysis.inputs_ready` → `analysis.executed` → `analysis.summarized`; `analysis.profiled` (off `data.relationships_inferred`) → `analysis.inputs_ready` |
-| `documents_workflow_v1` | `documents.text_ready` → `pages_transcribed` → `categorized` → `types_classified` → `evidence_read` → `schemas_stamped`; `analysis_chunks_ready` → `analysis_groups_merged` → `analysis_generated` → `analysis_reviewed` |
+| `documents_workflow_v1` | `documents.text_ready` → `pages_transcribed` → `categorized` → `segmented` → `types_classified` → `evidence_read` → `schemas_stamped`; `analysis_chunks_ready` → `analysis_groups_merged` → `analysis_generated` → `analysis_reviewed` |
 | `doc_tests_workflow_v2` | `doc_tests.definitions_ready` → `doc_tests.executed` → `doc_tests.dispositioned` |
 
 The audit graph composes the document capabilities through
@@ -364,6 +364,8 @@ the dependent can still do.*
 | `documents.pages_transcribed` | `documents.text_ready` | One unextractable document must not withhold transcribing the others. |
 | `documents.outline_ready` | `documents.text_ready`, `documents.pages_transcribed` | One unextractable or untranscribed document must not block outlining the others. |
 | `documents.categorized` | `documents.pages_transcribed` | One untranscribed page or unconfigured vision profile must not block categorizing text documents. |
+| `documents.segmented` | `documents.pages_transcribed`, `documents.categorized` | One uncategorized or untranscribed document must not block segmenting the remaining multi-page evidence files. |
+| `documents.types_classified` | `documents.segmented` | One pack that fails segmentation must not block typing the other evidence documents. |
 | `documents.analysis_chunks_ready` | `documents.text_ready`, `documents.pages_transcribed`, `documents.outline_ready`, `documents.categorized` | One unextractable, untranscribed, unoutlined, or uncategorized document must not withhold the others. |
 | `documents.analysis_groups_merged` | `documents.analysis_chunks_ready` | Partial chunks still consolidate for the documents that succeeded. |
 | `documents.analysis_generated` | `documents.analysis_groups_merged` | One unanalyzable document must not withhold the others. |
@@ -747,6 +749,7 @@ Budgets below are `items / characters`.
 | `reporting.finding_consolidation` | 320 / 100k | document_text, **datatest_exception_keys**, auditor_instruction | `exception_observations` (req, 60/48k — id, summary, count, process, risk, control, test title, entity keys), `observation_exception_keys` (req, 60/24k — the flagged ids per observation, capped), `observation_overlaps` (req, one table of every pair sharing ids or a process), `instruction` |
 | `documents.page_transcription` | 5 / 4k | document_text, **document_images** | `document_metadata` (req, 2k), `document_page_images` (req, 4 images / 12MB / 12M px) |
 | `documents.category` | 1 / 6k | document_text | `document_category` (req) — the opening page |
+| `documents.segment_pack` | 1 / 24k | document_text | `document_page_openings` (req) — the opening lines of every page in a multi-page evidence pack (fallback only when deterministic boundaries disagree or are absent) |
 | `documents.classification` | 1 / 6k | document_text | `document_classification` (req) |
 | `documents.evidence_read` | 7 / 49k | document_text, document_images | `document_pages` (req, 48k), `document_page_images` (opt, 6) |
 | `documents.analysis_chunk` | 2 / 34k | document_text | `document_metadata` (req), `document_chunk` (req, 32k) |
@@ -853,12 +856,23 @@ evidence. It precedes the type because the type is only asked of evidence, and
 because a category guessed from a filename put policy material under voucher
 fields and left evidence out of scope entirely.
 
+### `documents.segmented` — Document segmentation
+
+| | |
+| --- | --- |
+| Depends on | `documents.pages_transcribed`, `documents.categorized` |
+| Units | one per multi-page (`≥ 2` readable pages) top-level evidence document (`document_segment:<doc>`); zero units for single-page vouchers and prose documents |
+| Binding | deterministic first (`document_segmentation.detect_boundaries` over voucher title lines, primary voucher IDs, and PDF bookmarks), committing via `UnitPipeline.commit_local` with executor `documents.segment` and zero model calls when signals agree; falls back to one bounded pipeline call (`documents.segment_pack` worker + `documents.segment` executor) only when deterministic signals disagree or are absent |
+| Context | `documents.segment_pack` (fallback only) — opening lines of every page in the pack (1 / 24k) |
+| Output | sidecar `Documents/.segments/<id>.json` (`SEGMENTATION_VERSION = 1`); when 2+ parts are detected, sub-document records in the inventory (`parent_id`, `page_range`, integer `pages`) whose sliced extractions and anchors point back to the parent's pages, while the segmented parent is excluded from downstream typing and reading |
+| Barrier | sequential (shared `documents` collection commit) |
+
 ### `documents.types_classified` — Document types
 
 | | |
 | --- | --- |
-| Depends on | `documents.categorized` |
-| Units | one per evidence document (`document_classification:<doc>`) |
+| Depends on | `documents.segmented` |
+| Units | one per evidence document (`document_classification:<doc>`, including sub-documents and excluding segmented parent packs) |
 | Binding | pipeline — worker `documents.classification`, executor `documents.classification` |
 | Context | `documents.classification` — opening page only (1 / 6k) |
 | Output | a type from the closed global catalog |
@@ -903,8 +917,8 @@ rebuilds it.
 | Depends on | `documents.evidence_read` |
 | Units | one per document type (`document_schema:<type>`) |
 | Binding | pipeline binding with **no worker** — it commits through `UnitPipeline.commit_local` with executor `documents.stamp` |
-| Context | none — no model turn. The stamp reads the finished master, calls `save_schema` once, and back-stamps the type's readings. |
-| Output | one frozen schema per document type |
+| Context | none — no model turn. The stamp reads the finished master, partitions candidate additions through `document_schemas.partition_candidate_fields` (holding fields already owned by another type or single-document additions that exceed growth thresholds under `held_fields` without bumping `schema_version` / `schema_hash`), calls `save_schema` once, and back-stamps the type's readings. |
+| Output | one frozen schema per document type (plus any `held_fields` awaiting auditor accept/reject review) |
 
 ### `documents.analysis_chunks_ready` — Document chunk analysis
 

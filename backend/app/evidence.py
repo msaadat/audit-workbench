@@ -81,6 +81,11 @@ def normalize_anchor(value: object, *, require_hash: bool = False) -> dict:
         "generated_by": str(value.get("generated_by") or "").strip() or None,
         "confirmed_by": str(value.get("confirmed_by") or "").strip() or None,
         "confirmed_at": value.get("confirmed_at"),
+        **(
+            {"parent_document_id": str(value.get("parent_document_id"))}
+            if value.get("parent_document_id")
+            else {}
+        ),
         **({"legacy_ref": str(value.get("legacy_ref"))} if value.get("legacy_ref") else {}),
     }
 
@@ -94,14 +99,14 @@ def normalize_many(values: object, *, require_hash: bool = False) -> list[dict]:
 
 
 def document_anchor(document: dict, page: int, excerpt: str, *, generated_by: str | None = None) -> dict:
-    return normalize_anchor(
-        {
-            "source_kind": "document",
-            "source_id": document["id"],
-            "source_sha1": document["sha1"],
-            "page": page,
-            "excerpt": excerpt,
-            "generated_by": generated_by,
-        },
-        require_hash=True,
-    )
+    payload = {
+        "source_kind": "document",
+        "source_id": document["id"],
+        "source_sha1": document["sha1"],
+        "page": page,
+        "excerpt": excerpt,
+        "generated_by": generated_by,
+    }
+    if document.get("parent_id"):
+        payload["parent_document_id"] = str(document["parent_id"])
+    return normalize_anchor(payload, require_hash=True)

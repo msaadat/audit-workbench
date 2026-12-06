@@ -145,11 +145,22 @@ export interface DocumentSchemaField {
   label: string
 }
 
+export interface DocumentHeldSchemaField {
+  name: string
+  field: DocumentSchemaField
+  source_document_id: string
+  reason: 'owned_by_other_type' | 'single_document_growth' | string
+  other_types?: string[]
+  detail?: string
+  held_at?: string
+}
+
 export interface DocumentSchema {
   document_type: string
   schema_version: number
   schema_hash: string
   fields: DocumentSchemaField[]
+  held_fields?: DocumentHeldSchemaField[]
   derived_from: string[]
   reconciled: boolean
   /** Induced from a single sample, so nothing in it was corroborated. */
