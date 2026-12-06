@@ -41,6 +41,8 @@ const ICONS: Partial<Record<WorkspaceDestination, string>> = {
   findings: 'aw-icon aw-icon-flag',
   chain: 'aw-icon aw-icon-share-2',
   report: 'aw-icon aw-icon-file-pen',
+  files: 'aw-icon aw-icon-folder-tree',
+  review: 'aw-icon aw-icon-clipboard-check',
   documents: 'aw-icon aw-icon-folder-open',
   data: 'aw-icon aw-icon-database',
   query: 'aw-icon aw-icon-search',

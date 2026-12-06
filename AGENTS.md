@@ -200,7 +200,9 @@ backend/app/
 |                                which records the content hash at the act,
 |                                so ``changed_since`` is read, not tracked; a
 |                                file of records is counted (``partly``). One
-|                                route signs and withdraws; no action does
+|                                route signs and withdraws; no action does.
+|                                ``queue`` lists what a person still owes
+|                                across the acts, a moved record first
 |- artifact_currency.py        - current / stale / unstamped / unverifiable
 |                                for any artifact, by recomputing its stamped
 |                                parents; capability readiness uses the same
@@ -509,7 +511,8 @@ backend/app/
 |  |                             files, and the folder view's tree
 |  |                             (``/files/tree``)
 |  |- sign_off_routes.py       - ``/sign-off``: read, sign and withdraw any
-|  |                             signable record through its kind's own act
+|  |                             signable record through its kind's own act;
+|  |                             ``/sign-off/queue`` for the review page
 |  `- debug_routes.py          - workspace debug console APIs and live stream
 `- agent/
 |- runtime/                 - RunRuntime contract and active durable-run
@@ -683,6 +686,9 @@ frontend/src/
    |                             file's records) in the generic viewer here;
    |                             a skill is read, edited and accepted here
    |                             (``SkillPanel.vue``)
+   |- review/*                 - the review queue (``/review``): what a
+   |                             person still owes a sign-off, by act, each
+   |                             opening on its page and signed by its own act
    |- registers/*              - requirement registers (under planning for
    |                             now): the rail, the grid of requirements and
    |                             answer columns, gap assessments started and

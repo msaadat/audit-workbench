@@ -28,6 +28,13 @@ def read_sign_off(workspace_id: str, ref: str):
     return sign_off.of(_ws(workspace_id), ref)
 
 
+@router.get("/queue")
+def review_queue(workspace_id: str):
+    """Everything a person still owes a sign-off, grouped by act."""
+
+    return sign_off.queue(_ws(workspace_id))
+
+
 @router.post("")
 def sign(workspace_id: str, payload: dict = Body(default={})):
     """A person signs one record off as it now reads: the kind's own act.

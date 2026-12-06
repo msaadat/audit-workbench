@@ -391,6 +391,91 @@ def file_summary(
 
 
 # --------------------------------------------------------------------------- #
+# The review queue: what awaits a person, across the acts
+# --------------------------------------------------------------------------- #
+#: The order the queue shows the acts in: what reaches the report first, then
+#: what the plan stands on, then what the pipeline and the agent wrote.
+QUEUE_ORDER = ("finding", "rcm", "cycle_ruleset", "document_analysis", "file", "skill")
+#: The states a person still owes something for.
+AWAITING = ("changed_since", "open")
+
+
+def _queue_refs(workspace: Workspace) -> list[str]:
+    from . import cycle_rulesets, skills
+
+    refs: list[str] = []
+    for finding in workspace.findings:
+        # An absorbed finding is reported through its lead, never confirmed.
+        if str((finding.get("consolidation") or {}).get("role") or "") != "absorbed":
+            refs.append(f"finding:{finding['id']}")
+    refs.extend(f"rcm:{row['id']}" for row in workspace.rcm)
+    refs.extend(
+        f"cycle_ruleset:{record['ruleset_id']}"
+        for record in cycle_rulesets.list_rulesets(workspace)
+        if record.get("ruleset_id") and record.get("status") == "proposed"
+    )
+    refs.extend(f"document_analysis:{item['id']}" for item in workspace.documents)
+    refs.extend(f"file:{item['id']}" for item in workspace.files)
+    refs.extend(f"skill:{meta['name']}" for meta in skills.list_skills(workspace))
+    return refs
+
+
+def queue(workspace: Workspace) -> dict:
+    """Every record a person still owes a sign-off, grouped by act.
+
+    A record is owed while it is ``open`` or has ``changed_since`` its
+    sign-off; a moved one comes first in its act, since a person already
+    vouched for what it no longer says. A finding that cannot be confirmed
+    yet carries its support issues as ``blocked`` rather than a promise the
+    act would refuse. Nothing here signs: each item is signed through
+    :func:`sign`, its own kind's act.
+    """
+
+    from . import findings
+    from .agent import artifact_index
+
+    titles = {
+        entry["ref"]: str(entry.get("title") or "")
+        for entry in artifact_index.build(workspace)["entries"]
+    }
+    by_finding = {str(item["id"]): item for item in workspace.findings}
+    groups: dict[str, list[dict]] = {kind: [] for kind in QUEUE_ORDER}
+    for ref in _queue_refs(workspace):
+        kind, _separator, item_id = ref.partition(":")
+        try:
+            reading = of(workspace, ref)
+        except WorkspaceError:
+            continue
+        if reading["state"] not in AWAITING:
+            continue
+        title_ref = f"document:{item_id}" if kind == "document_analysis" else ref
+        item = {
+            **reading,
+            "kind": kind,
+            "id": item_id,
+            "title": titles.get(title_ref) or item_id,
+        }
+        if kind == "finding":
+            issues = findings.support_issues(workspace, by_finding[item_id])
+            if issues:
+                item["blocked"] = issues
+        groups[kind].append(item)
+    ordered = []
+    for kind in QUEUE_ORDER:
+        items = sorted(
+            groups[kind],
+            key=lambda item: (AWAITING.index(item["state"]), item["title"].lower()),
+        )
+        if items:
+            act = ACTS[kind]
+            ordered.append({
+                "kind": kind, "act": act.act, "label": act.label,
+                "count": len(items), "items": items,
+            })
+    return {"groups": ordered, "count": sum(group["count"] for group in ordered)}
+
+
+# --------------------------------------------------------------------------- #
 # Writing: the one route, each kind's own act
 # --------------------------------------------------------------------------- #
 def sign(workspace: Workspace, ref: str, *, sha1: str | None = None) -> dict:
@@ -482,6 +567,7 @@ __all__ = [
     "file_summary",
     "finding_sha1",
     "of",
+    "queue",
     "rcm_row_sha1",
     "sign",
     "signable",

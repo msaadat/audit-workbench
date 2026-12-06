@@ -877,6 +877,10 @@ const viewGroups = computed<RecordPhaseGroup[]>(() =>
       <RouterLink :to="nav.to('files')" class="chain">
         <i class="aw-icon aw-icon-folder-open" aria-hidden="true" />Files
       </RouterLink>
+      <!-- What a person still owes a sign-off, across every act: a place too. -->
+      <RouterLink :to="nav.to('review')" class="chain">
+        <i class="aw-icon aw-icon-clipboard-check" aria-hidden="true" />Review
+      </RouterLink>
     </div>
 
     <div v-if="loading && !data" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the record…</div>

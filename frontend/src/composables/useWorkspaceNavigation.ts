@@ -39,6 +39,7 @@ export type WorkspaceDestination =
   | 'findings'
   | 'report'
   | 'files'
+  | 'review'
   | 'documents'
   | 'data'
   | 'query'
@@ -97,6 +98,9 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   // Every file of the engagement in its folder (framework 1g). `file` names
   // the one selected; a file no page shows opens here, in the generic viewer.
   files: { surface: 'file', section: 'files', keys: ['file'] },
+  // Everything a person still owes a sign-off, across the six acts. `kind`
+  // narrows it to one act.
+  review: { surface: 'file', section: 'review', keys: ['kind'] },
   documents: { surface: 'bench', section: 'documents', keys: ['doc', 'page'] },
   data: { surface: 'bench', section: 'tables', keys: [] },
   query: { surface: 'bench', section: 'query', keys: [] },
@@ -107,7 +111,7 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
 
 /** Sections in rail order, per surface. */
 export const FILE_SECTIONS = [
-  'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files',
+  'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files', 'review',
 ] as const
 export const BENCH_SECTIONS = ['documents', 'tables', 'query', 'analysis'] as const
 
@@ -155,6 +159,7 @@ const DESTINATION_LABEL: Record<WorkspaceDestination, string> = {
   findings: 'Findings',
   report: 'Draft audit report',
   files: 'Files',
+  review: 'Review',
   documents: 'Documents',
   data: 'Source tables',
   query: 'Query',

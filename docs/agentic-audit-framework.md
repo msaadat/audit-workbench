@@ -846,7 +846,7 @@ built only as far as that path needs before it is widened.
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
 | 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); and so has the gap assessment ([result](#step-5-result-a-gap-assessment-6-december-2026)) | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | Done (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
-| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Started: skill authoring with the agent is built ([S6](#s6-built-writing-a-skill-with-the-agent-6-december-2026)) | 1–6 |
+| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Started: skill authoring with the agent ([S6](#s6-built-writing-a-skill-with-the-agent-6-december-2026)) and the sign-off UI ([the review queue](#the-sign-off-ui-a-review-queue-6-december-2026)) are built | 1–6 |
 
 ### Step 1 in chunks: the file model
 
@@ -940,6 +940,31 @@ and cycle-vouch items stamp from their request, as the first slice did.
 Readiness reads `parents_of` for planning, the cycle and matrix rows only, so
 none of this changes what a run reschedules; it changes what a listing can say
 about where a file came from. Tested in `tests/test_provenance_stamping.py`.
+
+### The sign-off UI: a review queue (6 December 2026)
+
+1e read the six acts in one shape and gave them one route; nothing yet showed
+a person, in one place, what they still owe. `sign_off.queue` collects it:
+every finding, matrix row, proposed set of cycle rules, document reading,
+free file and skill that is `open` or has `changed_since` its sign-off,
+grouped by act. A moved one leads its act, because a person already vouched
+for what it no longer says. Absorbed findings are left out (they are reported
+through their lead), and a finding that cannot be confirmed yet carries its
+support issues as `blocked`, so the page says why instead of offering an act
+the store would refuse. `GET /sign-off/queue`.
+
+The page (`/review`, linked from the record's bar beside Files, and in the
+section menu) lists them under each act's heading with who prepared each —
+the agent's work is most of it — and narrows to one act. A title opens the
+record on its own page; the button is that kind's own act (Confirm, Mark
+reviewed, Approve, Sign off, Accept), sent with the hash the list was read
+at, so a record that moved since is refused and the list reread. Nothing is
+signed in bulk: reading each one is the act.
+
+Measured on a scratch copy of procurement: 44 items (31 rows, 13 document
+readings), 294 ms cold and 7 ms warm. Tested in `tests/test_review_queue.py`
+and `components/review/reviewQueue.test.ts`; checked in the running app on
+that copy, signing a row from the list.
 
 ### The vertical slice
 
