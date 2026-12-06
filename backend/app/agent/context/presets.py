@@ -2658,6 +2658,45 @@ PRESETS.register(
 )
 
 
+# What an ``over_notes`` skill reads (framework slice S4): one document's
+# section notes, filtered in code to the fields the skill names. Notes are the
+# pipeline's own reading of each section, so the skill pays for the reduction
+# only; the pages themselves never reach it. Sections are supplied in source
+# order and stop at the first that does not fit, so a run over part of a long
+# document covers a run of sections it can name.
+PRESETS.register(
+    ContextPreset(
+        preset_id="skills.over_notes",
+        spec=ContextSpec(
+            sources=(
+                ContextSource(
+                    id="notes",
+                    source_type="documents",
+                    required=True,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    representations=(ContextRepresentation("derived_text"),),
+                    budget=ContextBudget(max_items=600, max_characters=80_000),
+                    contiguous=True,
+                ),
+                ContextSource(
+                    id="instruction",
+                    source_type="instructions",
+                    required=False,
+                    selector=ContextSelector(selector_id="instructions.current"),
+                    representations=(ContextRepresentation("auditor_instruction"),),
+                    budget=ContextBudget(max_items=1, max_characters=2_000),
+                ),
+            ),
+            budget=ContextBudget(max_items=601, max_characters=82_000),
+            privacy=ContextPrivacy(
+                allow_document_text=True,
+                allow_auditor_instruction=True,
+            ),
+        ),
+    )
+)
+
+
 PRESETS.register(
     ContextPreset(
         preset_id="documents.requirement_mapping",

@@ -225,6 +225,44 @@ def _skill(getfixture):
     return {"items": [{"item": "Two signatures above 50,000"}]}, _Request()
 
 
+@builds("skills.over_notes")
+def _skill_notes(getfixture):
+    class _Item:
+        source_id = "notes"
+        source_ref = "document:D1:section:0001"
+        content = {
+            "section": "s1",
+            "requirements": [{"action": "Approve payments", "citation_ids": ["s1.c1"]}],
+            "citations": [{"id": "s1.c1", "page": 1, "excerpt": "Approve payments"}],
+        }
+
+    class _Request:
+        context = type("Bundle", (), {"items": (_Item(),)})()
+        unit_input = {
+            "document": {"id": "D1", "title": "Policy", "sections": [{"section": "s1", "pages": [1]}]},
+            "skill": {
+                "name": "notes-checklist",
+                "instructions": "List what the policy requires.",
+                "schema": {
+                    "type": "object",
+                    "required": ["items"],
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["item"],
+                                "properties": {"item": {"type": "string"}},
+                            },
+                        }
+                    },
+                },
+            },
+        }
+
+    return {"items": [{"item": "Payments are approved [s1.c1]"}]}, _Request()
+
+
 # --------------------------------------------------------------------------- #
 # analysis
 # --------------------------------------------------------------------------- #

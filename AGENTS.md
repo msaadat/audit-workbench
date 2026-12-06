@@ -290,7 +290,10 @@ backend/app/
 |                                example.json; validation, a content-hash
 |                                version frozen under .versions/ on every save,
 |                                workspace or reusable scope (a workspace skill
-|                                shadows a reusable one)
+|                                shadows a reusable one). Modes: ``single``,
+|                                ``script``, and ``over_notes``, which names
+|                                section-note fields (``note_fields``) and is
+|                                run once per document over its notes
 |- skill_schema.py             - the JSON Schema subset a skill's output schema
 |                                may use; pure, so the worker can validate
 |- free_files.py               - free files (file model 1f, minimal): where
@@ -532,7 +535,12 @@ backend/app/
    |                             worker, ``skills.single`` preset,
    |                             ``skills.output`` executor), a ``script``
    |                             unit through the sandbox and
-   |                             ``commit_local``. Documents are read in page
+   |                             ``commit_local``, and an ``over_notes`` run as
+   |                             one ``skill_notes`` unit and file per document
+   |                             (``skills.over_notes`` worker and preset): its
+   |                             section notes filtered to the skill's fields,
+   |                             citations as ``s<n>.c<m>`` resolved on the
+   |                             file, coverage in sections and pages. Documents are read in page
    |                             order and stop at the budget; the worker is
    |                             told which pages it did not get, its citations
    |                             must name supplied pages, and the run warns

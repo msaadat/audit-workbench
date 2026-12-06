@@ -9,6 +9,9 @@ chunks"). A skill is a folder, much as in coding agents:
   in the subset of JSON Schema :func:`validate_against` implements;
 - ``script.py`` — a ``script`` skill's Polars code, run through
   :func:`sandbox.run` with no model call;
+- an ``over_notes`` skill has no file of its own beyond the two above: it
+  names the section-note fields it reads (``note_fields``) and is run once per
+  document over that document's notes, supplying only the reduction;
 - ``example.json`` — optionally, one sample input and its accepted output.
 
 A skill lives in the workspace (``Skills/<name>/``) or is reusable across the
@@ -59,9 +62,16 @@ META_FILE = "skill.json"
 VERSIONS_DIRNAME = ".versions"
 
 SCOPES = ("workspace", "reusable")
-#: ``over_notes`` arrives with slice S4, once documents carry section notes.
-MODES = ("single", "script")
+MODES = ("single", "script", "over_notes")
 INPUT_KINDS = ("document", "table", "artifact")
+#: What an ``over_notes`` skill may ask of a document's section notes: the
+#: fields the document pipeline's map step writes for every section. A skill
+#: that needs a field the notes lack widens the note schema, once, for every
+#: reader — it does not read the pages itself.
+NOTE_FIELDS = (
+    "purpose", "requirements", "defined_terms", "roles",
+    "cross_references", "exceptions", "governance", "notes",
+)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 VERSION_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -214,6 +224,7 @@ def validate_definition(
     inputs = _inputs(front.get("inputs"))
     if len(instructions) > MAX_INSTRUCTIONS:
         raise SkillError(f"The instructions are longer than {MAX_INSTRUCTIONS} characters.")
+    note_fields = _note_fields(front.get("note_fields"), mode)
 
     normalized_schema = None
     if schema not in (None, "", {}):
@@ -227,13 +238,17 @@ def validate_definition(
             raise SkillError("schema.json must describe an object at its top level.")
 
     code = str(script or "").strip() or None
-    if mode == "single":
+    if mode in ("single", "over_notes"):
+        label = "A single-mode" if mode == "single" else "An over_notes"
         if not instructions:
-            raise SkillError("A single-mode skill needs instructions below its front matter.")
+            raise SkillError(f"{label} skill needs instructions below its front matter.")
         if normalized_schema is None:
-            raise SkillError("A single-mode skill needs schema.json for its answer.")
+            raise SkillError(f"{label} skill needs schema.json for its answer.")
         if code:
-            raise SkillError("A single-mode skill does not run a script.")
+            raise SkillError(f"{label} skill does not run a script.")
+    if mode == "over_notes":
+        if not inputs or any(item["kind"] != "document" for item in inputs):
+            raise SkillError("An over_notes skill reads documents only, and must declare one.")
     if mode == "script":
         if not code:
             raise SkillError("A script-mode skill needs script.py.")
@@ -266,6 +281,7 @@ def validate_definition(
         "mode": mode,
         "output_kind": output_kind,
         "inputs": inputs,
+        "note_fields": note_fields,
         "instructions": instructions,
         "skill_md": text,
         "schema": normalized_schema,
@@ -274,6 +290,26 @@ def validate_definition(
     }
     definition["version"] = version_of(definition)
     return definition
+
+
+def _note_fields(value: object, mode: str) -> list[str]:
+    if mode != "over_notes":
+        if value not in (None, "", []):
+            raise SkillError("'note_fields' is read only by an over_notes skill.")
+        return []
+    if not isinstance(value, list) or not value:
+        raise SkillError(
+            "An over_notes skill names the section-note fields it reads in "
+            f"'note_fields': any of {', '.join(NOTE_FIELDS)}."
+        )
+    fields = [str(item or "").strip() for item in value]
+    unknown = [field for field in fields if field not in NOTE_FIELDS]
+    if unknown:
+        raise SkillError(
+            f"'note_fields' names {', '.join(unknown)}, which section notes do not "
+            f"hold; use any of {', '.join(NOTE_FIELDS)}."
+        )
+    return list(dict.fromkeys(fields))
 
 
 def version_of(definition: dict) -> str:
@@ -382,6 +418,7 @@ def save_skill(
             "mode": definition["mode"],
             "output_kind": definition["output_kind"],
             "inputs": definition["inputs"],
+            "note_fields": definition["note_fields"],
             "version": definition["version"],
             "versions": versions,
             "created": (prior or {}).get("created") or now,
@@ -413,7 +450,7 @@ def summary(meta: dict) -> dict:
         key: meta.get(key)
         for key in (
             "name", "scope", "description", "mode", "output_kind", "inputs",
-            "version", "created", "updated", "provenance",
+            "note_fields", "version", "created", "updated", "provenance",
         )
     } | {"versions": len(meta.get("versions") or [])}
 
@@ -505,6 +542,7 @@ def remove_skill(workspace: Workspace, name: str, *, scope: str = "workspace") -
 __all__ = [
     "INPUT_KINDS",
     "MODES",
+    "NOTE_FIELDS",
     "SCHEMA_KEYWORDS",
     "SCOPES",
     "SkillError",

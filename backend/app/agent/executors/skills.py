@@ -32,7 +32,7 @@ from .model import (
 )
 
 SKILL_OUTPUT_EXECUTOR_ID = "skills.output"
-MODES = ("single", "script")
+MODES = ("single", "script", "over_notes")
 
 
 def skill_file_id(run_key: str) -> str:
@@ -56,6 +56,10 @@ class SkillOutputExecutorTarget:
     #: the context is resolved, before the commit. Empty for a run that named
     #: no document.
     coverage: list[dict] = field(default_factory=list)
+    #: For an ``over_notes`` run, every citation its notes offered, by id
+    #: (``s3.c1`` → page and passage); the filed output keeps the ones its
+    #: answer cites, so a reader can follow each back to the document.
+    citations: dict[str, dict] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace, Workspace):
@@ -98,6 +102,23 @@ def _content(target: SkillOutputExecutorTarget, proposal: Mapping) -> tuple[str,
     return "json", plain
 
 
+def _cited(content: object, offered: Mapping[str, Mapping]) -> dict[str, dict]:
+    """The offered citations an answer names, in the order it first names them."""
+
+    if not offered:
+        return {}
+    import json
+    import re
+
+    text = json.dumps(content, ensure_ascii=False)
+    found: dict[str, dict] = {}
+    for match in re.finditer(r"\[(s\d+\.[A-Za-z0-9_-]+)\]", text):
+        key = match.group(1)
+        if key in offered and key not in found:
+            found[key] = dict(offered[key])
+    return found
+
+
 def _result(request: ExecutorRequest, workspace: Workspace, *, revision_before: int, item: Mapping) -> ExecutorResult:
     refs = [f"file:{item['id']}"]
     return ExecutorResult(
@@ -138,6 +159,9 @@ def execute_skill_output(request: ExecutorRequest, raw_target: object) -> Execut
             file_id=file_id,
         )
         record["run_key"] = target.run_key
+        cited = _cited(content, target.citations)
+        if cited:
+            record["citations"] = cited
         existing = next((item for item in fresh.files if item.get("id") == file_id), None)
         if existing is not None:
             # The same question asked again: the answer replaces the last one

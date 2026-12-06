@@ -476,7 +476,21 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
                     ),
                 ],
                 "instruction": "optional: what the auditor wants this time",
+                # An over_notes skill reads each document's section notes,
+                # which the document analysis writes; it never writes them.
+                **(
+                    {
+                        "needs": (
+                            "each document's section notes: request "
+                            "documents.analysis_chunks_ready for a document "
+                            "that has none yet"
+                        )
+                    }
+                    if definition["mode"] == "over_notes"
+                    else {}
+                ),
             },
+            **({"note_fields": definition["note_fields"]} if definition["note_fields"] else {}),
         }
     if kind == "analysis_summary":
         from .. import analysis_memos

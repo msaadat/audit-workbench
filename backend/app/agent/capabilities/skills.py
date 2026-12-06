@@ -10,6 +10,13 @@ A run is keyed by the skill's version, the current hash of every input and the
 auditor's instruction. The same question asked again is answered from disk:
 readiness is satisfied by the file that key already produced. Any of the three
 moving is a new question.
+
+An ``over_notes`` skill (slice S4) runs once per document it names, over that
+document's section notes: one unit and one file per document, so one document
+never spends the budget another needed. Its key adds each document's notes
+(``section_notes_index_sha``), since a re-analysed document is a new question
+even where its file is unchanged, and a document with no notes yet is a
+blocked request naming the analysis it needs rather than a run over nothing.
 """
 
 from __future__ import annotations
@@ -24,7 +31,19 @@ from ..workflows import skills as skills_workflow
 
 CAPABILITY_IDS: tuple[str, ...] = ("skills.ran",)
 
-SKILL_CONTEXT = {"skill_single": "skills.single"}
+SKILL_CONTEXT = {"skill_single": "skills.single", "skill_notes": "skills.over_notes"}
+
+
+@dataclass(frozen=True)
+class SkillUnit:
+    """One unit of a skill run: the run whole, or one document of it."""
+
+    unit_id: str
+    kind: str
+    title: str
+    parent_refs: tuple[str, ...]
+    run_key: str
+    document_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +54,10 @@ class SkillRunRequest:
     input_refs: tuple[str, ...]
     instruction: str
     run_key: str
+    #: Per document of an ``over_notes`` run, the key of that document's own
+    #: question: the skill, that document and its notes, the instruction. A
+    #: re-analysed document is a new question; the others are not.
+    document_keys: tuple[tuple[str, str], ...] = ()
 
     @property
     def unit_id(self) -> str:
@@ -47,6 +70,35 @@ class SkillRunRequest:
     @property
     def parent_refs(self) -> tuple[str, ...]:
         return (f"skill:{self.skill['name']}", *self.input_refs)
+
+    @property
+    def units(self) -> tuple[SkillUnit, ...]:
+        """The units this run expands to: one, or one per document."""
+
+        name = self.skill["name"]
+        if self.skill["mode"] != "over_notes":
+            return (
+                SkillUnit(
+                    self.unit_id, self.unit_kind, f"Run skill {name}",
+                    self.parent_refs, self.run_key,
+                ),
+            )
+        units = []
+        keys = dict(self.document_keys)
+        for ref in self.input_refs:
+            document_id = ref.split(":", 1)[1]
+            key = keys[document_id]
+            units.append(
+                SkillUnit(
+                    f"skill:{name}:{key[:12]}", "skill_notes",
+                    f"Run skill {name} over {document_id}",
+                    (f"skill:{name}", ref), key, document_id,
+                )
+            )
+        return tuple(units)
+
+    def unit(self, unit_id: str) -> SkillUnit | None:
+        return next((unit for unit in self.units if unit.unit_id == unit_id), None)
 
 
 def _input_kind(ref: str) -> str:
@@ -113,22 +165,65 @@ def resolve_run(workspace: Workspace, scope: dict) -> SkillRunRequest:
     absent = [ref for ref in inputs if hashes.get(ref) == canonical_sha1(None)]
     if absent:
         raise WorkspaceError(f"The skill's input '{absent[0]}' does not exist.")
-    run_key = canonical_sha1(
-        {
-            "skill": definition["version"],
-            "inputs": dict(sorted(hashes.items())),
-            "instruction": instruction,
-        }
-    )
+    material = {
+        "skill": definition["version"],
+        "inputs": dict(sorted(hashes.items())),
+        "instruction": instruction,
+    }
+    document_keys: tuple[tuple[str, str], ...] = ()
+    if definition["mode"] == "over_notes":
+        notes = _notes_digests(workspace, definition["name"], inputs)
+        material["notes"] = notes
+        document_keys = tuple(
+            (
+                document_id,
+                canonical_sha1(
+                    {
+                        "skill": definition["version"],
+                        "input": hashes[f"document:{document_id}"],
+                        "notes": digest,
+                        "instruction": instruction,
+                    }
+                ),
+            )
+            for document_id, digest in notes.items()
+        )
+    run_key = canonical_sha1(material)
     return SkillRunRequest(
         skill={
             key: definition[key]
-            for key in ("name", "scope", "version", "mode", "output_kind", "description")
+            for key in (
+                "name", "scope", "version", "mode", "output_kind", "description", "note_fields",
+            )
         },
         input_refs=tuple(inputs),
         instruction=instruction,
         run_key=run_key,
+        document_keys=document_keys,
     )
+
+
+def _notes_digests(workspace: Workspace, skill: str, inputs: list[str]) -> dict[str, str]:
+    """Each named document's section notes, as the hash its analysis left."""
+
+    from ... import document_analysis, documents
+
+    digests: dict[str, str] = {}
+    for ref in inputs:
+        document_id = ref.split(":", 1)[1]
+        digest = document_analysis.section_notes_index_sha(workspace, document_id)
+        if not digest:
+            document = next(
+                (item for item in workspace.documents if str(item.get("id")) == document_id),
+                None,
+            )
+            raise WorkspaceError(
+                f"Skill '{skill}' reads section notes, and "
+                f"'{documents.reference_name(document, document_id)}' has none yet: "
+                "analyse the document first."
+            )
+        digests[document_id] = digest
+    return digests
 
 
 def _answered(workspace: Workspace, run_key: str) -> dict | None:
@@ -143,9 +238,13 @@ def _ran_ready(workspace: Workspace, scope: dict) -> Readiness:
         request = resolve_run(workspace, scope)
     except WorkspaceError as error:
         return Readiness("blocked", (str(error),))
-    answered = _answered(workspace, request.run_key)
-    if answered is not None:
-        return Readiness("satisfied", details={"file_id": answered["id"]})
+    answered = [_answered(workspace, unit.run_key) for unit in request.units]
+    if all(item is not None for item in answered):
+        ids = [item["id"] for item in answered if item is not None]
+        return Readiness(
+            "satisfied",
+            details={"file_id": ids[0], **({"file_ids": ids} if len(ids) > 1 else {})},
+        )
     return Readiness(
         "missing",
         (f"skill '{request.skill['name']}' has not run on these inputs",),
@@ -159,16 +258,16 @@ def _ran_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
     except WorkspaceError:
         return []
     forced = str(scope.get("generation_mode") or "") == "force"
-    if _answered(workspace, request.run_key) is not None and not forced:
-        return []
     return [
         UnitSpec(
-            request.unit_id,
-            request.unit_kind,
-            f"Run skill {request.skill['name']}",
-            request.parent_refs,
-            {"run_key": request.run_key},
+            unit.unit_id,
+            unit.kind,
+            unit.title,
+            unit.parent_refs,
+            {"run_key": unit.run_key, **({"document_id": unit.document_id} if unit.document_id else {})},
         )
+        for unit in request.units
+        if forced or _answered(workspace, unit.run_key) is None
     ]
 
 
@@ -195,6 +294,7 @@ __all__ = [
     "CAPABILITY_IDS",
     "SKILL_CONTEXT",
     "SkillRunRequest",
+    "SkillUnit",
     "capabilities",
     "resolve_run",
 ]

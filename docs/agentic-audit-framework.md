@@ -236,7 +236,7 @@ or reusable, and a workspace skill shadows a reusable one of the same name.
 |---|---|---|
 | `single` | one call over a bounded input | built (S2) |
 | `script` | sandboxed Polars, no model | built (S3) |
-| `over_notes` | one reduction per document over its section notes, filtered to the fields the skill names | **not built** (S4) |
+| `over_notes` | one reduction per document over its section notes, filtered to the fields the skill names | built (S4) |
 | `agentic` | a tool loop | only once a model has shown it can do this reliably |
 
 There is deliberately no mode that lets a skill supply its own map prompt.
@@ -842,7 +842,7 @@ built only as far as that path needs before it is widened.
 | 0 | **Steering-loop spike** | Done: [Step 0 result](#step-0-result-3-december-2026), then the wider [step 6d run](#step-6d-result-5-december-2026) | — |
 | 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built except unified sign-off (1e), the folder view (1g), and stamping in some executors | — |
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
-| 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` is not. A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026) | 1; section notes for document skills |
+| 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | Built: `single`, `script` and `over_notes` skills ([S4](#s4-built-a-skill-over-section-notes-6-december-2026)). A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026). Writing a skill with the agent (S6) moves to step 7 | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
 | 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); and so has the gap assessment ([result](#step-5-result-a-gap-assessment-6-december-2026)) | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | In progress (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
@@ -888,13 +888,55 @@ whole path has now run once end to end on the real model
 | S1 | **Skill definition and store** (`skills.py`, `skill_schema.py`) | Built |
 | S2 | **`single` mode.** Workflow `skills_workflow_v1`, capability `skills.ran`, worker `skills.single`, executor `skills.output`. A run is keyed by skill version, input hashes and instruction, so asking again is answered from disk. The output is a free file derived from the skill and its inputs | Built |
 | S3 | **`script` mode.** The skill's Polars runs in the sandbox over the named tables. The result is capped at 10,000 rows, reporting `rows_withheld` | Built |
-| S4 | **`over_notes` mode.** A skill names its documents and the note fields it wants, receives their section notes, and supplies only the reduction | **Not built**; unblocked, and no longer on step 5's path |
+| S4 | **`over_notes` mode.** A skill names its documents and the note fields it wants, receives their section notes, and supplies only the reduction | Built ([below](#s4-built-a-skill-over-section-notes-6-december-2026)) |
 | S5 | **The checklist skill:** "checklist from a policy", writing a requirement register. The note schema already carries `evidence_expected` for it | **Not needed as a skill**: made natively (6 December 2026). A skill that refines the extracted list comes back only if the raw list proves too rough |
-| S6 | **Writing a skill with the agent** | **Not built**; needs step 6 |
+| S6 | **Writing a skill with the agent** | **Not built**; step 6 is done, so it is unblocked, and it is step 7's "skill authoring with the agent" |
 
 Open in S2: with two documents named, the first can use the whole budget and
 the second be withheld entirely. The output says so, but the budget is not
-shared out. A document longer than the budget needs S4.
+shared out. An `over_notes` skill does not have the problem: each document is
+its own unit with its own budget.
+
+### S4 built: a skill over section notes (6 December 2026)
+
+A document skill no longer reads pages. It names the section-note fields it
+wants and reduces what the pipeline already read.
+
+- **The definition.** `mode: over_notes` with `note_fields`, any of the
+  fields the map step writes (`purpose`, `requirements`, `defined_terms`,
+  `roles`, `cross_references`, `exceptions`, `governance`, `notes`;
+  `skills.NOTE_FIELDS`). It reads documents only, needs instructions and an
+  output schema, and runs no script. The fields are in `SKILL.md`, so
+  widening them is a new version.
+- **One unit and one file per document.** `skills.ran` expands a
+  `skill_notes` unit for each document named, so one document never spends
+  the budget another needed. Each document's question is keyed by the skill
+  version, that document's hash, its notes (`section_notes_index_sha`) and the
+  instruction: re-analysing one document re-asks that document only, and the
+  same request again is answered from disk. A document with no notes yet is a
+  blocked request naming it and saying to analyse it first; the skill record's
+  `run_with` tells the loop which outcome writes notes.
+- **What reaches the model.** The `skills.over_notes` preset supplies the
+  document's current notes in source order (`s1`, `s2`, …) as `derived_text`,
+  each holding only the named fields and the citations they name. A section
+  with nothing in those fields is not offered. Citation ids are made unique by
+  their section (`c1` in section 3 is `s3.c1`). The pages are never supplied.
+  Sections are contiguous under an 80,000-character budget, so a long
+  document is cut at a section boundary and never has a hole in the middle.
+- **The worker** (`skills.over_notes`) has a fixed frame like
+  `skills.single`'s: the notes are the only evidence, and every citation is a
+  note's id in brackets. The validator holds the answer to the skill's schema
+  and every cited id to one a supplied note carries; one repair.
+- **The filed output.** The free file carries `coverage` in sections and pages
+  (`sections_held`, `sections_supplied`, `sections_withheld`, `pages_held`,
+  `pages_supplied`, `pages_withheld`, `complete`), and `citations`: each id
+  the answer cites, resolved to its section heading, page and passage. A run
+  cut short warns, as a `single` run does. Provenance names the
+  `skills.over_notes` worker, and the skill and the document as parents.
+
+Tested in `tests/test_skill_over_notes.py` on the scripted model, including the
+budget cut, a citation no note carries, and a document without notes. Not yet
+run on the real model.
 
 ### A checklist from a document, natively (6 December 2026)
 

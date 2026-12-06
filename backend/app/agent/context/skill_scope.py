@@ -12,7 +12,8 @@ cannot widen it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
 
 from ... import document_context, free_files
 from ...workspaces import Workspace, WorkspaceError
@@ -22,9 +23,16 @@ from .adapters import (
     instruction_candidates,
 )
 from .resolver import ContextCandidate, ContextScope
-from .skill_coverage import document_coverage, page_ranges, supplied_page
+from .skill_coverage import (
+    document_coverage,
+    notes_coverage,
+    page_ranges,
+    supplied_page,
+    supplied_section,
+)
 
 SKILL_DOCUMENT_SOURCE_ID = "documents"
+SKILL_NOTES_SOURCE_ID = "notes"
 SKILL_TABLE_METADATA_SOURCE_ID = "table_metadata"
 SKILL_TABLE_PROFILE_SOURCE_ID = "table_profile"
 SKILL_ARTIFACT_SOURCE_ID = "artifacts"
@@ -122,6 +130,142 @@ def skill_documents(workspace: Workspace, input_refs: Iterable[str]) -> list[dic
     return held
 
 
+_CITATION_MARK = re.compile(r"\[(c[A-Za-z0-9_-]*)\]")
+
+
+def _scoped_citations(value: object, section: str) -> object:
+    """A note field with its citation ids made unique across the document.
+
+    A note numbers its citations ``c1``, ``c2`` within its own section, so the
+    same id means a different passage in every section. Read together, they
+    become ``s3.c1``: the section and the citation, which the answer cites and
+    the filed output resolves back to a page and a passage.
+    """
+
+    if isinstance(value, str):
+        return _CITATION_MARK.sub(lambda match: f"[{section}.{match.group(1)}]", value)
+    if isinstance(value, Mapping):
+        return {
+            key: (
+                [f"{section}.{item}" for item in item_value]
+                if key == "citation_ids" and isinstance(item_value, list)
+                else _scoped_citations(item_value, section)
+            )
+            for key, item_value in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scoped_citations(item, section) for item in value]
+    return value
+
+
+def _cited_ids(value: object) -> set[str]:
+    found: set[str] = set()
+    if isinstance(value, str):
+        found.update(match.group(1) for match in re.finditer(r"\[(s\d+\.[^\]\s]+)\]", value))
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            if key == "citation_ids" and isinstance(item, list):
+                found.update(str(entry) for entry in item)
+            else:
+                found |= _cited_ids(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found |= _cited_ids(item)
+    return found
+
+
+def note_sections(
+    workspace: Workspace, document_id: str, fields: Iterable[str]
+) -> list[dict]:
+    """A document's section notes in source order, filtered to ``fields``.
+
+    Each section is numbered in source order (``s1``, ``s2``…) and keeps only
+    the named fields, with its citation ids made unique and only the
+    citations those fields name. A section with nothing in the named fields is
+    left out: it holds nothing the skill reads.
+    """
+
+    from ... import document_analysis, documents
+
+    wanted = [str(field) for field in fields]
+    document = next(
+        (item for item in workspace.documents if str(item.get("id")) == str(document_id)),
+        None,
+    )
+    title = documents.prose_name(workspace, document, str(document_id))
+    sections: list[dict] = []
+    for number, note in enumerate(
+        document_analysis.current_section_notes(workspace, str(document_id)), start=1
+    ):
+        section = f"s{number}"
+        content = {
+            field: _scoped_citations(note.get(field), section)
+            for field in wanted
+            if note.get(field) not in (None, "", [], {})
+        }
+        if not content:
+            continue
+        cited = _cited_ids(content)
+        citations = [
+            {
+                "id": f"{section}.{citation.get('id')}",
+                "page": int(citation.get("page") or 0) or None,
+                "excerpt": str(citation.get("excerpt") or "")[:400],
+            }
+            for citation in note.get("citations") or []
+            if isinstance(citation, Mapping)
+            and f"{section}.{citation.get('id')}" in cited
+        ]
+        sections.append(
+            {
+                "document_id": str(document_id),
+                "title": title,
+                "section": section,
+                "number": number,
+                "heading": " › ".join(
+                    str(part).strip() for part in note.get("heading_path") or () if str(part).strip()
+                ),
+                "pages": sorted({int(page) for page in note.get("pages") or () if page}),
+                **content,
+                "citations": citations,
+            }
+        )
+    return sections
+
+
+def skill_note_candidates(sections: Iterable[dict]) -> tuple[ContextCandidate, ...]:
+    """Each filtered section as a ``derived_text`` candidate, in source order."""
+
+    return tuple(
+        ContextCandidate(
+            source_ref=f"document:{section['document_id']}:section:{int(section['number']):04d}",
+            source={key: value for key, value in section.items() if key != "number"},
+            representations={
+                "derived_text": {key: value for key, value in section.items() if key != "number"}
+            },
+            metadata={
+                "document_id": section["document_id"],
+                "section": section["section"],
+            },
+        )
+        for section in sections
+    )
+
+
+def skill_notes_scope(
+    sections: Iterable[dict], *, instruction: str | None = None
+) -> ContextScope:
+    """The candidate scope for one document of an ``over_notes`` run."""
+
+    candidates: dict[str, tuple[ContextCandidate, ...]] = {
+        SKILL_NOTES_SOURCE_ID: skill_note_candidates(sections)
+    }
+    instruction_items = instruction_candidates(instruction)
+    if instruction_items:
+        candidates[SKILL_INSTRUCTION_SOURCE_ID] = instruction_items
+    return ContextScope(candidates=candidates)
+
+
 def skill_artifact_candidates(
     workspace: Workspace, refs: Iterable[str]
 ) -> tuple[ContextCandidate, ...]:
@@ -196,11 +340,17 @@ __all__ = [
     "SKILL_ARTIFACT_SOURCE_ID",
     "SKILL_DOCUMENT_SOURCE_ID",
     "SKILL_INSTRUCTION_SOURCE_ID",
+    "SKILL_NOTES_SOURCE_ID",
     "SKILL_TABLE_METADATA_SOURCE_ID",
     "SKILL_TABLE_PROFILE_SOURCE_ID",
     "document_coverage",
+    "note_sections",
+    "notes_coverage",
     "page_ranges",
     "skill_documents",
+    "skill_note_candidates",
+    "skill_notes_scope",
     "skill_scope",
     "supplied_page",
+    "supplied_section",
 ]
