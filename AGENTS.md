@@ -851,7 +851,10 @@ frontend/src/
 - `list_artifacts` and `get_artifact` reach every audit artifact the index
   holds — including data tests, document tests and their question items,
   observations, suggested finding consolidations and validation rulesets, none
-  of which an `inspect_audit_artifacts` area covers. A suggested consolidation
+  of which an `inspect_audit_artifacts` area covers. Area `review` is the one
+  aggregate read of sign-off: the review page's queue (`sign_off.queue`) by
+  act, whole counts and at most `REVIEW_ITEMS_PER_ACT` items each, so the
+  agent can say what awaits a person without signing anything. A suggested consolidation
   is decided by the `accept_consolidation` / `dismiss_consolidation` actions,
   the same decisions the Findings page makes. Both surfaces have them, in two
   variants of one handler: `ActionToolSession(include_operations=False)` for

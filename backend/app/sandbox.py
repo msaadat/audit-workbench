@@ -52,8 +52,9 @@ _DENIED_NAMES = frozenset(
 # A deliberately small builtin surface — enough for real data wrangling.
 _SAFE_BUILTIN_NAMES = (
     "abs", "all", "any", "bool", "dict", "divmod", "enumerate", "filter",
-    "float", "format", "frozenset", "int", "len", "list", "map", "max", "min",
-    "print", "range", "reversed", "round", "set", "slice", "sorted", "str",
+    "float", "format", "frozenset", "int", "iter", "len", "list", "map", "max",
+    "min", "next", "print", "range", "reversed", "round", "set", "slice",
+    "sorted", "str",
     "sum", "tuple", "zip",
 )
 

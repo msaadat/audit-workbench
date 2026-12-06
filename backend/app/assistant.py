@@ -181,7 +181,9 @@ _TOOL_SCHEMAS = [
                 "fieldwork, findings, the report, the outcomes of saved analysis "
                 "procedures, or a general workspace overview. Prefer area "
                 "'analysis' over re-running a test when the question is what the "
-                "analyses already found."
+                "analyses already found. Area 'review' is what still awaits a "
+                "person's sign-off — findings to confirm, rows to review, rules "
+                "to approve, readings, files and skills — counted by act."
             ),
             "parameters": {
                 "type": "object",
@@ -196,6 +198,7 @@ _TOOL_SCHEMAS = [
                             "findings",
                             "report",
                             "analysis",
+                            "review",
                         ],
                     }
                 },
@@ -909,10 +912,62 @@ class _Session:
                     "procedure is a finding."
                 ),
             }, None
+        if area == "review":
+            return self._review(), None
         raise WorkspaceError(
             "Audit artifact area must be overview, planning, rcm, fieldwork, "
-            "findings, report, or analysis."
+            "findings, report, analysis, or review."
         )
+
+    #: Items listed per act; the counts are always whole.
+    REVIEW_ITEMS_PER_ACT = 15
+
+    def _review(self) -> dict:
+        """What awaits a person, by act: the review page's queue, bounded.
+
+        Read only. Every count is whole even where the items are cut, and a
+        record that changed after it was signed leads its act. Nothing here
+        signs: a person does, on the record's page or the review page.
+        """
+
+        from . import sign_off
+
+        queue = sign_off.queue(self.workspace)
+        acts = []
+        for group in queue["groups"]:
+            items = group["items"]
+            acts.append({
+                "kind": group["kind"],
+                "act": group["act"],
+                "label": group["label"],
+                "count": group["count"],
+                "changed_since": sum(1 for item in items if item["state"] == "changed_since"),
+                "items": [
+                    {
+                        "ref": item["ref"],
+                        "title": self._text(item["title"], 200),
+                        "state": item["state"],
+                        **(
+                            {"prepared_by": (item.get("prepared_by") or {}).get("by")}
+                            if item.get("prepared_by") else {}
+                        ),
+                        **({"blocked": item["blocked"]} if item.get("blocked") else {}),
+                    }
+                    for item in items[: self.REVIEW_ITEMS_PER_ACT]
+                ],
+                "items_withheld": max(0, len(items) - self.REVIEW_ITEMS_PER_ACT),
+            })
+        return {
+            "awaiting": queue["count"],
+            "acts": acts,
+            "note": (
+                "Only what is open or changed since its sign-off is listed; a "
+                "kind with nothing awaiting is absent. 'changed_since' means a "
+                "person signed it and it has moved since. 'blocked' lists why a "
+                "finding cannot be confirmed yet. A person signs each one on "
+                "its page or the review page; no tool here signs."
+            ),
+        }
 
     def _fieldwork(self) -> dict:
         """The tests and what their runs concluded, one line each.

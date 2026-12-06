@@ -7,7 +7,9 @@ Usage:
 
 Step 0 used ``requests.json`` against ``procurement`` as it stood on
 3 December 2026; its ids no longer exist there. Step 6d uses
-``requests_6d.json`` over the three engagements ``setup.py`` prepares.
+``requests_6d.json`` over the three engagements ``setup.py`` prepares; the
+step 7 evaluation uses ``requests_7.json``, which also needs the skill and
+the signed-off file ``setup.py`` seeds into procurement.
 
 Each run gets a fresh copy of its request's pristine workspace (``pristine``,
 else ``workspace``), restored into ``Workspaces/<workspace>``; is started

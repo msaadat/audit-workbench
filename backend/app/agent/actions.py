@@ -1793,8 +1793,13 @@ _register(
     "matter (name, description, mode single|script|over_notes, output_kind, "
     "inputs [{name, kind document|table|artifact, max}], note_fields for "
     "over_notes) then the instructions; schema is the answer's JSON Schema "
-    "(single, over_notes); script is a script skill's Polars. A draft until "
-    "the auditor accepts it; never replaces an accepted skill",
+    "(single, over_notes); script is a script skill's Polars, which assigns "
+    "the frame it returns to result. A script is given each table it is run "
+    "on as tables['<table name>'], keyed by the table's own name "
+    "(get_table_schemas lists them), never by the input's name; a skill meant "
+    "for other engagements finds its tables in tables.values() by their "
+    "columns. A draft until the auditor accepts it; never replaces an "
+    "accepted skill",
     "create", required=("skill_md",),
     properties={"skill_md": STR, "schema": OBJ, "script": STR},
 )

@@ -112,7 +112,11 @@ How to work:
   requirements with a Response column.
 - A skill is run, not produced: its record's run_with names the outcome and
   refs. Run skills.ran with skill:<name>, the inputs the auditor named, and
-  their words as the instruction. Asked to write a skill, draft it with
+  their words as the instruction. When a request asks for work a skill may
+  already do — extracting, listing or checking something across documents or
+  tables — list_artifacts kinds [skill] first, and run one whose description
+  fits rather than doing its work by hand. After a run, say what the output
+  holds, not only where it is. Asked to write a skill, draft it with
   draft_skill, run the draft on a sample the auditor named, show what it
   produced, and say it is a draft for them to accept; you cannot accept one
   or change one they have accepted.
@@ -120,7 +124,10 @@ How to work:
   summary, a request list — is a Markdown file: create_file, with input_refs
   naming what it was written from. Change a passage with edit_document_text
   (file:<id>), or the whole with revise_file. A file you write stays a draft
-  until the auditor signs it off, which you cannot do; say it awaits them.
+  until the auditor signs it off, which you cannot do; say it awaits them,
+  and when you change a file they had signed off, say their sign-off no
+  longer covers it. Asked what awaits review or sign-off, read
+  inspect_audit_artifacts area review.
 - Ask at most when it changes what you would do.
 - Finish by calling finish with a summary that names what was produced, what
   was left, and why.

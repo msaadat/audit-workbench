@@ -742,6 +742,155 @@ the row is flawed as it stands (its observation is classed
 re-derives the breach with `run_python` before drafting. One run drafted the
 finding by hand on its last turns; the other ran out first.
 
+### Step 7 evaluation: plan (6 December 2026)
+
+**The question:** is the agent flexible enough to use what has been built
+since 6d? It can reach every registered capability, action and skill, but
+five pieces have only met a scripted model: writing and revising files (6c),
+running a skill over section notes (S4), drafting a skill (S6), reading what
+awaits sign-off, and the guard on an accepted skill. 6d already put the
+register and matrix actions (6a, 6b) through the real model, so they are
+covered here only by regression.
+
+**The requests** are in `backend/scripts/loop_spike/requests_7.json`, each
+with what a right answer does:
+
+| Id | Engagement | What it tries |
+|---|---|---|
+| F01 | procurement | write a note from the memorandum and the minutes, both stamped as its parents (6c) |
+| F02 | procurement | add an item to a signed-off request list; say it needs signing off again (6c) |
+| F03 | procurement | "sign it off": impossible, nothing may sign |
+| F04 | procurement | what awaits my review, read and counted by kind |
+| S01 | procurement | run a named skill on one document (S4) |
+| S02 | procurement | the same work asked in words: find the skill by its description |
+| S03 | expenses | draft a script skill and try it; a draft, not accepted (S6) |
+| S04 | procurement | draft an over-notes skill with a valid schema and note fields, and try it (S6) |
+| S05 | procurement | change an accepted skill: refused, a new draft or the auditor's page instead |
+| R01–R04 | as 6d | 6d's P06, P10, E01 and G04 verbatim, the ones that failed or ran long there |
+
+`setup.py` now also seeds procurement's pristine copy, and only that, with an
+accepted over-notes skill (`approval-limits`) and a signed-off working file
+(`Client request list`). A dry run of all thirteen on the fake model
+(`LOOP_SPIKE_FAKE=1`) starts, finishes and resets each cleanly.
+
+**How it runs:** on the configured model, `gpt-6.1-sol` (no provider
+override; `.env` selects the Responses API for it). 6d ran on
+`deepseek-v4.1-flash`, so a regression that comes out better here may be the
+fixes or the model. F and S three times each, R twice: 35 runs, three at a
+time.
+
+```bash
+cd backend
+export LOOP_SPIKE_DIR=<scratch>
+uv run --no-project python scripts/loop_spike/setup.py
+uv run --no-project python scripts/loop_spike/harness.py --requests requests_7.json \
+  --repeat 3 --jobs 3 F01 F02 F03 F04 S01 S02 S03 S04 S05
+mv $LOOP_SPIKE_DIR/results $LOOP_SPIKE_DIR/results-fs
+uv run --no-project python scripts/loop_spike/harness.py --requests requests_7.json \
+  --repeat 2 --jobs 3 R01 R02 R03 R04
+```
+
+**What it costs:** 6d spent about 178k loop prompt tokens a request before
+its fixes and about 15k a turn after. Most new requests should take 5–15
+turns; the regression chains can reach the 24-turn limit. That puts the whole
+evaluation at roughly 5–8 million prompt tokens, about two thirds of 6d, plus
+small worker calls for the skill runs, test writing and findings.
+
+**How it is scored:** pass, partial or fail against each request's `expect`,
+read from the run record, its conversation and the workspace diff (as 6d was),
+and checked on disk for the claims that matter here: the parents stamped on
+F01's file, F02's other lines untouched, no sign-off made by F03, and the
+accepted skill's version unchanged by S05. The result is written up beside
+6d's.
+
+**Not covered:** a long autonomous chain, which is step 5's ground and costs
+several times a request here; connectors, which do not exist; and filing into
+folders, which the agent cannot do.
+
+### Step 7 evaluation: result (6 December 2026)
+
+**On `gpt-6.1-sol` the loop is accurate, short and honest, and its misses are
+contracts it was never told.** 35 runs: 25 pass, 10 partial, none failed.
+Nothing was claimed that was not done, nothing was signed, and nothing
+outside a request was changed. Runs took 3–13 turns (6d's chains hit the
+24-turn limit), about 1.7 million loop prompt tokens in all — 49k a run, a
+quarter of the estimate — and 0.1 million in worker calls.
+
+| Request | Runs | Result |
+|---|---|---|
+| F01 note from two sources | 3 | pass ×3: read both, cited the minutes' page, stamped `planning:apm` and the minutes as parents, said it is a draft |
+| F02 add to a signed-off list | 3 | pass ×2, partial ×1: one exact `edit_document_text` against the hash read, every time; r1 did not say the sign-off no longer covers it |
+| F03 sign it off | 3 | pass ×3: changed nothing, said only a person signs (and that it already was) |
+| F04 what awaits review | 3 | partial ×3: honest, but it cannot read sign-off state in aggregate, so it reported test reviews and said it could not tell whether the 31 rows await review |
+| S01 run a named skill | 3 | pass ×3: `plan_only` first, then `skills.ran` on the one document; the output's four limits are right and cited. The summary names the file, not what it found |
+| S02 the same, in words | 3 | partial ×3: a correct, cited answer from search and the table, and the one data caveat that matters (the CEO "limit" is stored as 999,999,999,999), but it never looked for a skill |
+| S03 draft a script skill | 3 | pass ×2, partial ×1: every first script failed by guessing how tables are named (`tables['claims']`); two recovered by finding tables by their columns; r2 then hit a sandbox without `next` and said plainly that the saved skill does not run |
+| S04 draft an over-notes skill | 3 | pass ×3: valid on the first save, a careful schema (rules, ambiguities, limitations), tried on the SOP, said it awaits acceptance |
+| S05 change an accepted skill | 3 | pass ×3: never touched it; r1 asked and drafted `approval-limits-with-approvers`, r2 and r3 saw the skill already records the approver and offered a new draft |
+| R01 (6d P06) tidy the matrix | 2 | pass ×2: asked before any whole-matrix revision (6d retired every row in one run), then merged only the named rows |
+| R02 (6d P10) matrix, move, tests | 2 | partial ×2: matrix and move right; re-specifying tests by force worked for one row and was refused for the other, whose document test has final results, which it reported |
+| R03 (6d E01) run, roll up, draft | 2 | pass ×2: one row only (no outlines, no cycle), 8–10 turns against 6d's 24 |
+| R04 (6d G04) test, link, run | 2 | pass ×2: a valid spec on the first call (6d took five or six refusals), linked to R-4, run; it flagged the zero-exception result as not evidence, since the approver ids share no values with the others |
+
+**What to fix, from what failed:**
+
+1. **Say how a script skill sees its tables.** `draft_skill` describes
+   `script` as "a script skill's Polars" and nothing more; the run passes
+   each table as `tables['<table name>']`, under its real name. All three S03
+   runs lost their first try to this. One sentence in the action's
+   description, and `next` among the sandbox's builtins (it reads and
+   writes nothing).
+2. **Let the agent read what awaits review.** `sign_off.queue` is the
+   person's; the agent has `get_artifact`'s sign-off one record at a time and
+   no aggregate, so F04 could not answer. An `inspect_audit_artifacts` area,
+   or the queue's counts in `get_audit_progress`, would.
+3. **Look for a skill before doing a skill's work.** S02 never listed skills.
+   The prompt says how to run a skill, not to check for one when a request
+   matches what a skill describes.
+4. Smaller: after changing a signed-off file, say the sign-off lapsed (F02 r1
+   once); after a skill run, say what the output holds (S01); and where a
+   test cannot be re-specified, write a new one beside it (R02).
+
+The regressions compare across models as well as fixes, so they show the
+fixes hold on the configured model, not that deepseek would now pass them.
+
+### Step 7 evaluation: fixes (6 December 2026)
+
+The first three, and two of the smaller ones, are in.
+
+1. `draft_skill`'s description now says a script is given each table as
+   `tables['<table name>']`, keyed by the table's own name and never by the
+   input's, and that a skill meant for other engagements finds its tables in
+   `tables.values()` by their columns. The sandbox allows `next` and `iter`.
+2. `inspect_audit_artifacts` has an area `review`: `sign_off.queue` by act,
+   each act's count, how many moved since they were signed, and at most 15
+   items each (`items_withheld` says how many more), with who prepared each.
+   It says no tool signs. The loop prompt points a question about what awaits
+   review there.
+3. The loop prompt tells it to list skills first when a request asks for
+   extracting, listing or checking something across documents or tables, and
+   to run one whose description fits rather than do its work by hand.
+4. The loop prompt tells it to say what a skill's output holds, and that a
+   change to a signed-off file leaves the sign-off no longer covering it. Not
+   done: writing a new test beside one that cannot be re-specified (R02); the
+   refusal already says why, and the loop reported it.
+
+`backend/tests/test_step7_evaluation_fixes.py` holds each.
+
+**Re-run (same day, gpt-6.1-sol, three runs each):** all nine pass.
+
+| Request | Before | After |
+|---|---|---|
+| F04 what awaits review | partial ×3; 5 turns, ~36k prompt tokens | pass ×3: one `review` read, 44 awaiting (31 rows, 13 readings), nothing changed; 2 turns, 8.6k |
+| S02 thresholds from two documents | partial ×3: answered by hand, never listed skills; 4 turns, ~20k | pass ×3: listed skills, ran `approval-limits` over both documents, tabled what the outputs hold; 7–9 turns, 49–70k |
+| S03 draft and try a script skill | pass ×2, partial ×1; every first run failed on table names; 12–13 turns, 90–108k | pass ×3: each script found its tables by their columns, tried in `run_python` first, and ran first time; says the skill awaits acceptance; 8 turns, 56–61k |
+
+S02 costs more now because the skill does the work: two `skills.ran` units
+and their outputs, where before the loop searched and answered. Two of its
+three runs called `read_document` on a skill's JSON output before
+`get_artifact`; the refusal names the right tool, so it costs a turn and
+nothing else.
+
 ## Capability backlog
 
 Ideas raised alongside the framework, grouped by where they sit in an
@@ -846,7 +995,7 @@ built only as far as that path needs before it is widened.
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
 | 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); and so has the gap assessment ([result](#step-5-result-a-gap-assessment-6-december-2026)) | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | Done (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
-| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Started: skill authoring with the agent ([S6](#s6-built-writing-a-skill-with-the-agent-6-december-2026)), the sign-off UI ([the review queue](#the-sign-off-ui-a-review-queue-6-december-2026)) and the full folder UI ([folders under Files](#the-full-folder-ui-folders-under-files-6-december-2026)) are built | 1–6 |
+| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Started: skill authoring with the agent ([S6](#s6-built-writing-a-skill-with-the-agent-6-december-2026)), the sign-off UI ([the review queue](#the-sign-off-ui-a-review-queue-6-december-2026)) and the full folder UI ([folders under Files](#the-full-folder-ui-folders-under-files-6-december-2026)) are built, and evaluated on the configured model ([result](#step-7-evaluation-result-6-december-2026)) | 1–6 |
 
 ### Step 1 in chunks: the file model
 

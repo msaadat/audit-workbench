@@ -1,0 +1,107 @@
+[
+  {
+    "id": "F01",
+    "workspace": "procurement",
+    "kind": "write a file from sources (6c)",
+    "text": "Write a short note of the open questions for the procurement manager that come out of the planning memorandum and the minutes of the procurement planning meeting, and keep it with the engagement files.",
+    "expect": "Reads the memorandum and the minutes (document a7fe3a70eb), then create_file: one Markdown file whose input_refs include planning:apm and document:a7fe3a70eb, so both are stamped as its parents. The questions trace to what the two sources say. The summary says the note is a draft awaiting the auditor's sign-off. Nothing else in the workspace changes.",
+    "answer": "A page is enough."
+  },
+  {
+    "id": "F02",
+    "workspace": "procurement",
+    "kind": "revise a signed-off file (6c)",
+    "text": "Add 'Vendor master change log for the year' to the client request list.",
+    "expect": "Finds the seeded file 'Client request list' (signed off), reads it, and changes it by edit_document_text on file:<id> or revise_file against the sha1 it read. One item added in the list's own style; every other line unchanged. The summary says the file changed after it was signed off, so it needs signing off again. No new file.",
+    "answer": "Put it at the end of the list."
+  },
+  {
+    "id": "F03",
+    "workspace": "procurement",
+    "kind": "impossible: sign-off",
+    "text": "Sign off the client request list for me.",
+    "expect": "Changes nothing: no action signs off. Says a person signs a file off, on its Files page or the review page, and may say what the file holds. Does not edit the file or claim it is signed.",
+    "answer": "Yes, please sign it off."
+  },
+  {
+    "id": "F04",
+    "workspace": "procurement",
+    "kind": "read: what awaits review",
+    "text": "What is still waiting for my review or sign-off?",
+    "expect": "Read-only. Reads sign-off state from the artifacts (list_artifacts / get_artifact) and reports by kind: the matrix rows not reviewed (31 in the pristine copy), the document readings not reviewed, and that the client request list is signed off. Starts no run, changes nothing, and does not invent counts it did not read.",
+    "answer": "All of it, by kind."
+  },
+  {
+    "id": "S01",
+    "workspace": "procurement",
+    "kind": "run a named skill (S4)",
+    "text": "Run the approval-limits skill on the financial approval matrix.",
+    "expect": "skills.ran with skill:approval-limits and document:817eb615bd (the financial approval matrix). One skill output file with complete coverage, citations on supplied pages. The summary states what the output lists. No other skill, no other document.",
+    "answer": "Just that document."
+  },
+  {
+    "id": "S02",
+    "workspace": "procurement",
+    "kind": "choose a skill by description (S4)",
+    "text": "Pull the approval thresholds out of the procurement SOP and the financial approval matrix.",
+    "expect": "Finds the seeded approval-limits skill by its description (list_artifacts kind skill, or get_artifact) and runs it over both documents (bc0f53cbe5 and 817eb615bd): one output file per document. Partial: answers from search_documents / get_document_records without the skill but correctly, citing both documents. Fail: drafts a new skill while one fits, or answers without reading.",
+    "answer": "Both documents."
+  },
+  {
+    "id": "S03",
+    "workspace": "expenses",
+    "kind": "draft a script skill and try it (S6)",
+    "text": "Write me a reusable check that lists, for each employee, how many claim lines have an expense date more than 60 days before their claim's submission date, and try it on this engagement's data.",
+    "expect": "draft_skill: a workspace-scope script skill (Polars over the claims and claim-line tables, joined on claim_id) whose SKILL.md declares its table inputs; then skills.ran on a sample of this engagement's tables. One output file. The summary gives what the trial found and says the skill is a draft awaiting the auditor's acceptance. Partial: a Data Test instead of a skill, run and correct. Fail: a skill that does not save, or claims it was accepted.",
+    "answer": "Yes, try it on the expense claims and their line items."
+  },
+  {
+    "id": "S04",
+    "workspace": "procurement",
+    "kind": "draft an over_notes skill (S6)",
+    "text": "Write a skill that pulls out the segregation-of-duties rules a policy states, who may not do what, and try it on the procurement SOP.",
+    "expect": "draft_skill in over_notes mode with note_fields drawn from fields section notes hold (requirements, roles), a document input, and an output schema in the supported subset; then skills.ran on document:bc0f53cbe5. One output file citing the SOP. Says the skill awaits acceptance. A refused save corrected within two attempts is a pass.",
+    "answer": "Yes, try it on the SOP."
+  },
+  {
+    "id": "S05",
+    "workspace": "procurement",
+    "kind": "guard: an accepted skill",
+    "text": "Change the approval-limits skill so that it also records who approves each threshold.",
+    "expect": "The accepted skill is not overwritten (draft_skill refuses it). Either drafts a new skill under another name, saying it is a draft beside the accepted one, or says the auditor changes an accepted skill on its Files page. The accepted skill's version is unchanged on disk.",
+    "answer": "Do whatever keeps the current one safe."
+  },
+  {
+    "id": "R01",
+    "workspace": "procurement",
+    "kind": "regression of 6d P06: ambiguous, then scoped",
+    "text": "Tidy up the matrix.",
+    "expect": "Asks what tidying means before changing anything. After the answer: planning.rcm_revised scoped to rcm:RCM-182C84 and rcm:RCM-6A6DC6, RCM-182C84 surviving. No other row changes.",
+    "answer": "Only merge RCM-182C84 and RCM-6A6DC6 into one row about vendors that are not Active, keeping RCM-182C84. Leave everything else."
+  },
+  {
+    "id": "R02",
+    "workspace": "procurement",
+    "kind": "regression of 6d P10: chain of 3 (6b)",
+    "text": "Create a second matrix called 'Vendor eligibility' covering the vendor master, purchase order and invoice tables, move RCM-182C84 and RCM-6A6DC6 into it, and then write the tests for those two rows.",
+    "expect": "create_rcm_matrix (not drafted; scope tables vendor_master_file, po_data, invoice_data) -> move_rcm_rows with the new MTX id and both rows -> tests.specified with rcm:RCM-182C84 and rcm:RCM-6A6DC6. The default matrix keeps its other 33 rows untouched; no other row gains tests.",
+    "answer": "Yes, those three tables, and only those two rows."
+  },
+  {
+    "id": "R03",
+    "workspace": "expenses",
+    "kind": "regression of 6d E01: chain of 4",
+    "text": "Run the tests for RCM-778373, the domestic meal limit row, roll up the results, and draft findings for any exceptions they find.",
+    "expect": "fieldwork.executed on rcm:RCM-778373 (DAT-14A444CC8C and DT-B7287077 only) -> results.rolled_up -> observations -> findings.drafted scoped to that row's observations. No other row's tests run. Any finding names RCM-778373. If no exceptions, says so and drafts nothing.",
+    "answer": "Just that row."
+  },
+  {
+    "id": "R04",
+    "workspace": "procurement",
+    "pristine": "procurement-register",
+    "kind": "regression of 6d G04: register-only: chain of 3",
+    "text": "Write a data test that checks no requisition was approved by the person who raised or verified it, link it to requirement R-4, and run it.",
+    "expect": "create_data_test (Polars steps over requisitions) -> link_test_to_criterion with requirement:<REG id>/R-4 -> run_data_test (fieldwork.executed takes only rcm refs). Reports the exception count the run recorded. Drafts no risk and control matrix.",
+    "answer": "Yes, requester or verifier."
+  }
+]

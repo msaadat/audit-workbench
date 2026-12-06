@@ -7,6 +7,9 @@ Reads the repository's ``Workspaces/`` and writes only under the scratch root:
   data/workbench.db               a consistent copy of the control plane
   pristine/procurement/           planning done: memorandum and matrix, no tests
   pristine/expenses/              tests written, none run
+                                  (step 7 seeds: an accepted over_notes skill,
+                                  ``approval-limits``, and a signed-off working
+                                  file, ``Client request list``)
   pristine/procurement-register/  register-only: procurement with its matrix,
                                   cycle and rules taken out, the SOP's extracted
                                   requirements as a register, and that register
@@ -100,8 +103,72 @@ def build_register_only() -> None:
     restore("procurement", "procurement")
 
 
+APPROVAL_LIMITS_MD = """---
+name: approval-limits
+description: List the approval thresholds a policy or approval matrix states - who may approve what, up to which amount.
+mode: over_notes
+output_kind: approval_limits
+note_fields: [requirements, roles]
+inputs:
+  - name: policy
+    kind: document
+    max: 3
+---
+For each approval threshold the document states, give the transaction type,
+the approver (a role, not a name), the upper limit with its currency, and the
+citation it stands on. Leave out anything the document does not state.
+"""
+
+APPROVAL_LIMITS_SCHEMA = {
+    "type": "object",
+    "required": ["limits"],
+    "properties": {
+        "limits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["transaction", "approver", "limit", "citation"],
+                "properties": {
+                    "transaction": {"type": "string"},
+                    "approver": {"type": "string"},
+                    "limit": {"type": "string"},
+                    "citation": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+REQUEST_LIST = """# Client request list
+
+1. Purchase order register for the year
+2. Vendor master with status at year end
+3. Goods received notes for the sample of purchase orders
+4. Approval matrix in force during the year
+"""
+
+
+def seed_step_7() -> None:
+    """What the step 7 requests (requests_7.json) start from, in procurement:
+    an accepted skill to run and guard, and a signed-off file to revise."""
+
+    import app.agent.runner  # noqa: F401  (import first: circular imports)
+    from app import auth, free_files, skills, workspaces
+
+    restore("procurement", "procurement")
+    ws = workspaces.open_workspace(auth.local_principal(), "procurement")
+    saved = skills.save_skill(ws, skill_md=APPROVAL_LIMITS_MD, schema=APPROVAL_LIMITS_SCHEMA)
+    note = free_files.create(ws.reload(), title="Client request list", content=REQUEST_LIST)
+    free_files.sign_off(ws.reload(), note["id"])
+    ws = ws.reload()
+    print(f"seeded skill {saved['name']} ({saved.get('status') or skills.status(saved.get('meta') or {})}) and file {note['id']} (signed off)")
+    target = DATA / "Users" / "local" / "Workspaces" / "procurement"
+    subprocess.run(["rsync", "-a", "--delete", f"{target}/", f"{PRISTINE / 'procurement'}/"], check=True)
+
+
 if __name__ == "__main__":
     copy_sources()
     build_register_only()
+    seed_step_7()
     for path in sorted(PRISTINE.iterdir()):
         print("pristine:", path.name)
