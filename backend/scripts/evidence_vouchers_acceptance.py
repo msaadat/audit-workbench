@@ -256,6 +256,30 @@ def verify_acceptance(
     }
 
 
+def give_copy_its_own_identity(copy_root: Path) -> dict:
+    """Stamp a fresh ``uid`` on a copied workspace so it is not its source.
+
+    A copy keeps the source's manifest, and the uid is what the registry,
+    URLs and ``open_workspace`` resolve by: a copy placed under the data root
+    would otherwise register as the workspace it was copied from. The legacy
+    slug goes too, since two workspaces answering one old link is the same
+    ambiguity. Returns the updated manifest.
+    """
+
+    from app import registry, workspace_manifest
+
+    source = workspace_manifest.read(copy_root)
+    uid = registry.new_workspace_uid()
+    name = str(source.get("name") or copy_root.name)
+    return workspace_manifest.update(
+        copy_root,
+        id=uid,
+        uid=uid,
+        legacy_slug=None,
+        name=f"{name} (acceptance copy)",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Build V5 evidence test vouchers and run evidence acceptance checks."
@@ -324,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.copy_to.exists():
         shutil.rmtree(args.copy_to)
     shutil.copytree(args.workspace, args.copy_to)
+    give_copy_its_own_identity(args.copy_to)
 
     from app import document_analysis, documents, llm, workspaces
     from app.agent import runner, store

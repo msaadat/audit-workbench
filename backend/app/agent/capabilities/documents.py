@@ -372,12 +372,14 @@ def analyzable(workspace: Workspace, document_id: str) -> dict | None:
 
 
 def _routed_pdf_pages(workspace: Workspace, document_id: str) -> list[dict]:
-    """Unbounded textless PDF pages for one document, in page order.
+    """Unbounded routed PDF pages for one document, in page order.
 
-    Routes textless PDF pages only (fewer than ``MIN_TEXT_CHARACTERS`` in raw
-    ``text``), across all categories including ``evidence`` so scanned vouchers
+    Routes textless PDF pages (fewer than ``MIN_TEXT_CHARACTERS`` in raw
+    ``text``) across all categories including ``evidence``, so scanned vouchers
     become classifiable and reach ``documents.evidence_read`` with both their
-    transcript and their page images. Standalone image files keep their own
+    transcript and their page images; and, outside evidence, pages laid out as
+    pictures (``visual_layout``), which :func:`transcription_plan` keeps only
+    when a vision model is configured. Standalone image files keep their own
     visual path.
     """
     extracted = document_service.cached_extraction(workspace, document_id)
@@ -393,13 +395,23 @@ def _routed_pdf_pages(workspace: Workspace, document_id: str) -> list[dict]:
     if document is None:
         return []
     source_sha1 = str(document.get("sha1") or "")
+    # Layout routing (2.3) is for prose: a flowchart's arrows. An evidence
+    # reading takes a page's own text whenever it has some
+    # (``page_effective_text``), so transcribing a picture-heavy voucher page
+    # buys a transcript nothing reads. Its textless pages are still routed.
+    is_evidence = (
+        document_classification.category(workspace, str(document_id))
+        in intake.EVIDENCE_DOCUMENT_CATEGORIES
+    )
     specs: list[dict] = []
     for page in extracted.get("pages") or []:
         is_textless = (
             len(str(page.get("text") or "").strip())
             < document_service.MIN_TEXT_CHARACTERS
         )
-        is_visual_layout = document_service.is_visual_layout_page(page)
+        is_visual_layout = (
+            not is_evidence and document_service.is_visual_layout_page(page)
+        )
         if not is_textless and not is_visual_layout:
             continue
         page_no = int(page.get("page") or 0)

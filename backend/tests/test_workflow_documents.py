@@ -3471,6 +3471,53 @@ def test_abstract_markdown_persisted_and_preferred_by_planning_context():
     assert "Very long full summary" not in candidates[0].representations["summary"]
 
 
+def test_a_picture_heavy_evidence_page_is_not_routed_for_transcription():
+    """Layout routing serves prose analysis, and an evidence document never
+    reaches it: its reading takes the page's text, so a transcript of a
+    picture-heavy voucher page would be paid for and never read. A textless
+    evidence page is still routed, since without a transcript it has no text."""
+    ws = workspaces.create_workspace("Visual layout evidence")
+    doc = documents.add_document(ws, "voucher.pdf", b"%PDF-1.4\n%%EOF", category="evidence")
+    page = {
+        "text": "PAYMENT VOUCHER PV-1 with a large stamp and signature image.",
+        "markdown": "PAYMENT VOUCHER PV-1",
+        "characters": 60,
+        "image_only": False,
+        "no_usable_text_no_image": False,
+        "picture_share": 0.65,
+        "headings": [],
+    }
+    extracted = {
+        "document_id": doc["id"],
+        "source_sha1": doc["sha1"],
+        "source_suffix": ".pdf",
+        "state": "extracted",
+        "layout_version": documents.LAYOUT_VERSION,
+        "extracted_text_sha1": "abc123",
+        "pages": [
+            {"page": 1, **page},
+            {
+                "page": 2,
+                "text": "",
+                "markdown": "",
+                "characters": 0,
+                "image_only": True,
+                "no_usable_text_no_image": False,
+                "picture_share": 1.0,
+                "headings": [],
+            },
+        ],
+    }
+    documents.write_json_atomic(documents.cache_path(ws, doc["id"]), extracted)
+    loaded = workspaces.load_workspace(ws.id)
+
+    routed = document_capabilities.transcribable_pages(
+        loaded, doc["id"], {"document_ids": [doc["id"]], "vision_configured": True}
+    )
+    assert [item["page"] for item in routed] == [2]
+    assert not routed[0].get("visual_layout")
+
+
 def test_visual_layout_page_routes_for_transcription_and_prefers_transcript():
     """Pages with picture_share >= DOCUMENT_VISUAL_PICTURE_SHARE route to transcription and prefer transcript in chunks."""
     ws = workspaces.create_workspace("Visual layout routing")

@@ -455,3 +455,71 @@ def test_scanned_pack_d_segments_deterministically_from_page_transcripts():
     assert det["needs_model"] is False
     assert det["method"] == "deterministic"
     assert [part["pages"] for part in det["parts"]] == [[1], [2], [3], [4]]
+
+
+def test_splitting_a_pack_already_read_whole_warns_that_its_reading_shapes_the_vocabulary(
+    monkeypatch,
+):
+    """A pack read as one voucher before it was split leaves that reading in
+    its type's master, which only grows. Segmentation records the type and the
+    run says to revise that type's vocabulary."""
+    from app import document_classification, document_masters
+
+    pdf_bytes = _merge_pdfs([SAMPLE_SET_02 / name for name in PACK_B_FILES])
+    ws = workspaces.create_workspace("Pack B read before split")
+    pack = documents.add_document(ws, "pack_b.pdf", pdf_bytes, category="evidence")
+    monkeypatch.setenv("DOCUMENT_EXTRACTOR", "legacy")
+    documents.extract_document(ws, pack["id"])
+    document_classification.assign(
+        ws, pack["id"], "payment_voucher", assigned_by="auditor", confidence="high"
+    )
+    document_masters.apply_reading(
+        ws,
+        "payment_voucher",
+        document_id=pack["id"],
+        new_fields=[
+            {
+                "name": "voucher_reference",
+                "role": "identifier",
+                "value_type": "identifier",
+                "cardinality": "one",
+                "verbatim": True,
+                "confidence": "high",
+                "label": "Voucher reference",
+                "values": [{"record": 1, "entry": 1, "value": "INV2024105", "citation": "1"}],
+            }
+        ],
+        filled={"voucher_reference": 1},
+    )
+
+    def no_model(messages, **kwargs):
+        raise AssertionError("Pack B segments with no model call")
+
+    monkeypatch.setattr(llm, "chat", no_model)
+    run = store.new_command_run(
+        ws,
+        "auto",
+        {
+            "source": "tab_button",
+            "text": "Segment the pack.",
+            "goal_template": "document_analysis",
+            "requested_outcomes": ["documents.segmented"],
+            "target_refs": [f"document:{pack['id']}"],
+            "generation_mode": "reuse_existing",
+        },
+        context={"document_ids": [pack["id"]], "action": "analyze"},
+    )
+    assert resolve_route(ws, run) == "workflow"
+    loaded = store.load_run(ws, run["id"])
+    build_documents_workflow_runner(
+        ws, loaded, runner.RunHandle(ws.id, loaded["id"])
+    ).execute()
+    finished = store.load_run(ws, loaded["id"])
+
+    record = document_segmentation.load_segmentation(workspaces.Workspace(ws.root), pack["id"])
+    assert record["superseded_reading_type"] == "payment_voucher"
+    assert any(
+        "read as one payment_voucher before it was split" in str(warning)
+        and "Revise that type's vocabulary" in str(warning)
+        for warning in finished.get("warnings") or []
+    ), finished.get("warnings")

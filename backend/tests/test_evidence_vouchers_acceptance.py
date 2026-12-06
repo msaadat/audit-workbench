@@ -70,3 +70,28 @@ def test_copy_to_inside_the_source_workspace_is_refused(tmp_path, monkeypatch):
         with pytest.raises(SystemExit, match="separate directory"):
             mod.main(["--workspace", str(source), "--copy-to", str(copy_to)])
     assert (source / "keep.txt").read_text() == "evidence"
+
+
+def test_the_copy_gets_its_own_identity(tmp_path):
+    """A copy keeps the source's manifest; left alone, a copy placed under the
+    data root would register as the workspace it was copied from."""
+    import shutil
+
+    from app import registry, workspace_manifest
+
+    mod = _load_script()
+    source = workspaces.create_workspace("Acceptance identity source")
+    copy_root = tmp_path / "copy"
+    shutil.copytree(source.root, copy_root)
+
+    updated = mod.give_copy_its_own_identity(copy_root)
+    assert updated["uid"] != source.id
+    assert updated["id"] == updated["uid"]
+    assert updated.get("legacy_slug") is None
+    assert updated["name"] == "Acceptance identity source (acceptance copy)"
+
+    copy = workspaces.Workspace(copy_root)
+    assert copy.id == updated["uid"]
+    # The source is untouched, and still the one its uid resolves to.
+    assert workspace_manifest.read(source.root)["uid"] == source.id
+    assert registry.find(source.id)["dir_name"] == source.root.name

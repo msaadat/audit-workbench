@@ -1439,22 +1439,7 @@ class DocumentWorkflowExecution(BaseRunner):
                 on_receipt_persisted=_record("receipt_sidecar"),
             )
             self.ws = target.workspace
-            receipt = getattr(outcome, "receipt", None)
-            output = dict(getattr(receipt, "output", None) or {}) if receipt else {}
-            sub_ids = [str(v) for v in output.get("sub_document_ids") or []]
-            refs = (
-                tuple(receipt.artifact_refs)
-                if receipt and getattr(receipt, "artifact_refs", None)
-                else (document_ref(document_id),)
-            )
-            detail = (
-                f"{self._title(document_id)}: split into {counted(len(sub_ids), 'voucher')}."
-                if len(sub_ids) >= 2
-                else f"{self._title(document_id)}: single voucher (no split)."
-            )
-            self.task_detail(task, detail)
-            self.task_status(task, "completed")
-            return DeterministicUnitResult("succeeded", refs)
+            return self._segment_settled(task, document_id, outcome, "")
 
         openings = document_segmentation.page_openings_for_model(extracted)
         request = UnitPipelineRequest(
@@ -1487,22 +1472,9 @@ class DocumentWorkflowExecution(BaseRunner):
 
         def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
             self.ws = target.workspace
-            receipt = getattr(outcome, "receipt", None)
-            output = dict(getattr(receipt, "output", None) or {}) if receipt else {}
-            sub_ids = [str(v) for v in output.get("sub_document_ids") or []]
-            refs = (
-                tuple(receipt.artifact_refs)
-                if receipt and getattr(receipt, "artifact_refs", None)
-                else (document_ref(document_id),)
+            return self._segment_settled(
+                task, document_id, outcome, " (model fallback)"
             )
-            detail = (
-                f"{self._title(document_id)}: split into {counted(len(sub_ids), 'voucher')} (model fallback)."
-                if len(sub_ids) >= 2
-                else f"{self._title(document_id)}: single voucher (model fallback)."
-            )
-            self.task_detail(task, detail)
-            self.task_status(task, "completed")
-            return DeterministicUnitResult("succeeded", refs)
 
         return BoundUnitPipeline(
             request=request,
@@ -1513,6 +1485,37 @@ class DocumentWorkflowExecution(BaseRunner):
             target=target,
             on_committed=on_committed,
         )
+
+    def _segment_settled(
+        self, task: dict, document_id: str, outcome, method_note: str
+    ) -> DeterministicUnitResult:
+        """Report one committed segmentation, and the reading it left stale."""
+        receipt = getattr(outcome, "receipt", None)
+        output = dict(getattr(receipt, "output", None) or {}) if receipt else {}
+        sub_ids = [str(v) for v in output.get("sub_document_ids") or []]
+        refs = (
+            tuple(receipt.artifact_refs)
+            if receipt and getattr(receipt, "artifact_refs", None)
+            else (document_ref(document_id),)
+        )
+        title = self._title(document_id)
+        detail = (
+            f"{title}: split into {counted(len(sub_ids), 'voucher')}{method_note}."
+            if len(sub_ids) >= 2
+            else f"{title}: single voucher{method_note or ' (no split)'}."
+        )
+        superseded = str(output.get("superseded_reading_type") or "")
+        if superseded:
+            message = (
+                f"'{title}' was read as one {superseded} before it was split, and "
+                f"that reading still shapes the {superseded} vocabulary. Revise "
+                f"that type's vocabulary to rebuild it without the pack."
+            )
+            self.warn(message)
+            detail = f"{detail} {message}"
+        self.task_detail(task, detail)
+        self.task_status(task, "completed")
+        return DeterministicUnitResult("succeeded", refs)
 
     def _bind_classification(
         self,

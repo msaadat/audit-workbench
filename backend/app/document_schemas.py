@@ -57,6 +57,9 @@ SCOPES = frozenset({"record", "document"})
 SCHEMA_GUARD_MAX_GROWTH_SHARE = 0.50
 SCHEMA_GUARD_MAX_NEW_FIELDS = 10
 SCHEMA_GUARD_MIN_GROWTH_FIELDS = 3
+#: A first stamp judges a field by whether two documents stated it, which
+#: needs enough documents for agreement to mean something.
+SCHEMA_GUARD_MIN_FIRST_STAMP_DOCUMENTS = 3
 
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
@@ -242,20 +245,31 @@ def partition_candidate_fields(
     max_growth_share: float = SCHEMA_GUARD_MAX_GROWTH_SHARE,
     max_growth_fields: int = SCHEMA_GUARD_MAX_NEW_FIELDS,
     min_growth_fields: int = SCHEMA_GUARD_MIN_GROWTH_FIELDS,
+    min_first_stamp_documents: int = SCHEMA_GUARD_MIN_FIRST_STAMP_DOCUMENTS,
 ) -> tuple[list[dict], list[dict]]:
     """Split a master's fields into fields admitted to the schema and fields held for review.
 
-    On a type's first stamp (``prior is None``) every master field is admitted
-    so version 1 can be created. Once a schema exists, a newly introduced field
-    is held — leaving ``schema_version`` and ``schema_hash`` unchanged until an
-    auditor accepts or rejects it — when either:
+    Once a schema exists, a field it does not carry is a *candidate*. On a
+    type's first stamp the candidates are the fields only one document stated
+    (``fill_count`` 1), measured against the fields its documents share —
+    otherwise a pack read in the same run as the vouchers it bundles would
+    freeze into version 1 unguarded. A first stamp from fewer than
+    ``min_first_stamp_documents`` documents admits everything: with one or two
+    documents, agreement says too little to hold anything against.
+
+    A candidate is held — leaving ``schema_version`` and ``schema_hash``
+    unchanged until an auditor accepts or rejects it — when either:
 
     - the field name already belongs to another type's frozen schema
       (``owned_by_other_type``); or
-    - one source document would grow the schema by more than
+    - the one document that introduced it would grow the schema by more than
       ``max_growth_share`` (default 50%, at least ``min_growth_fields``) or
       more than ``max_growth_fields`` (default 10) fields
       (``single_document_growth``).
+
+    A held field stays held until a person decides it. Re-measuring it on a
+    later stamp, against a schema other documents have since grown, would
+    admit it with nobody having looked.
     """
     from . import document_masters
 
@@ -265,31 +279,68 @@ def partition_candidate_fields(
         if isinstance(field, Mapping)
     ]
     cleaned_fields = document_masters.schema_fields(master)
-    if prior is None:
-        return validate_fields(cleaned_fields), []
+    documents_read = [str(value) for value in master.get("documents_read") or []]
 
-    prior_fields = [
-        dict(field)
-        for field in prior.get("fields") or []
-        if isinstance(field, Mapping)
-    ]
-    prior_by_name = {str(field.get("name") or ""): field for field in prior_fields}
-    prior_count = len(prior_by_name)
-    rejected_names = {
-        str(name).strip()
-        for name in prior.get("rejected_fields") or []
-        if str(name).strip()
-    }
-    accepted_held_names = {
-        str(name).strip()
-        for name in prior.get("accepted_held_fields") or []
-        if str(name).strip()
-    }
-    existing_held_by_name = {
-        str(item.get("name") or ""): dict(item)
-        for item in prior.get("held_fields") or []
-        if isinstance(item, Mapping) and str(item.get("name") or "")
-    }
+    def source_of(raw_field: Mapping[str, object]) -> str:
+        intro_idx = raw_field.get("introduced_at")
+        if isinstance(intro_idx, int) and 0 <= intro_idx < len(documents_read):
+            return documents_read[intro_idx]
+        return documents_read[-1] if documents_read else ""
+
+    accepted: list[dict] = []
+    proposed_by_doc: dict[str, list[dict]] = {}
+    existing_held_by_name: dict[str, dict] = {}
+
+    if prior is None:
+        if len(documents_read) < int(min_first_stamp_documents):
+            return validate_fields(cleaned_fields), []
+        corroborated = [
+            clean_field
+            for raw_field, clean_field in zip(raw_master_fields, cleaned_fields)
+            if int(raw_field.get("fill_count") or 0) >= 2
+        ]
+        if not corroborated:
+            # Nothing two documents agree on: no baseline to measure against.
+            return validate_fields(cleaned_fields), []
+        accepted = list(corroborated)
+        baseline_count = len(corroborated)
+        rejected_names: set[str] = set()
+        for raw_field, clean_field in zip(raw_master_fields, cleaned_fields):
+            if int(raw_field.get("fill_count") or 0) < 2:
+                proposed_by_doc.setdefault(source_of(raw_field), []).append(clean_field)
+        prior_fields: list[dict] = []
+    else:
+        prior_fields = [
+            dict(field)
+            for field in prior.get("fields") or []
+            if isinstance(field, Mapping)
+        ]
+        prior_by_name = {str(field.get("name") or ""): field for field in prior_fields}
+        baseline_count = len(prior_by_name)
+        rejected_names = {
+            str(name).strip()
+            for name in prior.get("rejected_fields") or []
+            if str(name).strip()
+        }
+        accepted_held_names = {
+            str(name).strip()
+            for name in prior.get("accepted_held_fields") or []
+            if str(name).strip()
+        }
+        existing_held_by_name = {
+            str(item.get("name") or ""): dict(item)
+            for item in prior.get("held_fields") or []
+            if isinstance(item, Mapping) and str(item.get("name") or "")
+        }
+        for raw_field, clean_field in zip(raw_master_fields, cleaned_fields):
+            name = str(clean_field.get("name") or "")
+            if name in prior_by_name or name in accepted_held_names:
+                accepted.append(clean_field)
+                continue
+            if name in rejected_names:
+                continue
+            proposed_by_doc.setdefault(source_of(raw_field), []).append(clean_field)
+
     other_type_fields: dict[str, list[str]] = {}
     for other in list_schemas(workspace):
         other_type = str(other.get("document_type") or "")
@@ -300,37 +351,20 @@ def partition_candidate_fields(
             if fname:
                 other_type_fields.setdefault(fname, []).append(other_type)
 
-    documents_read = [str(value) for value in master.get("documents_read") or []]
-    accepted: list[dict] = []
-    proposed_by_doc: dict[str, list[dict]] = {}
-
-    for raw_field, clean_field in zip(raw_master_fields, cleaned_fields):
-        name = str(clean_field.get("name") or "")
-        if name in prior_by_name or name in accepted_held_names:
-            accepted.append(clean_field)
-            continue
-        if name in rejected_names:
-            continue
-        intro_idx = raw_field.get("introduced_at")
-        source_doc_id = ""
-        if isinstance(intro_idx, int) and 0 <= intro_idx < len(documents_read):
-            source_doc_id = documents_read[intro_idx]
-        elif documents_read:
-            source_doc_id = documents_read[-1]
-        proposed_by_doc.setdefault(source_doc_id, []).append(clean_field)
-
     held: list[dict] = []
     for source_doc_id, group in proposed_by_doc.items():
         exceeds_growth = len(group) > int(max_growth_fields) or (
             len(group) >= int(min_growth_fields)
-            and prior_count > 0
-            and len(group) > prior_count * float(max_growth_share)
+            and baseline_count > 0
+            and len(group) > baseline_count * float(max_growth_share)
         )
         for clean_field in group:
             name = str(clean_field.get("name") or "")
             validated_single = _validate_field(clean_field, f"held_fields[{name}]")
             prior_held = existing_held_by_name.get(name)
-            held_at = str((prior_held or {}).get("held_at") or "") or utcnow()
+            if prior_held is not None:
+                held.append({**prior_held, "field": validated_single})
+                continue
             owners = sorted(set(other_type_fields.get(name) or []))
             if owners:
                 held.append(
@@ -344,7 +378,7 @@ def partition_candidate_fields(
                             f"Field '{name}' already belongs to "
                             f"{', '.join(owners)}."
                         ),
-                        "held_at": held_at,
+                        "held_at": utcnow(),
                     }
                 )
             elif exceeds_growth:
@@ -356,16 +390,23 @@ def partition_candidate_fields(
                         "reason": "single_document_growth",
                         "detail": (
                             f"One document would add {len(group)} fields to a "
-                            f"{prior_count}-field schema."
+                            f"{baseline_count}-field schema."
+                            if prior is not None
+                            else f"One document would add {len(group)} fields to "
+                            f"the {baseline_count} its type's documents share."
                         ),
-                        "held_at": held_at,
+                        "held_at": utcnow(),
                     }
                 )
             else:
                 accepted.append(clean_field)
 
-    if not accepted and prior_fields:
-        accepted = list(prior_fields)
+    if not accepted:
+        if prior_fields:
+            accepted = list(prior_fields)
+        else:
+            # A schema needs a field; with nothing admitted, nothing is held.
+            return validate_fields(cleaned_fields), []
     held.sort(key=lambda item: str(item.get("name") or ""))
     return validate_fields(accepted), held
 

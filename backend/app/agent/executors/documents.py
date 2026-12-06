@@ -2184,6 +2184,7 @@ def _segment_result(
             "part_count": len(list(record.get("parts") or [])),
             "sub_document_ids": sub_ids,
             "segmentation_identity": str(record.get("segmentation_identity") or ""),
+            "superseded_reading_type": str(record.get("superseded_reading_type") or ""),
         },
     )
 

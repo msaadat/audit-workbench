@@ -1098,3 +1098,100 @@ def test_a_page_supplied_only_as_an_image_counts_as_supplied():
     assert document_capabilities.evidence_read_supplied_pages(
         loaded, document["id"], ()
     ) == [1]
+
+
+def _pv_field(name: str, *, role: str = "attribute") -> dict:
+    return {
+        "name": name,
+        "role": role,
+        "value_type": "identifier" if role == "identifier" else "text",
+        "cardinality": "one",
+        "verbatim": True,
+        "confidence": "high",
+        "label": name.replace("_", " ").capitalize(),
+        "values": [{"record": 1, "entry": 1, "value": "x", "citation": "1"}],
+    }
+
+
+def test_the_first_stamp_holds_a_packs_fields_its_types_documents_do_not_share():
+    """V4: an unsplit pack read in the same run as the vouchers it bundles
+    would otherwise freeze its fields into version 1, where no guard ever
+    measures them again. The first stamp admits what two documents agree on
+    and holds what one document alone would add."""
+
+    ws = workspaces.create_workspace("Schema guard first stamp")
+    shared = [_pv_field("pv_number", role="identifier")] + [
+        _pv_field(f"pv_field_{i:02d}") for i in range(2, 9)
+    ]
+    shared_names = {field["name"]: 1 for field in shared}
+    ids = []
+    for index in range(3):
+        doc = documents.add_document(
+            ws, f"pv-{index}.txt", f"Payment Voucher PV-{index}".encode(), category="evidence"
+        )
+        dc.assign(ws, doc["id"], "payment_voucher", assigned_by="auditor", confidence="high")
+        ids.append(doc["id"])
+    document_masters.apply_reading(
+        ws, "payment_voucher", document_id=ids[0], new_fields=shared, filled=shared_names
+    )
+    document_masters.apply_reading(
+        ws, "payment_voucher", document_id=ids[1], filled=shared_names
+    )
+    pack_fields = [_pv_field(f"pack_extra_{i:02d}") for i in range(1, 13)]
+    document_masters.apply_reading(
+        ws,
+        "payment_voucher",
+        document_id=ids[2],
+        new_fields=pack_fields,
+        filled={**shared_names, **{field["name"]: 1 for field in pack_fields}},
+    )
+
+    master = document_masters.master(ws, "payment_voucher")
+    accepted, held = document_schemas.partition_candidate_fields(
+        ws, "payment_voucher", master, prior=None
+    )
+    assert sorted(field["name"] for field in accepted) == sorted(shared_names)
+    assert len(held) == 12
+    assert {item["reason"] for item in held} == {"single_document_growth"}
+    assert {item["source_document_id"] for item in held} == {ids[2]}
+    assert "the 8 its type's documents share" in held[0]["detail"]
+
+    stamped = document_schemas.save_schema(
+        ws, "payment_voucher", accepted, derived_from=master["documents_read"], held_fields=held
+    )
+    assert stamped["schema_version"] == 1
+    assert len(stamped["held_fields"]) == 12
+    # The holds are sticky: re-measured against the stamped schema they would
+    # pass the growth rule's baseline differently, but nobody has decided them.
+    assert document_capabilities._stamp_current(ws, "payment_voucher") is True
+
+
+def test_a_first_stamp_from_two_documents_admits_every_field():
+    """With fewer than three documents read, agreement says too little to hold
+    anything against, so the first stamp admits the whole master."""
+
+    ws = workspaces.create_workspace("Schema guard small first stamp")
+    first = documents.add_document(ws, "pv-a.txt", b"Payment Voucher PV-A", category="evidence")
+    second = documents.add_document(ws, "pv-b.txt", b"Payment Voucher PV-B", category="evidence")
+    shared = [_pv_field("pv_number", role="identifier"), _pv_field("payee")]
+    document_masters.apply_reading(
+        ws,
+        "payment_voucher",
+        document_id=first["id"],
+        new_fields=shared,
+        filled={"pv_number": 1, "payee": 1},
+    )
+    extra = [_pv_field(f"extra_{i:02d}") for i in range(1, 13)]
+    document_masters.apply_reading(
+        ws,
+        "payment_voucher",
+        document_id=second["id"],
+        new_fields=extra,
+        filled={"pv_number": 1, "payee": 1, **{field["name"]: 1 for field in extra}},
+    )
+    master = document_masters.master(ws, "payment_voucher")
+    accepted, held = document_schemas.partition_candidate_fields(
+        ws, "payment_voucher", master, prior=None
+    )
+    assert len(accepted) == 14
+    assert held == []

@@ -667,6 +667,18 @@ def apply_segmentation(
             }
         ]
 
+    # A master only grows, so a pack read as one voucher before it was split
+    # keeps its reading in that type's vocabulary. Rebuilding the vocabulary
+    # drops it, because a split parent is no longer transaction evidence;
+    # recorded here so the run can say which type needs it.
+    superseded_type = ""
+    if len(sub_ids) >= 2:
+        from . import document_masters
+
+        prior_type = document_classification.document_type(workspace, str(parent_id))
+        if prior_type and document_masters.has_read(workspace, prior_type, str(parent_id)):
+            superseded_type = prior_type
+
     record = {
         "segmentation_version": SEGMENTATION_VERSION,
         "document_id": str(parent_id),
@@ -680,6 +692,7 @@ def apply_segmentation(
         "segmented": len(sub_ids) >= 2,
         "parts": part_records,
         "sub_document_ids": sub_ids,
+        "superseded_reading_type": superseded_type or None,
         "updated_at": utcnow(),
     }
     path = segment_path(workspace, str(parent_id))
