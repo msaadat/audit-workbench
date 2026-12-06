@@ -225,10 +225,10 @@ def test_a_free_file_is_signed_off_through_the_route(workspace_with_data):
     free_files.revise(ws, record["id"], expected_sha1=signed["sha1"], content="# Requests\n- Bank letters\n")
     assert sign_off.of(ws.reload(), ref)["state"] == "changed_since"
 
-    # The file route still serves the stored ``sign_off`` block for a native
-    # file (same key as the projection); unifying that read is left open.
+    # Reading the file carries its sign-off, read as every other kind's is.
     read = TestClient(create_app()).get(f"/api/workspaces/{ws.id}/files/{record['id']}").json()
-    assert read["sign_off"]["content_sha1"] == signed["sha1_at_sign_off"]
+    assert read["sign_off"]["state"] == "changed_since"
+    assert read["review"]["state"] == "changed_since_sign_off"
 
 
 # --------------------------------------------------------------------------- #

@@ -872,6 +872,11 @@ const viewGroups = computed<RecordPhaseGroup[]>(() =>
       <RouterLink :to="nav.to('chain')" class="chain">
         <i class="aw-icon aw-icon-network" aria-hidden="true" />Chain
       </RouterLink>
+      <!-- The same engagement as files in folders (framework 1g): a place,
+           like the chain, rather than a stage the ledger could draw. -->
+      <RouterLink :to="nav.to('files')" class="chain">
+        <i class="aw-icon aw-icon-folder-open" aria-hidden="true" />Files
+      </RouterLink>
     </div>
 
     <div v-if="loading && !data" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the record…</div>

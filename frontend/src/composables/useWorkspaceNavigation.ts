@@ -38,6 +38,7 @@ export type WorkspaceDestination =
   | 'data-tests'
   | 'findings'
   | 'report'
+  | 'files'
   | 'documents'
   | 'data'
   | 'query'
@@ -93,6 +94,9 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   'data-tests': { surface: 'file', section: 'data-tests', keys: ['test', 'create', 'rcm'] },
   findings: { surface: 'file', section: 'findings', keys: ['finding'] },
   report: { surface: 'file', section: 'report', keys: [] },
+  // Every file of the engagement in its folder (framework 1g). `file` names
+  // the one selected; a file no page shows opens here, in the generic viewer.
+  files: { surface: 'file', section: 'files', keys: ['file'] },
   documents: { surface: 'bench', section: 'documents', keys: ['doc', 'page'] },
   data: { surface: 'bench', section: 'tables', keys: [] },
   query: { surface: 'bench', section: 'query', keys: [] },
@@ -103,11 +107,11 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
 
 /** Sections in rail order, per surface. */
 export const FILE_SECTIONS = [
-  'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report',
+  'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files',
 ] as const
 export const BENCH_SECTIONS = ['documents', 'tables', 'query', 'analysis'] as const
 
-function isDestination(value: string): value is WorkspaceDestination {
+export function isDestination(value: string): value is WorkspaceDestination {
   return value in DESTINATIONS
 }
 
@@ -150,6 +154,7 @@ const DESTINATION_LABEL: Record<WorkspaceDestination, string> = {
   'data-tests': 'Data tests',
   findings: 'Findings',
   report: 'Draft audit report',
+  files: 'Files',
   documents: 'Documents',
   data: 'Source tables',
   query: 'Query',

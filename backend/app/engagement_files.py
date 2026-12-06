@@ -245,13 +245,108 @@ def get_file(workspace: Workspace, file_id: str) -> dict:
                 from . import free_files
 
                 return {**file, "record": free_files.get(workspace, file_id), "sign_off": signed}
+            from .agent import artifact_index
+
+            listed = file["members"][:MAX_LISTED_MEMBERS]
+            # What a reader is shown for each record: its title and status
+            # from the index, so the generic viewer names records, not refs.
+            entries = {
+                entry["ref"]: entry for entry in artifact_index.build(workspace)["entries"]
+            }
             return {
                 **file,
-                "members": file["members"][:MAX_LISTED_MEMBERS],
+                "members": listed,
+                "member_entries": [
+                    {
+                        "ref": ref,
+                        "kind": ref.split(":", 1)[0],
+                        "title": str((entries.get(ref) or {}).get("title") or ref),
+                        "status": (entries.get(ref) or {}).get("status"),
+                    }
+                    for ref in listed
+                ],
                 "members_withheld": max(0, len(file["members"]) - MAX_LISTED_MEMBERS),
                 "sign_off": signed,
             }
     raise WorkspaceError(f"File '{file_id}' not found.")
+
+
+def tree(workspace: Workspace) -> dict:
+    """The folder view (framework 1g): every file, in the folder its kind
+    declares (``artifact_kinds.FOLDERS``).
+
+    A bundle is one item — the matrix, the findings register — never its
+    records. A document split into the vouchers it bundles (segmentation) is
+    one item holding them as ``children``. Native files sit in the folder they
+    are stored in (``Working files`` for what a person or the agent wrote,
+    ``Skill outputs`` for what a skill filed). Every item carries its viewer
+    (a frontend destination, or none for the generic viewer) and the state of
+    its sign-off, so the view shows what awaits a person without opening
+    anything.
+    """
+
+    from . import free_files, sign_off
+
+    files = list_files(workspace)
+    order = list(artifact_kinds.FILE_MODES)
+    native = {str(item.get("id")): item for item in workspace.files}
+    parents = {
+        str(item.get("id")): str(item.get("parent_id") or "")
+        for item in workspace.documents
+    }
+
+    def node(file: Mapping) -> dict:
+        if file["mode"] == "native":
+            signed = sign_off.of(workspace, f"file:{file['id']}")["state"]
+        else:
+            signed = sign_off.file_summary(workspace, file["id"], list(file["members"]))["state"]
+        item = {
+            key: file.get(key)
+            for key in ("id", "ref", "kind", "title", "mode", "grain", "viewer", "member_count", "updated")
+        }
+        item["sign_off"] = signed
+        if file["mode"] == "native":
+            record = native.get(str(file["id"])) or {}
+            item["content_type"] = record.get("content_type")
+            item["output_kind"] = record.get("output_kind")
+        return item
+
+    by_folder: dict[str, list[dict]] = {key: [] for key, _label in artifact_kinds.FOLDERS}
+    documents: dict[str, dict] = {}
+    for file in sorted(
+        files,
+        key=lambda value: (order.index(value["kind"]), str(value.get("title") or "").lower()),
+    ):
+        folder = artifact_kinds.file_mode(file["kind"]).folder
+        item = node(file)
+        if file["kind"] == "document":
+            documents[file["id"].split(".", 1)[1]] = item
+        by_folder[folder].append(item)
+
+    # A segment hangs from the pack it was cut from, when that pack is listed.
+    nested: set[str] = set()
+    for document_id, item in documents.items():
+        parent = documents.get(parents.get(document_id, ""))
+        if parent is not None and parent is not item:
+            parent.setdefault("children", []).append(item)
+            nested.add(item["id"])
+    by_folder["inputs"] = [item for item in by_folder["inputs"] if item["id"] not in nested]
+
+    folders = []
+    for key, label in artifact_kinds.FOLDERS:
+        items = by_folder[key]
+        folder: dict = {"id": key, "label": label, "items": items, "folders": []}
+        if key == "files":
+            text = [item for item in items if item.get("content_type") in free_files.TEXT_TYPES]
+            outputs = [item for item in items if item.get("content_type") not in free_files.TEXT_TYPES]
+            folder["items"] = []
+            folder["folders"] = [
+                {"id": "files/working", "label": "Working files", "items": text, "folders": []},
+                {"id": "files/outputs", "label": "Skill outputs", "items": outputs, "folders": []},
+            ]
+        folder["count"] = len(items)
+        folders.append(folder)
+    return {"folders": folders, "count": len(files)}
 
 
 def members(workspace: Workspace, file_id: str) -> list[str]:

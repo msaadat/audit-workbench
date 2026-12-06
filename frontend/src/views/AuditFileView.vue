@@ -14,6 +14,7 @@ import CycleTab from '../components/planning/CycleTab.vue'
 import FindingsTab from '../components/FindingsTab.vue'
 import RegistersTab from '../components/registers/RegistersTab.vue'
 import ReportView from './ReportView.vue'
+import FilesView from '../components/files/FilesView.vue'
 
 /**
  * One work product, opened from the engagement record.
@@ -76,6 +77,7 @@ useTrail(() => [{ label: title.value }])
       <FindingsTab v-else-if="section === 'findings'" :workspace="workspace" @changed="reload" />
       <ChainView v-else-if="section === 'chain'" :workspace="workspace" />
       <ReportView v-else-if="section === 'report'" :workspace="workspace" @changed="reloadStatus" />
+      <FilesView v-else-if="section === 'files'" :workspace="workspace" @changed="reloadStatus" />
     </div>
   </div>
 </template>

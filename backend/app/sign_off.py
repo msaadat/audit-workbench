@@ -312,20 +312,23 @@ def of(workspace: Workspace, ref: str) -> dict:
     return reader(workspace, item_id, str(ref))
 
 
-def file_summary(workspace: Workspace, file_id: str) -> dict:
+def file_summary(
+    workspace: Workspace, file_id: str, members: list[str] | None = None
+) -> dict:
     """A projected file's sign-off: its signable records, counted by state.
 
     A file is signed when every record in it that anyone signs is; it is
     ``partly`` signed when some are, and says which records moved since.
     A file holding nothing anyone signs (the report, the analyses) says so.
+    ``members`` spares a caller that already listed the file (the folder
+    view) listing it again.
     """
 
     from . import engagement_files
 
-    members = [
-        ref for ref in engagement_files.members(workspace, file_id)
-        if signable(ref.split(":", 1)[0])
-    ]
+    if members is None:
+        members = engagement_files.members(workspace, file_id)
+    members = [ref for ref in members if signable(ref.split(":", 1)[0])]
     # A document's file holds the document; its analysis is what is reviewed.
     if file_id.startswith("document."):
         members = [f"document_analysis:{file_id.split('.', 1)[1]}"]

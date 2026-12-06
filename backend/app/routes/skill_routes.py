@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import engagement_files, free_files, skills, workspaces
+from .. import engagement_files, free_files, sign_off, skills, workspaces
 from ..agent import runner
 from ..agent.workflows import skills as skills_workflow
 
@@ -95,6 +95,14 @@ def list_files(workspace_id: str):
     }
 
 
+@router.get("/files/tree")
+def file_tree(workspace_id: str):
+    """The folder view (framework 1g): every file in its kind's folder, each
+    bundle one item, with its viewer and the state of its sign-off."""
+
+    return engagement_files.tree(_ws(workspace_id))
+
+
 @router.get("/files/{file_id}")
 def get_file(workspace_id: str, file_id: str):
     ws = _ws(workspace_id)
@@ -106,6 +114,9 @@ def get_file(workspace_id: str, file_id: str):
         "mode": "native",
         "sha1": free_files.content_sha1(record),
         "review": free_files.review_state(record),
+        # The stored block is the act; what is served is its reading (1e),
+        # the same shape every other kind's sign-off is read in.
+        "sign_off": sign_off.of(ws, f"file:{file_id}"),
     }
 
 

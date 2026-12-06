@@ -318,57 +318,74 @@ class FileMode:
     ``grain`` says how a native or projected kind divides into files: one file
     for all its records (``bundle`` — the matrix, the findings register) or one
     file per record (``item`` — each document, each table, each skill).
+
+    ``folder`` is where a file of the kind sits in the folder view (1g): one
+    of :data:`FOLDERS`, declared for every native or projected kind.
     """
 
     mode: str
     grain: str = ""
     of: str | None = None
     note: str = ""
+    folder: str = ""
 
 
 FILE_MODE_VALUES = frozenset({"native", "projected", "member", "internal"})
+
+#: The folder view's top level (framework 1g), in the order it is drawn: what
+#: came in, then what was made of it, stage by stage, then the auditor's own
+#: files and skills. A folder is a place a file is found, not a phase gate.
+FOLDERS: tuple[tuple[str, str], ...] = (
+    ("inputs", "Inputs"),
+    ("planning", "Planning"),
+    ("analysis", "Analysis"),
+    ("fieldwork", "Fieldwork"),
+    ("reporting", "Reporting"),
+    ("files", "Files"),
+    ("skills", "Skills"),
+)
 FILE_GRAINS = frozenset({"bundle", "item"})
 
 FILE_MODES: dict[str, FileMode] = {
     # One file each: the memorandum (planning:apm) and the planning context.
     # The cycle is a member of the RCM file — see ``engagement_files``.
-    "planning": FileMode("projected", "item"),
+    "planning": FileMode("projected", "item", folder="planning"),
     # An RCM file is the cycle, its rulesets and its rows together; one per
     # matrix (``rcm.default``, and ``rcm.<MTX-id>`` for each in ``rcm_files``).
-    "rcm": FileMode("projected", "bundle"),
+    "rcm": FileMode("projected", "bundle", folder="planning"),
     "cycle_ruleset": FileMode("member", of="rcm"),
-    "procedure": FileMode("projected", "bundle"),
-    "datatest": FileMode("projected", "bundle"),
-    "doctest": FileMode("projected", "bundle"),
+    "procedure": FileMode("projected", "bundle", folder="fieldwork"),
+    "datatest": FileMode("projected", "bundle", folder="fieldwork"),
+    "doctest": FileMode("projected", "bundle", folder="fieldwork"),
     "doctest_item": FileMode("member", of="doctest"),
-    "observation": FileMode("projected", "bundle"),
-    "finding": FileMode("projected", "bundle"),
+    "observation": FileMode("projected", "bundle", folder="fieldwork"),
+    "finding": FileMode("projected", "bundle", folder="reporting"),
     "consolidation": FileMode("member", of="finding"),
-    "report": FileMode("projected", "bundle"),
-    "working_paper": FileMode("projected", "bundle"),
-    "analysis": FileMode("projected", "bundle"),
+    "report": FileMode("projected", "bundle", folder="reporting"),
+    "working_paper": FileMode("projected", "bundle", folder="fieldwork"),
+    "analysis": FileMode("projected", "bundle", folder="analysis"),
     "analysis_summary": FileMode(
-        "projected", "item",
+        "projected", "item", folder="analysis",
         note=(
             "Stored natively (the files table, Files/Analysis), several per "
             "engagement; presented one file per memo as analysis_summary.<id>."
         ),
     ),
-    "ruleset": FileMode("projected", "bundle"),
-    "document": FileMode("projected", "item"),
+    "ruleset": FileMode("projected", "bundle", folder="analysis"),
+    "document": FileMode("projected", "item", folder="inputs"),
     "document_analysis": FileMode("member", of="document"),
     "requirement_register": FileMode(
-        "projected", "item",
+        "projected", "item", folder="planning",
         note="Stored natively (the files table, Files/Requirement registers), several per engagement.",
     ),
     "document_schema": FileMode(
         "internal", note="Induced vocabulary the pipeline reads; nobody signs a schema off."
     ),
-    "evidence_request": FileMode("projected", "bundle"),
-    "table": FileMode("projected", "item"),
+    "evidence_request": FileMode("projected", "bundle", folder="fieldwork"),
+    "table": FileMode("projected", "item", folder="inputs"),
     "join": FileMode("member", of="table", note="A join is listed and read as a table."),
-    "skill": FileMode("projected", "item"),
-    "file": FileMode("native", "item"),
+    "skill": FileMode("projected", "item", folder="skills"),
+    "file": FileMode("native", "item", folder="files"),
     "template": FileMode(
         "internal", note="Workspace configuration, not engagement work; joins with the folder view."
     ),
@@ -460,6 +477,10 @@ def _validate_file_modes() -> None:
             raise RuntimeError(f"Kind '{name}' has unknown file mode '{mode.mode}'.")
         if mode.mode in ("native", "projected") and mode.grain not in FILE_GRAINS:
             raise RuntimeError(f"Kind '{name}' is a file and needs a grain.")
+        if mode.mode in ("native", "projected") and mode.folder not in dict(FOLDERS):
+            raise RuntimeError(f"Kind '{name}' is a file and needs a folder of the folder view.")
+        if mode.mode not in ("native", "projected") and mode.folder:
+            raise RuntimeError(f"Only a file kind sits in a folder ('{name}').")
         if mode.mode == "member":
             holder = FILE_MODES.get(str(mode.of))
             if holder is None or holder.mode not in ("native", "projected"):
@@ -499,6 +520,7 @@ _validate_file_modes()
 __all__ = [
     "KINDS",
     "FILE_MODES",
+    "FOLDERS",
     "FileMode",
     "KIND_BY_NAME",
     "LIVE_REFS",

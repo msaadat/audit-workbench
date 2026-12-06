@@ -183,7 +183,20 @@ backend/app/
 |                                listed there as ``file`` entries beside the
 |                                native free files, so ``file:<id>`` reaches any
 |                                file; a projected file's hash and currency are
-|                                its members'
+|                                its members'. ``tree`` is the folder view
+|                                (1g): each file in the folder its kind
+|                                declares (``FileMode.folder``, one of
+|                                ``artifact_kinds.FOLDERS``), with its viewer
+|                                and sign-off state
+|- sign_off.py                 - sign-off read in one shape (framework 1e):
+|                                five acts kept apart — a row reviewed, a
+|                                finding confirmed for reporting, a ruleset
+|                                approved, an analysis reviewed, a free file
+|                                signed off — each with its own write path,
+|                                which records the content hash at the act,
+|                                so ``changed_since`` is read, not tracked; a
+|                                file of records is counted (``partly``). One
+|                                route signs and withdraws; no action does
 |- artifact_currency.py        - current / stale / unstamped / unverifiable
 |                                for any artifact, by recomputing its stamped
 |                                parents; capability readiness uses the same
@@ -481,7 +494,10 @@ backend/app/
 |  |                             cells, workbook import and export, and
 |  |                             starting a gap assessment or a checklist from
 |  |                             a document
-|  |- skill_routes.py          - skills CRUD and run, and the free files
+|  |- skill_routes.py          - skills CRUD and run, the free files, and
+|  |                             the folder view's tree (``/files/tree``)
+|  |- sign_off_routes.py       - ``/sign-off``: read, sign and withdraw any
+|  |                             signable record through its kind's own act
 |  `- debug_routes.py          - workspace debug console APIs and live stream
 `- agent/
 |- runtime/                 - RunRuntime contract and active durable-run
@@ -647,6 +663,12 @@ frontend/src/
    |                             non-default matrix's stages. The cycle page
    |                             (`CycleTab.vue`) switches between matrices
    |                             that have a cycle
+   |- files/*                  - the folder view (framework 1g, ``/files``):
+   |                             every file in its kind's folder, a bundle as
+   |                             one item, a pack holding its vouchers; a file
+   |                             opens on its kind's page, and what no page
+   |                             shows (a working file, a skill output, a
+   |                             file's records) in the generic viewer here
    |- registers/*              - requirement registers (under planning for
    |                             now): the rail, the grid of requirements and
    |                             answer columns, gap assessments started and

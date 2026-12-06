@@ -73,7 +73,7 @@ The constraints this work set out to remove, and where each now stands:
 
 | Constraint at the start | Now |
 |---|---|
-| **The workspace layout was the data model.** A fixed set of typed directories, and nowhere for a file of a kind the code did not anticipate | Every work product is a file with a kind, provenance and currency, reached as `file:<id>`. Free files, EDA memos, requirement registers and further matrices are native files: a row in `workspace.sqlite` and a real content file under `Files/`. There is still no folder view (1g) and no generic viewer |
+| **The workspace layout was the data model.** A fixed set of typed directories, and nowhere for a file of a kind the code did not anticipate | Every work product is a file with a kind, provenance and currency, reached as `file:<id>`. Free files, EDA memos, requirement registers and further matrices are native files: a row in `workspace.sqlite` and a real content file under `Files/`. The folder view (1g) shows every file in a folder by kind, opening each on its kind's page or in a generic viewer |
 | **Pages were per artifact type** | Still true. Requirement registers have a page of their own |
 | **The audit was one graph,** with the RCM row at its centre, so a checklist-only audit had no path through the product | Findings, the roll-up, observations and the report read criteria through `criteria.py`. The RCM and requirement registers both provide criteria. Once an engagement declares its criteria files, it plans, rolls up and reports over registers with no matrix. The checklist half of step 5 has been run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); the gap-assessment half has not |
 | **Document analysis was hard-coded:** fixed map, merge and reduce prompts producing one cited narrative | The map step writes durable, typed section notes that other readers share; gap assessment reads them. Skills reading them (S4) are not built |
@@ -134,7 +134,7 @@ following fields:
 | `produced_by` | a person, or a run with its capability, unit, worker and that worker's hash | `artifact_provenance.py`; executors stamp it on commit |
 | `derived_from` | the inputs it was made from, each as `{ref: sha}` | the same block; `artifact_currency.py` gives `current`, `stale`, `unstamped` or `unverifiable` |
 | `revision` | optimistic concurrency | the workspace revision in `workspace.sqlite` |
-| sign-off | prepared by, reviewed by, when, and whether the content changed since | **not unified yet** (1e); four shapes per kind |
+| sign-off | prepared by, reviewed by, when, and whether the content changed since | `sign_off.py`: five acts read in one shape, each kind keeping its own write path (1e) |
 
 A file joins in one of four modes (`artifact_kinds.FILE_MODES`):
 
@@ -459,8 +459,8 @@ creation: today an engagement chooses its criteria files on the registers page.
   instances of existing kinds or free files. Auditor-declared kinds can come
   once the interface has held for three providers.
 - **Sign-off stays per kind.** Confirming a finding and reviewing an RCM row are
-  different acts, and 1e's adapters must keep the difference rather than
-  flatten it.
+  different acts; 1e reads them in one shape and keeps the difference
+  rather than flattening it.
 
 ### The agent
 
@@ -840,7 +840,7 @@ built only as far as that path needs before it is widened.
 | # | Change | Status | Depends on |
 |---|---|---|---|
 | 0 | **Steering-loop spike** | Done: [Step 0 result](#step-0-result-3-december-2026), then the wider [step 6d run](#step-6d-result-5-december-2026) | — |
-| 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built except unified sign-off (1e), the folder view (1g), and stamping in some executors | — |
+| 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built except stamping in some executors (1c) | — |
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
 | 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | Built: `single`, `script` and `over_notes` skills ([S4](#s4-built-a-skill-over-section-notes-6-december-2026)). A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026). Writing a skill with the agent (S6) moves to step 7 | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
@@ -856,9 +856,59 @@ built only as far as that path needs before it is widened.
 | 1b | **Provenance, read side.** One block (`produced_by`, `derived_from`, `stamps`, `revision`) read from the scattered legacy fields (`artifact_provenance.py`), shown on index entries and by `get_artifact` | Built |
 | 1c | **Provenance on write.** Executors stamp run, capability, unit, worker and its hash, proposal hash, and parents. Person edits record `edited_by`. Legacy fields are still written, and `parents_of` reads the block first. `provenance` is outside the material projection, so stamping never reads as a change | Built for the memorandum, cycle and rulesets, RCM rows, generated tests, drafted findings, saved analyses and the EDA memo. Not yet stamped: the planning-context and change-assessment executors, the document executors, the analysis join, profile, execution and promotion executors, the fieldwork executors, and the deterministic computations (observations, report, working papers, evidence requests) |
 | 1d | **Currency for every kind.** Every kind has a material projection, and `artifact_currency.assess` is shared with capability readiness. `get_artifact` returns the verdict, and `list_artifacts` marks only stale entries | Built |
-| 1e | **Sign-off, unified.** A sign-off projection per file: prepared by, reviewed by, when, and the content hash at review, so "changed since review" comes for free. First adapters over the four existing shapes, then one write route. The adapters must not flatten the difference between a confirmed finding and a reviewed RCM row | **Not built** |
+| 1e | **Sign-off, unified.** A sign-off projection per file: prepared by, reviewed by, when, and the content hash at review, so "changed since review" comes for free. First adapters over the four existing shapes, then one write route. The adapters must not flatten the difference between a confirmed finding and a reviewed RCM row | Built ([below](#1e-and-1g-built-sign-off-read-as-one-and-the-folder-view-6-december-2026)) |
 | 1f | **Free files.** Now native files: a row in `workspace.sqlite` and content under `Files/Skill outputs/` | Built (as part of 4a′) |
-| 1g | **Folder view.** A tree of inputs, each bundle as one item, and free files. Existing pages become viewers by kind, with a generic viewer for an unknown kind. `GET /files` lists files flat today | **Not built** |
+| 1g | **Folder view.** A tree of inputs, each bundle as one item, and free files. Existing pages become viewers by kind, with a generic viewer for an unknown kind. `GET /files` lists files flat today | Built ([below](#1e-and-1g-built-sign-off-read-as-one-and-the-folder-view-6-december-2026)); the full folder UI (moving, creating, uploading into folders) is step 7 |
+
+### 1e and 1g built: sign-off read as one, and the folder view (6 December 2026)
+
+**1e: sign-off.** Five kinds carry a person's sign-off, and they stay five
+acts: an RCM row is *reviewed*, a finding *confirmed for reporting* (an
+auto-mode run may confirm on the auditor's delegation), a cycle ruleset
+*approved* (and never withdrawn: results were produced under it), a
+document's analysis *reviewed*, a free file *signed off*. Each keeps its own
+fields and its own write path. `app/sign_off.py` reads them in one shape —
+who prepared it, who signed it and when, whether a person or a run, and the
+state: `open`, `signed`, `changed_since`, `unverified` or `not_applicable`.
+
+- **The hash at the act.** "Changed since" needs to know what was signed, so
+  each write path now records it: `reviewed_sha1` on a row (over its
+  risk-and-control definition), `confirmed_sha1` on a finding (over what it
+  says, never who confirmed it), the ruleset's own `ruleset_hash`,
+  `reviewed_sha1` on an analysis review (the generated analysis and the
+  auditor's overrides), and the file's `sign_off.content_sha1`. A sign-off
+  from before the hash was kept reads `unverified`, not unchanged.
+- **Only the transition stamps.** The matrix grid sends `review_status` back
+  with every edit; stamping on each save would have hidden every edit made
+  after review. A row is stamped when it becomes reviewed, and signing a row
+  that moved since reviews it again as it reads now.
+- **One route.** `GET /sign-off?ref=`, `POST /sign-off` with `{ref, sha1}`
+  (409 when the record moved since it was read) and `POST /sign-off/withdraw`,
+  each dispatching to the kind's own act — a finding's support checks still
+  hold whoever confirms it, and a ruleset is revalidated on approval.
+- **Files of records.** A projected file is not signed itself: its signable
+  records are counted, and it reads `signed`, `partly`, `open` or
+  `changed_since`. A document's file reads its analysis.
+- **The agent reads it and cannot make it.** `get_artifact` and the file
+  routes carry the reading; no action signs off.
+
+**1g: the folder view.** `GET /files/tree` puts every file in the folder its
+kind declares (`FileMode.folder`, one of `artifact_kinds.FOLDERS`: Inputs,
+Planning, Analysis, Fieldwork, Reporting, Files, Skills); a file kind with no
+folder fails at import. A bundle is one item — the matrix, the findings
+register — and a document pack holds the vouchers segmentation cut from it.
+Native files sit where they are stored: Working files, Skill outputs. Every
+item carries its viewer and its sign-off state, so the tree shows what awaits
+a person without opening anything. The page (`/files`, linked from the
+record's bar beside the chain) opens a file on its kind's page, as that file
+(a document's `?doc=`, a register's `?register=`), and shows in place what no
+page shows: a working file's text, a skill output's table or JSON with its
+coverage, or a file's records by title and status (the index's names, never
+bare refs). A working file is signed off there.
+
+Measured against the running app: the tree answers in 10–90 ms on the three
+local engagements (27 files on procurement). Tested in `tests/test_sign_off.py`,
+`tests/test_file_tree.py` and `components/files/fileTree.test.ts`.
 
 ### The vertical slice
 
@@ -1503,9 +1553,9 @@ request list — is a Markdown free file.
 - **The prompt.** One bullet: write such things as a file, say it awaits the
   auditor.
 
-This is the sign-off shape 1e meant ("the content hash at review"), for one
-kind; 1e's adapters over the other four shapes are still to come, and there is
-no page for free files yet (1g). Tested in `tests/test_loop_file_actions.py`,
+This was the sign-off shape 1e meant ("the content hash at review"), for one
+kind; 1e has since read the other four the same way, and the folder view (1g)
+is where a free file is read and signed off. Tested in `tests/test_loop_file_actions.py`,
 scripted; not yet tried on a real model.
 
 **6d prepared (5 December 2026), run the same day** (see the
