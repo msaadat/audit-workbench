@@ -232,3 +232,162 @@ def test_a_regulation_assessed_against_the_policies_reports_its_gap_as_a_finding
         "Fieldwork recorded 1 confirmed finding across a design assessment of 3 of "
         "3 requirements against the policies named."
     )
+
+
+# --------------------------------------------------------------------------- #
+# The same path on the real model, run by hand: it bills the provider (a call
+# per requirement for the assessment, then the report run).
+#
+#   STEP5_LIVE=1 STEP5_OUT=<file> pytest tests/test_step5_gap_assessment.py -k live -s
+#
+# The workspace is the test's own, under its temporary data root. What the run
+# produced — the register and its verdicts, the stages, the findings and the
+# report — is written to STEP5_OUT for reading.
+# --------------------------------------------------------------------------- #
+
+LIVE_REGULATION = """Regulation on Outsourcing and Cloud Services
+Issued by the supervisory authority, effective 1 January 2026
+
+1. Governance
+1.1 The Board of Directors must approve the outsourcing policy and review it at least annually.
+1.2 Senior management must maintain a register of all outsourcing arrangements, identifying those that are material.
+
+2. Due diligence
+2.1 Before entering a material outsourcing arrangement, the institution must assess the provider's financial soundness, operational capability and information security controls.
+2.2 For cloud services, the institution must obtain an independent assurance report (such as SOC 2 Type II) covering the services used.
+
+3. Contracts
+3.1 Every material outsourcing contract must grant the institution and the supervisory authority unrestricted rights of access and audit.
+3.2 Contracts must require the provider to notify the institution of any security incident affecting its data within 24 hours.
+
+4. Monitoring
+4.1 The performance of each material provider must be reviewed against agreed service levels at least quarterly.
+4.2 The institution must notify the supervisory authority at least 30 days before entering a material cloud outsourcing arrangement.
+
+5. Exit
+5.1 The institution must maintain a documented exit plan for every material outsourcing arrangement.
+5.2 Exit plans for material cloud arrangements must be tested at least once every two years.
+"""
+
+LIVE_POLICY_TEXT = """Outsourcing Policy
+Approved by the Board of Directors, March 2026
+
+1. Approval and review
+The Board of Directors approves this policy. It is reviewed by the Board every two years, or earlier where regulation changes.
+
+2. Outsourcing register
+The Vendor Management Office maintains a register of all outsourcing arrangements and records for each whether it is material.
+
+3. Selection of providers
+Before a material arrangement is entered, Procurement and Information Security assess the provider's financial statements, operational capacity and information security controls.
+
+4. Contracts
+Material outsourcing contracts must provide the bank and its regulators with rights of access and audit. Providers must report security incidents affecting bank data promptly.
+
+5. Exit
+Each material arrangement must have a documented exit plan, approved by the business owner.
+"""
+
+LIVE_SOP_TEXT = """Cloud Onboarding Standard Operating Procedure
+
+Step 1. The business owner raises a cloud request with the Vendor Management Office.
+Step 2. Information Security obtains the provider's SOC 2 Type II report and confirms it covers the services to be used.
+Step 3. The Vendor Management Office records the arrangement in the outsourcing register.
+Step 4. Service levels are agreed in the contract and reviewed with the provider annually.
+"""
+
+
+def test_live_a_gap_assessment_on_the_real_model(monkeypatch):
+    import os
+    import time
+
+    import pytest
+
+    if os.environ.get("STEP5_LIVE") != "1":
+        pytest.skip("bills the provider; run by hand with STEP5_LIVE=1")
+    from test_step5_checklist_audit import _load_dotenv
+
+    _load_dotenv(monkeypatch)
+    out: dict = {}
+    ws = workspaces.create_workspace("Outsourcing review (live)")
+    regulation = documents.add_document(
+        ws, "outsourcing-and-cloud-regulation.txt", LIVE_REGULATION.encode(), category="regulation"
+    )
+    policy = documents.add_document(ws, "outsourcing-policy.txt", LIVE_POLICY_TEXT.encode(), category="policy")
+    sop = documents.add_document(ws, "cloud-onboarding-sop.txt", LIVE_SOP_TEXT.encode(), category="policy")
+    client = TestClient(create_app())
+    base = f"/api/workspaces/{ws.id}"
+
+    def finish(run_id: str, label: str) -> dict:
+        began = time.monotonic()
+        run = wait_run(ws, run_id, timeout=2400)
+        out[label] = {
+            "status": run["status"],
+            "seconds": round(time.monotonic() - began),
+            "error": run.get("error"),
+            "warnings": run.get("warnings"),
+            "stages": [
+                (stage["capability"], stage["status"], len(stage.get("units") or []))
+                for stage in (run.get("workflow") or {}).get("stages") or []
+            ],
+            "usage": {
+                key: (run.get("usage") or {}).get(key)
+                for key in ("model_turns", "prompt_tokens", "completion_tokens")
+            },
+        }
+        return run
+
+    def dump() -> None:
+        target = os.environ.get("STEP5_OUT")
+        if target:
+            with open(target, "w", encoding="utf-8") as handle:
+                json.dump(out, handle, indent=1, default=str)
+
+    try:
+        started = client.post(f"{base}/registers/assessments", json={
+            "source_document_id": regulation["id"],
+            "target_document_ids": [policy["id"], sop["id"]],
+        })
+        assert started.status_code == 200, started.text
+        finish(started.json()["id"], "assessment_run")
+        (register,) = client.get(f"{base}/registers").json()["items"]
+        page = client.get(f"{base}/registers/{register['id']}").json()
+        (column_id,) = page["assessments"]
+        out["register"] = [
+            {
+                **{key: item.get(key) for key in ("id", "requirement", "actor", "timing", "threshold", "section")},
+                "verdict": (item.get("cells") or {}).get(column_id, {}).get("value"),
+                "gap": (item.get("cells") or {}).get(column_id, {}).get("note"),
+                "rationale": ((item.get("cells") or {}).get(column_id, {}).get("detail") or {}).get("rationale"),
+            }
+            for item in page["content"]["items"]
+        ]
+        client.put(
+            f"{base}/engagement/criteria-sources",
+            json={"sources": [f"requirement_register.{register['id']}"]},
+        ).raise_for_status()
+
+        started = client.post(f"{base}/engagement/current", json={"files": ["report.default"], "mode": "auto"})
+        assert started.status_code == 200, started.text
+        run = finish(started.json()["id"], "report_run")
+
+        current = workspaces.load_workspace(ws.id)
+        out["observations"] = [
+            {key: item.get(key) for key in ("id", "classification", "criterion_ref", "execution_ref", "outcome", "summary")}
+            for item in current.observations
+        ]
+        out["findings"] = [
+            {
+                **{key: item.get(key) for key in ("id", "title", "severity", "criteria_refs", "execution_refs", "test_refs", "confirmed_by_kind")},
+                "support_issues": findings.support_issues(current, item),
+                "narrative": item.get("narrative"),
+            }
+            for item in current.findings
+        ]
+        out["rcm_rows"] = len(current.rcm)
+        out["report"] = (current.report or {}).get("markdown")
+        assert run["status"] == "completed", run.get("error")
+        assert current.rcm == [] and current.findings
+        assert all(not findings.support_issues(current, item) for item in current.findings)
+    finally:
+        dump()

@@ -844,7 +844,7 @@ built only as far as that path needs before it is widened.
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
 | 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | `single` and `script` skills built; `over_notes` is not. A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026) | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
-| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); the gap assessment end to end on the scripted model ([result](#step-5-result-a-gap-assessment-scripted-6-december-2026)), not yet on the real one | 2, 3, 4 |
+| 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); and so has the gap assessment ([result](#step-5-result-a-gap-assessment-6-december-2026)) | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | In progress (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
 | 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Not started | 1–6 |
 
@@ -1099,14 +1099,15 @@ one item's threshold repeats its actor ("Two authorised officers").
   to work from and say so ("the audited entity and branches are not
   identified"). That is honest, and a real engagement would supply one.
 
-### Step 5 result: a gap assessment, scripted (6 December 2026)
+### Step 5 result: a gap assessment (6 December 2026)
 
 The path, in `tests/test_step5_gap_assessment.py`: a regulation and two
 policies → **gap assessment** (`POST /registers/assessments`: the register
 made from the regulation's requirements, its coverage column filled against
 the policies) → the register declared the engagement's only criteria →
-**bring the report up to date**. On the scripted model only: a real run bills
-a model call per requirement, and has not been asked for.
+**bring the report up to date**. Once on the scripted model, which runs in
+the suite, and once on the configured model (`gpt6.1-sol-2`) by hand
+(`STEP5_LIVE=1`, the test's own workspace under its temporary data root).
 
 Before, a requirement the policies did not cover lowered the criterion to
 not met, and so the rating band, but raised no observation and no finding:
@@ -1151,7 +1152,57 @@ issue, confirmed by the auto-mode run and carried in the report. Unit tests in
 nothing, a current one raises a design gap that resolves when the requirement
 is reworded, and the auditor's verdict stands whatever the targets.
 
-**Not run:** the gap assessment on the real model.
+**The live run.** A one-page outsourcing and cloud regulation of ten
+numbered requirements, against an outsourcing policy and a cloud onboarding
+SOP written to leave known gaps: Board review every two years where the
+regulation says annually, incidents reported "promptly" where it says within
+24 hours, service levels reviewed annually where it says quarterly, no
+supervisory notification, and exit plans with no testing.
+
+- **It ran.** Both runs completed with no warnings: the assessment in 41 s
+  (ten mapping calls, 20k prompt tokens), the report run in 136 s (57k). No
+  matrix, cycle or test was drafted.
+- **The verdicts are right.** Three requirements covered (due diligence,
+  assurance report, exit plan), the supervisory notification not found, and
+  six partly covered — the five gaps planted, and one stricter reading: the
+  regulation puts the outsourcing register on senior management and the
+  policy on the Vendor Management Office. Exit-plan testing came out partly
+  covered rather than not found, since the plans themselves are required.
+- **Seven design gaps, seven findings,** each standing on its verdict with no
+  test and no support issue, confirmed by the auto-mode run and carried in
+  the report. Consolidation grouped none, which is right: each is a different
+  clause.
+- **The findings read as design.** Every condition says what the policies
+  require or do not, quotes the policy where it says something close ("It is
+  reviewed by the Board every two years"), and says operation was not
+  examined; every recommendation is to amend the policy and then test it in
+  operation. None says a control failed or a record was affected, and no
+  file name appears.
+- **So does the report.** The scope reads "assessed ten requirements against
+  documented policies for design only … not testing of controls in
+  operation", the limitations say operating effectiveness cannot be
+  established, and the conclusion rates the framework Fair, "partially
+  adequate in design", limited to policy design.
+
+**What is still wrong:**
+
+- **The verdicts reach for operating evidence.** Three gaps add "no records
+  of annual Board review are supplied" or "retain dated exit-plan test
+  records" — the requirement's evidence expected, read as something the
+  policy must hold. The findings carry it into conditions and
+  recommendations. It is the gap-assessment worker's wording, not the
+  draft's.
+- **"Excerpts" and "page 1".** Two conditions say "the excerpts of the
+  outsourcing policy did not…", which describes the retrieval rather than
+  the policy, and every criteria section opens "Page 1 of the outsourcing and
+  cloud regulation requires…" — the habit the checklist run showed, now in
+  every finding.
+- **Names from file names lose their capitals:** "cloud onboarding sop".
+- **The requirements register repeats the checklist's faults:** four actors
+  are "Not stated", and the supervisory notification's 30 days left the
+  requirement's wording.
+- **An observation's summary shows the stored value** ("partly_covered"),
+  not its label. Not in the report; seen on the Findings page.
 
 ### Step 4 in chunks: files define the graph
 
