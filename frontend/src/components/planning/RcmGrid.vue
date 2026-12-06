@@ -38,9 +38,10 @@ const CONCLUSIONS: Record<string, { label: string; tone: string; icon: string }>
   effective: { label: 'Effective', tone: 'ok', icon: 'aw-icon-circle-check' },
   partially_effective: { label: 'Partially effective', tone: 'warn', icon: 'aw-icon-contrast' },
   ineffective: { label: 'Ineffective', tone: 'bad', icon: 'aw-icon-circle-x' },
+  no_control: { label: 'No control', tone: 'bad', icon: 'aw-icon-circle-alert' },
   not_applicable: { label: 'Not applicable', tone: 'neutral', icon: 'aw-icon-circle-minus' },
 }
-const ADVERSE = new Set(['ineffective', 'partially_effective'])
+const ADVERSE = new Set(['ineffective', 'partially_effective', 'no_control'])
 const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 }
 
 const collapsed = ref<Set<string>>(new Set())

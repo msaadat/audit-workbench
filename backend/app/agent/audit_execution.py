@@ -901,10 +901,20 @@ class AuditWorkflowExecution(ActionExecution):
             exception_observations = sum(
                 item.get("outcome") == "exception" for item in subject.observations
             )
-            covered = sum(
-                item.get("outcome") == "exception" and bool(item.get("covered_by"))
+            gap_ids = {
+                str(item.get("id")) for item in subject.observations
+                if item.get("classification") == rcm_execution.CONTROL_GAP_CLASSIFICATION
+            }
+            covers = [
+                str(item.get("covered_by"))
                 for item in subject.observations
-            )
+                if item.get("outcome") == "exception" and item.get("covered_by")
+            ]
+            # A row's test exceptions folded into its missing-control finding
+            # are not duplicates: they are the risk occurring with nothing
+            # controlling it, and that finding says so.
+            folded = sum(cover in gap_ids for cover in covers)
+            covered = len(covers) - folded
             return {
                 # Exceptions are what the roll-up concludes, not a fault in it:
                 # a matrix with ineffective controls is a finished roll-up, and
@@ -923,6 +933,12 @@ class AuditWorkflowExecution(ActionExecution):
                         "test on the same row and will not be drafted separately."
                         if covered else ""
                     )
+                    + (
+                        f" {counted(folded, 'observation')} on rows with no control "
+                        f"{verb(folded, 'is', 'are')} folded into the finding on the "
+                        "missing control."
+                        if folded else ""
+                    )
                 ),
                 "metrics": [
                     {"label": "RCM rows", "value": len(rows)},
@@ -931,6 +947,10 @@ class AuditWorkflowExecution(ActionExecution):
                     *(
                         [{"label": "Covered by a duplicate test", "value": covered}]
                         if covered else []
+                    ),
+                    *(
+                        [{"label": "Folded into a missing-control finding", "value": folded}]
+                        if folded else []
                     ),
                 ],
                 "stats": _conclusion_tally(rows),

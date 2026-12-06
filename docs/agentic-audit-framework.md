@@ -1318,6 +1318,59 @@ period was established: true, and now said as a fact about the planning
 basis rather than as a limitation of the work. The rating is Fair, as before,
 and the seven findings carry no file name, excerpt or page.
 
+### A risk with no control is a finding (6 December 2026)
+
+The matrix is a requirements register too: each row says a risk is to be
+controlled, and its control is the entity's answer. Where the planning basis
+shows none, the drafter writes "No control identified" — the matrix template
+already says such a gap "is a finding, not a row" — and nothing read it. Read
+only, across the three shipped engagements 30 of 84 drafted rows said it
+(expenses 13 of 28, procurement 8 of 31, treasury 9 of 25), and none had an
+observation or a finding. Worse, their tests look for the risk itself, since
+there is no control to test, and a row whose tests found nothing rolled up
+*effective*: a control that does not exist, concluded as working.
+
+Now:
+
+- **The marker is the control's text** (`app/control_gaps.py`): "No control
+  identified" and a few exact aliases ("None", "No controls", "Nil", …),
+  after case and punctuation. A compensating control described after it is a
+  control; a blank control is unknown, not absent, and raises nothing. This
+  departs from the design's `control_status` field: a field would have
+  changed every stored row's material hash, and the text already says it in
+  the drafter's form, an imported workbook's, or the auditor's.
+- **The row concludes `no_control`**, the RCM's own word, mapped to not met.
+  Its tests cannot make it effective.
+- **The roll-up raises the gap** as an observation keyed
+  `control_gap:<row id>`, under the row's criterion, its evidence an anchor
+  of kind `control_gap` hashed over the risk, its rating and the objective a
+  control would have to meet. Testing the row or signing it off is not a
+  change to the gap; writing a control resolves it, and so does removing the
+  row. `results.rolled_up` is missing until the stored gaps match the matrix.
+- **One finding per row.** The row's test exceptions are the risk occurring,
+  not a control failing, so they are `covered_by` the gap and expand no
+  finding of their own; the gap's finding cites them. The drafter is given
+  the procedure (identifying a control over the risk, in the documents read,
+  design only, confirmed by walkthrough), the result (the risk, its rating,
+  the control objective, the documents read, how many tests completed on the
+  risk and what each flagged), and the first flagged rows. Three shapes
+  follow: the risk was not tested, it was tested and not seen, or it
+  occurred. Severity comes from the risk rating, lower only where completed
+  tests saw nothing. The finding never calls a control failed or
+  ineffective; it recommends designing and implementing one, then testing
+  it.
+- **The report counts them apart**: "N tests over M controls, K risks with no
+  control identified", and the opening and conclusion are told a no-control
+  row is a design gap, not a control tested.
+- **The matrix pages** show the conclusion as "No control", a hatched danger
+  bar on the cycle map and a chip on the status lanes, counted as adverse.
+
+Built and tested scripted (`tests/test_rcm_control_gap_findings.py`, a run
+naming the row drafting its finding in one model turn); not run live. One
+case found on the way: a row made by hand gets a default attribute whose
+requirement is the control text, so "No control identified" would have been
+the objective; such a requirement is skipped and the risk stands in.
+
 ### Step 4 in chunks: files define the graph
 
 | # | Chunk | Built |

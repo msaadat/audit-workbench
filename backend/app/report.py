@@ -14,6 +14,7 @@ from urllib.parse import quote
 from . import (
     apm_analytics,
     column_coverage,
+    control_gaps,
     criteria,
     data_tests,
     debug_store,
@@ -110,6 +111,12 @@ def _coverage(workspace: Workspace, in_scope: _Criteria) -> dict:
         "criteria": len(in_scope.items),
         "concluded": sum(item.result.concluded for item in in_scope.items),
         "controls": len(in_scope.of_kind("rcm")),
+        # Rows whose risk the matrix shows no control for: counted apart, so
+        # a risk nobody controls is never read as a control tested.
+        "risks_without_control": len(control_gaps.gap_rows(
+            row for row in workspace.rcm
+            if str(row.get("id")) in {item.id for item in in_scope.of_kind("rcm")}
+        )),
         "requirements": len(requirements),
         "requirements_answered": sum(_answered(workspace, item) for item in requirements),
         "requirements_assessed_for_design": sum(
@@ -737,6 +744,7 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
             "requirements": coverage["requirements"],
             "requirements_answered": coverage["requirements_answered"],
             "requirements_assessed_for_design": coverage["requirements_assessed_for_design"],
+            "risks_without_control": coverage["risks_without_control"],
             "draft_findings": len(workspace.findings) - len(supported),
             "document_tests": len(document_tests.tests), **totals,
         },
@@ -1262,10 +1270,14 @@ def _recorded_work(stats: dict) -> str:
     """What fieldwork did, in the terms the engagement's criteria call for."""
 
     parts = []
+    gaps = int(stats.get("risks_without_control") or 0)
     if stats.get("rcm_rows") or stats.get("tests") or not stats.get("requirements"):
         parts.append(
-            f"{counted(stats['tests'], 'test')} over {counted(stats['rcm_rows'], 'control')}"
+            f"{counted(stats['tests'], 'test')} over "
+            f"{counted(stats['rcm_rows'] - gaps, 'control')}"
         )
+    if gaps:
+        parts.append(f"{counted(gaps, 'risk')} with no control identified")
     if stats.get("requirements"):
         answered = stats.get("requirements_answered") or 0
         assessed = stats.get("requirements_assessed_for_design") or 0
@@ -1395,7 +1407,8 @@ OVERVIEW_SYSTEM = (
     "is; do not report it as missing operating evidence. A requirement "
     "assessed against policies for design only was read in the policies, not "
     "tested in operation: report that work as a design assessment, and its "
-    "operating effectiveness as not tested.\n"
+    "operating effectiveness as not tested. A risk with no control identified "
+    "is a gap in design found in the documents read, not a control tested.\n"
     "Use only the supplied context. Do not preview the conclusion, do not assign "
     "a rating, do not name tests or other workbench identifiers, and do not "
     "invent an authority, a period, or a criterion the context lacks."
@@ -1418,7 +1431,9 @@ CONCLUSION_SYSTEM = (
     "criteria, as control conclusions are. Those assessed against policies "
     "for design only conclude on whether the policies require what the "
     "requirement does — a gap there is a gap in design, not evidence that "
-    "anything failed in operation.\n"
+    "anything failed in operation. A control conclusion of `no_control` is a "
+    "risk with no control identified: a gap in the design of the control "
+    "environment, where any test on it looked for the risk itself.\n"
     "Any figure you state must match `statistics` exactly — but state only the "
     "few that carry the conclusion. Reciting the set is not a conclusion, and a "
     "senior reader will not read past it.\n"
@@ -1482,8 +1497,10 @@ def _overview_coverage(context: dict) -> dict:
 
     coverage = context["coverage"]
     stats = context["statistics"]
+    gaps = int(coverage.get("risks_without_control") or 0)
     counts = {
-        "controls": stats["rcm_rows"],
+        "controls": stats["rcm_rows"] - gaps,
+        "risks_with_no_control_identified": gaps,
         "tests": stats["tests"],
         "requirements": coverage["requirements"],
         "requirements_answered_during_fieldwork": coverage["requirements_answered"],

@@ -368,6 +368,15 @@ backend/app/
 |                                its own; a change assessment reads every
 |                                drafted matrix and routes each change to one
 |- evidence.py                 - typed evidence anchors and provenance helpers
+|- control_gaps.py             - a matrix row whose risk has no control: the
+|                                control's own text says so ("No control
+|                                identified" and a few exact aliases; blank
+|                                is unknown, not absent), the
+|                                ``control_gap:<row id>`` reference a finding
+|                                stands on, and the material it is hashed
+|                                over (risk, rating, the objective a control
+|                                would have to meet). No field: one beside the
+|                                text would have moved every row's hash
 |- criteria.py                 - the criteria interface (framework 4c): items
 |                                with a typed ref (``rcm:<id>``), criterion,
 |                                linked procedures and a result in a shared
@@ -399,7 +408,10 @@ backend/app/
 |                                finding citing only answers
 |                                (``answer:<register>/<item>/<column>``)
 |                                needs no test: the answer is its procedure's
-|                                result and its evidence
+|                                result and its evidence; nor does one citing
+|                                a risk with no control (``control_gap:``),
+|                                which stays supported while the row still
+|                                shows none
 |- report.py                   - draft report generation, reconciliation, QA
 |- rcm_execution.py            - coverage, the per-criterion roll-up,
 |                                observations, completion, and RCM
@@ -412,7 +424,16 @@ backend/app/
 |                                found or partly covered while it stands (the
 |                                auditor's, or the model's against today's
 |                                targets); the report counts those as
-|                                assessed for design, never as answered
+|                                assessed for design, never as answered.
+|                                Every roll-up raises a ``control_gap``
+|                                observation for a row with no control
+|                                (concluded ``no_control``, never effective
+|                                whatever its tests found), folds the row's
+|                                test exceptions into it through
+|                                ``covered_by`` so one finding says the risk
+|                                had no control and occurred, and resolves it
+|                                once the row names a control; the report
+|                                counts those rows apart from controls
 |- working_papers.py           - legacy working-paper compatibility layer
 |- templates_store.py          - editable markdown template persistence and the
 |                                shared `##`-section parsing those templates

@@ -11,6 +11,8 @@ SOURCE_KINDS = {
     "document", "table", "analysis", "ruleset", "doctest", "procedure", "rcm", "datatest",
     # One answer of a requirement register: ``<register>/<item>/<column>``.
     "answer",
+    # A risk the matrix shows no control for: ``<row id>``.
+    "control_gap",
 }
 
 

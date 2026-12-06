@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .. import capabilities as audit_capabilities
-from ... import artifact_provenance, doc_tests, findings, rcm_execution, report, working_papers
+from ... import artifact_provenance, control_gaps, doc_tests, findings, rcm_execution, report, working_papers
 from ...workspace_transactions import ParentConflict, mutate, parent_hashes
 from ...workspaces import Workspace, WorkspaceError
 from .model import (
@@ -470,6 +470,19 @@ def execute_finding(request: ExecutorRequest, raw_target: object) -> ExecutorRes
                 },
             ),
         }
+        if observation.get("classification") == control_gaps.CLASSIFICATION:
+            # A risk with no control: what the row's tests flagged is the
+            # risk occurring, folded into this finding (``covered_by`` the
+            # gap), so it stands on those results as well as the gap.
+            findings.union_references(
+                item,
+                *(
+                    findings.observation_references(fresh, value, run_id=target.run_id)
+                    for value in fresh.observations
+                    if str(value.get("covered_by") or "") == target.observation_id
+                    and value.get("outcome") == "exception"
+                ),
+            )
         if target.group is not None:
             # One finding for the whole group: every member's references join
             # the lead's, and the record says which observations it reports.

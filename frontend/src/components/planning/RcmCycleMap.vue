@@ -21,20 +21,21 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ select: [process: string | null] }>()
 
-type Verdict = 'effective' | 'partial' | 'ineffective' | 'open'
+type Verdict = 'effective' | 'partial' | 'ineffective' | 'nocontrol' | 'open'
 
 function verdictOf(row: RcmRow): Verdict {
   const conclusion = String(row.execution_rollup?.control_conclusion ?? '')
   if (conclusion === 'effective') return 'effective'
   if (conclusion === 'partially_effective') return 'partial'
   if (conclusion === 'ineffective') return 'ineffective'
+  if (conclusion === 'no_control') return 'nocontrol'
   return 'open'
 }
 
-interface Tally { effective: number; partial: number; ineffective: number; open: number; total: number }
+interface Tally { effective: number; partial: number; ineffective: number; nocontrol: number; open: number; total: number }
 
 function tally(rows: RcmRow[]): Tally {
-  const out: Tally = { effective: 0, partial: 0, ineffective: 0, open: 0, total: rows.length }
+  const out: Tally = { effective: 0, partial: 0, ineffective: 0, nocontrol: 0, open: 0, total: rows.length }
   for (const row of rows) out[verdictOf(row)] += 1
   return out
 }
@@ -42,7 +43,7 @@ function tally(rows: RcmRow[]): Tally {
 /** Widths for the stacked bar, worst first so the eye lands on it. */
 function segments(counts: Tally): Array<{ key: Verdict; width: string }> {
   if (!counts.total) return []
-  return (['ineffective', 'partial', 'effective', 'open'] as const)
+  return (['nocontrol', 'ineffective', 'partial', 'effective', 'open'] as const)
     .filter(key => counts[key] > 0)
     .map(key => ({ key, width: `${(counts[key] / counts.total) * 100}%` }))
 }
@@ -53,6 +54,7 @@ function note(counts: Tally): string {
   if (counts.effective === counts.total) return 'All effective'
   if (counts.open === counts.total) return 'Not concluded'
   return [
+    counts.nocontrol ? `${counts.nocontrol} no control` : '',
     counts.ineffective ? `${counts.ineffective} ineffective` : '',
     counts.partial ? `${counts.partial} partially` : '',
     counts.effective ? `${counts.effective} effective` : '',
@@ -125,6 +127,7 @@ function toggleStage(name: string) {
         <span v-if="totals.effective" data-verdict="effective"><b class="aw-figure">{{ totals.effective }}</b> effective</span>
         <span v-if="totals.partial" data-verdict="partial"><b class="aw-figure">{{ totals.partial }}</b> partially</span>
         <span v-if="totals.ineffective" data-verdict="ineffective"><b class="aw-figure">{{ totals.ineffective }}</b> ineffective</span>
+        <span v-if="totals.nocontrol" data-verdict="nocontrol"><b class="aw-figure">{{ totals.nocontrol }}</b> no control</span>
         <span v-if="totals.open" data-verdict="open"><b class="aw-figure">{{ totals.open }}</b> open</span>
       </span>
     </div>
@@ -202,13 +205,19 @@ function toggleStage(name: string) {
 .legend b { font-weight: 600; }
 .legend [data-verdict='effective'] b { color: var(--aw-ok); }
 .legend [data-verdict='partial'] b { color: var(--aw-warn-ink); }
-.legend [data-verdict='ineffective'] b { color: var(--aw-danger); }
+.legend [data-verdict='ineffective'] b,
+.legend [data-verdict='nocontrol'] b { color: var(--aw-danger); }
 
 .bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--aw-raised); }
 .bar.big { height: 10px; border-radius: 5px; }
 .bar i[data-verdict='effective'] { background: var(--aw-ok); }
 .bar i[data-verdict='partial'] { background: var(--aw-warn); }
 .bar i[data-verdict='ineffective'] { background: var(--aw-danger); }
+/* A risk with nothing controlling it: the danger colour, hatched, so it is
+   not read as a control that was tested and failed. */
+.bar i[data-verdict='nocontrol'] {
+  background: repeating-linear-gradient(135deg, var(--aw-danger) 0 3px, transparent 3px 6px);
+}
 .bar i[data-verdict='open'] { background: var(--aw-border-strong); }
 
 .stages { display: flex; flex-direction: column; gap: 1px; padding: .375rem .375rem .625rem; }

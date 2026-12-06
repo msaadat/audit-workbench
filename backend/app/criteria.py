@@ -36,7 +36,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from . import doc_tests, engagement_files, rcm_files, requirement_registers
+from . import control_gaps, doc_tests, engagement_files, rcm_files, requirement_registers
 from .workspaces import Workspace, WorkspaceError
 
 #: The result vocabulary every provider maps onto.
@@ -277,9 +277,14 @@ RCM_STATES = {
     "ineffective": "not_met",
     "not_applicable": "not_applicable",
     "no_conclusion": "no_conclusion",
+    # A risk with no control: not met, and not a control tested and found
+    # wanting either. Its tests say whether the risk occurred.
+    control_gaps.CONCLUSION: "not_met",
 }
-#: And back: what the RCM calls each state.
-RCM_LABELS = {state: label for label, state in RCM_STATES.items()}
+#: And back: what the RCM calls each state a control's tests reach.
+RCM_LABELS = {
+    state: label for label, state in RCM_STATES.items() if label != control_gaps.CONCLUSION
+}
 
 
 class RcmProvider:
@@ -304,7 +309,16 @@ class RcmProvider:
             id=row_id,
             # Its matrix (framework 4f): ``rcm.default`` unless it was put in another.
             file_id=rcm_files.file_id(rcm_files.instance_of(row)),
-            criterion=str(row.get("criteria") or row.get("control") or "").strip(),
+            # A row with no control has no control to be its criterion: what
+            # one would have to achieve is, or the risk it would answer.
+            criterion=(
+                str(row.get("criteria") or "").strip()
+                or (
+                    control_gaps.control_objective(row) or str(row.get("risk") or "")
+                    if control_gaps.no_control(row)
+                    else str(row.get("control") or "")
+                ).strip()
+            ),
             # What an auditor calls a row by: its risk ("link to a risk").
             title=str(row.get("risk") or row.get("control") or "").strip(),
             group=str(row.get("process") or "").strip(),
@@ -330,6 +344,15 @@ class RcmProvider:
 
         from . import rcm_execution
 
+        if control_gaps.no_control(record):
+            # Whatever its tests found, there is no control for them to have
+            # shown effective: they say whether the risk occurred, and the
+            # finding on the gap reports that.
+            return {
+                "control_conclusion": control_gaps.CONCLUSION,
+                "evidence_ceiling": "",
+                "evidence_ceiling_applied": False,
+            }
         label = RCM_LABELS[state]
         ceiling = ""
         applied = False

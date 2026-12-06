@@ -18,8 +18,8 @@ import uuid
 from collections.abc import Mapping
 
 from . import (
-    artifact_provenance, criteria, cycle_vouching, doc_tests, requirement_registers,
-    templates_store,
+    artifact_provenance, control_gaps, criteria, cycle_vouching, doc_tests,
+    requirement_registers, templates_store,
 )
 from .agent import store as agent_store
 from .evidence import normalize_anchor, normalize_many
@@ -109,6 +109,15 @@ def artifact(workspace: Workspace, source_kind: str, source_id: str) -> dict | N
         record, requirement, column, cell = resolved
         item = requirement_registers.answer_material(record, requirement, column, cell)
         return {"item": item, "sha1": _canonical_sha1(item)}
+    elif source_kind == control_gaps.KIND:
+        # A risk the matrix shows no control for: hashed over the risk and
+        # what a control would have to do, so testing the row or signing it
+        # off is not a change, and naming a control removes the source.
+        item = next((row for row in workspace.rcm if row.get("id") == source_id), None)
+        if item is None or not control_gaps.no_control(item):
+            return None
+        gap = control_gaps.material(item)
+        return {"item": gap, "sha1": _canonical_sha1(gap)}
     elif source_kind == "table":
         item = next((row for row in workspace.tables if row.get("name") == source_id), None)
         if item is None:
@@ -398,8 +407,19 @@ def _reference_issues(
             issues.append(f"test {test_id} is not covered by the finding's criteria links")
     for value in execution_refs or []:
         kind, separator, source_id = str(value).partition(":")
-        if not separator or kind not in {"datatest", "doctest", requirement_registers.ANSWER_KIND}:
+        if not separator or kind not in {
+            "datatest", "doctest", requirement_registers.ANSWER_KIND, control_gaps.KIND,
+        }:
             issues.append(f"invalid execution reference {value}")
+            continue
+        if kind == control_gaps.KIND:
+            # The row is its own result: it must still show no control, and
+            # be among the finding's criteria.
+            row = next((row for row in workspace.rcm if row.get("id") == source_id), None)
+            if row is None or not control_gaps.no_control(row):
+                issues.append(f"{value} no longer shows a risk with no control")
+            elif criteria.ref("rcm", source_id) not in criteria_refs:
+                issues.append(f"{value} is not covered by the finding's criteria links")
             continue
         if kind == requirement_registers.ANSWER_KIND:
             # An answer is its own procedure's result: the requirement it
@@ -444,17 +464,36 @@ def _reference_issues(
     return issues
 
 
-def answered_only(execution_refs: object) -> bool:
-    """Whether every execution a finding cites is a requirement's answer.
+#: Results that are their own procedure's: a requirement's answer, and a
+#: matrix row showing a risk with no control.
+_RESULTS_WITHOUT_TEST = frozenset({requirement_registers.ANSWER_KIND, control_gaps.KIND})
 
-    Such a finding has no test to cite: the person who answered the
-    requirement performed the procedure, and the answer is its result.
+
+def answered_only(execution_refs: object) -> bool:
+    """Whether every execution a finding cites needs no test behind it.
+
+    A requirement's answer is one: the person who answered the requirement
+    performed the procedure, and the answer is its result. A risk the matrix
+    shows no control for is another: the planning basis was read for a
+    control, and the row records that none was found.
     """
 
     values = [str(value) for value in execution_refs or () if str(value)]
     return bool(values) and all(
-        value.partition(":")[0] == requirement_registers.ANSWER_KIND for value in values
+        value.partition(":")[0] in _RESULTS_WITHOUT_TEST for value in values
     )
+
+
+def current_control_gap(workspace: Workspace, observation: Mapping) -> bool:
+    """Whether the row an observation was raised from still shows the risk
+    with no control, unchanged since."""
+
+    stored = observation.get("control_gap") if isinstance(observation.get("control_gap"), Mapping) else {}
+    row_id = control_gaps.row_id_of(observation.get("execution_ref"))
+    row = next((row for row in workspace.rcm if str(row.get("id")) == row_id), None)
+    if row is None or not control_gaps.no_control(row):
+        return False
+    return _canonical_sha1(control_gaps.material(row)) == stored.get("gap_sha1")
 
 
 def current_answer_exception(workspace: Workspace, observation: Mapping) -> bool:
@@ -471,6 +510,21 @@ def current_answer_exception(workspace: Workspace, observation: Mapping) -> bool
         return False
     material = requirement_registers.answer_material(record, requirement, column, cell)
     return _canonical_sha1(material) == stored.get("answer_sha1")
+
+
+def cover_description(workspace: Workspace, observation: Mapping) -> str:
+    """What an observation is ``covered_by``, in the words its support issue
+    uses: a duplicate test's observation on the same row, or the row's own
+    risk with no control, whose finding the exception is folded into."""
+
+    cover_id = str(observation.get("covered_by") or "")
+    cover = next((item for item in workspace.observations if str(item.get("id")) == cover_id), None)
+    if cover is not None and cover.get("classification") == control_gaps.CLASSIFICATION:
+        return (
+            f"the row's missing-control observation {cover_id}: with no control, "
+            "the exception is the risk occurring and is drafted in that finding"
+        )
+    return f"a duplicate test's observation {cover_id} on the same row"
 
 
 def observation_support_issues(workspace: Workspace, observation: dict) -> list[str]:
@@ -493,10 +547,7 @@ def observation_support_issues(workspace: Workspace, observation: dict) -> list[
     execution_ref = str(observation.get("execution_ref") or "")
     issues: list[str] = []
     if observation.get("covered_by"):
-        issues.append(
-            f"observation is covered by a duplicate test's observation "
-            f"{observation['covered_by']} on the same row"
-        )
+        issues.append(f"observation is covered by {cover_description(workspace, observation)}")
     if not criterion:
         issues.append("no criteria reference")
     if not test_id and not answered_only([execution_ref]):
@@ -552,12 +603,16 @@ def support_issues(workspace: Workspace, item: dict) -> list[str]:
             # silently kept: it duplicates the lead's finding, and the auditor
             # is told so here rather than finding two rows in the report.
             issues.append(
-                f"source observation {observation_id} is covered by a duplicate "
-                f"test's observation {observation['covered_by']} on the same row"
+                f"source observation {observation_id} is covered by "
+                f"{cover_description(workspace, observation)}"
             )
         elif observation.get("answer") and not current_answer_exception(workspace, observation):
             issues.append(
                 f"source observation {observation_id}'s answer no longer records an exception"
+            )
+        elif observation.get("control_gap") and not current_control_gap(workspace, observation):
+            issues.append(
+                f"source observation {observation_id}'s row no longer shows the risk with no control"
             )
         elif observation.get("cycle_item_id"):
             test_id = str(observation.get("test_id") or "")

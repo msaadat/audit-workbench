@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from . import (
     analysis_promotion,
+    control_gaps,
     column_coverage,
     criteria,
     cycle_vouching,
@@ -57,6 +58,8 @@ CONCLUDED_CONTROL_CONCLUSIONS = frozenset({
     "partially_effective",
     "ineffective",
     "not_applicable",
+    # A row's own: a risk with no control is concluded on by saying so.
+    control_gaps.CONCLUSION,
 })
 
 
@@ -593,6 +596,120 @@ def answer_observations_current(workspace: Workspace) -> bool:
     return stored == expected
 
 
+#: One raised from a matrix row whose risk has no control.
+CONTROL_GAP_CLASSIFICATION = control_gaps.CLASSIFICATION
+
+
+def _control_gap_summary(row: Mapping) -> str:
+    risk = str(row.get("risk") or "").strip().rstrip(".")
+    return f"No control identified — {risk or 'risk ' + str(row.get('id'))}."
+
+
+def _sync_control_gap(workspace: Workspace, row: dict) -> dict | None:
+    """Raise, refresh or resolve the observation a risk with no control is.
+
+    The row is its own procedure's result, as a register's answer is: the
+    planning basis was read for a control over the risk and showed none. The
+    observation is keyed by ``control_gap:<row id>``, cites the gap's hash,
+    and is resolved once the row names a control. Returns it while it stands.
+    """
+
+    key = control_gaps.ref(str(row["id"]))
+    if not control_gaps.no_control(row):
+        for observation in workspace.observations:
+            if (
+                str(observation.get("observation_key") or "") == key
+                and observation.get("outcome") != "resolved"
+            ):
+                observation.update(outcome="resolved", updated=workspace._updated_now())
+        return None
+    gap = control_gaps.material(row)
+    sha1 = canonical_sha1(gap)
+    return _observation(
+        workspace,
+        rcm_id=str(row["id"]),
+        test_id="",
+        execution_ref=key,
+        observation_key=key,
+        exception_count=1,
+        classification=CONTROL_GAP_CLASSIFICATION,
+        summary=_control_gap_summary(row),
+        outcome="exception",
+        evidence_refs=[_answer_anchor(
+            control_gaps.KIND, str(row["id"]), sha1,
+            excerpt=str(row.get("risk") or "")[:500],
+        )],
+        rcm_semantic_id=row.get("semantic_id"),
+        criterion_ref=criteria.ref("rcm", str(row["id"])),
+        details={"control_gap": {"rcm_id": str(row["id"]), "gap_sha1": sha1}},
+    )
+
+
+def _cover_with_control_gap(workspace: Workspace, row_id: str, gap: dict | None) -> int:
+    """Fold a row's test exceptions into the finding on its missing control.
+
+    With no control, what the row's tests flagged is the risk occurring, and
+    that is the gap's condition, not a second finding saying a control
+    failed: each exception observation on the row is ``covered_by`` the gap's,
+    so finding expansion skips it and the gap's finding stands on its test.
+    A mark the gap left behind is cleared once the row has a control again.
+    Runs after the duplicate-test marks, which it overrides on such a row.
+    """
+
+    gap_id = str((gap or {}).get("id") or "")
+    gap_ids = _control_gap_ids(workspace)
+    for observation in workspace.observations:
+        if (
+            str(observation.get("rcm_id") or "") != str(row_id)
+            or observation.get("classification") == CONTROL_GAP_CLASSIFICATION
+        ):
+            continue
+        if gap_id and observation.get("outcome") == "exception":
+            if observation.get("covered_by") != gap_id:
+                observation["covered_by"] = gap_id
+                observation["updated"] = workspace._updated_now()
+        elif str(observation.get("covered_by") or "") in gap_ids:
+            observation.pop("covered_by", None)
+            observation["updated"] = workspace._updated_now()
+    return sum(
+        1 for observation in workspace.observations
+        if str(observation.get("rcm_id") or "") == str(row_id) and observation.get("covered_by")
+    )
+
+
+def _control_gap_ids(workspace: Workspace) -> set[str]:
+    return {
+        str(item.get("id"))
+        for item in workspace.observations
+        if item.get("classification") == CONTROL_GAP_CLASSIFICATION
+    }
+
+
+def control_gap_observations_current(workspace: Workspace, row_ids: set[str] | None = None) -> bool:
+    """Whether the stored observations already say what the matrix does: one
+    open observation per row with no control, at the gap's hash, and none open
+    for a row that has one or is gone. ``row_ids`` narrows it to those rows."""
+
+    rows = [
+        row for row in workspace.rcm
+        if row.get("id") and (row_ids is None or str(row["id"]) in row_ids)
+    ]
+    expected = {
+        control_gaps.ref(str(row["id"])): canonical_sha1(control_gaps.material(row))
+        for row in control_gaps.gap_rows(rows)
+    }
+    stored = {
+        str(observation.get("observation_key") or ""): str(
+            (observation.get("control_gap") or {}).get("gap_sha1") or ""
+        )
+        for observation in workspace.observations
+        if observation.get("classification") == CONTROL_GAP_CLASSIFICATION
+        and observation.get("outcome") != "resolved"
+        and (row_ids is None or str(observation.get("rcm_id") or "") in row_ids)
+    }
+    return stored == expected
+
+
 def _rollup_datatest(
     workspace: Workspace, criterion: criteria.Item, item: dict
 ) -> tuple[str, int, int, int]:
@@ -1062,6 +1179,9 @@ def rollup(
             covered_observations = _cover_duplicate_observations(
                 workspace, criterion.id, groups
             )
+            covered_observations = _cover_with_control_gap(
+                workspace, criterion.id, _sync_control_gap(workspace, record)
+            )
         state = criteria.combine(
             criteria.procedure_state(item)
             for item in test_rollups
@@ -1100,6 +1220,15 @@ def rollup(
     # touches them: one scoped to rows leaves the registers as they stand.
     if selected_rcm_ids is None:
         sync_answer_observations(workspace)
+        # A row retired or deleted takes its gap with it.
+        present = {str(row.get("id")) for row in workspace.rcm}
+        for observation in workspace.observations:
+            if (
+                observation.get("classification") == CONTROL_GAP_CLASSIFICATION
+                and str(observation.get("rcm_id") or "") not in present
+                and observation.get("outcome") != "resolved"
+            ):
+                observation.update(outcome="resolved", updated=workspace._updated_now())
     after_sha1 = canonical_sha1(
         material_projection({
             "rcm": workspace.rcm,

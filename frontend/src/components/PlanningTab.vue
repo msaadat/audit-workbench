@@ -130,7 +130,7 @@ const aiRcmSummary = computed(() => {
   for (const row of rows) {
     testsRun += row.execution_rollup.completed ?? 0
     const conclusion = String(row.execution_rollup.control_conclusion ?? '')
-    if (conclusion === 'ineffective' || conclusion === 'partially_effective') {
+    if (conclusion === 'ineffective' || conclusion === 'partially_effective' || conclusion === 'no_control') {
       adverse += 1
       if (data.value?.finding_rollups.by_rcm[row.id]?.length) adverseCovered += 1
     }
@@ -632,7 +632,7 @@ const rcmBusy = computed(() => isActive.value
  */
 const findingsPending = computed(() => matrixRows.value.filter(row => {
   const conclusion = String(row.execution_rollup.control_conclusion ?? '')
-  return (conclusion === 'ineffective' || conclusion === 'partially_effective')
+  return (conclusion === 'ineffective' || conclusion === 'partially_effective' || conclusion === 'no_control')
     && !(data.value?.finding_rollups.by_rcm[row.id]?.length)
 }))
 const unreviewedRows = computed(

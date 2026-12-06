@@ -308,6 +308,21 @@ describe('the risk with no control', () => {
     expect(options[0]).toMatchObject({ key: 'no_control', value: 2 })
     expect(filterRows(rows, 'no_control').map(item => item.id)).toEqual(['R2', 'R3'])
   })
+
+  it('counts a row saying so as one, concluded and owing a finding', () => {
+    const stated = [
+      row('R1', { control_conclusion: 'effective' }, { control: 'The approver checks the limit.' }),
+      row('R2', { control_conclusion: 'no_control' }, { control: 'No control identified' }),
+    ]
+    const status = rcmStatus(stated)
+    const options = status.filters?.find(group => group.key === 'matrix')?.options ?? []
+
+    // The drafter writes the words, not a blank: the filter missed every
+    // drafted gap while it counted only empty cells.
+    expect(options[0]).toMatchObject({ key: 'no_control', value: 1 })
+    expect(lanes(status).conclusion.chips.map(chip => chip.label)).toContain('1 no control')
+    expect(filterRows(stated, 'missing_finding').map(item => item.id)).toEqual(['R2'])
+  })
 })
 
 describe('the review bar vocabulary', () => {

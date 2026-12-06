@@ -647,7 +647,7 @@ export interface CriterionRef extends EvidenceRef {
 
 export interface EvidenceRef {
   id: string
-  source_kind: 'document' | 'table' | 'analysis' | 'ruleset' | 'doctest' | 'procedure' | 'rcm' | 'datatest' | 'answer'
+  source_kind: 'document' | 'table' | 'analysis' | 'ruleset' | 'doctest' | 'procedure' | 'rcm' | 'datatest' | 'answer' | 'control_gap'
   source_id: string
   source_sha1: string | null
   page: number | null
@@ -1560,6 +1560,8 @@ export type ControlConclusion =
   | 'effective'
   | 'partially_effective'
   | 'ineffective'
+  /** A row's own: its risk has no control identified. */
+  | 'no_control'
   | 'no_conclusion'
   | 'not_applicable'
 

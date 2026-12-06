@@ -1,6 +1,7 @@
 import { plural, pluralWord } from '../../format'
 import type { FindingRollups, RcmCompletion, RcmRow, TestRollup } from '../../types'
 import { portion } from '../ui/statusLanes'
+import { statesNoControl } from './controlGap'
 import type {
   LaneState, ReviewChip, StatusAction, StatusChip, StatusDisclosure,
   StatusFilterGroup, StatusLane, StatusModel,
@@ -19,9 +20,9 @@ import type {
  */
 
 /** A conclusion that closes the row, as the backend defines it. */
-const CONCLUDED = new Set(['effective', 'partially_effective', 'ineffective', 'not_applicable'])
+const CONCLUDED = new Set(['effective', 'partially_effective', 'ineffective', 'no_control', 'not_applicable'])
 /** Conclusions that put the control in the report rather than closing it. */
-const ADVERSE = new Set(['ineffective', 'partially_effective'])
+const ADVERSE = new Set(['ineffective', 'partially_effective', 'no_control'])
 
 export type LaneKey = 'execution' | 'conclusion' | 'findings'
 
@@ -61,6 +62,7 @@ interface Counts {
   ineffective: number
   notApplicable: number
   noConclusion: number
+  noControl: number
   adverse: number
   adverseCovered: number
   findings: number
@@ -103,8 +105,9 @@ function isPending(item: TestRollup): boolean {
  * itself rather than in the work done against it, which is why it is a filter
  * here and not a lane.
  */
+/** A control is written against the risk: neither blank nor "No control identified". */
 function hasControl(row: RcmRow): boolean {
-  return Boolean(String(row.control ?? '').trim())
+  return Boolean(String(row.control ?? '').trim()) && !statesNoControl(row.control)
 }
 
 function conclusionOf(row: RcmRow): string {
@@ -134,7 +137,7 @@ function tally(
     pendingData: [], pendingDocument: [],
     passedRows: 0, exceptionRows: 0,
     concluded: 0, effective: 0, partiallyEffective: 0, ineffective: 0,
-    notApplicable: 0, noConclusion: 0,
+    notApplicable: 0, noConclusion: 0, noControl: 0,
     adverse: 0, adverseCovered: 0,
     findings: 0, criticalFindings: 0, highFindings: 0,
     ceilingRows: 0,
@@ -172,6 +175,7 @@ function tally(
     else if (conclusion === 'partially_effective') counts.partiallyEffective += 1
     else if (conclusion === 'ineffective') counts.ineffective += 1
     else if (conclusion === 'not_applicable') counts.notApplicable += 1
+    else if (conclusion === 'no_control') counts.noControl += 1
     else counts.noConclusion += 1
 
     const rowFindings = findingsFor(findingRollups, row.id)
@@ -301,6 +305,9 @@ function conclusionLane(counts: Counts): StatusLane {
   }
   if (counts.ineffective) {
     chips.push({ key: 'ineffective', label: `${counts.ineffective} ineffective`, tone: 'bad' })
+  }
+  if (counts.noControl) {
+    chips.push({ key: 'no_control', label: `${counts.noControl} no control`, tone: 'bad' })
   }
   if (counts.notApplicable) {
     chips.push({ key: 'not_applicable', label: `${counts.notApplicable} not applicable`, tone: 'neutral' })

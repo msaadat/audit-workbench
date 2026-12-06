@@ -196,6 +196,15 @@ def _rollup_ready(workspace: Workspace, scope: dict) -> Readiness:
     if _requirements_only(workspace, scope):
         return Readiness("satisfied", details={"answers_only": True})
     rcm_rows = _rows(workspace, scope)
+    # A risk with no control is a result as an answer is, and the roll-up
+    # raises its observation.
+    if not rcm_execution.control_gap_observations_current(
+        workspace, {str(row["id"]) for row in rcm_rows}
+    ):
+        return Readiness(
+            "missing",
+            ("risks with no control identified are not yet observations",),
+        )
     missing = [row["id"] for row in rcm_rows if not row.get("execution_rollup")]
     if missing:
         return Readiness(

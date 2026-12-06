@@ -82,6 +82,7 @@ const CONCLUSIONS: Record<string, { label: string; tone: string }> = {
   effective: { label: 'Effective', tone: 'ok' },
   partially_effective: { label: 'Partially effective', tone: 'warn' },
   ineffective: { label: 'Ineffective', tone: 'bad' },
+  no_control: { label: 'No control', tone: 'bad' },
   not_applicable: { label: 'Not applicable', tone: 'neutral' },
 }
 

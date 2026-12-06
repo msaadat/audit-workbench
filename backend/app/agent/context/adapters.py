@@ -15,6 +15,7 @@ from dataclasses import replace
 
 from ... import (
     assistant,
+    control_gaps,
     criteria,
     cycle_linking,
     cycle_vouching,
@@ -2998,8 +2999,11 @@ def _finding_criterion(
         None,
     ) if observation.get("rcm_id") else None
     if row is not None:
+        projection = {key: row.get(key) for key in _FINDING_ROW_FIELDS}
+        if control_gaps.no_control(row):
+            projection["control_objective"] = control_gaps.control_objective(row)
         return (
-            {key: row.get(key) for key in _FINDING_ROW_FIELDS},
+            projection,
             f"rcm:{row['id']}",
             {"rcm_id": str(row["id"])},
         )
@@ -3171,6 +3175,96 @@ def _finding_gap_material(
     return procedure, result
 
 
+#: Planning documents a matrix is drafted from; the basis a missing control
+#: was read for. Evidence documents are a population, not a description of
+#: controls.
+_CONTROL_BASIS_CATEGORIES = ("policy", "regulation", "minutes", "background")
+_CONTROL_BASIS_LIMIT = 8
+
+
+def _finding_control_gap_material(
+    workspace: Workspace, observation: Mapping[str, object], execution_ref: str
+) -> tuple[dict, dict, dict | None]:
+    """A risk with no control read as the procedure and its result:
+    ``(procedure, result, exception_rows)``.
+
+    The procedure is the reading of the planning basis for a control over the
+    risk, which found none. The result is the gap, and what the row's tests
+    found when they looked for the risk itself: their results, folded into
+    this finding, with the first flagged table as its exception rows.
+    """
+
+    from ... import rcm_files
+
+    row_id = control_gaps.row_id_of(execution_ref)
+    row = next((item for item in workspace.rcm if str(item.get("id")) == row_id), None) or {}
+    scoped = rcm_files.scoped_documents(workspace, rcm_files.instance_of(row)) if row else None
+    basis = [
+        str(document.get("id"))
+        for document in workspace.documents
+        if str(document.get("category") or "") in _CONTROL_BASIS_CATEGORIES
+        and (scoped is None or str(document.get("id")) in scoped)
+    ][:_CONTROL_BASIS_LIMIT]
+    procedure = {
+        "id": execution_ref,
+        "title": "Identification of the control over the risk",
+        "objective": (
+            "Read the planning memorandum and the policies for a control "
+            "addressing the risk (design only: what the documents describe, "
+            "confirmed by walkthrough before the finding is relied on)"
+        ),
+        "criteria": control_gaps.control_objective(row) or row.get("risk"),
+        "result_summary": observation.get("summary"),
+        "scope_limitations": (
+            "Identified from the documents read. A control the documents do "
+            "not describe may still operate; a walkthrough confirms the gap."
+        ),
+    }
+    folded = [
+        item for item in workspace.observations
+        if str(item.get("covered_by") or "") == str(observation.get("id") or "")
+        and item.get("outcome") == "exception"
+    ]
+    tested = []
+    exception_rows = None
+    for item in folded:
+        item_ref = str(item.get("execution_ref") or "")
+        kind = item_ref.partition(":")[0]
+        try:
+            test = _spec_test_record(workspace, kind or "doctest", str(item.get("test_id") or ""))
+        except WorkspaceError:
+            continue
+        tested.append({
+            "test": test.get("title"),
+            "objective": test.get("objective"),
+            "summary": item.get("summary"),
+            "exception_count": item.get("exception_count"),
+            "result": _finding_execution_projection(
+                workspace, item_ref,
+                cycle_item_id=str(item.get("cycle_item_id") or "") or None,
+            ),
+        })
+        if exception_rows is None:
+            exception_rows = finding_exception_rows(workspace, item_ref)
+    result = {
+        "assessment": "control gap",
+        "verdict": "No control identified",
+        "risk": row.get("risk"),
+        "risk_rating": row.get("risk_rating"),
+        "process": row.get("process"),
+        "control_objective": control_gaps.control_objective(row),
+        "documents_read": _document_titles(workspace, basis),
+        # What the tests that looked for the risk itself found: how many
+        # completed, and those that flagged it occurring. None flagged with
+        # some completed means the risk was not seen in what they covered.
+        "tests_completed_on_the_risk": int(
+            (row.get("execution_rollup") or {}).get("completed") or 0
+        ),
+        "risk_occurred": tested,
+    }
+    return procedure, result, exception_rows
+
+
 def _finding_observation_material(
     workspace: Workspace, observation: Mapping[str, object]
 ) -> dict[str, object]:
@@ -3182,8 +3276,14 @@ def _finding_observation_material(
     execution_ref = str(observation.get("execution_ref") or "")
     kind, _separator, _source_id = execution_ref.partition(":")
     row_projection, row_ref, row_metadata = _finding_criterion(workspace, observation)
+    exception_rows = finding_exception_rows(workspace, execution_ref)
     if kind == requirement_registers.ANSWER_KIND:
         test_projection, result = _finding_answer_material(workspace, observation, execution_ref)
+        test_ref, test_metadata = execution_ref, {"test_id": execution_ref, "kind": kind}
+    elif kind == control_gaps.KIND:
+        test_projection, result, exception_rows = _finding_control_gap_material(
+            workspace, observation, execution_ref
+        )
         test_ref, test_metadata = execution_ref, {"test_id": execution_ref, "kind": kind}
     else:
         test = _spec_test_record(workspace, kind or "doctest", test_id)
@@ -3197,7 +3297,7 @@ def _finding_observation_material(
     return {
         "kind": kind,
         "execution_ref": execution_ref,
-        "exception_rows": finding_exception_rows(workspace, execution_ref),
+        "exception_rows": exception_rows,
         "execution": {
             "execution_ref": execution_ref,
             "immutable_execution_result": result,

@@ -102,6 +102,23 @@ actionable:
   Write about the policies, never about the excerpts, passages or text that
   were read; leave out anything the gap or rationale says about records or
   evidence, which a design reading never examined.
+- When the execution result is a `control gap`, the criterion is a risk the
+  control matrix records with no control: the planning memorandum and the
+  documents read describe nothing that addresses it. The condition states
+  that no control over the risk was identified in those documents, naming
+  them by the title given, and that the gap is to be confirmed by
+  walkthrough. Then what the tests that looked for the risk itself found:
+  where `risk_occurred` lists results, the risk occurred — identify the
+  records as above, each set led by its test title — and that is the
+  finding's weight; where it is empty and `tests_completed_on_the_risk` is
+  above zero, say the risk was not seen in the populations those tests
+  covered; where no test completed, say whether it occurred was not tested.
+  The criterion is the `control_objective`, what a control would have to
+  achieve. Never describe a control as failed or ineffective: there is none.
+  Recommend designing and implementing a control that meets the objective,
+  with its owner, then testing it in operation; where the risk occurred,
+  also investigating and correcting the records found. Take the severity
+  from the risk rating, lower only where completed tests saw no instance.
 - Write the criteria section as what the requirement says, attributed to
   its source document by name and, where given, its section; never lead
   with a page number.

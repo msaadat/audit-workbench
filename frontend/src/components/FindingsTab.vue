@@ -669,6 +669,7 @@ const EVIDENCE_KIND_LABELS: Record<string, string> = {
   document: 'Source document',
   analysis: 'Data analysis',
   ruleset: 'Validation rule',
+  control_gap: 'Risk with no control',
 }
 function evidenceKindLabel(kind: string): string {
   return EVIDENCE_KIND_LABELS[kind] ?? sentenceCase(kind.replaceAll('_', ' '))
@@ -691,6 +692,9 @@ function openEvidence(value: EvidenceRef) {
   } else if (value.source_kind === 'answer') {
     // `<register>/<item>/<column>`: the checklist the answer was given in.
     void nav.replace('registers', { register: value.source_id.split('/')[0] })
+  } else if (value.source_kind === 'control_gap') {
+    // The matrix row whose risk shows no control.
+    void nav.replace('rcm', { rcm: value.source_id })
   } else showAnchor(value)
 }
 /** Whether one anchor is the one the finding's warning is about. */
