@@ -417,6 +417,9 @@ class _NativeStore:
     text_types: tuple[str, ...] = ()
     #: Where a record of a ``text_types`` type goes, when it is not ``folder``.
     text_folder: str = ""
+    #: Whether a person may file a record in a folder of their own under
+    #: ``Files/``: its ``folder`` field, a ``/``-joined path, then decides.
+    movable: bool = False
 
     def is_text(self, record: Mapping) -> bool:
         return self.text or str(record.get("content_type") or "") in self.text_types
@@ -424,10 +427,16 @@ class _NativeStore:
     def extension_for(self, record: Mapping) -> str:
         return ".md" if not self.text and self.is_text(record) else self.extension
 
-    def folder_for(self, record: Mapping) -> str:
+    def default_folder(self, record: Mapping) -> str:
+        """Where a record goes that no person has filed elsewhere."""
         if self.text_folder and not self.text and self.is_text(record):
             return self.text_folder
         return self.folder
+
+    def folder_for(self, record: Mapping) -> str:
+        if self.movable and record.get("folder"):
+            return str(record["folder"])
+        return self.default_folder(record)
 
 
 _NATIVE_STORES: dict[str, _NativeStore] = {
@@ -437,7 +446,7 @@ _NATIVE_STORES: dict[str, _NativeStore] = {
     # beside them, readable as it is.
     "files": _NativeStore(
         "files", "free", "Skill outputs", ".json", "content", False,
-        text_types=("markdown",), text_folder="Working files",
+        text_types=("markdown",), text_folder="Working files", movable=True,
     ),
     # The EDA memos, one per scope of tables; ``current`` is the engagement-wide
     # one. ``Analyses/.summary.json``, the single memo, migrates on first read.
@@ -578,25 +587,28 @@ def _file_name(title: str, fallback: str) -> str:
 
 
 def _place_files(store: _NativeStore, records: list[dict], prior: dict[str, dict]) -> None:
-    """Give each record that needs one a path: a new file, or one retitled.
+    """Give each record that needs one a path: a new file, or one retitled or
+    moved to another folder.
 
     A path is ``Files/<folder>/<title><extension>``, made unique within the
-    store by a counted suffix. A record whose title has not changed keeps the
-    path it has, whatever it is — an older id-named one included.
+    store by a counted suffix. A record whose title and folder have not
+    changed keeps the path it has, whatever it is — an older id-named one
+    included.
     """
 
-    taken = {
-        str(record.get("path") or "").lower()
-        for record in records
-        if record.get("path")
-        and not (
-            str(record["id"]) in prior
-            and prior[str(record["id"])].get("title") != record.get("title")
-        )
-    }
-    for record in records:
+    def placed(record: dict) -> bool:
         before = prior.get(str(record["id"]))
-        if record.get("path") and (before is None or before.get("title") == record.get("title")):
+        return bool(record.get("path")) and (
+            before is None
+            or (
+                before.get("title") == record.get("title")
+                and before.get("folder") == record.get("folder")
+            )
+        )
+
+    taken = {str(record.get("path") or "").lower() for record in records if placed(record)}
+    for record in records:
+        if placed(record):
             continue
         stem = _file_name(record.get("title"), str(record["id"]))
         folder, extension = store.folder_for(record), store.extension_for(record)
@@ -1518,6 +1530,12 @@ class Workspace:
         self.criteria_sources: list[str] = [
             str(value) for value in definition.get("criteria_sources") or [] if str(value).strip()
         ]
+        # The folders a person made under Files (the full folder UI): kept
+        # here so an empty one outlives its last file. A folder that holds a
+        # file needs no entry; see ``free_files.folders``.
+        self.file_folders: list[str] = [
+            str(value) for value in definition.get("file_folders") or [] if str(value).strip()
+        ]
         self._manifest_snapshot = self._manifest_state()
         # Artifact collections, objects, and planning are deliberately not read
         # here.  Most routes name one or two of the thirteen, and an agent run
@@ -1531,7 +1549,7 @@ class Workspace:
         return copy.deepcopy((
             self.name, self.description, self.created, self.owner_id,
             self.legacy_slug, self.status_store, self.tables, self.joins,
-            self.criteria_sources,
+            self.criteria_sources, self.file_folders,
         ))
 
     def has_unsaved_changes(self) -> bool:
@@ -1665,6 +1683,7 @@ class Workspace:
             "tables": self.tables,
             "joins": self.joins,
             **({"criteria_sources": list(self.criteria_sources)} if self.criteria_sources else {}),
+            **({"file_folders": list(self.file_folders)} if self.file_folders else {}),
         }
         before = on_disk if isinstance(on_disk, dict) else None
         before_artifacts = self._artifact_snapshot

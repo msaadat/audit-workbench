@@ -364,6 +364,9 @@ def _skill(workspace: Workspace, item_id: str, ref: str) -> object:
         return None
 
 
+_FILE_PLACEMENT = frozenset({"sign_off", "folder", "path"})
+
+
 def _file(workspace: Workspace, item_id: str, ref: str) -> object:
     # A projected file (``rcm.default``) is what its members are: their own
     # hashes, so the file moves exactly when one of its records does.
@@ -375,8 +378,9 @@ def _file(workspace: Workspace, item_id: str, ref: str) -> object:
     record = next((item for item in workspace.files if item.get("id") == item_id), None)
     # A sign-off is a person's annotation about the file, as ``review_status``
     # is about an RCM row: signing off must not read as the file changing.
+    # Nor does filing it in another folder: where it is kept is not what it says.
     return material_projection(
-        {key: value for key, value in record.items() if key != "sign_off"}
+        {key: value for key, value in record.items() if key not in _FILE_PLACEMENT}
         if record is not None
         else None
     )

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 
-from .. import engagement_files, free_files, sign_off, skills, workspaces
+from .. import engagement_files, free_files, sign_off, skills, uploads, workspaces
 from ..agent import runner
 from ..agent.workflows import skills as skills_workflow
 
@@ -140,6 +140,54 @@ def file_tree(workspace_id: str):
     return engagement_files.tree(_ws(workspace_id))
 
 
+@router.post("/files")
+def create_file(workspace_id: str, payload: dict = Body(...)):
+    """A Markdown file a person writes, in the folder named (its default
+    folder when none): a draft until they sign it off."""
+
+    return free_files.create(
+        _ws(workspace_id),
+        title=str(payload.get("title") or ""),
+        folder=payload.get("folder"),
+        content=str(payload.get("content") or ""),
+    )
+
+
+@router.post("/files/upload")
+async def upload_file(
+    workspace_id: str,
+    file: UploadFile = File(...),
+    folder: str = Form(""),
+):
+    """A Markdown, text or JSON file filed in a folder under Files. Data and
+    documents are imported into Inputs instead."""
+
+    data = await uploads.read_upload(file, limit=free_files.MAX_UPLOAD_BYTES)
+    return free_files.upload(
+        _ws(workspace_id), filename=file.filename or "", data=data, folder=folder or None,
+    )
+
+
+@router.post("/files/folders")
+def create_folder(workspace_id: str, payload: dict = Body(...)):
+    return {"path": free_files.create_folder(_ws(workspace_id), payload.get("path"))}
+
+
+@router.patch("/files/folders")
+def rename_folder(workspace_id: str, payload: dict = Body(...)):
+    """Rename or move a folder a person made, with everything in it."""
+
+    return {"path": free_files.rename_folder(_ws(workspace_id), payload.get("path"), payload.get("to"))}
+
+
+@router.delete("/files/folders")
+def remove_folder(workspace_id: str, path: str):
+    """Remove an empty folder a person made."""
+
+    free_files.remove_folder(_ws(workspace_id), path)
+    return {"deleted": path}
+
+
 @router.get("/files/{file_id}")
 def get_file(workspace_id: str, file_id: str):
     ws = _ws(workspace_id)
@@ -180,6 +228,15 @@ def edit_file(workspace_id: str, file_id: str, payload: dict = Body(...)):
             title=payload.get("title"),
         )
     return free_files.rename(ws, file_id, str(payload.get("title") or ""))
+
+
+@router.post("/files/{file_id}/move")
+def move_file(workspace_id: str, file_id: str, payload: dict = Body(...)):
+    """File a free file in another folder under Files. What it says, and so
+    its sign-off and what was derived from it, are unchanged."""
+
+    _native_only(file_id)
+    return free_files.move(_ws(workspace_id), file_id, payload.get("folder"))
 
 
 @router.post("/files/{file_id}/sign-off")

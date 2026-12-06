@@ -337,16 +337,48 @@ def tree(workspace: Workspace) -> dict:
         items = by_folder[key]
         folder: dict = {"id": key, "label": label, "items": items, "folders": []}
         if key == "files":
-            text = [item for item in items if item.get("content_type") in free_files.TEXT_TYPES]
-            outputs = [item for item in items if item.get("content_type") not in free_files.TEXT_TYPES]
+            folder["path"] = ""
             folder["items"] = []
-            folder["folders"] = [
-                {"id": "files/working", "label": "Working files", "items": text, "folders": []},
-                {"id": "files/outputs", "label": "Skill outputs", "items": outputs, "folders": []},
-            ]
+            folder["folders"] = _person_folders(workspace, items, native)
         folder["count"] = len(items)
         folders.append(folder)
     return {"folders": folders, "count": len(files)}
+
+
+def _person_folders(workspace: Workspace, items: list[dict], native: Mapping) -> list[dict]:
+    """The folders under Files, nested: each with its ``path``, and
+    ``editable`` unless it is (or holds) a folder new files land in."""
+
+    from . import free_files
+
+    nodes: dict[str, dict] = {}
+    for path in free_files.folders(workspace):
+        nodes[path.lower()] = {
+            "id": f"files/{path}",
+            "label": path.rsplit("/", 1)[-1],
+            "path": path,
+            "editable": not any(
+                default.lower() == path.lower() or default.lower().startswith(path.lower() + "/")
+                for default in free_files.DEFAULT_FOLDERS
+            ),
+            "items": [],
+            "folders": [],
+        }
+    for item in items:
+        record = native.get(str(item["id"])) or {}
+        nodes[free_files.folder_of(record).lower()]["items"].append(item)
+    top: list[dict] = []
+    for key, node in nodes.items():
+        parent = key.rsplit("/", 1)[0] if "/" in key else None
+        (nodes[parent]["folders"] if parent else top).append(node)
+
+    def count(node: dict) -> int:
+        node["count"] = len(node["items"]) + sum(count(child) for child in node["folders"])
+        return node["count"]
+
+    for node in top:
+        count(node)
+    return top
 
 
 def members(workspace: Workspace, file_id: str) -> list[str]:

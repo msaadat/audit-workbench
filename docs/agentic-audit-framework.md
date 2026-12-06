@@ -846,7 +846,7 @@ built only as far as that path needs before it is widened.
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
 | 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); and so has the gap assessment ([result](#step-5-result-a-gap-assessment-6-december-2026)) | 2, 3, 4 |
 | 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | Done (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
-| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Started: skill authoring with the agent ([S6](#s6-built-writing-a-skill-with-the-agent-6-december-2026)) and the sign-off UI ([the review queue](#the-sign-off-ui-a-review-queue-6-december-2026)) are built | 1–6 |
+| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Started: skill authoring with the agent ([S6](#s6-built-writing-a-skill-with-the-agent-6-december-2026)), the sign-off UI ([the review queue](#the-sign-off-ui-a-review-queue-6-december-2026)) and the full folder UI ([folders under Files](#the-full-folder-ui-folders-under-files-6-december-2026)) are built | 1–6 |
 
 ### Step 1 in chunks: the file model
 
@@ -858,7 +858,7 @@ built only as far as that path needs before it is widened.
 | 1d | **Currency for every kind.** Every kind has a material projection, and `artifact_currency.assess` is shared with capability readiness. `get_artifact` returns the verdict, and `list_artifacts` marks only stale entries | Built |
 | 1e | **Sign-off, unified.** A sign-off projection per file: prepared by, reviewed by, when, and the content hash at review, so "changed since review" comes for free. First adapters over the four existing shapes, then one write route. The adapters must not flatten the difference between a confirmed finding and a reviewed RCM row | Built ([below](#1e-and-1g-built-sign-off-read-as-one-and-the-folder-view-6-december-2026)) |
 | 1f | **Free files.** Now native files: a row in `workspace.sqlite` and content under `Files/Skill outputs/` | Built (as part of 4a′) |
-| 1g | **Folder view.** A tree of inputs, each bundle as one item, and free files. Existing pages become viewers by kind, with a generic viewer for an unknown kind. `GET /files` lists files flat today | Built ([below](#1e-and-1g-built-sign-off-read-as-one-and-the-folder-view-6-december-2026)); the full folder UI (moving, creating, uploading into folders) is step 7 |
+| 1g | **Folder view.** A tree of inputs, each bundle as one item, and free files. Existing pages become viewers by kind, with a generic viewer for an unknown kind. `GET /files` lists files flat today | Built ([below](#1e-and-1g-built-sign-off-read-as-one-and-the-folder-view-6-december-2026)); the full folder UI (moving, creating, uploading into folders) was built in step 7 ([folders under Files](#the-full-folder-ui-folders-under-files-6-december-2026)) |
 
 ### 1e and 1g built: sign-off read as one, and the folder view (6 December 2026)
 
@@ -965,6 +965,53 @@ Measured on a scratch copy of procurement: 44 items (31 rows, 13 document
 readings), 294 ms cold and 7 ms warm. Tested in `tests/test_review_queue.py`
 and `components/review/reviewQueue.test.ts`; checked in the running app on
 that copy, signing a row from the list.
+
+### The full folder UI: folders under Files (6 December 2026)
+
+The folder view's top level stays the kinds' own (`artifact_kinds.FOLDERS`):
+a matrix is in Planning because it is a matrix, and nothing a person does
+moves it. What a person owns is Files, and there the folders are theirs. A
+free file records its `folder` — a `/`-joined path such as `Follow-ups/Sales`
+— and its content file lives at `Files/<folder>/<title>`; with none it stays
+where new files land (`Working files` for Markdown, `Skill outputs` for the
+rest). A folder exists while a file is in it or a person made it, and the
+ones made are kept on the manifest (`file_folders`) so an empty one outlives
+its last file. Names are refused rather than repaired: hidden names, names a
+file system will not take, more than four levels, and the app's own folders
+under `Files/` (Analysis, the registers, the matrices).
+
+Where a file is filed is not what it says. Neither `folder` nor `path` is in
+a free file's material projection, so a move stales nothing derived from the
+file and its sign-off stands (the hash it was signed at is its content's).
+This dropped `path` from the projection too, which moves every free file's
+hash once; files have been stamped as parents only since 6c, so little reads
+stale for it.
+
+`free_files` does the work: `create_folder`, `rename_folder` (a folder a
+person made, with everything in it; never one of the two defaults, never into
+itself), `remove_folder` (only once empty), `move`, `create` (a Markdown file a
+person writes, a draft until signed off) and `upload` (Markdown, plain text or
+JSON; anything else is data or a document, imported into Inputs as before).
+The routes are `POST /files`, `POST /files/upload`, `POST /files/<id>/move`
+and `POST|PATCH|DELETE /files/folders`. The agent is given none of it yet: it
+writes files through `create_file` into the default folder, and filing them is
+the person's.
+
+On the page each folder row offers what can be done to it: Files makes a
+folder; a folder under it makes a Markdown file, takes an upload or makes a
+folder, and one a person made is renamed and, once empty, removed. Inputs
+offers the import, which is the shell's own dialog. A free file is moved from
+its page (the Folder select) or by dragging it onto a folder, edited there if
+it is Markdown (against the hash it was read at), and deleted after a
+confirmation. A new file opens ready to write. Dropping files from the
+desktop still imports them: the window-wide drop target covers the page, and a
+drop that sometimes imported and sometimes filed would be worse than one rule.
+
+Tested in `tests/test_file_folders.py` and `components/files/fileTree.test.ts`;
+checked in the running app on a scratch copy of procurement — a folder made, a
+file written in it, signed off and moved by the select and by dragging with
+its sign-off standing, an upload with a CSV refused toward Inputs, and the
+folder renamed with its file, each matched on disk.
 
 ### The vertical slice
 

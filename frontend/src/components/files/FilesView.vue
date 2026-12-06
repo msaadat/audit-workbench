@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
+import Select from 'primevue/select'
+import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
 import type { FramePayload, WorkspaceSummary } from '../../types'
 import { destinationLabel, useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
+import { workspaceContextKey } from '../../composables/useWorkspaceContext'
 import { plural, sentenceCase } from '../../format'
 import FrameTable from '../FrameTable.vue'
+import MarkdownEditor from '../MarkdownEditor.vue'
 import MarkdownView from '../MarkdownView.vue'
 import UiEmptyState from '../ui/UiEmptyState.vue'
 import UiMasterDetail from '../ui/UiMasterDetail.vue'
@@ -17,9 +22,10 @@ import UiStateIcon from '../ui/UiStateIcon.vue'
 import FileTreeFolder from './FileTreeFolder.vue'
 import SkillPanel from './SkillPanel.vue'
 import {
-  awaiting, fileIcon, filterFolder, findFile, signOffFor, skillName, viewerFor,
+  awaiting, childPath, fileIcon, filterFolder, findFile, folderOf, folderPaths, isFreeFile,
+  renamedPath, signOffFor, skillName, viewerFor,
 } from './fileTree'
-import type { FileNode, FileTree } from './fileTree'
+import type { FileFolder, FileNode, FileTree, FolderAction } from './fileTree'
 
 /**
  * Every file of the engagement, in its folder (framework 1g).
@@ -32,6 +38,12 @@ import type { FileNode, FileTree } from './fileTree'
  * viewer for its kind, and a file no page shows — a working file, a skill's
  * output — is shown here, by the generic viewer. A skill is read here too,
  * and accepted: the agent drafts skills, and a person accepts them (S6).
+ *
+ * Files is the person's own folder: they make folders in it, write a
+ * Markdown file or upload Markdown, text or JSON into one, move a file between
+ * them (from its page, or by dragging it onto a folder), edit a Markdown file
+ * and delete a file. Where a file is filed is not what it says, so a move
+ * leaves its sign-off standing. Inputs takes its files through the import.
  */
 
 const props = defineProps<{ workspace: WorkspaceSummary }>()
@@ -39,6 +51,8 @@ const emit = defineEmits<{ changed: [] }>()
 const route = useRoute()
 const nav = useWorkspaceNav()
 const toast = useToast()
+const confirm = useConfirm()
+const shell = inject(workspaceContextKey, null)
 
 const tree = ref<FileTree | null>(null)
 const loading = ref(false)
@@ -99,7 +113,8 @@ async function skillChanged(name: string) {
 }
 
 onMounted(load)
-watch(() => props.workspace.id, load)
+// An import, or a run, moves the workspace's revision: the tree follows it.
+watch(() => [props.workspace.id, props.workspace.revision], load)
 watch(selected, loadDetail, { immediate: true })
 
 /* --- the generic viewer ------------------------------------------------- */
@@ -165,6 +180,166 @@ async function withdrawFile() {
   }
 }
 
+/* --- folders, and a person's files in them ------------------------------ */
+const paths = computed(() => folderPaths(tree.value))
+const currentFolder = computed(() => (selected.value ? folderOf(tree.value, selected.value.id) : null))
+const free = computed(() => isFreeFile(selected.value))
+const markdown = computed(() => free.value && contentType.value === 'markdown')
+
+/** The one dialog that asks for a name: a folder, a file, or a folder's new name. */
+const naming = ref<{ action: 'new-folder' | 'new-file' | 'rename'; folder: FileFolder } | null>(null)
+const name = ref('')
+const NAMING_TITLE = { 'new-folder': 'New folder', 'new-file': 'New Markdown file', rename: 'Rename folder' }
+const uploadInput = ref<HTMLInputElement | null>(null)
+const uploadInto = ref('')
+
+async function changed(select?: string) {
+  await load()
+  emit('changed')
+  if (select) void nav.replace('files', { file: select })
+}
+
+function act(action: FolderAction, folder: FileFolder) {
+  if (action === 'import') return shell?.requestImport()
+  if (action === 'upload') {
+    uploadInto.value = folder.path ?? ''
+    uploadInput.value?.click()
+    return
+  }
+  if (action === 'remove') return removeFolder(folder)
+  name.value = action === 'rename' ? folder.label : ''
+  naming.value = { action, folder }
+}
+
+async function submitName() {
+  const asked = naming.value
+  if (!asked || !name.value.trim()) return
+  const path = asked.folder.path ?? ''
+  busy.value = true
+  try {
+    if (asked.action === 'new-folder') {
+      await api.post(`${base.value}/files/folders`, { path: childPath(path, name.value) })
+      await changed()
+    } else if (asked.action === 'rename') {
+      await api.patch(`${base.value}/files/folders`, { path, to: renamedPath(path, name.value) })
+      await changed()
+    } else {
+      const made = await api.post<{ id: string }>(`${base.value}/files`, { title: name.value.trim(), folder: path })
+      // A new file opens to be written.
+      editFor.value = made.id
+      await changed(made.id)
+    }
+    naming.value = null
+  } catch (error) {
+    fail(asked.action === 'new-file' ? 'The file was not created' : 'The folder was not changed', error)
+  } finally {
+    busy.value = false
+  }
+}
+
+function removeFolder(folder: FileFolder) {
+  confirm.require({
+    header: 'Remove the folder',
+    message: `Remove the empty folder ${folder.label}?`,
+    icon: 'aw-icon aw-icon-trash-2',
+    acceptProps: { label: 'Remove', severity: 'danger', outlined: true },
+    rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
+    accept: async () => {
+      try {
+        await api.del(`${base.value}/files/folders?path=${encodeURIComponent(folder.path ?? '')}`)
+        await changed()
+      } catch (error) {
+        fail('The folder was not removed', error)
+      }
+    },
+  })
+}
+
+/** Upload what the person chose into the folder they chose it for, one by one. */
+async function uploadChosen(event: Event) {
+  const input = event.target as HTMLInputElement
+  const chosen = Array.from(input.files ?? [])
+  input.value = ''
+  if (!chosen.length) return
+  busy.value = true
+  let last = ''
+  const refused: string[] = []
+  for (const file of chosen) {
+    try {
+      last = (await api.uploadOne<{ id: string }>(`${base.value}/files/upload`, file, { folder: uploadInto.value })).id
+    } catch (error) {
+      refused.push(error instanceof ApiError ? error.message : `${file.name}: ${String(error)}`)
+    }
+  }
+  busy.value = false
+  if (refused.length) {
+    toast.add({ severity: 'warn', summary: `${plural(refused.length, 'file')} not uploaded`, detail: refused.join(' '), life: 8000 })
+  }
+  if (last) await changed(last)
+}
+
+async function moveFile(id: string, path: string) {
+  busy.value = true
+  try {
+    await api.post(`${base.value}/files/${encodeURIComponent(id)}/move`, { folder: path })
+    await changed()
+  } catch (error) {
+    fail('The file was not moved', error)
+  } finally {
+    busy.value = false
+  }
+}
+
+function deleteFile() {
+  const node = selected.value
+  if (!node) return
+  confirm.require({
+    header: 'Delete the file',
+    message: `Delete ${node.title}? It cannot be restored from here.`,
+    icon: 'aw-icon aw-icon-trash-2',
+    acceptProps: { label: 'Delete', severity: 'danger', outlined: true },
+    rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
+    accept: async () => {
+      try {
+        await api.del(`${base.value}/files/${encodeURIComponent(node.id)}`)
+        await load()
+        emit('changed')
+        void nav.replace('files', {})
+      } catch (error) {
+        fail('The file was not deleted', error)
+      }
+    },
+  })
+}
+
+/* --- editing a Markdown file, against the text the person read ---------- */
+const editing = ref(false)
+/** The file to open for writing once it is selected: one just created. */
+const editFor = ref('')
+const draft = ref('')
+watch(detail, value => { draft.value = String(value?.content ?? '') })
+watch(selectedId, id => {
+  editing.value = Boolean(id) && id === editFor.value
+  editFor.value = ''
+})
+const edited = computed(() => editing.value && draft.value !== String(content.value ?? ''))
+
+async function saveText() {
+  const node = selected.value
+  if (!node) return
+  busy.value = true
+  try {
+    await api.patch(`${base.value}/files/${encodeURIComponent(node.id)}`, { content: draft.value, sha1: nativeSha.value })
+    editing.value = false
+    await Promise.all([load(), loadDetail()])
+    emit('changed')
+  } catch (error) {
+    fail('The file was not saved', error)
+  } finally {
+    busy.value = false
+  }
+}
+
 /** What the tree already says about the file, in one line. */
 const facts = computed(() => {
   const node = selected.value
@@ -213,15 +388,27 @@ function when(value: string | null | undefined): string {
             :selected-id="selectedId"
             :searching="Boolean(search.trim())"
             @select="select"
+            @act="act"
+            @move="moveFile"
           />
         </nav>
+        <input
+          ref="uploadInput"
+          type="file"
+          class="upload-input"
+          multiple
+          accept=".md,.markdown,.txt,.json"
+          aria-hidden="true"
+          tabindex="-1"
+          @change="uploadChosen"
+        />
       </template>
 
       <UiEmptyState
         v-if="!selected"
         icon="aw-icon aw-icon-folder-open"
         title="Choose a file"
-        description="Every file of the engagement is in the folder its kind belongs to. A file a page shows opens on that page; one no page shows — a working file, a skill's output — opens here."
+        description="Every file of the engagement is in the folder its kind belongs to. A file a page shows opens on that page; one no page shows — a working file, a skill's output — opens here. Under Files, the folders are yours: make one, write or upload a file into it, or drag a file onto it."
       />
 
       <div v-else class="detail">
@@ -266,6 +453,39 @@ function when(value: string | null | undefined): string {
           />
         </div>
 
+        <div v-if="free" class="placement">
+          <label class="aw-label" for="file-folder">Folder</label>
+          <Select
+            input-id="file-folder"
+            :model-value="currentFolder"
+            :options="paths"
+            size="small"
+            class="placement__folder"
+            :disabled="busy"
+            @update:model-value="(path: string) => path && path !== currentFolder && moveFile(selected!.id, path)"
+          />
+          <span class="grow" />
+          <Button
+            v-if="markdown && !editing"
+            label="Edit"
+            icon="aw-icon aw-icon-pencil"
+            size="small"
+            outlined
+            severity="secondary"
+            :disabled="busy || detailLoading"
+            @click="editing = true"
+          />
+          <Button
+            label="Delete"
+            icon="aw-icon aw-icon-trash-2"
+            size="small"
+            outlined
+            severity="danger"
+            :disabled="busy"
+            @click="deleteFile"
+          />
+        </div>
+
         <SkillPanel v-if="skill" :workspace-id="workspace.id" :name="skill" @changed="skillChanged" />
 
         <!-- The generic viewer: what the file holds, for a file no page shows. -->
@@ -275,7 +495,15 @@ function when(value: string | null | undefined): string {
             <p v-if="incomplete" class="note">
               Written from part of what it names: the coverage below says what it was not given.
             </p>
-            <MarkdownView v-if="contentType === 'markdown'" class="content" :markdown="String(content ?? '')" />
+            <template v-if="contentType === 'markdown' && editing">
+              <MarkdownEditor v-model="draft" class="content" />
+              <div class="edit-actions">
+                <Button label="Save" icon="aw-icon aw-icon-save" size="small" outlined :disabled="busy || !edited" @click="saveText" />
+                <Button label="Cancel" size="small" outlined severity="secondary" :disabled="busy" @click="editing = false; draft = String(content ?? '')" />
+              </div>
+            </template>
+            <MarkdownView v-else-if="contentType === 'markdown' && String(content ?? '').trim()" class="content" :markdown="String(content ?? '')" />
+            <p v-else-if="contentType === 'markdown'" class="aw-type-meta">Nothing written yet.</p>
             <template v-else-if="frame">
               <FrameTable :frame="frame" scroll-height="28rem" />
               <p v-if="rowsWithheld" class="aw-type-meta">{{ plural(rowsWithheld, 'row') }} not kept with the file.</p>
@@ -296,6 +524,33 @@ function when(value: string | null | undefined): string {
         </template>
       </div>
     </UiMasterDetail>
+
+    <Dialog
+      :visible="Boolean(naming)"
+      modal
+      :header="naming ? NAMING_TITLE[naming.action] : ''"
+      :style="{ width: '26rem' }"
+      @update:visible="value => { if (!value) naming = null }"
+    >
+      <form class="naming" @submit.prevent="submitName">
+        <label class="aw-label" for="file-name">{{ naming?.action === 'new-file' ? 'Title' : 'Name' }}</label>
+        <InputText id="file-name" v-model="name" autofocus :disabled="busy" />
+        <p class="aw-type-meta">
+          <template v-if="naming?.action === 'rename'">Everything in it moves with it.</template>
+          <template v-else-if="naming?.folder.path">In {{ naming.folder.path }}.</template>
+          <template v-else>Directly under Files.</template>
+        </p>
+        <div class="naming__actions">
+          <Button label="Cancel" size="small" outlined severity="secondary" :disabled="busy" @click="naming = null" />
+          <Button
+            type="submit"
+            :label="naming?.action === 'rename' ? 'Rename' : 'Create'"
+            size="small"
+            :disabled="busy || !name.trim()"
+          />
+        </div>
+      </form>
+    </Dialog>
   </section>
 </template>
 
@@ -330,4 +585,11 @@ function when(value: string | null | undefined): string {
 .members { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; max-width: var(--aw-measure); }
 .members li { display: flex; align-items: baseline; gap: .75rem; padding: .35rem 0; border-bottom: 1px solid var(--aw-border); }
 .members__title { flex: 1; color: var(--aw-ink); }
+.upload-input { display: none; }
+.placement { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.placement__folder { min-width: 14rem; }
+.edit-actions { display: flex; gap: .5rem; }
+.naming { display: flex; flex-direction: column; gap: .5rem; }
+.naming p { margin: 0; }
+.naming__actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .25rem; }
 </style>

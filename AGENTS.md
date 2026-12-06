@@ -334,7 +334,16 @@ backend/app/
 |                                ``revise_file``) or a person writes, a real
 |                                ``.md`` under ``Files/Working files/``; every
 |                                free file is a draft until a person signs it
-|                                off, the state derived from the signed hash
+|                                off, the state derived from the signed hash.
+|                                Folders under Files are the person's: a
+|                                record's ``folder`` places it (none: its
+|                                default folder), the ones made are kept on
+|                                the manifest (``file_folders``), and a move
+|                                is outside the material hash, so it stales
+|                                nothing and leaves the sign-off standing.
+|                                Create, rename, remove an empty folder, move,
+|                                write a Markdown file, upload Markdown, text
+|                                or JSON
 |- requirement_registers.py    - requirement registers (framework 4d): a
 |                                native file per register, requirements on
 |                                the left, the auditor's result and text
@@ -685,7 +694,11 @@ frontend/src/
    |                             shows (a working file, a skill output, a
    |                             file's records) in the generic viewer here;
    |                             a skill is read, edited and accepted here
-   |                             (``SkillPanel.vue``)
+   |                             (``SkillPanel.vue``). Under Files a person
+   |                             makes, renames and removes folders, writes
+   |                             and uploads files into them, and moves a
+   |                             file by its Folder select or by dragging it
+   |                             onto a folder; Inputs offers the import
    |- review/*                 - the review queue (``/review``): what a
    |                             person still owes a sign-off, by act, each
    |                             opening on its page and signed by its own act

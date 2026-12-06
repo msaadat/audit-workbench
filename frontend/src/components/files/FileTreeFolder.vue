@@ -2,8 +2,8 @@
 import { computed, ref, watch } from 'vue'
 
 import UiStateIcon from '../ui/UiStateIcon.vue'
-import { SIGN_OFF, awaiting, fileIcon, filesIn } from './fileTree'
-import type { FileFolder, FileNode } from './fileTree'
+import { SIGN_OFF, awaiting, fileIcon, filesIn, folderActions, holdsFiles, isFreeFile } from './fileTree'
+import type { FileFolder, FileNode, FolderAction } from './fileTree'
 
 /**
  * One folder of the folder view, its files and its subfolders.
@@ -11,17 +11,77 @@ import type { FileFolder, FileNode } from './fileTree'
  * Open when it holds the selected file, and while searching; otherwise as the
  * reader left it. An empty folder is drawn closed and says so: an engagement
  * with nothing in Fieldwork yet is a fact worth seeing.
+ *
+ * A folder under Files is the person's: its row offers what can be done to
+ * it (a file or folder made or uploaded in it, renamed, removed once empty),
+ * and a free file dragged onto it is moved there. Inputs offers the import.
  */
 const props = defineProps<{ folder: FileFolder; selectedId: string; searching: boolean; depth?: number }>()
-const emit = defineEmits<{ select: [node: FileNode] }>()
+const emit = defineEmits<{
+  select: [node: FileNode]
+  act: [action: FolderAction, folder: FileFolder]
+  move: [fileId: string, path: string]
+}>()
+
+/** The drag carries a free file's id under the app's own type, never as text. */
+const DRAG_TYPE = 'application/x-aw-file'
 
 const all = computed(() => filesIn(props.folder))
 const holdsSelected = computed(() => all.value.some(node => node.id === props.selectedId))
-const open = ref(holdsSelected.value || (props.depth ?? 0) === 0 && all.value.length > 0 && all.value.length <= 12)
+// Files itself opens: it holds the person's folders, which are its point.
+const open = ref(
+  holdsSelected.value
+  || props.folder.path === ''
+  || ((props.depth ?? 0) === 0 && all.value.length > 0 && all.value.length <= 12),
+)
 watch(holdsSelected, value => { if (value) open.value = true })
 const shown = computed(() => open.value || (props.searching && all.value.length > 0))
 const waiting = computed(() => awaiting(props.folder))
 const empty = computed(() => all.value.length === 0)
+const actions = computed(() => folderActions(props.folder))
+/** A folder under Files opens even when empty: a person files into it. */
+const openable = computed(() => !empty.value || typeof props.folder.path === 'string')
+
+const ACTION: Record<FolderAction, { icon: string; label: string }> = {
+  'new-file': { icon: 'aw-icon-file-plus', label: 'New Markdown file in' },
+  upload: { icon: 'aw-icon-upload', label: 'Upload into' },
+  'new-folder': { icon: 'aw-icon-folder-plus', label: 'New folder in' },
+  rename: { icon: 'aw-icon-pencil', label: 'Rename' },
+  remove: { icon: 'aw-icon-trash-2', label: 'Remove the empty folder' },
+  import: { icon: 'aw-icon-cloud-upload', label: 'Import data or documents into' },
+}
+
+/** Acting on a folder opens it, so what is made in it is seen there. */
+function act(action: FolderAction) {
+  if (action !== 'remove' && action !== 'import') open.value = true
+  emit('act', action, props.folder)
+}
+
+/* --- moving a free file by dragging it onto a folder -------------------- */
+const over = ref(false)
+function dragStart(event: DragEvent, node: FileNode) {
+  if (!event.dataTransfer) return
+  event.dataTransfer.setData(DRAG_TYPE, node.id)
+  event.dataTransfer.effectAllowed = 'move'
+}
+function carriesFile(event: DragEvent): boolean {
+  return holdsFiles(props.folder) && Array.from(event.dataTransfer?.types ?? []).includes(DRAG_TYPE)
+}
+function dragOver(event: DragEvent) {
+  if (!carriesFile(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  over.value = true
+}
+function drop(event: DragEvent) {
+  over.value = false
+  if (!carriesFile(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  const id = event.dataTransfer?.getData(DRAG_TYPE)
+  if (id && !props.folder.items.some(node => node.id === id)) emit('move', id, props.folder.path!)
+}
 
 /** A pack's vouchers open with it when one of them is selected. */
 const openPacks = ref(new Set<string>())
@@ -38,18 +98,39 @@ function togglePack(node: FileNode) {
 
 <template>
   <div class="folder" :style="{ '--depth': depth ?? 0 }">
-    <button
-      type="button"
-      class="folder__head"
-      :aria-expanded="shown"
-      :disabled="empty"
-      @click="open = !open"
+    <div
+      class="folder__row"
+      :class="{ over }"
+      @dragover="dragOver"
+      @dragleave="over = false"
+      @drop="drop"
     >
-      <i :class="['aw-icon', shown ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right']" aria-hidden="true" />
-      <span class="folder__label">{{ folder.label }}</span>
-      <span class="folder__count">{{ empty ? 'empty' : all.length }}</span>
-      <span v-if="waiting" class="folder__waiting" :title="`${waiting} awaiting sign-off`">{{ waiting }} open</span>
-    </button>
+      <button
+        type="button"
+        class="folder__head"
+        :aria-expanded="shown"
+        :disabled="!openable"
+        @click="open = !open"
+      >
+        <i :class="['aw-icon', shown ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right']" aria-hidden="true" />
+        <span class="folder__label">{{ folder.label }}</span>
+        <span class="folder__count">{{ empty ? 'empty' : all.length }}</span>
+        <span v-if="waiting" class="folder__waiting" :title="`${waiting} awaiting sign-off`">{{ waiting }} open</span>
+      </button>
+      <span v-if="actions.length" class="folder__actions">
+        <button
+          v-for="action in actions"
+          :key="action"
+          type="button"
+          class="folder__action"
+          :aria-label="`${ACTION[action].label} ${folder.label}`"
+          :title="`${ACTION[action].label} ${folder.label}`"
+          @click="act(action)"
+        >
+          <i :class="['aw-icon', ACTION[action].icon]" aria-hidden="true" />
+        </button>
+      </span>
+    </div>
 
     <div v-if="shown" class="folder__body">
       <FileTreeFolder
@@ -60,7 +141,12 @@ function togglePack(node: FileNode) {
         :searching="searching"
         :depth="(depth ?? 0) + 1"
         @select="node => emit('select', node)"
+        @act="(action, child) => emit('act', action, child)"
+        @move="(id, path) => emit('move', id, path)"
       />
+      <p v-if="empty && holdsFiles(folder)" class="folder__empty">
+        Nothing filed here. Drag a file onto the folder to move it here.
+      </p>
       <template v-for="node in folder.items" :key="node.id">
         <div class="entry-row">
           <button
@@ -78,6 +164,8 @@ function togglePack(node: FileNode) {
             class="entry"
             :class="{ on: node.id === selectedId }"
             :aria-current="node.id === selectedId ? 'page' : undefined"
+            :draggable="isFreeFile(node) ? 'true' : undefined"
+            @dragstart="isFreeFile(node) && dragStart($event, node)"
             @click="emit('select', node)"
           >
             <i :class="['aw-icon', fileIcon(node)]" aria-hidden="true" />
@@ -107,7 +195,25 @@ function togglePack(node: FileNode) {
 
 <style scoped>
 .folder { display: flex; flex-direction: column; }
+.folder__row { display: flex; align-items: center; border-radius: var(--aw-radius-control); }
+.folder__row.over { outline: 1px dashed var(--aw-accent); background: var(--aw-accent-soft); }
+.folder__actions { display: none; gap: .125rem; padding-right: .25rem; }
+.folder__row:hover .folder__actions,
+.folder__row:focus-within .folder__actions { display: inline-flex; }
+.folder__action {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.5rem; height: 1.5rem;
+  border: 0; border-radius: var(--aw-radius-control);
+  background: none; color: var(--aw-muted); cursor: pointer;
+}
+.folder__action:hover { background: var(--aw-panel-wash); color: var(--aw-ink); }
+.folder__action .aw-icon { font-size: var(--aw-text-sm); }
+.folder__empty {
+  margin: 0; padding: .2rem .5rem .3rem calc(1.6rem + var(--depth) * .9rem);
+  color: var(--aw-muted); font-size: var(--aw-text-xs);
+}
 .folder__head {
+  flex: 1; min-width: 0;
   display: flex; align-items: center; gap: .4rem;
   padding: .3rem .4rem;
   padding-left: calc(.4rem + var(--depth) * .9rem);

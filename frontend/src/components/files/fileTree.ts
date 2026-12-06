@@ -44,7 +44,18 @@ export interface FileFolder {
   items: FileNode[]
   folders: FileFolder[]
   count?: number
+  /**
+   * A folder under Files: its path there (`''` for Files itself). Only these
+   * hold a person's files, and only these are written to from this page.
+   */
+  path?: string
+  /** A folder a person made: renamed and removed; the two default ones are not. */
+  editable?: boolean
 }
+
+/** What can be done to a folder from its row in the tree. */
+export type FolderAction = 'new-folder' | 'new-file' | 'upload' | 'rename' | 'remove' | 'import'
+
 
 export interface FileTree {
   folders: FileFolder[]
@@ -163,4 +174,59 @@ export function fileIcon(node: FileNode): string {
   if (node.content_type === 'json') return 'aw-icon-file-code'
   if (node.grain === 'bundle') return 'aw-icon-folder-open'
   return 'aw-icon-file'
+}
+
+/** A folder a person files into: under Files, and not Files itself. */
+export function holdsFiles(folder: FileFolder): boolean {
+  return typeof folder.path === 'string' && folder.path !== ''
+}
+
+/** What a folder's row offers, in the order it is drawn. */
+export function folderActions(folder: FileFolder): FolderAction[] {
+  if (folder.id === 'inputs') return ['import']
+  if (typeof folder.path !== 'string') return []
+  if (folder.path === '') return ['new-folder']
+  const actions: FolderAction[] = ['new-file', 'upload', 'new-folder']
+  if (folder.editable) actions.push('rename')
+  if (folder.editable && !filesIn(folder).length) actions.push('remove')
+  return actions
+}
+
+/** A free file: the one kind a person files, moves and deletes here. */
+export function isFreeFile(node: FileNode | null): boolean {
+  return node?.kind === 'file' && node.mode === 'native'
+}
+
+/** Every folder a file can be filed in, by path, in tree order. */
+export function folderPaths(tree: FileTree | null): string[] {
+  const out: string[] = []
+  const walk = (folder: FileFolder) => {
+    if (holdsFiles(folder)) out.push(folder.path!)
+    folder.folders.forEach(walk)
+  }
+  tree?.folders.forEach(walk)
+  return out
+}
+
+/** The folder under Files that holds this file, or `null`. */
+export function folderOf(tree: FileTree | null, id: string): string | null {
+  let found: string | null = null
+  const walk = (folder: FileFolder) => {
+    if (holdsFiles(folder) && folder.items.some(node => node.id === id)) found = folder.path!
+    folder.folders.forEach(walk)
+  }
+  tree?.folders.forEach(walk)
+  return found
+}
+
+/** The path a new folder takes inside `parent`: Files itself is no prefix. */
+export function childPath(parent: string, name: string): string {
+  const clean = name.trim()
+  return parent ? `${parent}/${clean}` : clean
+}
+
+/** The path a folder takes once renamed: same parent, new last name. */
+export function renamedPath(path: string, name: string): string {
+  const slash = path.lastIndexOf('/')
+  return childPath(slash === -1 ? '' : path.slice(0, slash), name)
 }

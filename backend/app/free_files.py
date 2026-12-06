@@ -33,8 +33,20 @@ kind declares. A result frame larger than :data:`MAX_TABLE_ROWS` keeps its
 leading rows and says how many it withheld, for the reason ``rows_withheld``
 exists everywhere else — a truncated table must never read as the whole.
 
-Binary content (an xlsx, a docx) and the folder view are the rest of 1f and
-1g, and are not here yet.
+**Folders** (the full folder UI, step 7). A free file sits in a folder under
+``Files/``: ``Working files`` for Markdown and ``Skill outputs`` for the rest
+until a person files it elsewhere, which sets its ``folder`` — a
+``/``-joined path such as ``Follow-ups/Sales`` — and moves its content file
+there. Where a file is filed is not what it says: neither ``folder`` nor
+``path`` is in its material projection, so a move stales nothing derived from
+it and leaves its sign-off standing. A folder exists while a file is in it or
+a person made it (``workspace.file_folders``, on the manifest, so an empty
+one outlives its last file). The two default folders are where new files
+land, so they are never renamed or removed. A person may create a Markdown
+file in any folder, and upload Markdown, plain text or JSON into one; data and
+documents are imported into Inputs instead, as before.
+
+Binary content (an xlsx, a docx) is the rest of 1f, and is not here yet.
 """
 
 from __future__ import annotations
@@ -49,7 +61,7 @@ import polars as pl
 
 from . import artifact_provenance
 from .explore import frame_payload
-from .workspaces import Workspace, WorkspaceError, _editor_id
+from .workspaces import _NATIVE_STORES, _UNSAFE_NAME, Workspace, WorkspaceError, _editor_id
 
 CONTENT_TYPES = ("json", "table", "markdown")
 #: The content types a run or a person may write and revise as text. A skill's
@@ -316,6 +328,208 @@ def remove(workspace: Workspace, file_id: str) -> None:
     workspace.save()
 
 
+# ------------------------------------------------------------------ folders
+_STORE = _NATIVE_STORES["files"]
+#: Where new files land, and so never renamed or removed.
+DEFAULT_FOLDERS = (_STORE.text_folder, _STORE.folder)
+MAX_FOLDER_DEPTH = 4
+MAX_FOLDER_NAME = 80
+#: What may be uploaded into a folder, by extension. Anything else is data or
+#: a document, imported into Inputs.
+UPLOAD_TYPES = {".md": "markdown", ".markdown": "markdown", ".txt": "markdown", ".json": "json"}
+MAX_UPLOAD_BYTES = MAX_JSON_CHARACTERS * 4
+
+
+def folder_path(value: object) -> str:
+    """A folder path as stored: segments trimmed, each a name a file system
+    takes, none hidden, none another store's folder at the top. Refused
+    rather than repaired, so the folder a person named is the one they get."""
+
+    segments = [segment.strip() for segment in str(value or "").replace("\\", "/").split("/")]
+    segments = [segment for segment in segments if segment]
+    if not segments:
+        raise WorkspaceError("Name the folder.")
+    if len(segments) > MAX_FOLDER_DEPTH:
+        raise WorkspaceError(f"A folder is at most {MAX_FOLDER_DEPTH} levels deep.")
+    for segment in segments:
+        if segment in (".", "..") or segment.startswith("."):
+            raise WorkspaceError(f"'{segment}' cannot name a folder.")
+        if _UNSAFE_NAME.search(segment) or segment.endswith("."):
+            raise WorkspaceError(
+                f"'{segment}' cannot name a folder: leave out \\ / : * ? \" < > | and a final dot."
+            )
+        if len(segment) > MAX_FOLDER_NAME:
+            raise WorkspaceError(f"A folder's name is at most {MAX_FOLDER_NAME} characters.")
+    reserved = {
+        store.folder.lower() for store in _NATIVE_STORES.values() if store is not _STORE
+    }
+    if segments[0].lower() in reserved:
+        raise WorkspaceError(f"'{segments[0]}' is where the app keeps its own files.")
+    return "/".join(segments)
+
+
+def folder_of(record: Mapping) -> str:
+    """The folder a free file is in."""
+
+    return _STORE.folder_for(record)
+
+
+def folders(workspace: Workspace) -> list[str]:
+    """Every folder under Files: the defaults, the ones a person made, and
+    each one a file is in, with the folders above them."""
+
+    found: dict[str, str] = {}
+
+    def keep(path: str) -> None:
+        parts = path.split("/")
+        for depth in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:depth])
+            found.setdefault(prefix.lower(), prefix)
+
+    for path in DEFAULT_FOLDERS:
+        keep(path)
+    for path in workspace.file_folders:
+        keep(path)
+    for record in workspace.files:
+        keep(folder_of(record))
+    return sorted(found.values(), key=str.lower)
+
+
+def _known(workspace: Workspace, path: str) -> str | None:
+    """The folder as it is spelled, when one by this name exists."""
+
+    return next((value for value in folders(workspace) if value.lower() == path.lower()), None)
+
+
+def _within(path: str, folder: str) -> bool:
+    return path.lower() == folder.lower() or path.lower().startswith(folder.lower() + "/")
+
+
+def create_folder(workspace: Workspace, path: object) -> str:
+    path = folder_path(path)
+    if _known(workspace, path) is not None:
+        raise WorkspaceError(f"There is already a folder '{path}'.")
+    workspace.file_folders = sorted({*workspace.file_folders, path}, key=str.lower)
+    workspace.save()
+    return path
+
+
+def rename_folder(workspace: Workspace, path: object, to: object) -> str:
+    """Rename or move a folder a person made, with every file and folder in it."""
+
+    source = _known(workspace, folder_path(path))
+    if source is None:
+        raise WorkspaceError(f"Folder '{path}' not found.")
+    if any(_within(default, source) for default in DEFAULT_FOLDERS):
+        raise WorkspaceError(f"'{source}' is where new files land; it is not renamed.")
+    target = folder_path(to)
+    if _within(target, source):
+        raise WorkspaceError("A folder cannot be moved into itself.")
+    if _known(workspace, target) is not None:
+        raise WorkspaceError(f"There is already a folder '{target}'.")
+    if len(target.split("/")) + max(
+        len(value.split("/")) - len(source.split("/")) for value in folders(workspace)
+        if _within(value, source)
+    ) > MAX_FOLDER_DEPTH:
+        raise WorkspaceError(f"A folder is at most {MAX_FOLDER_DEPTH} levels deep.")
+
+    def moved(value: str) -> str:
+        return target + value[len(source):]
+
+    for record in workspace.files:
+        current = folder_of(record)
+        if _within(current, source):
+            record["folder"] = moved(current)
+    workspace.file_folders = sorted(
+        {moved(value) if _within(value, source) else value for value in workspace.file_folders}
+        | {target},
+        key=str.lower,
+    )
+    workspace.save()
+    return target
+
+
+def remove_folder(workspace: Workspace, path: object) -> None:
+    """Remove an empty folder a person made, and the empty folders in it."""
+
+    folder = _known(workspace, folder_path(path))
+    if folder is None:
+        raise WorkspaceError(f"Folder '{path}' not found.")
+    if any(_within(default, folder) for default in DEFAULT_FOLDERS):
+        raise WorkspaceError(f"'{folder}' is where new files land; it is not removed.")
+    held = [record for record in workspace.files if _within(folder_of(record), folder)]
+    if held:
+        raise WorkspaceError(
+            f"'{folder}' holds {len(held)} file{'s' if len(held) != 1 else ''}; "
+            "move or delete them first."
+        )
+    workspace.file_folders = [value for value in workspace.file_folders if not _within(value, folder)]
+    workspace.save()
+
+
+def move(workspace: Workspace, file_id: str, folder: object) -> dict:
+    """File a free file in another folder. Its content and hash are unchanged."""
+
+    item = get(workspace, file_id)
+    target = _known(workspace, folder_path(folder))
+    if target is None:
+        raise WorkspaceError(f"Folder '{folder}' not found; create it first.")
+    if target == _STORE.default_folder(item):
+        item.pop("folder", None)
+    else:
+        item["folder"] = target
+    workspace.save()
+    return item
+
+
+def _place(workspace: Workspace, record: dict, folder: object) -> dict:
+    """A new record filed in ``folder`` (or its default folder when none)."""
+
+    if folder is None or str(folder).strip() == "":
+        return record
+    target = _known(workspace, folder_path(folder))
+    if target is None:
+        raise WorkspaceError(f"Folder '{folder}' not found; create it first.")
+    if target != _STORE.default_folder(record):
+        record["folder"] = target
+    return record
+
+
+def create(workspace: Workspace, *, title: str, folder: object = None, content: str = "") -> dict:
+    """A Markdown file a person writes: a draft until they sign it off."""
+
+    record = build(title=title, content=str(content or ""), content_type="markdown")
+    return add(workspace, _place(workspace, record, folder))
+
+
+def upload(workspace: Workspace, *, filename: str, data: bytes, folder: object = None) -> dict:
+    """A Markdown, text or JSON file a person uploads into a folder."""
+
+    name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    stem, dot, extension = name.rpartition(".")
+    content_type = UPLOAD_TYPES.get(f".{extension.lower()}") if dot else None
+    if content_type is None:
+        raise WorkspaceError(
+            f"'{name}' is not Markdown, text or JSON. Import data and documents into "
+            "Inputs instead."
+        )
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise WorkspaceError(f"'{name}' is too large to file here.")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise WorkspaceError(f"'{name}' is not UTF-8 text.") from error
+    if content_type == "json":
+        try:
+            content: object = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise WorkspaceError(f"'{name}' is not valid JSON: {error.msg}.") from error
+    else:
+        content = text
+    record = build(title=stem or name, content=content, content_type=content_type)
+    return add(workspace, _place(workspace, record, folder))
+
+
 def summary(item: Mapping) -> dict:
     """What a listing shows: everything but the content itself."""
 
@@ -331,11 +545,23 @@ def summary(item: Mapping) -> dict:
             "id", "title", "output_kind", "content_type", "skill", "input_refs",
             "provenance", "created", "updated",
         )
-    } | size | {"review": review_state(item)}
+    } | size | {"folder": folder_of(item)} | {"review": review_state(item)}
 
 
 __all__ = [
     "CONTENT_TYPES",
+    "DEFAULT_FOLDERS",
+    "MAX_UPLOAD_BYTES",
+    "UPLOAD_TYPES",
+    "create",
+    "create_folder",
+    "folder_of",
+    "folder_path",
+    "folders",
+    "move",
+    "remove_folder",
+    "rename_folder",
+    "upload",
     "MAX_TABLE_ROWS",
     "REVIEW_STATES",
     "TEXT_TYPES",

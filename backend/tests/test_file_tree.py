@@ -75,7 +75,9 @@ def test_the_tree_puts_each_file_in_its_kinds_folder(workspace_with_data):
     # The auditor's files sit where they are stored, and open in the generic viewer.
     files = _folder(tree, "files")
     assert files["items"] == [] and files["count"] == 2
-    working, outputs = files["folders"]
+    # In name order, as any folder's folders are.
+    outputs, working = files["folders"]
+    assert (outputs["label"], working["label"]) == ("Skill outputs", "Working files")
     assert [item["title"] for item in working["items"]] == ["Request list"]
     assert [item["title"] for item in outputs["items"]] == ["Customer count"]
     assert working["items"][0]["viewer"] is None
