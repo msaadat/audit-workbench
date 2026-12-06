@@ -245,7 +245,9 @@ def _build(workspace: Workspace) -> dict:
         entries.append(_entry(
             "skill", meta["name"], meta["name"], meta,
             body=str(meta.get("description") or ""),
-            status=f"{meta.get('mode')} · {meta.get('scope')}",
+            # Leads with the acceptance, as a file leads with its sign-off, so
+            # ``statuses: ["draft"]`` lists what awaits the auditor.
+            status=f"{meta.get('status') or 'accepted'} · {meta.get('mode')} · {meta.get('scope')}",
         ))
     for item in workspace.files:
         # The status leads with the review state, so ``statuses: ["draft"]``

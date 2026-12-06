@@ -63,6 +63,28 @@ export const SIGN_OFF: Record<FileSignOff, { state: UiState; label: string } | n
   not_applicable: null,
 }
 
+/**
+ * A file's sign-off in its kind's own words. A skill is not signed off but
+ * accepted: the agent drafts one, and a draft is what no person has accepted
+ * (framework S6).
+ */
+export function signOffFor(node: FileNode): { state: UiState; label: string } | null {
+  const base = SIGN_OFF[node.sign_off]
+  if (!base || node.kind !== 'skill') return base
+  const words: Partial<Record<FileSignOff, string>> = {
+    open: 'Draft, awaits acceptance',
+    signed: 'Accepted',
+    unverified: 'Accepted',
+    changed_since: 'Changed since accepted',
+  }
+  return { ...base, label: words[node.sign_off] ?? base.label }
+}
+
+/** The skill a file in the Skills folder is, or `null` for any other file. */
+export function skillName(node: FileNode | null): string | null {
+  return node?.kind === 'skill' ? instance(node) : null
+}
+
 /** The record id inside a projected file's id: `document.D1` → `D1`. */
 function instance(node: FileNode): string {
   const dot = node.id.indexOf('.')

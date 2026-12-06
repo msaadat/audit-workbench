@@ -15,8 +15,9 @@ import UiEmptyState from '../ui/UiEmptyState.vue'
 import UiMasterDetail from '../ui/UiMasterDetail.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
 import FileTreeFolder from './FileTreeFolder.vue'
+import SkillPanel from './SkillPanel.vue'
 import {
-  SIGN_OFF, awaiting, fileIcon, filterFolder, findFile, viewerFor,
+  awaiting, fileIcon, filterFolder, findFile, signOffFor, skillName, viewerFor,
 } from './fileTree'
 import type { FileNode, FileTree } from './fileTree'
 
@@ -29,7 +30,8 @@ import type { FileNode, FileTree } from './fileTree'
  * the vouchers cut from it. Selecting a file says what it is and where its
  * sign-off stands; a file a page shows opens on that page, which is the
  * viewer for its kind, and a file no page shows — a working file, a skill's
- * output, a skill — is shown here, by the generic viewer.
+ * output — is shown here, by the generic viewer. A skill is read here too,
+ * and accepted: the agent drafts skills, and a person accepts them (S6).
  */
 
 const props = defineProps<{ workspace: WorkspaceSummary }>()
@@ -51,7 +53,8 @@ const selectedId = computed(() => String(route.query.file ?? ''))
 const selected = computed(() => findFile(tree.value, selectedId.value))
 const folders = computed(() => (tree.value?.folders ?? []).map(folder => filterFolder(folder, search.value)))
 const viewer = computed(() => (selected.value ? viewerFor(selected.value) : null))
-const signOff = computed(() => (selected.value ? SIGN_OFF[selected.value.sign_off] : null))
+const signOff = computed(() => (selected.value ? signOffFor(selected.value) : null))
+const skill = computed(() => skillName(selected.value))
 const waiting = computed(() => (tree.value?.folders ?? []).reduce((sum, folder) => sum + awaiting(folder), 0))
 
 function fail(summary: string, error: unknown) {
@@ -72,7 +75,8 @@ async function load() {
 async function loadDetail() {
   detail.value = null
   const node = selected.value
-  if (!node) return
+  // A skill is read by its own panel.
+  if (!node || skillName(node)) return
   detailLoading.value = true
   try {
     detail.value = await api.get<Record<string, unknown>>(`${base.value}/files/${encodeURIComponent(node.id)}`)
@@ -85,6 +89,13 @@ async function loadDetail() {
 
 function select(node: FileNode) {
   void nav.replace('files', { file: node.id })
+}
+
+/** A skill saved or accepted: its state in the tree moved, and a renamed one moved with it. */
+async function skillChanged(name: string) {
+  await load()
+  emit('changed')
+  if (name !== skill.value) void nav.replace('files', { file: `skill.${name}` })
 }
 
 onMounted(load)
@@ -232,7 +243,7 @@ function when(value: string | null | undefined): string {
 
         <div v-if="signOff" class="sign-off" :data-state="selected.sign_off">
           <UiStateIcon :state="signOff.state" :label="signOff.label" show-label />
-          <span v-if="selected.mode !== 'native' && selected.sign_off !== 'signed'" class="aw-type-meta">
+          <span v-if="selected.mode !== 'native' && !skill && selected.sign_off !== 'signed'" class="aw-type-meta">
             <template v-if="counts">{{ counts }}. </template>{{ selected.grain === 'bundle' ? 'Signed off record by record on its page.' : 'Signed off on its page.' }}
           </span>
           <span class="grow" />
@@ -255,8 +266,10 @@ function when(value: string | null | undefined): string {
           />
         </div>
 
+        <SkillPanel v-if="skill" :workspace-id="workspace.id" :name="skill" @changed="skillChanged" />
+
         <!-- The generic viewer: what the file holds, for a file no page shows. -->
-        <template v-if="!viewer">
+        <template v-else-if="!viewer">
           <div v-if="detailLoading" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the file…</div>
           <template v-else-if="detail">
             <p v-if="incomplete" class="note">

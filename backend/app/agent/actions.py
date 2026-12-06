@@ -60,6 +60,7 @@ from .. import (
     validation,
     working_papers,
 )
+from .. import skills as skills_store
 from ..field_names import resolve_columns
 from ..workspaces import (
     JOIN_TYPES,
@@ -273,6 +274,16 @@ def allocate_create_id(action: dict) -> None:
         args["id"] = rcm_files.new_matrix_id()
     elif not args.get("id") and action["type"] == "create_file":
         args["id"] = free_files.new_file_id()
+    elif not args.get("id") and action["type"] == "draft_skill":
+        # A skill is named by its own SKILL.md; one that names nothing fails
+        # when it runs, with the validator's reason.
+        try:
+            front, _instructions = skills_store.parse_skill_md(str(args.get("skill_md") or ""))
+            name = str(front.get("name") or "").strip()
+        except WorkspaceError:
+            name = ""
+        if name:
+            args["id"] = name
     elif not args.get("id") and action["type"] in {"create_validation_rules", "create_custom_analysis"}:
         args["id"] = uuid.uuid4().hex[:10]
     if action["type"] == "create_document_test":
@@ -292,6 +303,7 @@ CREATE_TARGET_KINDS = {
     "draft_finding_from_observation": "finding",
     "create_requirement_register": "requirement_register",
     "create_file": "file",
+    "draft_skill": "skill",
 }
 
 # Some mutation actions write to a stable singleton rather than allocating an
@@ -464,6 +476,11 @@ def artifact_snapshot(workspace: Workspace, kind: str, item_id: str) -> dict | N
                 "name", "description", "mode", "output_kind", "inputs", "instructions",
                 "schema", "version", "scope",
             )},
+            # A draft is the agent's until a person accepts it (S6); the agent
+            # may revise its draft and run it, never accept it.
+            "status": skills.status(definition["meta"]),
+            **({"script": definition["script"]} if definition.get("script") else {}),
+            **({"example": definition["example"]} if definition.get("example") else {}),
             # A skill is run, not produced, so no outcome lists it among what it
             # makes; the record says how to run it instead.
             "run_with": {
@@ -531,6 +548,14 @@ def expected_postcondition(action: dict) -> dict:
             "kind": _FILE_CREATE_KINDS[type_], "id": args.get("id"),
             "fields": {"title": str(args.get("title") or "").strip()},
         }
+    if type_ == "draft_skill":
+        try:
+            version = skills_store.validate_definition(
+                str(args.get("skill_md") or ""), schema=args.get("schema"), script=args.get("script"),
+            )["version"]
+        except WorkspaceError:
+            version = None
+        return {"kind": "skill", "id": args.get("id"), "fields": {"version": version, "status": "draft"}}
     if type_ == "revise_file":
         return {"fields": {
             **({"content": args["content"]} if args.get("content") is not None else {}),
@@ -1103,6 +1128,7 @@ def _reconcile(workspace: Workspace, action: dict) -> str:
     if action["type"] == "create_join":
         create_kinds[action["type"]] = "table"
     create_kinds.update(_FILE_CREATE_KINDS)
+    create_kinds["draft_skill"] = "skill"
     if action["type"] in create_kinds:
         identity = args.get("name") if action["type"] == "create_join" else args.get("id")
         existing = artifact_snapshot(workspace, create_kinds[action["type"]], str(identity or ""))
@@ -1712,9 +1738,45 @@ def _revise_file(workspace, action, run, file_id) -> dict:
     )
 
 
+# -- skills the agent drafts (framework S6) -----------------------------------
+#
+# The agent drafts a skill's SKILL.md and schema (or script), runs the draft
+# on a sample through ``skills.ran``, and shows the result. A person accepts
+# it — adjusted or as it stands, optionally keeping an output as its example —
+# on the Files page; no action accepts one, and none writes over a skill a
+# person has accepted.
+def _draft_skill(workspace, action, run, _target_id) -> dict:
+    args = action.get("args") or {}
+    meta = skills_store.save_skill(
+        workspace,
+        skill_md=str(args.get("skill_md") or ""),
+        schema=args.get("schema"),
+        script=args.get("script"),
+        by_run={"run_id": run["id"], "action": action["type"]},
+    )
+    definition = skills_store.load_skill(workspace, meta["name"], scope="workspace")
+    return _receipt(
+        action, artifact_snapshot(workspace, "skill", meta["name"]),
+        refs=[f"skill:{meta['name']}"],
+        result={
+            "name": meta["name"],
+            "version": meta["version"],
+            "status": meta["status"],
+            "mode": meta["mode"],
+            "inputs": definition["inputs"],
+            "note": (
+                "Saved as a draft. To try it, run skills.ran with skill:"
+                f"{meta['name']} and a sample input the auditor named; the "
+                "auditor accepts it on the Files page."
+            ),
+        },
+    )
+
+
 _FILE_ACTIONS = {
     "create_file": _create_file,
     "revise_file": _revise_file,
+    "draft_skill": _draft_skill,
 }
 
 _register(
@@ -1724,6 +1786,17 @@ _register(
     "from. It is a draft until the auditor signs it off",
     "create", required=("title", "content"),
     properties={"title": STR, "content": STR, "output_kind": STR, "input_refs": ARR_STR},
+)
+_register(
+    "draft_skill",
+    "Draft a skill, or revise your own draft: skill_md is SKILL.md — front "
+    "matter (name, description, mode single|script|over_notes, output_kind, "
+    "inputs [{name, kind document|table|artifact, max}], note_fields for "
+    "over_notes) then the instructions; schema is the answer's JSON Schema "
+    "(single, over_notes); script is a script skill's Polars. A draft until "
+    "the auditor accepts it; never replaces an accepted skill",
+    "create", required=("skill_md",),
+    properties={"skill_md": STR, "schema": OBJ, "script": STR},
 )
 _register(
     "revise_file",

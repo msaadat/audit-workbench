@@ -1,6 +1,6 @@
 """Sign-off, read the same way for every kind that has one (framework 1e).
 
-Five kinds carry a person's sign-off, and they are five different acts:
+Six kinds carry a person's sign-off, and they are six different acts:
 
 - an RCM row is **reviewed** — someone other than its preparer has read the
   risk and the control it states (``review_status``);
@@ -11,7 +11,9 @@ Five kinds carry a person's sign-off, and they are five different acts:
   rules that produce results (``approved_by``, ``approved_by_kind``);
 - a document's analysis is **reviewed** — the reading the pipeline made of it
   has been checked (``review_state``);
-- a free file is **signed off** as it now reads (``sign_off``).
+- a free file is **signed off** as it now reads (``sign_off``);
+- a skill is **accepted** — the agent drafts skills, and a draft is what a
+  person has not yet accepted (``accepted``, at the skill's version).
 
 Each keeps its own fields and its own write path, because the acts differ: a
 confirmed finding goes into the report, a reviewed row does not change what
@@ -73,6 +75,9 @@ ACTS: dict[str, Act] = {
     "cycle_ruleset": Act("cycle_ruleset", "approved", "Approved", withdrawable=False),
     "document_analysis": Act("document_analysis", "reviewed", "Reviewed"),
     "file": Act("file", "signed_off", "Signed off"),
+    # Accepting is changed by editing the skill, or by removing it; there is
+    # no state to fall back to, because a person's save is itself acceptance.
+    "skill": Act("skill", "accepted", "Accepted", withdrawable=False),
 }
 
 
@@ -284,12 +289,37 @@ def _file(workspace: Workspace, item_id: str, ref: str) -> dict:
     )
 
 
+def _skill(workspace: Workspace, item_id: str, ref: str) -> dict:
+    from . import skills
+
+    meta = skills.load_skill(workspace, item_id)["meta"]
+    accepted = meta.get("accepted") if isinstance(meta.get("accepted"), Mapping) else None
+    now = str(meta.get("version") or "")
+    draft = bool(meta.get("draft"))
+    if accepted is None and not draft:
+        # Saved by a person before acceptance was recorded: the agent never
+        # writes over such a skill, so its current version is theirs.
+        produced = (meta.get("provenance") or {}).get("produced_by") or {}
+        accepted = {"user_id": produced.get("user_id"), "at": meta.get("updated"), "version": now}
+    return _projection(
+        ref, ACTS["skill"],
+        state=_state(not draft and accepted is not None, (accepted or {}).get("version"), now),
+        prepared_by=_prepared_by("skill", meta),
+        by=(accepted or {}).get("user_id"),
+        at=(accepted or {}).get("at"),
+        sha1_at_sign_off=(accepted or {}).get("version"),
+        sha1=now,
+        detail={"status": skills.status(meta), "scope": meta.get("scope")},
+    )
+
+
 _READERS = {
     "rcm": _rcm,
     "finding": _finding,
     "cycle_ruleset": _cycle_ruleset,
     "document_analysis": _document_analysis,
     "file": _file,
+    "skill": _skill,
 }
 
 
@@ -408,6 +438,10 @@ def sign(workspace: Workspace, ref: str, *, sha1: str | None = None) -> dict:
         from . import free_files
 
         free_files.sign_off(workspace, item_id)
+    elif kind == "skill":
+        from . import skills
+
+        skills.accept(workspace, item_id, version=current["sha1"])
     return of(workspace.reload(), ref)
 
 

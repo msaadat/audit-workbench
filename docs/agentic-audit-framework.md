@@ -134,7 +134,7 @@ following fields:
 | `produced_by` | a person, or a run with its capability, unit, worker and that worker's hash | `artifact_provenance.py`; executors stamp it on commit |
 | `derived_from` | the inputs it was made from, each as `{ref: sha}` | the same block; `artifact_currency.py` gives `current`, `stale`, `unstamped` or `unverifiable` |
 | `revision` | optimistic concurrency | the workspace revision in `workspace.sqlite` |
-| sign-off | prepared by, reviewed by, when, and whether the content changed since | `sign_off.py`: five acts read in one shape, each kind keeping its own write path (1e) |
+| sign-off | prepared by, reviewed by, when, and whether the content changed since | `sign_off.py`: six acts read in one shape, each kind keeping its own write path (1e; the sixth, a skill accepted, came with S6) |
 
 A file joins in one of four modes (`artifact_kinds.FILE_MODES`):
 
@@ -271,7 +271,7 @@ widened once, for every reader.
 - **Sharing beyond one auditor is a publishing step.** In multi-user mode, a
   skill offered to others goes through an admin review. (Not built.)
 
-**Writing a skill with the agent (S6, not built).** Skills are user-authored
+**Writing a skill with the agent (S6, [built](#s6-built-writing-a-skill-with-the-agent-6-december-2026)).** Skills are user-authored
 with the agent's help; they are not self-modifying agent behaviour:
 
 1. The agent drafts `SKILL.md` and the schema.
@@ -842,11 +842,11 @@ built only as far as that path needs before it is widened.
 | 0 | **Steering-loop spike** | Done: [Step 0 result](#step-0-result-3-december-2026), then the wider [step 6d run](#step-6d-result-5-december-2026) | — |
 | 1 | **File model and provenance**: one metadata contract and a file index over the existing sidecars | Built | — |
 | 2 | **Criteria and procedures separated from the RCM** | Built as the `criteria` interface (4c); the RCM-shaped remnants are listed under section 2 | 1's ref grammar |
-| 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | Built: `single`, `script` and `over_notes` skills ([S4](#s4-built-a-skill-over-section-notes-6-december-2026)). A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026). Writing a skill with the agent (S6) moves to step 7 | 1; section notes for document skills |
+| 3 | **One capability contract, output as files**: built-in capabilities and skills share the scheduler, budgets, manifests and replay | Built: `single`, `script` and `over_notes` skills ([S4](#s4-built-a-skill-over-section-notes-6-december-2026)). A checklist needs no skill: it is [made natively](#a-checklist-from-a-document-natively-6-december-2026). Writing a skill with the agent (S6) was built as part of step 7 | 1; section notes for document skills |
 | 4 | **Files define the graph** | Built (4a–4f) | 2, 3 |
 | 5 | **The checklist file set**: a branch-visit checklist audit and a gap assessment, each run end to end with no RCM code | The branch-visit checklist audit has run end to end on the real model ([result](#step-5-result-a-branch-checklist-audit-6-december-2026)); and so has the gap assessment ([result](#step-5-result-a-gap-assessment-6-december-2026)) | 2, 3, 4 |
-| 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | In progress (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
-| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Not started | 1–6 |
+| 6 | **The agent over the layers**: tools for files, running a capability or skill, bringing a file current, asking the auditor | Done (see [Step 6 in chunks](#step-6-in-chunks-the-agent-over-the-layers)); started before step 5, which it does not depend on | 1, 3, 4, spike |
+| 7 | **On top**: skill authoring with the agent, workstreams, connectors, sign-off UI, the full folder UI | Started: skill authoring with the agent is built ([S6](#s6-built-writing-a-skill-with-the-agent-6-december-2026)) | 1–6 |
 
 ### Step 1 in chunks: the file model
 
@@ -971,7 +971,7 @@ whole path has now run once end to end on the real model
 | S3 | **`script` mode.** The skill's Polars runs in the sandbox over the named tables. The result is capped at 10,000 rows, reporting `rows_withheld` | Built |
 | S4 | **`over_notes` mode.** A skill names its documents and the note fields it wants, receives their section notes, and supplies only the reduction | Built ([below](#s4-built-a-skill-over-section-notes-6-december-2026)) |
 | S5 | **The checklist skill:** "checklist from a policy", writing a requirement register. The note schema already carries `evidence_expected` for it | **Not needed as a skill**: made natively (6 December 2026). A skill that refines the extracted list comes back only if the raw list proves too rough |
-| S6 | **Writing a skill with the agent** | **Not built**; step 6 is done, so it is unblocked, and it is step 7's "skill authoring with the agent" |
+| S6 | **Writing a skill with the agent** | Built ([below](#s6-built-writing-a-skill-with-the-agent-6-december-2026)) |
 
 Open in S2: with two documents named, the first can use the whole budget and
 the second be withheld entirely. The output says so, but the budget is not
@@ -1018,6 +1018,45 @@ wants and reduces what the pipeline already read.
 Tested in `tests/test_skill_over_notes.py` on the scripted model, including the
 budget cut, a citation no note carries, and a document without notes. Not yet
 run on the real model.
+
+### S6 built: writing a skill with the agent (6 December 2026)
+
+The four steps of the design, with the person's act kept the person's:
+
+1. **The agent drafts.** `draft_skill` (through `run_action`) takes `skill_md`,
+   and `schema` or `script`. The store saves it as a **draft**
+   (`skills.save_skill(..., by_run=...)`): in the workspace only, stamped as
+   the run's, and refused over a skill a person has accepted, in either scope
+   — the agent drafts a change under another name or tells the auditor what
+   to change. It may revise its own draft.
+2. **It runs the draft on a sample.** No new tool: `skills.ran` with
+   `skill:<name>` and the input the auditor named, as for any skill. The
+   output is a free file filed against the draft's version.
+3. **The auditor adjusts it and saves it.** A person's save accepts the
+   version saved, a draft saved unchanged included. The Files page reads a
+   skill in place (`SkillPanel.vue`): its `SKILL.md`, schema or script,
+   editable, and its outputs.
+4. **The accepted output becomes the example.** Accepting
+   (`POST /skills/<name>/accept`, with the `version` read; 409 if it moved)
+   can take one of the skill's outputs as `example.json` — the inputs it was
+   run on, the output, and the version that produced it. The example is part
+   of the skill's version, so keeping one is a new version, the person's.
+
+**Acceptance is the sixth sign-off act.** `sign_off` reads a skill as
+`accepted` at its version: a draft is `open`, so the folder view counts it
+among what awaits a person and the index status leads with `draft`. It is not
+withdrawn — a skill is changed by editing it. A skill a person saved before
+acceptance was recorded reads as accepted at its current version, since the
+agent never writes over one. The prompt gained one sentence: draft, try on a
+sample, show the result, and say it awaits acceptance.
+
+Not built here: the example is kept but nothing checks a later version
+against it yet (the "regression check" of section 3). Tested in
+`tests/test_skill_authoring.py` (the loop drafting and trying a skill,
+scripted) and `fileTree.test.ts`; checked in the running app on a scratch copy
+of expenses: a drafted script skill read as awaiting acceptance, was accepted
+with its trial output as the example, then edited and saved. Not yet run on a
+real model.
 
 ### A checklist from a document, natively (6 December 2026)
 

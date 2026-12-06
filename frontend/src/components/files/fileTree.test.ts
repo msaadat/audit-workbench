@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { awaiting, filterFolder, findFile, viewerFor } from './fileTree'
+import { awaiting, filterFolder, findFile, signOffFor, skillName, viewerFor } from './fileTree'
 import type { FileFolder, FileNode } from './fileTree'
 
 function node(over: Partial<FileNode>): FileNode {
@@ -49,5 +49,15 @@ describe('the folder view', () => {
     expect(found.items.map(item => item.id)).toEqual(['document.D1'])
     expect(found.items[0].children?.map(item => item.id)).toEqual(['document.D2'])
     expect(filterFolder(inputs, 'nothing').items).toEqual([])
+  })
+
+  it('reads a skill as accepted, or as a draft awaiting acceptance', () => {
+    const draft = node({ id: 'skill.customer-count', kind: 'skill', sign_off: 'open' })
+    expect(skillName(draft)).toBe('customer-count')
+    expect(skillName(note)).toBeNull()
+    expect(signOffFor(draft)).toEqual({ state: 'not_started', label: 'Draft, awaits acceptance' })
+    expect(signOffFor({ ...draft, sign_off: 'signed' })?.label).toBe('Accepted')
+    // Every other kind keeps the sign-off words.
+    expect(signOffFor(note)?.label).toBe('Changed since sign-off')
   })
 })

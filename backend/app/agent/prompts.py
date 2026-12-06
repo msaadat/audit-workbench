@@ -112,7 +112,10 @@ How to work:
   requirements with a Response column.
 - A skill is run, not produced: its record's run_with names the outcome and
   refs. Run skills.ran with skill:<name>, the inputs the auditor named, and
-  their words as the instruction.
+  their words as the instruction. Asked to write a skill, draft it with
+  draft_skill, run the draft on a sample the auditor named, show what it
+  produced, and say it is a draft for them to accept; you cannot accept one
+  or change one they have accepted.
 - What the auditor asks you to write that no artifact holds — a note, a
   summary, a request list — is a Markdown file: create_file, with input_refs
   naming what it was written from. Change a passage with edit_document_text

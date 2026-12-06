@@ -23,7 +23,44 @@ def list_skills(workspace_id: str):
 
 @router.get("/skills/{name}")
 def get_skill(workspace_id: str, name: str, scope: str | None = None, version: str | None = None):
-    return skills.load_skill(_ws(workspace_id), name, scope=scope, version=version)
+    """One skill's files, its acceptance read as a sign-off (S6), and the
+    outputs it has filed, newest first — what a person accepts it against."""
+
+    ws = _ws(workspace_id)
+    definition = skills.load_skill(ws, name, scope=scope, version=version)
+    outputs = [
+        {
+            "id": item["id"],
+            "title": item.get("title"),
+            "created": item.get("created"),
+            "input_refs": list(item.get("input_refs") or []),
+            "version": (item.get("skill") or {}).get("version"),
+            "current": (item.get("skill") or {}).get("version") == definition["version"],
+            "review": free_files.review_state(item),
+        }
+        for item in ws.files
+        if (item.get("skill") or {}).get("name") == name
+    ]
+    outputs.sort(key=lambda item: str(item.get("created") or ""), reverse=True)
+    return {
+        **definition,
+        "sign_off": sign_off.of(ws, f"skill:{name}"),
+        "outputs": outputs,
+    }
+
+
+@router.post("/skills/{name}/accept")
+def accept_skill(workspace_id: str, name: str, payload: dict = Body(default={})):
+    """A person accepts a skill as it reads (``version``, 409 if it moved
+    since), optionally keeping one of its outputs as its example."""
+
+    ws = _ws(workspace_id)
+    skills.accept(
+        ws, name,
+        version=str(payload.get("version") or "") or None,
+        example_file=str(payload.get("example_file") or "") or None,
+    )
+    return get_skill(workspace_id, name)
 
 
 @router.put("/skills")

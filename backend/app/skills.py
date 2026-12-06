@@ -23,6 +23,14 @@ Every save freezes a version identified by the hash of its files and keeps a
 copy under ``.versions/<hash>/``, so whatever a skill produced can always be read
 back against the exact instructions that produced it.
 
+A skill the agent writes (S6) is a **draft** until a person accepts it: the
+agent drafts ``SKILL.md`` and the schema (``by_run``), may run the draft on a
+sample, and a person accepts it — by saving it, adjusted or as it stands, or
+by :func:`accept`, which can take one of its outputs as ``example.json``.
+Acceptance records the version accepted, so a skill changed since reads so
+(``sign_off`` reads it as the sixth act). The agent never accepts, and never
+writes over a skill a person has accepted; it drafts only in the workspace.
+
 What a skill may *read* is not declared here as a permission: its inputs reach a
 model only through the declared ``skills.single`` context preset, whose
 privacy is fixed in code, so a skill cannot widen its own access.
@@ -42,6 +50,7 @@ from typing import Any
 import yaml
 
 from . import artifact_provenance, sandbox
+from .document_analysis import AnalysisConflict
 from .skill_schema import SCHEMA_KEYWORDS, check_schema, validate_against
 from .workspaces import (
     Workspace,
@@ -88,6 +97,10 @@ _FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)(.*)\Z", re.DOTALL)
 
 class SkillError(WorkspaceError):
     """A skill definition that cannot be saved or run, said in the author's terms."""
+
+
+class SkillConflict(SkillError, AnalysisConflict):
+    """The skill moved since the person read it (served as 409)."""
 
 
 def utcnow() -> str:
@@ -388,21 +401,33 @@ def save_skill(
     script: str | None = None,
     example: object = None,
     scope: str = "workspace",
+    by_run: dict | None = None,
 ) -> dict:
     """Validate and store a skill, freezing the version it saves.
 
     Saving the same files again is a no-op that returns the stored record; a
     change adds a version and keeps every earlier one readable.
+
+    ``by_run`` (``{"run_id", "action"}``) is the agent drafting: the skill is
+    saved as a draft, only in the workspace, and never over a skill a person
+    has accepted. Without it the saver is a person, and their save accepts
+    the version saved — a draft they leave as it stands included.
     """
 
     if scope not in SCOPES:
         raise SkillError("A skill's scope is workspace or reusable.")
     definition = validate_definition(skill_md, schema=schema, script=script, example=example)
+    if by_run is not None:
+        if scope != "workspace":
+            raise SkillError("The agent drafts a skill in the workspace; a person makes it reusable.")
+        _refuse_accepted(workspace, definition["name"])
     folder = _folder(workspace, scope, definition["name"])
     meta_path = folder / META_FILE
     with _scope_lock(workspace, scope):
         prior = _read_meta(meta_path)
         if prior and prior.get("version") == definition["version"]:
+            if by_run is None and prior.get("draft"):
+                return summary(_write_meta(meta_path, _accepted(prior)))
             return summary(prior)
         _write_files(folder, definition)
         _write_files(folder / VERSIONS_DIRNAME / _version_dirname(definition["version"]), definition)
@@ -423,14 +448,115 @@ def save_skill(
             "versions": versions,
             "created": (prior or {}).get("created") or now,
             "updated": now,
-            "provenance": (
+        }
+        if by_run is not None:
+            run_id, action = by_run.get("run_id"), by_run.get("action")
+            meta["provenance"] = (
+                artifact_provenance.edited_by_run(prior, run_id=run_id, action=action)
+                if prior
+                else artifact_provenance.authored_by_run(run_id=run_id, action=action)
+            )
+            meta["draft"] = {"run_id": str(run_id) if run_id else None, "at": now}
+        else:
+            meta["provenance"] = (
                 artifact_provenance.edited_by_person(prior, user_id=_editor_id())
                 if prior
                 else artifact_provenance.authored_by_person(user_id=_editor_id())
-            ),
-        }
-        write_json_atomic(meta_path, meta)
-        return summary(meta)
+            )
+            meta = _accepted(meta)
+        return summary(_write_meta(meta_path, meta))
+
+
+def _accepted(meta: dict) -> dict:
+    """The record with its current version accepted by the person saving."""
+
+    accepted = {key: value for key, value in meta.items() if key != "draft"}
+    accepted["accepted"] = {
+        "user_id": _editor_id() or None,
+        "at": utcnow(),
+        "version": meta.get("version"),
+    }
+    return accepted
+
+
+def _write_meta(path: Path, meta: dict) -> dict:
+    write_json_atomic(path, meta)
+    return meta
+
+
+def _refuse_accepted(workspace: Workspace, name: str) -> None:
+    for scope in SCOPES:
+        meta = _read_meta(_folder(workspace, scope, name) / META_FILE)
+        if meta is not None and not meta.get("draft"):
+            raise SkillError(
+                f"'{name}' is a skill a person has accepted ({scope}); the agent "
+                "does not write over it. Draft the change under another name, or "
+                "tell the auditor what to change."
+            )
+
+
+def status(meta: dict) -> str:
+    """``draft`` while the agent's version awaits a person, else ``accepted``.
+
+    A skill a person saved before acceptance was recorded is accepted: their
+    save was the act.
+    """
+
+    return "draft" if meta.get("draft") else "accepted"
+
+
+def accept(
+    workspace: Workspace,
+    name: str,
+    *,
+    version: str | None = None,
+    example_file: str | None = None,
+) -> dict:
+    """A person accepts a skill as it now reads (step 4 of S6).
+
+    With ``version`` — the one they read — only if it is still current. With
+    ``example_file``, one of the skill's own outputs becomes its
+    ``example.json`` (the inputs it was run on and the answer accepted),
+    which is a new version, saved and accepted as the person's.
+    """
+
+    from . import free_files
+
+    definition = load_skill(workspace, name)
+    scope = definition["scope"]
+    if version and version != definition["version"]:
+        raise SkillConflict(
+            f"Skill '{name}' changed since you read it; read it again before accepting it."
+        )
+    if not example_file:
+        folder = _folder(workspace, scope, name)
+        with _scope_lock(workspace, scope):
+            meta = _read_meta(folder / META_FILE) or {}
+            return summary(_write_meta(folder / META_FILE, _accepted(meta)))
+    record = free_files.get(workspace, example_file)
+    made_by = dict(record.get("skill") or {})
+    if made_by.get("name") != name:
+        raise SkillError(f"File '{example_file}' is not an output of the '{name}' skill.")
+    example = {
+        "inputs": list(record.get("input_refs") or []),
+        "output": record.get("content"),
+        "from_version": made_by.get("version"),
+        "file_id": example_file,
+    }
+    if len(json.dumps(example, default=str)) > MAX_EXAMPLE:
+        raise SkillError(
+            f"That output is longer than an example may be ({MAX_EXAMPLE:,} characters); "
+            "accept the skill without it, or choose a smaller output."
+        )
+    return save_skill(
+        workspace,
+        skill_md=definition["skill_md"],
+        schema=definition["schema"],
+        script=definition["script"],
+        example=example,
+        scope=scope,
+    )
+
 
 
 def _read_meta(path: Path) -> dict | None:
@@ -451,8 +577,9 @@ def summary(meta: dict) -> dict:
         for key in (
             "name", "scope", "description", "mode", "output_kind", "inputs",
             "note_fields", "version", "created", "updated", "provenance",
+            "draft", "accepted",
         )
-    } | {"versions": len(meta.get("versions") or [])}
+    } | {"versions": len(meta.get("versions") or []), "status": status(meta)}
 
 
 def list_skills(workspace: Workspace) -> list[dict]:
@@ -545,7 +672,9 @@ __all__ = [
     "NOTE_FIELDS",
     "SCHEMA_KEYWORDS",
     "SCOPES",
+    "SkillConflict",
     "SkillError",
+    "accept",
     "check_schema",
     "list_skills",
     "load_skill",
@@ -553,6 +682,7 @@ __all__ = [
     "remove_skill",
     "reusable_root",
     "save_skill",
+    "status",
     "summary",
     "validate_against",
     "validate_definition",

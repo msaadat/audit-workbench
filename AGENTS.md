@@ -192,10 +192,11 @@ backend/app/
 |                                ``artifact_kinds.FOLDERS``), with its viewer
 |                                and sign-off state
 |- sign_off.py                 - sign-off read in one shape (framework 1e):
-|                                five acts kept apart — a row reviewed, a
+|                                six acts kept apart — a row reviewed, a
 |                                finding confirmed for reporting, a ruleset
 |                                approved, an analysis reviewed, a free file
-|                                signed off — each with its own write path,
+|                                signed off, a skill accepted — each with its
+|                                own write path,
 |                                which records the content hash at the act,
 |                                so ``changed_since`` is read, not tracked; a
 |                                file of records is counted (``partly``). One
@@ -309,7 +310,13 @@ backend/app/
 |                                shadows a reusable one). Modes: ``single``,
 |                                ``script``, and ``over_notes``, which names
 |                                section-note fields (``note_fields``) and is
-|                                run once per document over its notes
+|                                run once per document over its notes. A skill
+|                                the agent writes (``draft_skill``, S6) is a
+|                                ``draft`` until a person accepts it: their
+|                                save accepts the version saved, and
+|                                ``accept`` can keep one of its outputs as
+|                                example.json. The agent drafts only in the
+|                                workspace and never over an accepted skill
 |- skill_schema.py             - the JSON Schema subset a skill's output schema
 |                                may use; pure, so the worker can validate
 |- free_files.py               - free files (file model 1f, minimal): where
@@ -497,8 +504,10 @@ backend/app/
 |  |                             cells, workbook import and export, and
 |  |                             starting a gap assessment or a checklist from
 |  |                             a document
-|  |- skill_routes.py          - skills CRUD and run, the free files, and
-|  |                             the folder view's tree (``/files/tree``)
+|  |- skill_routes.py          - skills CRUD and run, acceptance
+|  |                             (``/skills/<name>/accept``), the free
+|  |                             files, and the folder view's tree
+|  |                             (``/files/tree``)
 |  |- sign_off_routes.py       - ``/sign-off``: read, sign and withdraw any
 |  |                             signable record through its kind's own act
 |  `- debug_routes.py          - workspace debug console APIs and live stream
@@ -671,7 +680,9 @@ frontend/src/
    |                             one item, a pack holding its vouchers; a file
    |                             opens on its kind's page, and what no page
    |                             shows (a working file, a skill output, a
-   |                             file's records) in the generic viewer here
+   |                             file's records) in the generic viewer here;
+   |                             a skill is read, edited and accepted here
+   |                             (``SkillPanel.vue``)
    |- registers/*              - requirement registers (under planning for
    |                             now): the rail, the grid of requirements and
    |                             answer columns, gap assessments started and
