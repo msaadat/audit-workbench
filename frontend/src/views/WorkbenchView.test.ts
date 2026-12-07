@@ -76,16 +76,29 @@ describe('WorkbenchView', () => {
 
   /**
    * Both hold in-memory state — a half-built query survives a trip to Tables —
-   * so they are hidden rather than unmounted, and stay in one host rather than
-   * being split across the two record doors that reach them.
+   * so once visited they are hidden rather than unmounted. Before first visit,
+   * however, neither mounts eagerly when opening Documents or Analysis.
    */
-  it('keeps tables and query mounted together whichever of them is showing', () => {
-    const wrapper = render('query')
+  it('defers mounting tables and query until visited, then keeps them alive across switches', async () => {
+    const wrapper = render('documents')
 
+    expect(wrapper.find('.stub-documents').exists()).toBe(true)
+    expect(wrapper.find('.stub-tables').exists()).toBe(false)
+    expect(wrapper.find('.stub-query').exists()).toBe(false)
+
+    await wrapper.setProps({ section: 'query' })
+    expect(wrapper.find('.stub-query').exists()).toBe(true)
+    expect(wrapper.find('.stub-tables').exists()).toBe(false)
+    expect(wrapper.find('.stub-documents').exists()).toBe(false)
+
+    await wrapper.setProps({ section: 'tables' })
     expect(wrapper.find('.stub-tables').exists()).toBe(true)
     expect(wrapper.find('.stub-query').exists()).toBe(true)
-    // Documents is not: nothing there survives a remount.
-    expect(wrapper.find('.stub-documents').exists()).toBe(false)
+
+    await wrapper.setProps({ section: 'documents' })
+    expect(wrapper.find('.stub-documents').exists()).toBe(true)
+    expect(wrapper.find('.stub-tables').exists()).toBe(true)
+    expect(wrapper.find('.stub-query').exists()).toBe(true)
     wrapper.unmount()
   })
 

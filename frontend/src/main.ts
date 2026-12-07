@@ -104,6 +104,20 @@ const WorkbenchPreset = definePreset(Aura, {
   },
 })
 
+// Views, tabs and the heavy editors are separate chunks named by content hash.
+// A tab left open across an upgrade asks for chunks the server no longer has,
+// and the page would sit blank where the view should be. Reload to pick up the
+// new build — at most once a minute, so a chunk that is genuinely missing
+// surfaces as the error instead of a reload loop.
+const PRELOAD_RELOAD_KEY = 'aw:preload-reload-at'
+window.addEventListener('vite:preloadError', (event) => {
+  const last = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY) ?? 0)
+  if (Date.now() - last < 60_000) return
+  sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(Date.now()))
+  event.preventDefault()
+  window.location.reload()
+})
+
 const app = createApp(App)
 app.use(router)
 app.use(PrimeVue, {

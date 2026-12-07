@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { renderAsync } from 'docx-preview'
 import { DOCX_RENDER_OPTIONS, sanitizeRenderedDocx } from './ui/docxSanitize'
 import { useRoute } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
@@ -1300,7 +1299,10 @@ async function renderDocx() {
   const token = ++docxToken
   docxLoading.value = true
   try {
-    const response = await fetch(fileUrl.value)
+    const [{ renderAsync }, response] = await Promise.all([
+      import('docx-preview'),
+      fetch(fileUrl.value),
+    ])
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const data = await response.arrayBuffer()
     const container = docxContainer.value

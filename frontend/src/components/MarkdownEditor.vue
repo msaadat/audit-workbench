@@ -1,9 +1,24 @@
+<script lang="ts">
+import type { MarkdownEditorInstance } from './markdownEditorRuntime'
+
+type MarkdownEditorRuntime = typeof import('./markdownEditorRuntime')
+
+let runtimePromise: Promise<MarkdownEditorRuntime> | null = null
+
+function loadMarkdownEditorRuntime(): Promise<MarkdownEditorRuntime> {
+  if (!runtimePromise) {
+    runtimePromise = import('./markdownEditorRuntime').catch((error) => {
+      runtimePromise = null
+      throw error
+    })
+  }
+  return runtimePromise
+}
+</script>
+
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Crepe, CrepeFeature } from '@milkdown/crepe'
-import '@milkdown/crepe/theme/common/style.css'
-import '@milkdown/crepe/theme/frame.css'
 
 // WYSIWYG markdown editor: a thin v-model wrapper around Milkdown Crepe.
 // Crepe stores content as markdown natively, so it round-trips with workspace documents.
@@ -26,37 +41,58 @@ const emit = defineEmits<{ 'update:modelValue': [string] }>()
 
 const router = useRouter()
 const host = ref<HTMLElement>()
-let crepe: Crepe | null = null
+let crepe: MarkdownEditorInstance | null = null
 // Last value that originated inside the editor — lets the watcher below tell an
 // external change (agent regenerated the APM) apart from our own keystrokes.
 let lastEmitted = ''
+let disposed = false
+let generation = 0
+let lifecycleQueue: Promise<void> = Promise.resolve()
 
-async function mount(value: string) {
-  crepe = new Crepe({
-    root: host.value,
-    defaultValue: value,
-    features: { [CrepeFeature.TopBar]: true },
-    featureConfigs: { [CrepeFeature.Placeholder]: { text: props.placeholder } },
+function enqueue(task: () => Promise<void>) {
+  lifecycleQueue = lifecycleQueue.then(task, task).catch((error) => {
+    console.error('MarkdownEditor lifecycle error', error)
   })
-  crepe.on((listener) => {
-    listener.markdownUpdated((_ctx, markdown, prev) => {
+  return lifecycleQueue
+}
+
+async function destroyCurrent() {
+  const current = crepe
+  crepe = null
+  if (current) await current.destroy()
+}
+
+function rebuild(value: string) {
+  const gen = ++generation
+  void enqueue(async () => {
+    await destroyCurrent()
+    if (disposed || gen !== generation || !host.value) return
+    const runtime = await loadMarkdownEditorRuntime()
+    if (disposed || gen !== generation || !host.value) return
+    const instance = runtime.createCrepeEditor(host.value, value, props.placeholder, (markdown, prev) => {
+      if (disposed || gen !== generation) return
       if (markdown !== prev) {
         lastEmitted = markdown
         emit('update:modelValue', markdown)
       }
     })
+    try {
+      await instance.create()
+    } catch (error) {
+      await instance.destroy().catch(() => undefined)
+      throw error
+    }
+    if (disposed || gen !== generation) {
+      await instance.destroy().catch(() => undefined)
+      return
+    }
+    crepe = instance
   })
-  await crepe.create()
-}
-
-async function unmount() {
-  await crepe?.destroy()
-  crepe = null
 }
 
 onMounted(() => {
   lastEmitted = props.modelValue
-  void mount(props.modelValue)
+  rebuild(props.modelValue)
 })
 
 // Crepe's defaultValue only seeds the initial content, so an external change
@@ -64,15 +100,18 @@ onMounted(() => {
 // Skip when the value came from our own edit to avoid clobbering the cursor.
 watch(
   () => props.modelValue,
-  async (value) => {
+  (value) => {
     if (value === lastEmitted) return
     lastEmitted = value
-    await unmount()
-    await mount(value)
+    rebuild(value)
   },
 )
 
-onBeforeUnmount(() => void unmount())
+onBeforeUnmount(() => {
+  disposed = true
+  ++generation
+  void enqueue(destroyCurrent)
+})
 
 /**
  * Follow a workbench link in place instead of in a second tab.

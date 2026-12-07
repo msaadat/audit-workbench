@@ -1,21 +1,22 @@
 <script setup lang="ts">
-import { computed, inject, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { FILE_SECTIONS, sectionLabel, useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import { useTrail } from '../composables/useShell'
 import { workspaceContextKey } from '../composables/useWorkspaceContext'
-import ApmView from './ApmView.vue'
-import PlanningTab from '../components/PlanningTab.vue'
-import DataTestsTab from '../components/DataTestsTab.vue'
-import DocTestsTab from '../components/DocTestsTab.vue'
-import ChainView from '../components/planning/ChainView.vue'
-import CycleTab from '../components/planning/CycleTab.vue'
-import FindingsTab from '../components/FindingsTab.vue'
-import RegistersTab from '../components/registers/RegistersTab.vue'
-import ReportView from './ReportView.vue'
-import FilesView from '../components/files/FilesView.vue'
-import ReviewQueue from '../components/review/ReviewQueue.vue'
+
+const ApmView = defineAsyncComponent(() => import('./ApmView.vue'))
+const PlanningTab = defineAsyncComponent(() => import('../components/PlanningTab.vue'))
+const DataTestsTab = defineAsyncComponent(() => import('../components/DataTestsTab.vue'))
+const DocTestsTab = defineAsyncComponent(() => import('../components/DocTestsTab.vue'))
+const ChainView = defineAsyncComponent(() => import('../components/planning/ChainView.vue'))
+const CycleTab = defineAsyncComponent(() => import('../components/planning/CycleTab.vue'))
+const FindingsTab = defineAsyncComponent(() => import('../components/FindingsTab.vue'))
+const RegistersTab = defineAsyncComponent(() => import('../components/registers/RegistersTab.vue'))
+const ReportView = defineAsyncComponent(() => import('./ReportView.vue'))
+const FilesView = defineAsyncComponent(() => import('../components/files/FilesView.vue'))
+const ReviewQueue = defineAsyncComponent(() => import('../components/review/ReviewQueue.vue'))
 
 /**
  * One work product, opened from the engagement record.

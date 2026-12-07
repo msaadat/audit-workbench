@@ -1,41 +1,73 @@
+<script lang="ts">
+import type { EditorView as CodeMirrorView } from 'codemirror'
+
+type CodeMirrorRuntime = {
+  EditorView: typeof import('codemirror')['EditorView']
+  basicSetup: typeof import('codemirror')['basicSetup']
+  python: typeof import('@codemirror/lang-python')['python']
+}
+
+let codeMirrorPromise: Promise<CodeMirrorRuntime> | null = null
+
+function loadCodeMirror(): Promise<CodeMirrorRuntime> {
+  if (!codeMirrorPromise) {
+    codeMirrorPromise = Promise.all([
+      import('codemirror'),
+      import('@codemirror/lang-python'),
+    ])
+      .then(([{ EditorView, basicSetup }, { python }]) => ({ EditorView, basicSetup, python }))
+      .catch((error) => {
+        codeMirrorPromise = null
+        throw error
+      })
+  }
+  return codeMirrorPromise
+}
+</script>
+
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { EditorView, basicSetup } from 'codemirror'
-import { python } from '@codemirror/lang-python'
 
 // Thin CodeMirror 6 wrapper with v-model, styled to sit inside PrimeVue forms.
 const props = defineProps<{ modelValue: string }>()
 const emit = defineEmits<{ 'update:modelValue': [string] }>()
 
 const host = ref<HTMLElement>()
-let view: EditorView | null = null
+let view: CodeMirrorView | null = null
+let disposed = false
 
-onMounted(() => {
-  view = new EditorView({
-    doc: props.modelValue,
-    parent: host.value!,
-    extensions: [
-      basicSetup,
-      python(),
-      EditorView.lineWrapping,
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
-      }),
-      EditorView.theme({
-        '&': { fontSize: '0.82rem' },
-        '.cm-content': {
-          fontFamily: "ui-monospace, 'Cascadia Code', Consolas, monospace",
-          padding: '0.5rem 0',
-        },
-        '.cm-gutters': {
-          backgroundColor: 'var(--p-surface-50)',
-          color: 'var(--p-surface-400)',
-          border: 'none',
-        },
-        '&.cm-focused': { outline: 'none' },
-      }),
-    ],
-  })
+onMounted(async () => {
+  try {
+    const { EditorView, basicSetup, python } = await loadCodeMirror()
+    if (disposed || !host.value) return
+    view = new EditorView({
+      doc: props.modelValue,
+      parent: host.value,
+      extensions: [
+        basicSetup,
+        python(),
+        EditorView.lineWrapping,
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
+        }),
+        EditorView.theme({
+          '&': { fontSize: '0.82rem' },
+          '.cm-content': {
+            fontFamily: "ui-monospace, 'Cascadia Code', Consolas, monospace",
+            padding: '0.5rem 0',
+          },
+          '.cm-gutters': {
+            backgroundColor: 'var(--p-surface-50)',
+            color: 'var(--p-surface-400)',
+            border: 'none',
+          },
+          '&.cm-focused': { outline: 'none' },
+        }),
+      ],
+    })
+  } catch (error) {
+    console.error('CodeEditor load error', error)
+  }
 })
 
 watch(
@@ -47,7 +79,11 @@ watch(
   },
 )
 
-onBeforeUnmount(() => view?.destroy())
+onBeforeUnmount(() => {
+  disposed = true
+  view?.destroy()
+  view = null
+})
 </script>
 
 <template>

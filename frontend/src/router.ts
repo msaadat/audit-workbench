@@ -1,13 +1,14 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import HomeView from './views/HomeView.vue'
-import LoginView from './views/LoginView.vue'
-import WorkspaceView from './views/WorkspaceView.vue'
-import EngagementRecordView from './views/EngagementRecordView.vue'
-import AuditFileView from './views/AuditFileView.vue'
-import RcmRowView from './views/RcmRowView.vue'
-import WorkbenchView from './views/WorkbenchView.vue'
-import DebugView from './views/DebugView.vue'
 import { loadIdentity, setSessionLostHandler, useSession } from './composables/useSession'
+
+const HomeView = () => import('./views/HomeView.vue')
+const LoginView = () => import('./views/LoginView.vue')
+const WorkspaceView = () => import('./views/WorkspaceView.vue')
+const EngagementRecordView = () => import('./views/EngagementRecordView.vue')
+const AuditFileView = () => import('./views/AuditFileView.vue')
+const RcmRowView = () => import('./views/RcmRowView.vue')
+const WorkbenchView = () => import('./views/WorkbenchView.vue')
+const DebugView = () => import('./views/DebugView.vue')
 
 const router = createRouter({
   history: createWebHistory(),

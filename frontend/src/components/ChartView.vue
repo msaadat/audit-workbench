@@ -1,28 +1,34 @@
+<script lang="ts">
+import type { Chart as ChartInstance } from 'chart.js'
+
+let chartCtorPromise: Promise<typeof ChartInstance> | null = null
+
+function loadChartJs(): Promise<typeof ChartInstance> {
+  if (!chartCtorPromise) {
+    chartCtorPromise = import('chart.js')
+      .then((mod) => {
+        mod.Chart.register(
+          mod.BarController, mod.BarElement, mod.LineController, mod.LineElement,
+          mod.PointElement, mod.PieController, mod.ArcElement, mod.CategoryScale,
+          mod.LinearScale, mod.Legend, mod.Tooltip,
+        )
+        return mod.Chart
+      })
+      .catch((error) => {
+        chartCtorPromise = null
+        throw error
+      })
+  }
+  return chartCtorPromise
+}
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import {
-  BarController,
-  BarElement,
-  CategoryScale,
-  Chart,
-  Legend,
-  LineController,
-  LineElement,
-  LinearScale,
-  PieController,
-  ArcElement,
-  PointElement,
-  Tooltip,
-} from 'chart.js'
 
 import type { FramePayload, VizSpec } from '../types'
 import FrameTable from './FrameTable.vue'
 import ExhibitChart from './analysis/ExhibitChart.vue'
-
-Chart.register(
-  BarController, BarElement, LineController, LineElement, PointElement,
-  PieController, ArcElement, CategoryScale, LinearScale, Legend, Tooltip,
-)
 
 const PALETTE = [
   '#3b82f6', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6',
@@ -36,7 +42,10 @@ const props = defineProps<{
 }>()
 
 const canvas = ref<HTMLCanvasElement>()
-let chart: Chart | null = null
+let chart: ChartInstance | null = null
+let rafId: number | null = null
+let renderSeq = 0
+let disposed = false
 
 // The exhibit forms are drawn as SVG wherever a result carries one; Chart.js
 // keeps the three it always drew.
@@ -57,10 +66,28 @@ function columnValues(column: string): (string | number | null)[] {
   return props.frame.rows.map((row) => row[index] as string | number | null)
 }
 
-function render() {
+function cleanupChart() {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId)
+    rafId = null
+  }
   chart?.destroy()
   chart = null
-  if (!canvas.value || !chartable.value) return
+}
+
+async function render() {
+  const seq = ++renderSeq
+  cleanupChart()
+  if (disposed || !canvas.value || !chartable.value) return
+
+  let ChartCtor: typeof ChartInstance
+  try {
+    ChartCtor = await loadChartJs()
+  } catch (error) {
+    console.error('Chart.js load error', error)
+    return
+  }
+  if (disposed || seq !== renderSeq || !canvas.value || !chartable.value) return
 
   const labels = columnValues(props.viz.x!).map((value) => String(value ?? '∅'))
   const yColumns = props.viz.y!.filter((column) => props.frame.columns.includes(column))
@@ -85,12 +112,7 @@ function render() {
           pointRadius: labels.length > 60 ? 0 : 2.5,
         }))
 
-  // The canvas can mount before its container has been laid out (e.g. inside
-  // a result section that appears in the same tick) — Chart.js then locks in
-  // a 0px width. Re-measure on the next frame.
-  requestAnimationFrame(() => chart?.resize())
-
-  chart = new Chart(canvas.value, {
+  chart = new ChartCtor(canvas.value, {
     type,
     data: { labels, datasets },
     options: {
@@ -106,11 +128,24 @@ function render() {
           : { x: { ticks: { autoSkip: true, maxRotation: 45 } }, y: { beginAtZero: true } },
     },
   })
+
+  // The canvas can mount before its container has been laid out (e.g. inside
+  // a result section that appears in the same tick) — Chart.js then locks in
+  // a 0px width. Re-measure on the next frame.
+  rafId = requestAnimationFrame(() => {
+    rafId = null
+    if (!disposed && chart?.canvas) chart.resize()
+  })
 }
 
-watch(() => [props.frame, props.viz], render, { deep: true })
-watch(canvas, render)
-onBeforeUnmount(() => chart?.destroy())
+watch(() => props.frame, () => void render())
+watch(() => props.viz, () => void render(), { deep: true })
+watch(canvas, () => void render())
+onBeforeUnmount(() => {
+  disposed = true
+  ++renderSeq
+  cleanupChart()
+})
 </script>
 
 <template>

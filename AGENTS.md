@@ -648,8 +648,9 @@ frontend/src/
 |  |                             below draws a crumb back to the record
 |  |- WorkbenchView.vue        - documents/tables/query/analysis under
 |  |                             /bench/<section>; rail gone, same crumb as the
-|  |                             audit file. Tables and Query stay mounted
-|  |                             together: both hold in-memory state
+|  |                             audit file. Tables and Query mount on first
+|  |                             visit and then stay mounted: both hold
+|  |                             in-memory state
 |  `- DebugView.vue            - local telemetry console
 |- composables/
 |  |- useAgentRun.ts           - shared run store, SSE connection, live refresh
