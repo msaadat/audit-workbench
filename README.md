@@ -86,13 +86,12 @@ The workbench is optimized for a locally hosted model:
 
 ## Current status and roadmap
 
-- V1-V4, M1-M5, and the RCM-central workflow are implemented. See
-  [`docs/agent-workflow-plan.md`](docs/agent-workflow-plan.md) and
-  [`docs/full-audit-cycle-plan.md`](docs/full-audit-cycle-plan.md) and
-  [`docs/rcm-central-workflow-plan.md`](docs/rcm-central-workflow-plan.md) for
-  the architecture and acceptance detail. Legacy Audit Program data is retained
-  for rollback and exposed through read-only compatibility APIs during the
-  migration window; it is no longer an active planning or UI concept.
+- See [`docs/architecture.md`](docs/architecture.md) for the consolidated
+  backend architecture, [`docs/audit-workflow-graph.md`](docs/audit-workflow-graph.md)
+  for stage-by-stage capability contracts, and [`docs/roadmap.md`](docs/roadmap.md)
+  for planned capabilities and open architectural items. Legacy Audit Program
+  data is retained for rollback and exposed through read-only compatibility APIs
+  during the migration window; it is no longer an active planning or UI concept.
 - The optional M6 stage covers a read-only traceability matrix, explainable
   risk/coverage heatmap, duplicate control/finding suggestions, reusable local
   procedure templates, and configured editorial/translation actions.

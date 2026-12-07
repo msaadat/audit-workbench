@@ -10,7 +10,7 @@ under `backend/app/agent/capabilities/`, the context presets in
 `backend/app/agent/context/presets.py`, and the execution bindings in
 `backend/app/agent/audit_execution.py`.
 
-It is the **stage-level** companion to [agent-architecture.md](agent-architecture.md),
+It is the **stage-level** companion to [architecture.md](architecture.md),
 which states the contracts and boundaries the framework holds to. That document
 gives each declared graph's structure; this one gives the audit graph's
 behaviour, one capability at a time. Where the two disagree, the code wins.
@@ -180,7 +180,7 @@ DAG, not a chain.
   separately, and accepting it later merges them. The edge into
   `findings.drafted` is partial for that reason: an undecided or failed review
   leaves the drafts exactly as they would have been without it. The engagement
-  record draws no row of its own for it. See [findings-consolidation-design.md](findings-consolidation-design.md).
+  record draws no row of its own for it.
 
 ### Outcome sets
 
@@ -1320,8 +1320,7 @@ carries planning material only, and `evidence_types` says what the engagement
 holds once per type: the type, how many documents carry it, how many *records*
 they hold between them, and three sample ids. The record count is the number
 that changes a decision, because a requirement written against a population
-cannot be answered by a type carrying one record. See
-[document-test-population-design.md](document-test-population-design.md).
+cannot be answered by a type carrying one record.
 
 The schema is always available. `documents.schemas_stamped` sits at index 11 of
 this capability's dependency closure and `tests.specified` at 14, so no ordering
