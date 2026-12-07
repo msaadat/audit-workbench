@@ -322,14 +322,28 @@ State icons carry readiness without wordy explanations (`◉` on unread document
 
 ## 8. Phased Rollout Plan
 
-Each phase ships independently without a big-bang rewrite:
+Each phase ships independently without a big-bang rewrite.
+
+### Running Both Shells in Parallel
+
+The new shell is built beside the old one, not in place of it, because it will not be fully functional at once. The redesign changes the *shell* (header, rail, landing page); the pages inside it are shared, so both shells host the same page components.
+
+- **One app, two shells, one toggle.** A per-browser setting (`aw.shell`: `classic` | `binder`) chooses the shell, switched from the `⋮` menu (*Try the new layout* / *Back to the classic layout*). It defaults to `classic`, so nothing changes for anyone who has not opted in.
+- **Same URLs in both.** `WorkspaceView` draws the rail only in `binder` mode; `AppHeader` keeps `SectionSwitcher` only in `classic`. A deep link or a backend navigation target (`target: { tab, query }`) opens the same page in either shell. The one route that differs is the landing page: `/workspace/:id` is the engagement record in `classic` and Overview in `binder` (once Overview exists).
+- **New surfaces are additive.** New routes (`skills`, `setup`) exist in both modes but are linked only from the binder shell. Consolidated workspaces (Testing, Data, the matrix with its Cycle tab) are new *host* components wrapping the existing tabs, which stay untouched for `classic`; in `binder` mode `useWorkspaceNavigation` resolves the affected destination keys (`cycle`, `query`, `data-tests`, `doc-tests`) to the new hosts.
+- **Shared pages are not edited until cutover.** Changes that would alter a page both shells use (moving template dialogs out, removing the Documents gap-assessment button, retiring `CriteriaSources` from Registers) wait for Phase 4 or sit behind the same flag.
+- **Not a branch, not a `/v2/` prefix.** A long-lived branch drifts from a fast-moving `main`; a URL prefix would drop users back into the old shell from every link inside a shared page or from the backend.
 
 ### Phase 1 — Binder Rail, Direct File Viewing & Creation Cleanup
+
+All of Phase 1–3 ships behind `aw.shell = binder`; the classic shell is untouched until Phase 4.
 - Add the collapsible Engagement Binder rail to `WorkspaceView.vue`, fed by existing endpoints (`GET /files/tree`, `GET /engagement/criteria-sources`, `GET /sign-off/queue`).
 - Draw every work-product heading on every engagement as a single muted row with an inline `+` when empty (Section 3), opening a clear empty state in the canvas.
 - Add the header **`+ New ▾`** menu (`Import`, `New Checklist`, `New Gap Assessment`, `New RCM`, `New Markdown file`, `Run Skill`), sharing the exact same creation dialogs as the rail's inline `+`.
-- Route freeform files and skill outputs (`Workpapers → Other`) directly to an inline file viewer/editor (`/files/:id`), replacing the standalone `FilesView.vue` detour.
-- Remove `SectionSwitcher.vue`, remove the `Chain` / `Files` / `Review` links from the `EngagementRecordTab` bar, and remove the hardcoded 20-step RCM preview from `NewEngagementDialog.vue`.
+- Route freeform files and skill outputs (`Workpapers → Other`) directly to an inline file viewer/editor, replacing the standalone `FilesView.vue` detour. Done at the same URL (`/files?file=<id>`): in binder mode a named file opens alone, without the Files page's own tree and header, since the rail already lists every file. With no file named, the whole Files page remains (folder actions, upload) until those move to the rail's `+`.
+- Interim rail children until Phase 3 consolidates them: each matrix expands to *Matrix · Cycle*, `Data` to *Tables · Query*, so every destination is reachable from the rail alone.
+- A test holds the rail complete: every `WorkspaceDestination` (except `rcm-row` and `console`) is reachable from it, and every file kind `/files/tree` serves maps to exactly one heading.
+- Simplify `NewEngagementDialog.vue` (no hardcoded 20-step RCM preview) in binder mode.
 
 ### Phase 2 — Overview & Docked Assistant
 - Replace the 4 record layouts (`List`, `Board`, `Phases`, `Overview`) with the single `Overview` of Section 5: exact rail order (`Sources` → `Workpapers`), state icons and terse counts, *at most one* `next` state, derived from the files present and `file_types.py` (backend: replace the fixed `_SPINE` in `engagement_record.py`, and have `WorkspaceProgress.vue` read the same derivation).
@@ -343,6 +357,11 @@ Each phase ships independently without a big-bang rewrite:
 - Build `Engagement Setup` (`Scope & Criteria` | `Templates` for all 8 `TEMPLATE_NAMES` | `Knowledge Packs`) and remove the buried controls from `DocumentsTab.vue` and `RegistersTab.vue`.
 - Convert `ChainView.vue` into a contextual traceability view launched from rows, findings, and report citations.
 - Surface local staleness banners and `"Make current"` (`/engagement/current`) directly on affected workpaper pages (e.g., Main RCM, Draft Report), extending `engagement_files.currency()` with moved-parent labels and native-file support as needed.
+
+### Phase 4 — Cutover
+- **Parity, as a test:** every destination reachable from the rail, and every action the engagement record offers (per-stage runs and their alternates, run history) available somewhere in the binder shell.
+- Flip the default to `binder`, keeping `classic` as a fallback for one release.
+- Then delete the classic shell in one PR: `SectionSwitcher.vue`, the record's `Chain` / `Files` / `Review` links, the four record layouts (`EngagementRecordTab`, `RecordBoardView`, `RecordPhasesView`, `RecordOverviewView`), `FilesView.vue`, the fixed `_SPINE`, the shell toggle itself, and the shared-page edits deferred above.
 
 ---
 

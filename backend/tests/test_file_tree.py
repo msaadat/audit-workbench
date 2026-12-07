@@ -100,3 +100,19 @@ def test_a_file_no_page_shows_names_its_records(workspace_with_data):
     assert all(entry["title"] != entry["ref"] for entry in rows)
     assert any("Duplicate payments" in entry["title"] for entry in rows)
     assert all(entry["ref"] in read["members"] for entry in read["member_entries"])
+
+
+def test_the_memorandum_is_listed_as_empty_until_one_is_written(workspace_with_data):
+    ws = workspace_with_data
+    client = TestClient(create_app())
+
+    def memorandum() -> dict:
+        tree = client.get(f"/api/workspaces/{ws.id}/files/tree").json()
+        return next(item for item in _folder(tree, "planning")["items"] if item["id"] == "planning.apm")
+
+    # A brief is planning context, not a memorandum.
+    client.post(f"/api/workspaces/{ws.id}/engagement/brief", json={"entity": "Acme"})
+    assert memorandum()["empty"] is True
+
+    client.patch(f"/api/workspaces/{ws.id}/planning", json={"apm_markdown": "# Memorandum\n\n## Scope\n"})
+    assert memorandum()["empty"] is False

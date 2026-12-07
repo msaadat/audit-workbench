@@ -12,6 +12,7 @@ import { ApiError, api } from '../../api'
 import type { FramePayload, WorkspaceSummary } from '../../types'
 import { destinationLabel, useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import { workspaceContextKey } from '../../composables/useWorkspaceContext'
+import { useShellLayout } from '../../composables/useShellLayout'
 import { plural, sentenceCase } from '../../format'
 import FrameTable from '../FrameTable.vue'
 import MarkdownEditor from '../MarkdownEditor.vue'
@@ -64,6 +65,13 @@ const detailLoading = ref(false)
 
 const base = computed(() => `/api/workspaces/${props.workspace.id}`)
 const selectedId = computed(() => String(route.query.file ?? ''))
+/**
+ * In the binder layout the rail lists every file already, so a named file
+ * opens alone: no second tree, no page header over it. The classic layout,
+ * and the binder with no file named, keep the whole page.
+ */
+const { binder } = useShellLayout()
+const alone = computed(() => binder.value && Boolean(selectedId.value))
 const selected = computed(() => findFile(tree.value, selectedId.value))
 const folders = computed(() => (tree.value?.folders ?? []).map(folder => filterFolder(folder, search.value)))
 const viewer = computed(() => (selected.value ? viewerFor(selected.value) : null))
@@ -360,7 +368,7 @@ function when(value: string | null | undefined): string {
 
 <template>
   <section class="files">
-    <header class="page-head">
+    <header v-if="!alone" class="page-head">
       <h1>Files</h1>
       <span v-if="tree" class="aw-type-meta">
         {{ plural(tree.count, 'file') }}<template v-if="waiting"> · {{ waiting }} awaiting sign-off</template>
@@ -378,7 +386,7 @@ function when(value: string | null | undefined): string {
       />
     </header>
 
-    <UiMasterDetail rail-width="20rem">
+    <UiMasterDetail rail-width="20rem" :empty="alone">
       <template #rail>
         <nav class="tree" aria-label="Files">
           <FileTreeFolder

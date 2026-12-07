@@ -8,6 +8,7 @@ import SectionSwitcher from './SectionSwitcher.vue'
 import VisionSettingsDrawer from './VisionSettingsDrawer.vue'
 import { useAppearance } from '../../composables/useAppearance'
 import { useSession } from '../../composables/useSession'
+import { useShellLayout } from '../../composables/useShellLayout'
 import { useShell } from '../../composables/useShell'
 
 /**
@@ -43,6 +44,7 @@ const router = useRouter()
 const session = useSession()
 const { trail, engagement } = useShell()
 const { theme, presenting, cycleTheme } = useAppearance()
+const shellLayout = useShellLayout()
 
 const switcherOpen = ref(false)
 const visionSettingsOpen = ref(false)
@@ -92,6 +94,14 @@ const kebabItems = computed<MenuItem[]>(() => {
     })
   }
   if (current) {
+    // The binder shell is built beside the classic one until it can do
+    // everything the classic one does (docs/ui-redesign.md §8), so which one
+    // draws the engagement is the viewer's choice.
+    items.push({
+      label: shellLayout.binder.value ? 'Back to the classic layout' : 'Try the new layout',
+      icon: shellLayout.binder.value ? 'aw-icon aw-icon-panel-left-close' : 'aw-icon aw-icon-panel-left',
+      command: () => shellLayout.setLayout(shellLayout.binder.value ? 'classic' : 'binder'),
+    })
     items.push({
       label: 'Diagnostics',
       icon: 'aw-icon aw-icon-code',
@@ -167,7 +177,10 @@ onUnmounted(() => {
             :class="{ 'app-shell__crumb--current': !trail.length }"
             :aria-current="trail.length ? undefined : 'page'"
           >{{ engagement.name }}</RouterLink>
+          <!-- In the binder layout the rail is the navigation, so the
+               engagement's name is only a crumb. -->
           <button
+            v-if="!shellLayout.binder.value"
             type="button"
             class="app-shell__switch"
             aria-label="Go to another view in this engagement"
@@ -182,7 +195,7 @@ onUnmounted(() => {
           </button>
 
           <SectionSwitcher
-            v-if="switcherOpen"
+            v-if="switcherOpen && !shellLayout.binder.value"
             class="app-shell__popover"
             :workspaceId="engagement.id"
             @close="switcherOpen = false"
@@ -192,8 +205,9 @@ onUnmounted(() => {
 
       <template v-for="(crumb, index) in trail" :key="index">
         <!-- Crumb 0 follows the engagement switcher, whose own icon already
-             reads as the separator into it; only later crumbs need one. -->
-        <i v-if="index > 0" class="app-shell__sep aw-icon aw-icon-chevron-right" aria-hidden="true" />
+             reads as the separator into it; only later crumbs need one. The
+             binder layout has no switcher, so its crumb 0 needs one too. -->
+        <i v-if="index > 0 || shellLayout.binder.value" class="app-shell__sep aw-icon aw-icon-chevron-right" aria-hidden="true" />
         <RouterLink
           v-if="crumb.to"
           :to="crumb.to"

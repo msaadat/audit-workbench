@@ -9,9 +9,11 @@ import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import type { EngagementPhase, EngagementSection, EngagementStatusPayload, WorkspaceSummary } from '../types'
 import AssistantPanel from '../components/agent/AssistantPanel.vue'
+import BinderRail from '../components/shell/BinderRail.vue'
 import ImportDialog from '../components/ImportDialog.vue'
 import { collectDroppedFiles, dragHasFiles } from '../composables/useFileDrop'
 import { useEngagementCrumb } from '../composables/useShell'
+import { useShellLayout } from '../composables/useShellLayout'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import { workspaceContextKey } from '../composables/useWorkspaceContext'
 
@@ -34,6 +36,7 @@ const toast = useToast()
 const route = useRoute()
 const router = useRouter()
 const nav = useWorkspaceNav()
+const shellLayout = useShellLayout()
 
 const workspace = ref<WorkspaceSummary | null>(null)
 const folderImportOpen = ref(false)
@@ -219,17 +222,25 @@ onUnmounted(() => {
     </Teleport>
 
     <div class="workspace-layout">
-      <!-- Expanded, the assistant covers the page, which stays mounted beneath
-           so `Esc` returns to it. Covered is not gone: without `inert` its
-           buttons kept their focus order and accessible names, so Tab, a
-           screen reader or a scripted click still reached "Confirm for
-           reporting" through an opaque panel, and nothing happened that
-           anyone could see. `display: contents` keeps the page the layout's
-           flex item, as if the wrapper were not there. -->
-      <div class="workspace-surface" :inert="pageCovered">
-        <router-view />
+      <!-- The binder layout's one navigation: every heading of the audit file
+           in a left rail (docs/ui-redesign.md §3). The classic layout draws no
+           rail; the pages beside it are the same in both. -->
+      <BinderRail v-if="shellLayout.binder.value" :workspace="workspace" />
+      <!-- The assistant, expanded, covers this box and not the rail beside it:
+           in the binder layout the rail is the one way to anywhere else. -->
+      <div class="workspace-stage">
+        <!-- Expanded, the assistant covers the page, which stays mounted beneath
+             so `Esc` returns to it. Covered is not gone: without `inert` its
+             buttons kept their focus order and accessible names, so Tab, a
+             screen reader or a scripted click still reached "Confirm for
+             reporting" through an opaque panel, and nothing happened that
+             anyone could see. `display: contents` keeps the page the layout's
+             flex item, as if the wrapper were not there. -->
+        <div class="workspace-surface" :inert="pageCovered">
+          <router-view />
+        </div>
+        <AssistantPanel :workspace="workspace" />
       </div>
-      <AssistantPanel :workspace="workspace" />
     </div>
 
     <ImportDialog
@@ -286,9 +297,11 @@ onUnmounted(() => {
 
 .workspace-surface { display: contents; }
 
-.workspace-layout {
+.workspace-layout,
+.workspace-stage {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   align-items: stretch;

@@ -109,6 +109,9 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   analysis: { surface: 'bench', section: 'analysis', keys: ['filter', 'analysis', 'view'] },
 }
 
+/** Every destination this build can route to. */
+export const WORKSPACE_DESTINATIONS = Object.keys(DESTINATIONS) as WorkspaceDestination[]
+
 /** Sections in rail order, per surface. */
 export const FILE_SECTIONS = [
   'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files', 'review',

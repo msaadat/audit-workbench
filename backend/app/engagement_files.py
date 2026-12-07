@@ -305,6 +305,12 @@ def tree(workspace: Workspace) -> dict:
             for key in ("id", "ref", "kind", "title", "mode", "grain", "viewer", "member_count", "updated")
         }
         item["sign_off"] = signed
+        # The one file the index lists before anything is written: the
+        # planning record always projects a memorandum, so a brief alone would
+        # read as one. Said here, so a reader of the tree need not open it.
+        item["empty"] = file["id"] == "planning.apm" and not str(
+            (workspace.planning or {}).get("apm_markdown") or ""
+        ).strip()
         if file["mode"] == "native":
             record = native.get(str(file["id"])) or {}
             item["content_type"] = record.get("content_type")

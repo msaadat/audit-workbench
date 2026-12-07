@@ -1,0 +1,328 @@
+/**
+ * The binder rail's model (docs/ui-redesign.md §3–4): the engagement's files,
+ * as `GET /files/tree` serves them, under the rail's fixed headings.
+ *
+ * The rail has two content sections. Sources is the auditee's material, what
+ * was received; Workpapers is everything the audit team or the agent prepared,
+ * ending in Other for the team's own files. Every heading is drawn whether or
+ * not a file of its kind exists: an empty one is one muted row with a `+`, so
+ * the auditor sees what the engagement could hold.
+ *
+ * Which page opens a file is the backend's (`artifact_kinds`, carried on each
+ * tree item as `viewer`). What this owns is the one thing the backend does not
+ * declare: which rail heading each file kind sits under. `RAIL_HEADING` is
+ * that table, and `binderRail.test.ts` holds it to the kinds the backend
+ * declares, so a kind added there cannot fall out of the rail unnoticed.
+ */
+import { filesIn, viewerFor } from '../files/fileTree'
+import type { FileFolder, FileNode, FileTree } from '../files/fileTree'
+import type { WorkspaceDestination } from '../../composables/useWorkspaceNavigation'
+
+export type RailHeading =
+  | 'documents'
+  | 'data'
+  | 'planning'
+  | 'analysis'
+  | 'rcm'
+  | 'registers'
+  | 'testing'
+  | 'findings'
+  | 'report'
+  | 'other'
+  | 'skills'
+
+/**
+ * The heading each file kind the tree serves sits under, or `null` for a kind
+ * the rail deliberately does not list: it is reached through the page of the
+ * file it belongs to.
+ */
+export const RAIL_HEADING: Record<string, RailHeading | null> = {
+  document: 'documents',
+  table: 'data',
+  // Table validation rules are read on the Data page, beside their table.
+  ruleset: null,
+  planning: 'planning',
+  analysis: 'analysis',
+  analysis_summary: 'analysis',
+  rcm: 'rcm',
+  requirement_register: 'registers',
+  datatest: 'testing',
+  doctest: 'testing',
+  // The legacy work program and evidence requests are fieldwork; listed
+  // under Testing only when an engagement still holds them.
+  procedure: 'testing',
+  evidence_request: 'testing',
+  // Observations and working papers are the matrix's roll-up, read on the
+  // matrix page against the row they belong to.
+  observation: null,
+  working_paper: null,
+  finding: 'findings',
+  report: 'report',
+  file: 'other',
+  skill: 'skills',
+}
+
+/** Where a rail row goes: a destination and the state that opens it. */
+export interface RailLink {
+  destination: WorkspaceDestination
+  state?: Record<string, string>
+}
+
+export interface RailEntry {
+  id: string
+  label: string
+  icon: string
+  /** The page the row opens; a grouping row with no page of its own has none. */
+  link: RailLink | null
+  /** A bare count beside the label, or none. */
+  count?: number | null
+  /** No file of this heading's kind yet: drawn muted, one row, with a `+`. */
+  empty?: boolean
+  /** Where the row's `+` goes: today, the page where that thing is created. */
+  add?: RailLink | null
+  /** A heading that holds several files by name, so keeps its `+` once filled. */
+  multi?: boolean
+  /** A grouping row of headings (Criteria), drawn as a label rather than a page. */
+  group?: boolean
+  /** Waiting on a person's sign-off (a file under Other). */
+  awaiting?: boolean
+  children?: RailEntry[]
+}
+
+export interface RailSection {
+  id: 'pulse' | 'sources' | 'workpapers' | 'toolkit'
+  label: string
+  entries: RailEntry[]
+}
+
+const AWAITING = new Set(['open', 'partly', 'changed_since'])
+
+function nodesOf(tree: FileTree | null): FileNode[] {
+  return (tree?.folders ?? []).flatMap(filesIn)
+}
+
+/** A bundle's record count, or `null` when the bundle does not exist. */
+function membersOf(nodes: FileNode[], kind: string): number | null {
+  const bundles = nodes.filter(node => node.kind === kind)
+  return bundles.length ? bundles.reduce((sum, node) => sum + (node.member_count || 0), 0) : null
+}
+
+function linkFor(node: FileNode, fallback: WorkspaceDestination): RailLink {
+  const viewer = viewerFor(node)
+  if (viewer) return viewer
+  return { destination: fallback, state: { file: node.id } }
+}
+
+function heading(
+  id: string,
+  label: string,
+  icon: string,
+  link: RailLink,
+  options: Partial<RailEntry> = {},
+): RailEntry {
+  return { id, label, icon, link, ...options }
+}
+
+/** Everything a person filed under Files, as rail rows: folders, then files. */
+function otherEntries(folder: FileFolder): RailEntry[] {
+  const folders = folder.folders.map(child => ({
+    id: `folder:${child.path ?? child.id}`,
+    label: child.label,
+    icon: 'aw-icon aw-icon-folder',
+    link: null,
+    count: child.count ?? null,
+    children: otherEntries(child),
+  }))
+  const files = folder.items.map(node => ({
+    id: node.id,
+    label: node.title,
+    icon: node.output_kind ? 'aw-icon aw-icon-file-output' : 'aw-icon aw-icon-file-text',
+    link: linkFor(node, 'files'),
+    awaiting: AWAITING.has(node.sign_off),
+  }))
+  return [...folders, ...files]
+}
+
+/**
+ * The rail for one engagement: its files under the fixed headings, in the
+ * order the binder holds them, with the review queue's count on Review.
+ */
+export function buildRail(tree: FileTree | null, reviewCount: number | null): RailSection[] {
+  const nodes = nodesOf(tree)
+  const of = (railHeading: RailHeading) => nodes.filter(node => RAIL_HEADING[node.kind] === railHeading)
+
+  const documents = of('documents').length
+  const tables = of('data').length
+
+  // The planning record always projects a memorandum, and holds the planning
+  // context as a second file; only a written memorandum fills the heading.
+  const memorandum = nodes.find(node => node.id === 'planning.apm') ?? null
+  const planning = memorandum && !memorandum.empty ? memorandum : null
+
+  const memos = nodes.filter(node => node.kind === 'analysis_summary')
+  const analyses = membersOf(nodes, 'analysis')
+
+  const matrices = of('rcm')
+  const registers = of('registers')
+
+  const dataTests = membersOf(nodes, 'datatest')
+  const docTests = membersOf(nodes, 'doctest')
+  const tests = (dataTests ?? 0) + (docTests ?? 0)
+
+  const findings = membersOf(nodes, 'finding')
+  const report = of('report')[0] ?? null
+
+  const filesFolder = (tree?.folders ?? []).find(folder => folder.id === 'files') ?? null
+  const otherFiles = filesFolder ? filesIn(filesFolder).length : 0
+  // A kind the table does not name is not lost: it is listed under Other,
+  // where the generic viewer can open it.
+  const unplaced: RailEntry[] = nodes
+    .filter(node => !(node.kind in RAIL_HEADING))
+    .map(node => ({ id: node.id, label: node.title, icon: 'aw-icon aw-icon-file', link: linkFor(node, 'files') }))
+  const skills = of('skills')
+
+  const pulse: RailSection = {
+    id: 'pulse',
+    label: 'Pulse',
+    entries: [
+      heading('overview', 'Overview', 'aw-icon aw-icon-layout-dashboard', { destination: 'record' }),
+      heading('review', 'Review', 'aw-icon aw-icon-clipboard-check', { destination: 'review' }, {
+        count: reviewCount || null,
+      }),
+    ],
+  }
+
+  const sources: RailSection = {
+    id: 'sources',
+    label: 'Sources',
+    entries: [
+      heading('documents', 'Documents', 'aw-icon aw-icon-folder-open', { destination: 'documents' }, {
+        count: documents,
+        empty: documents === 0,
+        add: { destination: 'documents' },
+      }),
+      heading('data', 'Data', 'aw-icon aw-icon-database', { destination: 'data' }, {
+        count: tables,
+        empty: tables === 0,
+        add: { destination: 'data' },
+        // Until Phase 3 makes them one workspace, Tables and Query are two pages.
+        children: tables ? [
+          heading('data:tables', 'Tables', 'aw-icon aw-icon-table-2', { destination: 'data' }),
+          heading('data:query', 'Query', 'aw-icon aw-icon-search', { destination: 'query' }),
+        ] : undefined,
+      }),
+    ],
+  }
+
+  const analysisChildren: RailEntry[] = [
+    ...memos.map(node => heading(node.id, node.title, 'aw-icon aw-icon-file-chart-column', linkFor(node, 'analysis'))),
+    ...(analyses ? [heading('analysis:saved', 'Saved analyses', 'aw-icon aw-icon-chart-column',
+      { destination: 'analysis', state: { view: 'procedures' } }, { count: analyses })] : []),
+  ]
+
+  const workpapers: RailSection = {
+    id: 'workpapers',
+    label: 'Workpapers',
+    entries: [
+      heading('planning', 'Planning memorandum', 'aw-icon aw-icon-map',
+        planning ? linkFor(planning, 'apm') : { destination: 'apm' }, {
+          empty: !planning,
+          add: { destination: 'apm' },
+        }),
+      heading('analysis', 'Data analysis', 'aw-icon aw-icon-chart-column', { destination: 'analysis' }, {
+        count: memos.length || null,
+        empty: analysisChildren.length === 0,
+        add: { destination: 'analysis' },
+        multi: true,
+        children: analysisChildren.length ? analysisChildren : undefined,
+      }),
+      {
+        id: 'criteria',
+        label: 'Criteria',
+        icon: 'aw-icon aw-icon-list-checks',
+        link: null,
+        group: true,
+        children: [
+          heading('rcm', 'Risk & control matrix', 'aw-icon aw-icon-table', { destination: 'rcm' }, {
+            empty: matrices.length === 0,
+            add: { destination: 'rcm' },
+            multi: true,
+            // Until Phase 3 folds them into the matrix as tabs, the cycle and
+            // the chain are pages of their own, reached from each matrix.
+            children: matrices.length ? matrices.map(node => heading(node.id, node.title, 'aw-icon aw-icon-table',
+              linkFor(node, 'rcm'), {
+                count: node.member_count || null,
+                children: [
+                  heading(`${node.id}:matrix`, 'Matrix', 'aw-icon aw-icon-table', { destination: 'rcm' }),
+                  heading(`${node.id}:cycle`, 'Cycle', 'aw-icon aw-icon-network', { destination: 'cycle' }),
+                  heading(`${node.id}:chain`, 'Chain', 'aw-icon aw-icon-share-2', { destination: 'chain' }),
+                ],
+              })) : undefined,
+          }),
+          heading('registers', 'Requirement registers', 'aw-icon aw-icon-list-checks', { destination: 'registers' }, {
+            empty: registers.length === 0,
+            add: { destination: 'registers' },
+            multi: true,
+            children: registers.length ? registers.map(node => heading(node.id, node.title, 'aw-icon aw-icon-list-checks',
+              // A register is one item file: its member count is not its
+              // requirements, so it carries no figure until the tree says.
+              linkFor(node, 'registers'))) : undefined,
+          }),
+        ],
+      },
+      heading('testing', 'Testing', 'aw-icon aw-icon-shield', { destination: 'data-tests' }, {
+        count: tests || null,
+        empty: tests === 0,
+        add: { destination: 'data-tests' },
+        children: tests ? [
+          heading('testing:data', 'Data tests', 'aw-icon aw-icon-shield', { destination: 'data-tests' }, { count: dataTests }),
+          heading('testing:documents', 'Document tests', 'aw-icon aw-icon-badge-check', { destination: 'doc-tests' }, { count: docTests }),
+        ] : undefined,
+      }),
+      heading('findings', 'Findings', 'aw-icon aw-icon-flag', { destination: 'findings' }, {
+        count: findings || null,
+        empty: !findings,
+        add: { destination: 'findings' },
+      }),
+      heading('report', 'Draft report', 'aw-icon aw-icon-file-pen', report ? linkFor(report, 'report') : { destination: 'report' }, {
+        empty: !report,
+        add: { destination: 'report' },
+      }),
+      heading('other', 'Other', 'aw-icon aw-icon-folder-tree', { destination: 'files' }, {
+        empty: otherFiles === 0 && !unplaced.length,
+        add: { destination: 'files' },
+        multi: true,
+        // The default folders exist on every engagement; an Other holding no
+        // file is one empty row, not two empty folders.
+        children: otherFiles || unplaced.length
+          ? [...(filesFolder ? otherEntries(filesFolder) : []), ...unplaced]
+          : undefined,
+      }),
+    ],
+  }
+
+  const toolkit: RailSection = {
+    id: 'toolkit',
+    label: 'Toolkit & setup',
+    entries: [
+      heading('skills', 'Skills', 'aw-icon aw-icon-wand-sparkles', { destination: 'files' }, {
+        count: skills.length || null,
+      }),
+    ],
+  }
+
+  return [pulse, sources, workpapers, toolkit]
+}
+
+/** Every row of the rail, nested rows included. */
+export function railEntries(sections: RailSection[]): RailEntry[] {
+  const out: RailEntry[] = []
+  const walk = (entries: RailEntry[]) => {
+    for (const entry of entries) {
+      out.push(entry)
+      if (entry.children) walk(entry.children)
+    }
+  }
+  for (const section of sections) walk(section.entries)
+  return out
+}

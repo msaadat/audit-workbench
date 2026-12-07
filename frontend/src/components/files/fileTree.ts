@@ -32,6 +32,8 @@ export interface FileNode {
   member_count: number
   updated: string | null
   sign_off: FileSignOff
+  /** Listed but not yet written: the planning record always projects a memorandum. */
+  empty?: boolean
   content_type?: string | null
   output_kind?: string | null
   /** A document pack's vouchers, cut from it by segmentation. */

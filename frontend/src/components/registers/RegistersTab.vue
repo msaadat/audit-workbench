@@ -11,6 +11,7 @@ import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
 import { useAgentRun } from '../../composables/useAgentRun'
+import { useShellLayout } from '../../composables/useShellLayout'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import type {
   AgentRun,
@@ -78,6 +79,13 @@ const selectedId = computed(() => {
   const asked = String(route.query.register ?? '')
   return registers.value.some(entry => entry.id === asked) ? asked : registers.value[0]?.id ?? ''
 })
+/**
+ * In the binder layout the rail lists every register, so one it names opens
+ * alone: no second list, no page header over it. The heading itself, and its
+ * `+`, still open the whole page, which is where a register is made.
+ */
+const { binder } = useShellLayout()
+const alone = computed(() => binder.value && registers.value.some(entry => entry.id === route.query.register))
 
 function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
@@ -444,7 +452,7 @@ function sourceTitle(entry: RegisterSummary): string {
 
 <template>
   <section class="registers">
-    <header class="page-head">
+    <header v-if="!alone" class="page-head">
       <h1>Requirement registers</h1>
       <span class="grow" />
       <input ref="fileInput" type="file" accept=".xlsx,.xls,.csv,.tsv" hidden @change="importWorkbook">
@@ -495,7 +503,7 @@ function sourceTitle(entry: RegisterSummary): string {
       description="A register lists requirements and the columns answering them. Import a checklist workbook, write one by hand, make a checklist from a policy's requirements, or have the model assess a regulation against your policies and procedures."
     />
 
-    <UiMasterDetail v-else-if="registers.length" rail-width="17rem">
+    <UiMasterDetail v-else-if="registers.length" rail-width="17rem" :empty="alone">
       <template #rail>
         <nav class="rail" aria-label="Registers">
           <button
