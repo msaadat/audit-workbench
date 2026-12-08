@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from .. import (
     criteria,
     engagement,
+    engagement_overview,
     engagement_progress,
     engagement_record,
     projection_cache,
@@ -45,6 +46,17 @@ def get_engagement_record(workspace_id: str):
     ws = workspaces.load_workspace(workspace_id)
     return projection_cache.cached(
         ws.root, "engagement_record", lambda: engagement_record.record(ws)
+    )
+
+
+@router.get("/workspaces/{workspace_id}/engagement/overview")
+def get_engagement_overview(workspace_id: str):
+    """Where the engagement stands, heading by heading, for the binder's
+    Overview. Kept between requests while nothing under the workspace changes.
+    """
+    ws = workspaces.load_workspace(workspace_id)
+    return projection_cache.cached(
+        ws.root, "engagement_overview", lambda: engagement_overview.overview(ws)
     )
 
 

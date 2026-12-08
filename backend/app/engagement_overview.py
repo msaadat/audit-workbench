@@ -1,0 +1,238 @@
+"""Where an engagement stands, heading by heading (docs/ui-redesign.md §5.5).
+
+The binder layout's Overview: one state and a few figures per heading of the
+binder rail, in the rail's order — Sources, then Workpapers with each matrix
+and register under Criteria — drawn from what the engagement holds rather than
+from a controls audit's fixed stages. A checklist engagement shows a register
+and no matrix; a data review shows tables and memos and nothing else. Nothing
+here is a stage the engagement owes.
+
+States are the five the frontend draws (``ui/UiStateIcon.vue``): ``done``,
+``next``, ``attention``, ``waiting`` and ``not_started``; ``Other`` carries
+none, since it is never a step. At most one heading is ``next``, and only
+where the files imply it without a guess (``_next``): unread documents, then
+untested criteria, then exceptions with no finding, then confirmed findings
+with no report. Which workpaper to start once the sources are in is the
+auditor's choice, so that fork is reported (``fork``) and never chosen.
+
+Staleness is not read here: it is said on the page of the workpaper it
+affects. The record (``engagement_record``) keeps its own spine for the
+classic layout until the binder replaces it.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from . import (
+    analysis_memos,
+    control_gaps,
+    criteria,
+    engagement_record,
+    finding_consolidation,
+    rcm_files,
+    requirement_registers,
+    sign_off,
+)
+from .workspaces import Workspace
+
+#: The review queue's items shown on Overview; the rest are one click away.
+NEEDS_A_PERSON = 4
+
+#: ``criteria`` result states, in the order a bar draws them.
+BAR_ORDER = ("met", "partly_met", "not_met", "no_control", "not_applicable", "no_conclusion")
+
+
+def _row(row_id: str, label: str, state: str | None, figures: list[str], **extra: Any) -> dict:
+    return {"id": row_id, "label": label, "state": state, "figures": figures, **extra}
+
+
+def _plural(count: int, one: str, many: str | None = None) -> str:
+    return f"{count} {one if count == 1 else (many or one + 's')}"
+
+
+def _readiness(workspace: Workspace) -> dict[str, dict]:
+    """The stages' own readiness, as the record reads it (cached per revision)."""
+    try:
+        return engagement_record.stage_readiness(workspace)
+    except Exception:
+        return {}
+
+
+def _unread_documents(readiness: dict[str, dict]) -> int:
+    """Documents the pipeline has still to read: extract, read as evidence, or
+    analyse for planning — each by that stage's own count."""
+    text = readiness.get("documents.text_ready") or {}
+    evidence = readiness.get("documents.evidence_read") or {}
+    analysis = readiness.get("documents.analysis_generated") or {}
+    return (
+        int(text.get("unextracted") or 0)
+        + max(int(evidence.get("evidence") or 0) - int(evidence.get("read") or 0), 0)
+        + max(int(analysis.get("documents") or 0) - int(analysis.get("generated") or 0), 0)
+    )
+
+
+def _needs_a_person(workspace: Workspace) -> dict:
+    """The review queue's first few items, records that moved first."""
+    try:
+        queue = sign_off.queue(workspace)
+    except Exception:
+        return {"count": 0, "items": []}
+    items = [
+        {"kind": group["kind"], "act": group["act"], "id": item["id"], "title": item["title"], "state": item["state"]}
+        for group in queue["groups"]
+        for item in group["items"]
+    ]
+    items.sort(key=lambda item: sign_off.AWAITING.index(item["state"]))
+    return {"count": queue["count"], "items": items[:NEEDS_A_PERSON]}
+
+
+def _bar(items: list[criteria.Item]) -> dict[str, int]:
+    tally: Counter[str] = Counter()
+    for item in items:
+        # A risk with no control is not met, and not a control found wanting:
+        # the matrix counts it apart.
+        state = "no_control" if item.result.label == control_gaps.CONCLUSION else item.result.state
+        tally[state] += 1
+    return {state: tally[state] for state in BAR_ORDER if tally[state]}
+
+
+def _criteria_rows(workspace: Workspace, items: list[criteria.Item]) -> list[dict]:
+    """One row per matrix and register that holds criteria, matrices first."""
+    by_file: dict[str, list[criteria.Item]] = {}
+    for item in items:
+        by_file.setdefault(item.file_id, []).append(item)
+    rows: list[dict] = []
+    for matrix in rcm_files.instances(workspace):
+        file_id = f"{rcm_files.KIND}.{matrix['id']}"
+        held = by_file.get(file_id, [])
+        if held:
+            rows.append(_criteria_row(file_id, str(matrix.get("title") or "Risk and control matrix"), "rcm", held))
+    for register in requirement_registers.registers(workspace):
+        file_id = f"{requirement_registers.KIND}.{register['id']}"
+        rows.append(_criteria_row(
+            file_id, str(register.get("title") or register["id"]), "register", by_file.get(file_id, []),
+        ))
+    return rows
+
+
+def _criteria_row(file_id: str, title: str, kind: str, items: list[criteria.Item]) -> dict:
+    concluded = sum(1 for item in items if item.result.state in criteria.CONCLUDED_STATES)
+    bar = _bar(items)
+    unit = ("row", "rows") if kind == "rcm" else ("requirement", "requirements")
+    if not items:
+        state = "not_started"
+    elif bar.get("not_met") or bar.get("no_control"):
+        state = "attention"
+    elif concluded == len(items):
+        state = "done"
+    else:
+        # Written, and waiting on its tests or its answers.
+        state = "waiting"
+    figures = [_plural(len(items), *unit)]
+    if items:
+        figures.append(f"{concluded} {'concluded' if kind == 'rcm' else 'answered'}")
+    return _row(file_id, title, state, figures, kind=kind, bar=bar)
+
+
+def overview(workspace: Workspace) -> dict:
+    """Overview's status: who needs a person, then each heading in rail order."""
+
+    readiness = _readiness(workspace)
+    planning = workspace.planning or {}
+
+    documents = len(workspace.documents)
+    unread = _unread_documents(readiness) if documents else 0
+    tables = len(workspace.table_names())
+
+    memorandum = bool(str(planning.get("apm_markdown") or "").strip())
+    memos = len(analysis_memos.written(workspace))
+    analyses = len(workspace.analyses)
+
+    items = criteria.items(workspace)
+    criteria_rows = _criteria_rows(workspace, items)
+    matrices = [row for row in criteria_rows if row["kind"] == "rcm"]
+    registers = [row for row in criteria_rows if row["kind"] == "register"]
+
+    tests = sum(item.result.procedures for item in items)
+    run = sum(item.result.completed for item in items)
+    exceptions = sum(item.result.exceptions for item in items)
+    untested = bool(items) and (
+        any(not item.result.procedures for item in items) or run < tests
+    )
+
+    findings = [item for item in workspace.findings if not finding_consolidation.is_absorbed(item)]
+    confirmed = sum(1 for item in findings if item.get("auditor_confirmed"))
+    drafted = readiness.get("findings.drafted") or {}
+    undrafted = exceptions > 0 and drafted.get("state") not in (None, "satisfied")
+    # A draft that exists is filed; whether it is current is said on its page.
+    try:
+        report = bool(engagement_record._report_markdown(workspace).strip())
+    except Exception:
+        report = (readiness.get("report.working_draft") or {}).get("state") == "satisfied"
+
+    has_workpaper = memorandum or memos or bool(criteria_rows)
+    fork = bool(documents or tables) and not has_workpaper and not unread
+
+    # The one step the files imply, in the order the work runs.
+    candidates = [
+        ("documents", unread > 0),
+        ("testing", untested),
+        ("findings", undrafted),
+        ("report", confirmed > 0 and not report),
+    ]
+    next_id = next((row_id for row_id, applies in candidates if applies), None)
+
+    def state(row_id: str, otherwise: str | None) -> str | None:
+        return "next" if row_id == next_id else otherwise
+
+    sources = [
+        _row("documents", "Documents", state("documents", "attention" if unread else "done" if documents else "not_started"),
+             [str(documents), f"{unread} unread"] if unread else ([str(documents)] if documents else [])),
+        _row("data", "Data", "done" if tables else "not_started", [_plural(tables, "table")] if tables else []),
+    ]
+
+    testing_state = (
+        "waiting" if not items
+        else "attention" if exceptions and not untested
+        else "done" if not untested
+        else "waiting"
+    )
+    findings_state = (
+        "waiting" if not findings and not exceptions
+        else "not_started" if not findings
+        else "done" if confirmed == len(findings)
+        else "waiting"
+    )
+    workpapers = [
+        _row("planning", "Planning memorandum", "done" if memorandum else "not_started", []),
+        _row("analysis", "Data analysis", "done" if memos else ("not_started" if tables else "waiting"),
+             [part for part in (
+                 _plural(memos, "memo") if memos else "",
+                 _plural(analyses, "analysis", "analyses") if analyses else "",
+             ) if part]),
+        _row("criteria", "Criteria", None, [], children=[
+            *(matrices or [_row("rcm", "Risk & control matrix", "not_started", [], kind="rcm", empty=True)]),
+            *(registers or [_row("registers", "Requirement registers", "not_started", [], kind="register", empty=True)]),
+        ]),
+        _row("testing", "Testing", state("testing", testing_state),
+             [f"{run}/{tests} run", _plural(exceptions, "exception")] if tests else []),
+        _row("findings", "Findings", state("findings", findings_state),
+             [str(len(findings)), f"{confirmed} confirmed", f"{len(findings) - confirmed} draft"] if findings else []),
+        _row("report", "Draft report", state("report", "done" if report else "waiting" if not confirmed else "not_started"), []),
+    ]
+
+    context = planning.get("context") if isinstance(planning.get("context"), dict) else {}
+    return {
+        "name": workspace.name,
+        "entity": str(context.get("entity") or ""),
+        "period": str(context.get("period") or ""),
+        "needs_a_person": _needs_a_person(workspace),
+        "sections": [
+            {"id": "sources", "label": "Sources", "rows": sources},
+            {"id": "workpapers", "label": "Workpapers", "rows": workpapers},
+        ],
+        "next": next_id,
+        "fork": fork,
+    }

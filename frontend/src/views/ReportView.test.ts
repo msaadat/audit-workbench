@@ -62,6 +62,11 @@ function reportPayload(): AuditReport {
   } as unknown as AuditReport
 }
 
+const DrawerStub = {
+  props: ['visible', 'header'],
+  template: '<div v-if="visible" class="stub-drawer"><slot /></div>',
+}
+
 async function mountView() {
   vi.spyOn(api, 'get').mockImplementation((url: string) => {
     if (url.endsWith('/report')) return Promise.resolve(reportPayload())
@@ -84,7 +89,7 @@ async function mountView() {
     global: {
       plugins: [PrimeVue],
       provide: { [PrimeVueToastSymbol]: { add: vi.fn() } },
-      stubs: { MarkdownEditor: true },
+      stubs: { MarkdownEditor: true, Drawer: DrawerStub },
     },
   })
   await flushPromises()
@@ -92,17 +97,24 @@ async function mountView() {
 }
 
 describe('ReportView', () => {
-  it('builds the outline from the headings and folds the detailed findings', async () => {
+  it('builds the outline from the headings and collapses subsections until expanded', async () => {
     const wrapper = await mountView()
-    const entries = wrapper.findAll('.outline .entry').map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))
+    await wrapper.find('.outline-trigger').trigger('click')
 
-    // The report's own numbers are kept, set apart from the heading.
-    expect(entries.slice(0, 3)).toEqual([
-      'Internal Audit Report', 'A Executive Summary', '3 Audit Conclusion',
+    // Top-level headings lead; h3 subsections stay collapsed until expanded.
+    const topLevel = wrapper.findAll('.outline .entry').map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))
+    expect(topLevel).toEqual([
+      'Internal Audit Report', 'A Executive Summary', 'B Detailed Findings',
     ])
-    expect(entries).toContain('… 2 more')
     // The excluded findings are marked where the reader meets them.
     expect(wrapper.find('.outline .badge').text()).toBe('Excluded')
+
+    await wrapper.find('.outline__expand').trigger('click')
+    const expanded = wrapper.findAll('.outline .entry').map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))
+    expect(expanded.slice(0, 3)).toEqual([
+      'Internal Audit Report', 'A Executive Summary', '3 Audit Conclusion',
+    ])
+    expect(expanded).toContain('… 2 more')
   })
 
   it('attaches each report issue to the heading it is about', async () => {
@@ -117,8 +129,9 @@ describe('ReportView', () => {
     expect(strips[1].text()).toContain('Unsupported rating')
   })
 
-  it('lists one row per finding, not one per issue', async () => {
+  it('lists one row per finding, not one per issue, inside the Issues drawer', async () => {
     const wrapper = await mountView()
+    await wrapper.find('.rail-trigger').trigger('click')
     const rows = wrapper.findAll('.issue-row.finding')
 
     // Three finding-scoped issues over two findings.
@@ -129,19 +142,22 @@ describe('ReportView', () => {
     expect(rows[1].text()).toContain('evidence moved')
   })
 
-  it('leads the rail with what the draft is allowed to claim', async () => {
+  it('shows the preliminary banner above the sheet and issue counts in the drawer', async () => {
     const wrapper = await mountView()
 
-    // The band across the top is gone; the counts are on the rail's own rows,
-    // and the one fact nothing else states leads the column.
     expect(wrapper.find('.verdict-bar').exists()).toBe(false)
     expect(wrapper.find('.preliminary').text()).toContain('2 untested risks')
+    expect(wrapper.find('.rail-trigger').text()).toContain('Issues')
+    expect(wrapper.find('.rail-trigger .rail-badge').text()).toBe('4')
+
+    await wrapper.find('.rail-trigger').trigger('click')
     expect(wrapper.text()).toContain('About the report · 2')
     expect(wrapper.text()).toContain('Excluded findings · 2')
   })
 
   it('shows authorship on the cover without duplicating a Written rail card', async () => {
     const wrapper = await mountView()
+    await wrapper.find('.rail-trigger').trigger('click')
 
     expect(wrapper.text()).toContain('Generated')
     expect(wrapper.text()).toContain('Assistant')

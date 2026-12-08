@@ -133,4 +133,9 @@ const links = computed(() => {
 .highlights b{font-weight:600;line-height:1.35}
 .highlights small{color:var(--aw-ink-soft);font-size:var(--aw-text-sm);line-height:1.45;max-width:60ch}
 .artifact-links{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.3rem}.artifact-link{display:inline-flex;align-items:center;gap:.3rem;padding:.3rem .45rem;border:1px solid var(--aw-border);border-radius:var(--aw-radius-control);background:var(--aw-panel);color:var(--aw-teal);font-size:var(--aw-text-xs);font-weight:600;text-decoration:none}.artifact-link:hover{border-color:var(--aw-teal);background:var(--aw-teal-soft)}.artifact-link:focus-visible{outline:2px solid var(--aw-teal);outline-offset:1px}.artifact-link>i:last-child{font-size:var(--aw-text-2xs);color:var(--aw-muted)}
+
+@container thread (min-width: 44rem) {
+  .milestone { width: 100%; padding: 1rem 1.25rem; }
+  .metrics div { font-size: var(--aw-text-sm); }
+}
 </style>

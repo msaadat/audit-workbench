@@ -26,6 +26,7 @@ import UiExportMenu from '../components/ui/UiExportMenu.vue'
 import UiMarkdownDocument from '../components/ui/UiMarkdownDocument.vue'
 import UiOverflowMenu from '../components/ui/UiOverflowMenu.vue'
 import { markdownOutline } from '../components/ui/markdownOutline'
+import type { OutlineEntry } from '../components/ui/markdownOutline'
 import { documentDate } from '../components/ui/documentSheet'
 import type { CoverField, DocumentCover, SheetLine } from '../components/ui/documentSheet'
 import { printSheetIn } from '../components/ui/printDocument'
@@ -350,6 +351,33 @@ const renderOptions = computed(() => ({
   stepNames: (planning.value?.cycle?.steps ?? []).map(step => step.name),
 }))
 
+/** Section 5 ("Data analytics performed") carries the inline memo-sync strip. */
+function isAnalyticsSection(entry: OutlineEntry | null): boolean {
+  return Boolean(entry && entry.level === 2 && /data analytics/i.test(entry.label ?? entry.text))
+}
+const analyticsActionable = computed(() => {
+  const state = analytics.value?.state
+  if (!state) return false
+  return state === 'stale' || state === 'orphaned' || (state === 'none' && memoWritten.value)
+})
+const analyticsStripText = computed(() => {
+  const state = analytics.value?.state
+  if (state === 'stale') {
+    return memoCount.value > 1
+      ? 'Analysis memos changed since this section was synced.'
+      : 'The analysis memo changed since this section was synced.'
+  }
+  if (state === 'orphaned') return 'The source analysis memo was removed; this section stands as last synced.'
+  if (state === 'none' && memoWritten.value) return 'This section is written prose — replace with the analysis memo sections and exhibits.'
+  return ''
+})
+const analyticsButtonLabel = computed(() => {
+  if (analytics.value?.state === 'stale') {
+    return memoCount.value > 1 ? 'Update from memos' : 'Update from memo'
+  }
+  return memoCount.value > 1 ? 'Take from memos' : 'Take from memo'
+})
+
 const page = ref<HTMLElement | null>(null)
 function print() { printSheetIn(page.value) }
 
@@ -464,7 +492,7 @@ const exportItems = computed(() => [
       v-if="!hasContent"
       icon="aw-icon aw-icon-map"
       title="No planning memorandum yet"
-      description="The assistant drafts it from the engagement material — the documents you imported, the planning context, and the risks already recorded. You can also write it yourself."
+      description="Generate a draft from imported documents and planning context, or start writing."
     >
       <Button label="Generate planning drafts" icon="aw-icon aw-icon-sparkles" :disabled="agentBusy" @click="generate" />
       <Button label="Start writing" icon="aw-icon aw-icon-pencil" outlined @click="startApm" />
@@ -474,7 +502,7 @@ const exportItems = computed(() => [
       <UiDocumentPage
         :entries="entries"
         outlineLabel="Contents"
-        railWidth="18.75rem"
+        railLabel="Details"
         :fills="editing"
       >
         <div v-if="editing" class="editor">
@@ -490,14 +518,35 @@ const exportItems = computed(() => [
           :exhibits="exhibitSource"
           endMark="End of memorandum"
           @open-analysis="nav.push('analysis', { analysis: $event })"
-        />
+        >
+          <template #after-heading="{ entry }">
+            <p
+              v-if="isAnalyticsSection(entry) && analyticsActionable"
+              class="analytics-strip aw-screen-only"
+              :data-tone="analytics?.state === 'stale' ? 'warn' : 'info'"
+            >
+              <span>{{ analyticsStripText }}</span>
+              <Button
+                v-if="analytics?.state !== 'orphaned'"
+                :label="analyticsButtonLabel"
+                icon="aw-icon aw-icon-refresh-cw"
+                size="small"
+                outlined
+                severity="secondary"
+                :loading="takingMemo"
+                :disabled="editing"
+                @click="takeMemo"
+              />
+            </p>
+          </template>
+        </UiMarkdownDocument>
 
         <template #rail>
           <section class="card">
             <h3 class="aw-label">Sources</h3>
             <template v-if="attributed">
               <button
-                v-for="document in readDocuments.slice(0, 4)"
+                v-for="document in readDocuments.slice(0, 6)"
                 :key="document.id"
                 type="button"
                 class="row"
@@ -507,57 +556,30 @@ const exportItems = computed(() => [
                 <span class="name">{{ document.name }}</span>
                 <span v-if="document.category" class="tag">{{ sentenceCase(document.category) }}</span>
               </button>
-              <p v-if="readDocuments.length > 4" class="more">
-                {{ plural(readDocuments.length - 4, 'more document') }}
+              <p v-if="readDocuments.length > 6" class="more">
+                {{ plural(readDocuments.length - 6, 'more document') }}
               </p>
               <p v-for="source in otherSources" :key="source.type" class="line">{{ source.label }}</p>
             </template>
             <p v-else class="none">Written manually.</p>
           </section>
 
-          <section v-if="analytics && (analytics.state !== 'none' || memoWritten)" class="card">
+          <section v-if="analytics && analytics.state === 'current'" class="card">
             <h3 class="aw-label">Data analytics</h3>
-            <p v-if="analytics.state === 'current' && memoCount > 1" class="line">
-              The section is the {{ memoCount }} analysis memos' own text and exhibits, one subsection each{{ analytics.memo_generated_at ? `, the latest written ${stamp(analytics.memo_generated_at)}` : '' }}.
+            <p class="line">
+              Synced from {{ memoCount > 1 ? `${memoCount} analysis memos` : 'analysis memo' }}{{ analytics.memo_generated_at ? ` · ${stamp(analytics.memo_generated_at)}` : '' }}.
             </p>
-            <p v-else-if="analytics.state === 'current'" class="line">
-              The section is the analysis memo's own text and exhibits{{ analytics.memo_generated_at ? `, as written ${stamp(analytics.memo_generated_at)}` : '' }}.
-            </p>
-            <p v-else-if="analytics.state === 'stale'" class="line">
-              {{ memoCount > 1
-                ? 'An analysis memo has been written or rewritten since this section was taken from them.'
-                : 'The analysis memo has been rewritten since this section was taken from it.' }}
-            </p>
-            <p v-else-if="analytics.state === 'orphaned'" class="line">
-              The memo this section was taken from is gone; the section stands as it was.
-            </p>
-            <p v-else class="line">
-              The section is written prose. The analysis memo's own sections and exhibits can replace it.
-            </p>
-            <Button
-              v-if="analytics.state === 'stale' || (analytics.state === 'none' && memoWritten)"
-              :label="analytics.state === 'stale'
-                ? (memoCount > 1 ? 'Update from the memos' : 'Update from the memo')
-                : (memoCount > 1 ? 'Take from the memos' : 'Take from the memo')"
-              icon="aw-icon aw-icon-refresh-cw"
-              size="small"
-              outlined
-              severity="secondary"
-              :loading="takingMemo"
-              :disabled="editing"
-              @click="takeMemo"
-            />
           </section>
 
           <section class="card">
-            <h3 class="aw-label">What this feeds</h3>
+            <h3 class="aw-label">Feeds</h3>
             <button type="button" class="feeds" :data-tone="cycleFromEarlierVersion ? 'neutral' : 'ok'" @click="nav.push('cycle')">
-              <span class="name">{{ planning?.cycle ? `${plural(planning.cycle.steps.length, 'step')}` : 'No cycle yet' }}</span>
+              <span class="name">{{ planning?.cycle ? `${plural(planning.cycle.steps.length, 'step')} in cycle` : 'No cycle yet' }}</span>
               <span class="note">{{ planning?.cycle
                 ? (cycleFromEarlierVersion
-                  ? 'drafted from an earlier version of this memorandum — ask the assistant to revise the matrix if your edit changes the plan'
+                  ? 'drafted from an earlier version'
                   : 'derived from this version')
-                : 'the cycle is drafted from this memorandum' }}</span>
+                : 'drafted from this memorandum' }}</span>
             </button>
             <button type="button" class="feeds" data-tone="neutral" @click="nav.push('rcm')">
               <span class="name">{{ plural(rcmCount, 'risk') }}</span>
@@ -594,6 +616,19 @@ const exportItems = computed(() => [
   border-radius: var(--aw-radius-surface); background: var(--aw-desk);
 }
 .editor :deep(.markdown-editor) { flex: 1; min-height: 0; overflow-y: auto; }
+
+.analytics-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap;
+  margin: .35rem 0 .85rem; padding: .5rem .7rem;
+  border: 1px solid var(--aw-border); border-left: 3px solid var(--aw-teal);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-raised); color: var(--aw-ink-soft);
+  font-family: var(--aw-font-sans); font-size: var(--aw-text-xs); line-height: 1.45;
+}
+.analytics-strip[data-tone='warn'] {
+  border-color: var(--aw-warn-line); border-left-color: var(--aw-warn);
+  background: var(--aw-warn-soft); color: var(--aw-warn-ink);
+}
 
 .card { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
 .card h3 { margin: 0 0 .1rem; }

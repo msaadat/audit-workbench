@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { inject } from 'vue'
+import { defineAsyncComponent, inject } from 'vue'
 
+import { useShellLayout } from '../composables/useShellLayout'
 import { workspaceContextKey } from '../composables/useWorkspaceContext'
 import EngagementRecordTab from '../components/EngagementRecordTab.vue'
+
+// The binder layout lands on Overview (docs/ui-redesign.md §5) at the same
+// URL; the classic layout keeps the record until the cutover.
+const OverviewView = defineAsyncComponent(() => import('../components/overview/OverviewView.vue'))
 
 /**
  * The workspace landing surface.
@@ -18,10 +23,12 @@ import EngagementRecordTab from '../components/EngagementRecordTab.vue'
  */
 
 const { workspace, requestImport } = inject(workspaceContextKey)!
+const { binder } = useShellLayout()
 </script>
 
 <template>
-  <div class="ui-surface">
+  <OverviewView v-if="binder" />
+  <div v-else class="ui-surface">
     <div class="ui-surface__panel">
       <EngagementRecordTab :workspace="workspace" @import-requested="requestImport" />
     </div>

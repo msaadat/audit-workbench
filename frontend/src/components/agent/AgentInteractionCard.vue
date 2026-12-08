@@ -250,4 +250,12 @@ pre { max-height: 10rem; overflow: auto; margin: 0; padding: .5rem; border-radiu
 .feedback-form :deep(textarea) { width: 100%; }
 .buttons { display: flex; justify-content: flex-end; gap: .45rem; }
 .observation{display:grid;grid-template-columns:minmax(0,1fr) minmax(10rem,14rem);gap:.5rem;align-items:center;padding:.45rem;background:white;border-radius:var(--aw-radius-control)}.observation span{display:grid}.observation small{color:var(--aw-muted)}
+
+@container thread (min-width: 44rem) {
+  .interaction { gap: .75rem; padding: 1rem 1.25rem; }
+  .clarification-options { grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }
+  pre { max-height: 18rem; }
+  .diff-view { max-height: 26rem; font-size: var(--aw-text-sm); }
+  .technical summary { font-size: var(--aw-text-sm); }
+}
 </style>

@@ -12,6 +12,10 @@ const PrimeVueToastSymbol = (
   PrimeVueToast as unknown as { PrimeVueToastSymbol: symbol }
 ).PrimeVueToastSymbol
 
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ params: { id: 'WS-1' }, query: {} }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}))
 vi.mock('../composables/useWorkspaceNavigation', () => ({
   useWorkspaceNav: () => ({ replace: vi.fn(), push: vi.fn() }),
 }))
@@ -76,6 +80,11 @@ function planning(overrides: Record<string, unknown> = {}) {
   }
 }
 
+const DrawerStub = {
+  props: ['visible', 'header'],
+  template: '<div v-if="visible" class="stub-drawer"><slot /></div>',
+}
+
 async function mountView(overrides: Record<string, unknown> = {}) {
   vi.spyOn(api, 'get').mockImplementation((url: string) => {
     if (url.includes('/provenance')) return Promise.resolve(PROVENANCE)
@@ -92,7 +101,7 @@ async function mountView(overrides: Record<string, unknown> = {}) {
     global: {
       plugins: [PrimeVue],
       provide: { [PrimeVueToastSymbol]: { add: vi.fn() } },
-      stubs: { MarkdownEditor: true },
+      stubs: { MarkdownEditor: true, Drawer: DrawerStub },
     },
   })
   await flushPromises()
@@ -100,8 +109,9 @@ async function mountView(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ApmView', () => {
-  it('builds the outline from the memorandum headings', async () => {
+  it('builds the outline from the memorandum headings in the Contents dropdown', async () => {
     const wrapper = await mountView()
+    await wrapper.find('.outline-trigger').trigger('click')
 
     // Each section carries the number the document hangs in its margin.
     expect(wrapper.findAll('.outline .entry').map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))).toEqual([
@@ -109,8 +119,9 @@ describe('ApmView', () => {
     ])
   })
 
-  it('names the documents the step read, and groups the rest', async () => {
+  it('names the documents the step read, and groups the rest inside the Details drawer', async () => {
     const wrapper = await mountView()
+    await wrapper.find('.rail-trigger').trigger('click')
     const rows = wrapper.findAll('.rail .row').map(node => node.text())
 
     expect(rows[0]).toContain('Procurement SOP')
@@ -123,6 +134,7 @@ describe('ApmView', () => {
 
   it('omits LLM telemetry and technical metadata from the auditor page', async () => {
     const wrapper = await mountView()
+    await wrapper.find('.rail-trigger').trigger('click')
     const text = wrapper.text()
 
     expect(text).not.toContain('characters supplied')
@@ -136,11 +148,14 @@ describe('ApmView', () => {
   })
 
   it('says nothing about staleness while the cycle matches the memorandum', async () => {
-    expect((await mountView()).find('.feeds').text()).toContain('derived from this version')
+    const wrapper = await mountView()
+    await wrapper.find('.rail-trigger').trigger('click')
+    expect(wrapper.find('.feeds').text()).toContain('derived from this version')
   })
 
   it('notes, without warning, that the cycle came from an earlier version', async () => {
     const wrapper = await mountView({ cycle: { steps: [{}], apm_sha1: 'older' } })
+    await wrapper.find('.rail-trigger').trigger('click')
 
     expect(wrapper.find('.feeds').text()).toContain('drafted from an earlier version')
     expect(wrapper.find('.feeds').attributes('data-tone')).toBe('neutral')

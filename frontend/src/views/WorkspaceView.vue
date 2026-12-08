@@ -60,7 +60,15 @@ const chats = useAssistantChat(props.id)
  * whether a run is live without being opened.
  */
 const assistantOpen = computed(() => agent.state.panelMode !== 'closed')
-const pageCovered = computed(() => agent.state.panelMode === 'expanded')
+/**
+ * On the binder's Overview the chat is docked under the status
+ * (docs/ui-redesign.md §5.4): one chat, two placements, never both at once. So
+ * the drawer and its toggle step aside there, and arriving with the drawer
+ * open closes it — the conversation carries on docked.
+ */
+const onOverview = computed(() => shellLayout.binder.value && route.name === 'workspace')
+watch(onOverview, docked => { if (docked && agent.state.panelMode !== 'closed') agent.setPanelMode('closed') }, { immediate: true })
+const pageCovered = computed(() => !onOverview.value && agent.state.panelMode === 'expanded')
 const assistantAttention = computed(() => {
   if (agent.state.childAttention) return true
   const status = agent.state.run?.status ?? ''
@@ -222,6 +230,7 @@ onUnmounted(() => {
     <Teleport to="#shell-actions">
       <BinderNewMenu v-if="shellLayout.binder.value" :create="binderCreate" />
       <Button
+        v-if="!onOverview"
         :label="assistantAttention ? 'Assistant · needs you' : assistantLive ? 'Assistant · working' : 'Assistant'"
         icon="aw-icon aw-icon-sparkles"
         size="small"
@@ -252,7 +261,7 @@ onUnmounted(() => {
         <div class="workspace-surface" :inert="pageCovered">
           <router-view />
         </div>
-        <AssistantPanel :workspace="workspace" />
+        <AssistantPanel v-if="!onOverview" :workspace="workspace" />
       </div>
     </div>
 

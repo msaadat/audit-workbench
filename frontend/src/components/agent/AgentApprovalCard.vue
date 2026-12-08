@@ -377,4 +377,18 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
 .feedback-actions { display: flex; justify-content: flex-end; gap: .4rem; }
 .footer-actions { display: flex; align-items: center; gap: .45rem; margin-top: 0.35rem; }
 .apply { flex: 1; }
+
+/* Wide: what is being approved gets the room to be read — the spec's fields
+   side by side, and diffs and previews tall enough to judge. */
+@container thread (min-width: 44rem) {
+  .approval { padding: 1rem 1.25rem; }
+  .hint { font-size: var(--aw-text-sm); }
+  .item { padding: .65rem .85rem; }
+  .rationale, .edited, .changes { font-size: var(--aw-text-sm); }
+  .spec-summary { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); padding: .6rem .75rem; }
+  .spec-summary dt { font-size: var(--aw-text-xs); }
+  .spec-summary dd { font-size: var(--aw-text-sm); white-space: normal; }
+  .diff-view { max-height: 26rem; font-size: var(--aw-text-sm); }
+  .section-preview, .code-preview { max-height: 22rem; }
+}
 </style>

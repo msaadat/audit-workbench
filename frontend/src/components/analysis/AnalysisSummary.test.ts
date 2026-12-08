@@ -81,6 +81,11 @@ function summaryOf(value: AnalysisMemo): AnalysisMemoSummary {
   }
 }
 
+const DrawerStub = {
+  props: ['visible', 'header'],
+  template: '<div v-if="visible" class="stub-drawer"><slot /></div>',
+}
+
 function render(analyses: SavedAnalysis[], value: AnalysisMemo | null = memo(), others: AnalysisMemo[] = []) {
   const all = [...(value ? [value] : []), ...others]
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
@@ -97,7 +102,8 @@ function render(analyses: SavedAnalysis[], value: AnalysisMemo | null = memo(), 
     props: { workspace, analyses },
     global: {
       stubs: {
-        MemoView: { props: ['entries', 'eyebrow'], template: '<div class="stub-memo" />' },
+        Drawer: DrawerStub,
+        MemoView: { props: ['entries', 'eyebrow', 'cover'], template: '<div class="stub-memo" />' },
         Select: {
           props: ['modelValue', 'options'],
           emits: ['update:modelValue'],
@@ -112,10 +118,17 @@ function render(analyses: SavedAnalysis[], value: AnalysisMemo | null = memo(), 
 afterEach(() => vi.restoreAllMocks())
 
 describe('AnalysisSummary', () => {
-  it('gives the memo an outline over the whole of it', async () => {
+  it('gives the memo a Contents dropdown with collapsible subsections', async () => {
     const wrapper = render([failing, analysis()])
     await flushPromises()
 
+    await wrapper.find('.outline-trigger').trigger('click')
+    expect(wrapper.findAll('.outline .entry').map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))).toEqual([
+      '1 Data received and its limitations',
+      '2 What the analysis found',
+    ])
+
+    await wrapper.find('.outline__expand').trigger('click')
     expect(wrapper.findAll('.outline .entry').map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))).toEqual([
       '1 Data received and its limitations',
       '2 What the analysis found',
@@ -124,31 +137,32 @@ describe('AnalysisSummary', () => {
     ])
   })
 
-  /**
-   * A section that rests on a result holding exceptions is dotted, as the
-   * report dots the sections it has a problem with. The mark comes from the
-   * embed fence rather than from the prose: a fence is the memo asserting that
-   * this section rests on this result.
-   */
-  it('marks the sections that rest on an exception', async () => {
+  it('marks the sections that rest on an exception and rolls the mark up when collapsed', async () => {
     const wrapper = render([failing, analysis()])
     await flushPromises()
 
+    await wrapper.find('.outline-trigger').trigger('click')
+    // Collapsed parent h2 inherits the bad dot from its exception child.
+    const collapsedMarked = wrapper.findAll('.entry').filter(node => node.find('.mark').exists())
+    expect(collapsedMarked.map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))).toEqual(['2 What the analysis found'])
+
+    await wrapper.find('.outline__expand').trigger('click')
     const marked = wrapper.findAll('.entry').filter(node => node.find('.mark').exists())
     expect(marked.map(node => node.findAll('.num, .text').map(part => part.text()).join(' '))).toEqual(['1 Invoices billed above approved amounts'])
   })
 
-  it('says what it cites and what it does not', async () => {
+  it('says what it cites and what it does not inside the Cited drawer', async () => {
     const wrapper = render([failing, analysis({ id: 'A-QUIET', title: 'Quiet one' })])
     await flushPromises()
 
+    await wrapper.find('.rail-trigger').trigger('click')
     const cards = wrapper.findAll('.card')
     expect(cards[0].text()).toContain('1 of 2')
     expect(cards[0].text()).toContain('Invoiced amount exceeds the linked PO total')
     expect(cards[1].text()).toContain('Quiet one')
   })
 
-  it('names an uncited procedure that found something as a gap in the account', async () => {
+  it('names an uncited procedure that found something in the banner and drawer badge', async () => {
     const uncitedFail = analysis({
       id: 'A-LOOSE',
       classification: 'exception',
@@ -157,21 +171,16 @@ describe('AnalysisSummary', () => {
     const wrapper = render([failing, uncitedFail])
     await flushPromises()
 
-    // A clean procedure's absence changes nothing; one that found something
-    // and is not cited is a gap in the account, and the band says which it is.
-    expect(wrapper.find('.verdict-bar').text()).toContain('1 procedure with findings not cited')
+    expect(wrapper.find('.verdict-bar').exists()).toBe(false)
+    expect(wrapper.find('.memo-banner').text()).toContain('1 procedure with findings not cited')
+    expect(wrapper.find('.rail-trigger .rail-badge').text()).toBe('1')
   })
 
-  /**
-   * A stale memo is still shown: it is what the analysis concluded at the time,
-   * and hiding it would lose that. The strip is what stops it reading as
-   * current — attached to the band it qualifies, not floated above the page.
-   */
   it('qualifies a summary whose procedures no longer stand', async () => {
     const wrapper = render([analysis({ id: 'A-STALE', state: 'stale' })])
     await flushPromises()
 
-    expect(wrapper.find('.verdict-bar .stale').text())
+    expect(wrapper.find('.memo-banner .stale').text())
       .toContain('1 procedure needs a run before regenerating')
   })
 
@@ -193,13 +202,14 @@ describe('AnalysisSummary', () => {
 
     const options = wrapper.findAll('.stub-select button')
     expect(options.map(node => node.text())).toEqual(['EDA memo', 'EDA memo – transactions · stale'])
-    expect(wrapper.find('.verdict-bar').text()).toContain('cites 1 of 2 procedures')
+    await wrapper.find('.rail-trigger').trigger('click')
+    expect(wrapper.find('.rail').text()).toContain('1 of 2')
 
     await options[1].trigger('click')
     await flushPromises()
 
     // A memo over some tables answers for the procedures resting on them.
-    expect(wrapper.find('.verdict-bar').text()).toContain('cites 1 of 1 procedures')
+    expect(wrapper.find('.rail').text()).toContain('1 of 1')
     await wrapper.findAll('button').find(node => node.text() === 'Regenerate')!.trigger('click')
     expect(wrapper.emitted('regenerate')?.at(-1)).toEqual([['transactions']])
   })

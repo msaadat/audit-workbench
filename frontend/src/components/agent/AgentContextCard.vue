@@ -213,4 +213,11 @@ function openArtifact(item: ContextArtifact) {
 .product .tag{border-color:var(--aw-border-strong);background:var(--aw-raised);color:var(--aw-muted)}
 
 .footer{margin:.3rem 0 0;padding-top:.45rem;border-top:1px dashed var(--aw-border);color:var(--aw-muted);font-size:var(--aw-text-2xs);line-height:1.5}
+
+@container thread (min-width: 44rem) {
+  .context-read { width: 100%; padding: .8rem 1rem; }
+  .identity b { font-size: var(--aw-text-sm); }
+  .identity small, .footer, .held>i { font-size: var(--aw-text-xs); }
+  .held { font-size: var(--aw-text-sm); }
+}
 </style>

@@ -13,12 +13,10 @@ import MemoView from './MemoView.vue'
 import UiDocumentPage from '../ui/UiDocumentPage.vue'
 import UiEmptyState from '../ui/UiEmptyState.vue'
 import UiExportMenu from '../ui/UiExportMenu.vue'
-import UiVerdictBar from '../ui/UiVerdictBar.vue'
 import { markdownOutline } from '../ui/markdownOutline'
 import { documentDate } from '../ui/documentSheet'
 import type { DocumentCover, SheetLine } from '../ui/documentSheet'
 import { printSheetIn } from '../ui/printDocument'
-import { stamp } from '../report/reportStatus'
 import { classificationTone, foundSummary, holdsExceptions } from './analysisStatus'
 
 /**
@@ -105,11 +103,6 @@ const scoped = computed(() => {
 const hasMemo = computed(() => Boolean(memo.value?.markdown?.trim()))
 const markdown = computed(() => memo.value?.markdown ?? '')
 const entries = computed(() => markdownOutline(markdown.value))
-// The same stamp the memorandum and the report use, so one engagement does
-// not date its work products three different ways.
-const written = computed(() => stamp(memo.value?.generated_at))
-const words = computed(() => markdown.value.split(/\s+/).filter(Boolean).length)
-const sections = computed(() => entries.value.filter(entry => entry.level <= 2).length)
 
 const byId = computed(() => {
   const map: Record<string, SavedAnalysis> = {}
@@ -210,34 +203,22 @@ const staleSentence = computed(() => {
   if (!outstanding.value) return ''
   return `${plural(outstanding.value, 'procedure')} ${outstanding.value === 1 ? 'needs' : 'need'} a run before regenerating.`
 })
+const hasBanner = computed(() =>
+  Boolean(staleSentence.value || uncitedFlagging.value.length || memo.value?.unrepaired?.length))
 </script>
 
 <template>
   <template v-if="hasMemo">
-    <!-- Who wrote it and what it rests on, in the band the memorandum uses.
-         Staleness is its strip rather than a separate banner above the page:
-         it qualifies everything below it. -->
-    <UiVerdictBar tone="ok" :stale="staleSentence">
-      <template #found>
-        <span>Written by the assistant {{ written }}</span>
-        <span class="meta aw-figure">
-          · {{ words.toLocaleString() }} words in {{ plural(sections, 'section') }}
-          · cites {{ cited.length }} of {{ scoped.length }} procedures
-        </span>
-      </template>
-      <template #recorded>
-        <span v-if="memo?.unrepaired?.length" class="unrepaired" :title="memo.unrepaired.join('\n')">
-          Formatting issues remain in this draft.
-        </span>
-        <template v-if="uncitedFlagging.length">
-          <b>{{ plural(uncitedFlagging.length, 'procedure') }}</b> with findings not cited.
-        </template>
-        <template v-else-if="uncited.length">
-          {{ plural(uncited.length, 'clean procedure') }} not cited.
-        </template>
-        <template v-else>All procedures cited.</template>
-      </template>
-      <template #actions>
+    <div ref="page" class="memo-page">
+    <UiDocumentPage
+      :entries="entries"
+      :marks="marks"
+      outlineLabel="Contents"
+      railLabel="Cited"
+      :railBadge="uncitedFlagging.length || undefined"
+      :railTone="uncitedFlagging.length ? 'warn' : 'neutral'"
+    >
+      <template #toolbar>
         <Select
           v-if="memoOptions.length > 1 && !memoNamed"
           v-model="selected"
@@ -258,15 +239,22 @@ const staleSentence = computed(() => {
           @click="emit('regenerate', scopedTables)"
         />
       </template>
-    </UiVerdictBar>
 
-    <div ref="page" class="memo-page">
-    <UiDocumentPage
-      :entries="entries"
-      :marks="marks"
-      outlineLabel="Contents"
-      railWidth="18.75rem"
-    >
+      <template v-if="hasBanner" #banner>
+        <div class="memo-banner">
+          <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
+          <div class="memo-banner__copy">
+            <span v-if="staleSentence" class="stale">{{ staleSentence }}</span>
+            <span v-if="uncitedFlagging.length" class="uncited">
+              <b>{{ plural(uncitedFlagging.length, 'procedure') }}</b> with findings not cited.
+            </span>
+            <span v-if="memo?.unrepaired?.length" class="unrepaired" :title="memo.unrepaired.join('\n')">
+              Formatting issues remain in this draft.
+            </span>
+          </div>
+        </div>
+      </template>
+
       <MemoView
         ref="memoView"
         :workspace="workspace"
@@ -282,9 +270,9 @@ const staleSentence = computed(() => {
 
       <template #rail>
         <section class="card">
-          <h3 class="aw-label">Results it cites <span class="count">{{ cited.length }} of {{ analyses.length }}</span></h3>
+          <h3 class="aw-label">Results it cites <span class="count">{{ cited.length }} of {{ scoped.length }}</span></h3>
           <button
-            v-for="item in cited.slice(0, 4)"
+            v-for="item in cited"
             :key="item.id"
             type="button"
             class="row"
@@ -296,16 +284,13 @@ const staleSentence = computed(() => {
               <span class="found aw-figure">{{ foundSummary(item) }}</span>
             </span>
           </button>
-          <p v-if="cited.length > 4" class="line">
-            {{ plural(cited.length - 4, 'more cited result') }}
-          </p>
           <p v-if="!cited.length" class="line">None</p>
         </section>
 
         <section v-if="uncited.length" class="card">
           <h3 class="aw-label">Not cited <span class="count">{{ uncited.length }}</span></h3>
           <button
-            v-for="item in uncited.slice(0, 3)"
+            v-for="item in uncited"
             :key="item.id"
             type="button"
             class="row"
@@ -317,13 +302,10 @@ const staleSentence = computed(() => {
               <span class="found aw-figure">{{ foundSummary(item) }}</span>
             </span>
           </button>
-          <p v-if="uncited.length > 3" class="line">
-            {{ plural(uncited.length - 3, 'more') }}
-          </p>
         </section>
 
         <section class="card">
-          <h3 class="aw-label">What this rests on</h3>
+          <h3 class="aw-label">Related</h3>
           <button type="button" class="feeds" @click="nav.push('data')">
             <span class="name">{{ plural(workspace.tables.length, 'source table') }}</span>
           </button>
@@ -339,22 +321,30 @@ const staleSentence = computed(() => {
   <UiEmptyState
     v-else-if="loading"
     icon="aw-icon aw-icon-hourglass"
-    title="Loading the summary"
-    description="Reading the analysis summary recorded for this engagement."
+    title="Loading summary…"
   />
 
   <UiEmptyState
     v-else
     icon="aw-icon aw-icon-file-pen"
     title="No analysis summary yet"
-    description="Once the procedures have run, the assistant can write up what the analysis found — the population, the exceptions, and the work still outstanding — and cite each result where it uses it."
+    description="Generate a narrative summary citing the executed procedures and their exceptions."
   >
-    <Button label="Write the summary" icon="aw-icon aw-icon-sparkles" @click="emit('regenerate', [])" />
+    <Button label="Write summary" icon="aw-icon aw-icon-sparkles" @click="emit('regenerate', [])" />
   </UiEmptyState>
 </template>
 
 <style scoped>
-.unrepaired { display: block; color: var(--aw-warn-ink); }
+.memo-banner {
+  display: flex; align-items: baseline; gap: .5rem;
+  padding: .5rem .75rem;
+  border: 1px solid var(--aw-warn-line); border-left: 3px solid var(--aw-warn);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-warn-soft); color: var(--aw-warn-ink);
+  font-size: var(--aw-text-xs); line-height: 1.45;
+}
+.memo-banner__copy { display: flex; flex-wrap: wrap; gap: .25rem .75rem; min-width: 0; }
+.unrepaired { color: var(--aw-warn-ink); }
 /* Only a handle for Print to find the sheet by: it takes no part in the
    layout, so the document page still fills the tab as it did. */
 .memo-page { display: contents; }

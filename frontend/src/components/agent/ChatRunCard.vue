@@ -278,4 +278,18 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
 .run-trace-row.failed>i{color:var(--aw-danger)}
 .run-trace-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .run-trace-row small{flex:none;color:var(--aw-muted);font-size:var(--aw-text-2xs)}
+
+/* Wide: the card is a row of the thread, not a strip in a sidecar. */
+@container thread (min-width: 44rem) {
+  .head-row { gap: .5rem; padding: .55rem .75rem; }
+  .icon { width: 1.75rem; height: 1.75rem; font-size: var(--aw-text-xs); }
+  .identity strong { font-size: var(--aw-text-sm); }
+  .identity small, .summary-line { font-size: var(--aw-text-xs); }
+  .summary-line { padding: 0 .75rem .55rem; }
+  .run-detail { padding: .9rem 1rem; }
+  .blockers, .retry-prompt { padding-inline: .75rem; }
+  .run-trace { padding: 0 .75rem .55rem; font-size: var(--aw-text-sm); }
+  .run-trace-row small { font-size: var(--aw-text-xs); }
+  .retry-go, .retry-cancel { font-size: var(--aw-text-xs); }
+}
 </style>

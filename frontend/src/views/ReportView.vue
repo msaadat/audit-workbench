@@ -100,6 +100,11 @@ const blockedFindings = computed(() => [...issues.value.byFinding.keys()].map(id
     owed: record ? openItems(record).map(item => item.short) : [],
   }
 }))
+const issueCount = computed(() => issues.value.aboutReport.length + blockedFindings.value.length)
+const issueTone = computed<'bad' | 'warn' | 'neutral'>(() => {
+  if (!issueCount.value) return 'neutral'
+  return issues.value.all.some(issue => issue.severity === 'error') ? 'bad' : 'warn'
+})
 
 function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
@@ -508,9 +513,18 @@ function runStrip(issue: ReportQualityIssue) {
         outlineLabel="Contents"
         :marks="marks"
         :badges="badges"
-        railWidth="20rem"
+        :railLabel="issueCount ? 'Issues' : 'Details'"
+        :railBadge="issueCount || undefined"
+        :railTone="issueTone"
         :fills="editing"
       >
+        <template v-if="stale" #banner>
+          <div class="preliminary">
+            <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
+            <p><b>Preliminary:</b> {{ stale }}</p>
+          </div>
+        </template>
+
         <div v-if="editing" class="editor">
           <MarkdownEditor v-model="report.markdown" document placeholder="Write the report, or generate a draft from the audit file." />
         </div>
@@ -580,18 +594,10 @@ function runStrip(issue: ReportQualityIssue) {
         </UiMarkdownDocument>
 
         <template #rail>
-          <!-- The one fact that decides what this draft may claim. It was the
-               band across the top of the page; nothing else on the page says
-               it, so it leads the rail instead. -->
-          <section v-if="stale" class="card preliminary">
-            <h3 class="aw-label">Preliminary</h3>
-            <p>{{ stale }}</p>
-          </section>
-
           <section class="card">
             <header>
               <h3 class="aw-label">Issues</h3>
-              <span class="count aw-figure">{{ issues.aboutReport.length + blockedFindings.length }}<template v-if="issues.checkedAt"> · checked {{ stamp(issues.checkedAt) }}</template></span>
+              <span class="count aw-figure">{{ issueCount }}<template v-if="issues.checkedAt"> · checked {{ stamp(issues.checkedAt) }}</template></span>
             </header>
             <p v-if="!issues.aboutReport.length && !blockedFindings.length" class="none">Nothing outstanding.</p>
 
@@ -795,7 +801,12 @@ function runStrip(issue: ReportQualityIssue) {
 .stats dd { margin: 0; font-family: var(--aw-font-mono); font-variant-numeric: tabular-nums; font-weight: 600; color: var(--aw-ink); }
 .stats dd[data-tone='warn'] { color: var(--aw-warn); }
 .stats dd[data-tone='agent'] { color: var(--aw-accent); }
-.preliminary { padding: .5rem .625rem; border-left: 3px solid var(--aw-warn); border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); }
+.preliminary {
+  display: flex; align-items: baseline; gap: .5rem;
+  padding: .5rem .75rem;
+  border: 1px solid var(--aw-warn-line); border-left: 3px solid var(--aw-warn);
+  border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink);
+}
 .preliminary p { margin: 0; color: var(--aw-warn-ink); font-size: var(--aw-text-xs); line-height: 1.45; }
 
 .template-note { margin: 0 0 .6rem; color: var(--aw-muted); font-size: var(--aw-text-sm); line-height: 1.5; }

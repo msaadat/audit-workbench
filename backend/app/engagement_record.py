@@ -930,6 +930,16 @@ def compute_readiness(workspace: Workspace) -> dict[str, dict]:
         return _sweep(workspace)
 
 
+def stage_readiness(workspace: Workspace) -> dict[str, dict]:
+    """The drawn stages' readiness, from the store where it is kept.
+
+    For a reader beside the record (``engagement_overview``) that wants the
+    same answer at the same price.
+    """
+    with _one_read():
+        return _readiness(workspace)
+
+
 def _dependencies(capability: str) -> tuple[str, ...]:
     """A stage's direct dependencies, from the graph that owns them."""
     try:

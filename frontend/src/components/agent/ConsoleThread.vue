@@ -317,7 +317,7 @@ async function decide(runId: string, approval: AgentApproval, decisions: AgentDe
 function fail(summary: string, error: unknown) { toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6500 }) }
 // The chat list belongs to the frame; renaming and removing stay here, because
 // the dialogs they need are in this template either way.
-defineExpose({ rename, remove })
+defineExpose({ rename, remove, send })
 </script>
 
 <template>
@@ -341,6 +341,8 @@ defineExpose({ rename, remove })
     </header>
     <div v-if="chats.state.loading && !displayChat" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading chat…</div>
     <ChatTranscript v-else-if="displayChat" :workspaceId="workspace.id" :chat="displayChat" :documents="documents" :actionBusy="actionBusy" :busy="chats.state.busy" :liveTurn="chats.state.liveTurn" :needsSources="needsSources" @shortcut="shortcut" @suggestion="nextStep" @command="send($event, 'act')" @feedback="sendFeedback" @import="shell?.requestImport()" @retry="chats.retry($event, mode).catch(error => fail('Message failed', error))" @changed="chats.refresh" @respond="respond" @decide="decide" />
+    <!-- What a frame offers above the composer: Overview's suggestions. -->
+    <slot name="above-composer" />
     <ChatComposer
       v-if="activeChat"
       ref="composerRef"
