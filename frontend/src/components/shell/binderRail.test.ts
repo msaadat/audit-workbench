@@ -163,4 +163,23 @@ describe('binder rail', () => {
     expect(other.empty).toBe(false)
     expect(other.children?.map(entry => entry.label)).toEqual(['Investigation timeline'])
   })
+
+  it('flattens a single matrix directly under Criteria and prefers item_count', () => {
+    const tree: FileTree = {
+      count: 2,
+      folders: [
+        folder('planning', [
+          node('rcm.default', 'rcm', 'Risk and control matrix', { viewer: 'rcm', grain: 'bundle', member_count: 33, item_count: 31 }),
+        ]),
+        folder('reporting', [
+          node('finding', 'finding', 'Findings register', { viewer: 'findings', grain: 'bundle', member_count: 28, item_count: 18 }),
+        ]),
+      ],
+    }
+    const rail = buildRail(tree, 0)
+    const criteria = find(rail, 'criteria')
+    expect(criteria.children?.map(entry => entry.id)).toEqual(['rcm.default', 'registers'])
+    expect(find(rail, 'rcm.default').count).toBe(31)
+    expect(find(rail, 'findings').count).toBe(18)
+  })
 })

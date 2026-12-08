@@ -13,7 +13,7 @@ import type { DocumentHighlightItem, DocumentNoteMarker } from '../../types'
  *    full observation as an anchored callout with Prev/Next stepping).
  */
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   workspaceId: string
   documentId: string
   page: number
@@ -23,7 +23,14 @@ const props = defineProps<{
   activeKey?: string | null
   activeNoteKey?: string | null
   cacheBust?: string
-}>()
+  showFields?: boolean
+  showNotes?: boolean
+  hideBar?: boolean
+}>(), {
+  showFields: true,
+  showNotes: true,
+  hideBar: false,
+})
 
 const emit = defineEmits<{
   'update:page': [page: number]
@@ -33,8 +40,10 @@ const emit = defineEmits<{
   'edit-notes': []
 }>()
 
-const showFields = ref(true)
-const showNotes = ref(true)
+const localShowFields = ref(true)
+const localShowNotes = ref(true)
+const fieldsVisible = computed(() => (props.hideBar ? props.showFields : localShowFields.value))
+const notesVisible = computed(() => (props.hideBar ? props.showNotes : localShowNotes.value))
 const hoveredNoteKey = ref<string | null>(null)
 const imageLoading = ref(true)
 const imageError = ref(false)
@@ -150,7 +159,7 @@ function stepNote(delta: number) {
   <div class="pdf-hl">
     <!-- A page with nothing read from it yet is drawn on the same sheet, with
          no bar: there is nothing to count and no layer to toggle. -->
-    <div v-if="items.length || allNotes.length || totalPages > 1" class="pdf-hl-bar">
+    <div v-if="!hideBar && (items.length || allNotes.length || totalPages > 1)" class="pdf-hl-bar">
       <span v-if="items.length || allNotes.length" class="pdf-hl-stat">
         <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
         <strong v-if="pageItems.length">{{ plural(pageItems.length, 'field') }}</strong>
@@ -160,11 +169,11 @@ function stepNote(delta: number) {
       </span>
       <span class="grow" />
       <label v-if="items.length" class="layer-toggle">
-        <input v-model="showFields" type="checkbox" />
+        <input v-model="localShowFields" type="checkbox" />
         <span>Fields</span>
       </label>
       <label v-if="allNotes.length" class="layer-toggle warn">
-        <input v-model="showNotes" type="checkbox" />
+        <input v-model="localShowNotes" type="checkbox" />
         <span>Notes</span>
       </label>
       <div v-if="totalPages > 1" class="pdf-hl-pager">
@@ -213,7 +222,7 @@ function stepNote(delta: number) {
               class="hl-box"
               :data-hl-key="boxIdx === 0 ? item.key : undefined"
               :class="{
-                visible: showFields || activeKey === item.key,
+                visible: fieldsVisible || activeKey === item.key,
                 active: activeKey === item.key,
                 dimmed: Boolean(activeKey && activeKey !== item.key),
               }"
@@ -240,7 +249,7 @@ function stepNote(delta: number) {
           </template>
 
           <!-- Layer 3: Amber numbered audit-note pins -->
-          <template v-if="showNotes || activeNoteKey">
+          <template v-if="notesVisible || activeNoteKey">
             <div
               v-for="note in pageNotes"
               :key="note.key"

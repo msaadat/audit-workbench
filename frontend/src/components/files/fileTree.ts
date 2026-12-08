@@ -30,6 +30,8 @@ export interface FileNode {
   /** A destination, or none: the generic viewer shows it. */
   viewer: string | null
   member_count: number
+  /** Human-facing count for the rail (e.g. RCM rows without cycle/ruleset, active findings). */
+  item_count?: number | null
   updated: string | null
   sign_off: FileSignOff
   /** Listed but not yet written: the planning record always projects a memorandum. */

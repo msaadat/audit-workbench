@@ -18,13 +18,15 @@ import { nextRow, overviewSections, strip, suggestions } from './overviewStatus'
 import type { OverviewPayload } from './overviewStatus'
 
 /**
- * The binder layout's landing page (docs/ui-redesign.md §5): the engagement's
- * status on top, its conversation docked below with the composer at the
- * bottom — the same chat the drawer shows on every other page, never both at
- * once.
+ * The binder layout's landing page (docs/ui-redesign.md §5).
  *
- * The status opens expanded, unless a run is live or waiting, and collapses to
- * one line once the auditor sends a message; *Show status* opens it again.
+ * Two clean, non-colliding modes instead of two stacked scroll boxes:
+ * - Overview mode (default on arrival): compact summary grid on the canvas with
+ *   a docked composer + single suggested strip at the bottom, and a one-click
+ *   pill to resume an existing conversation. Zero clipped transcript.
+ * - Chat mode (on sending a message, picking a suggestion, clicking Continue,
+ *   or arriving during a live run): status collapses to a single top strip and
+ *   the conversation gets the full viewport height.
  */
 
 const { workspace, phases } = inject(workspaceContextKey)!
@@ -38,9 +40,15 @@ const failed = ref('')
 const threadRef = ref<InstanceType<typeof ConsoleThread> | null>(null)
 const chatMenu = ref<InstanceType<typeof Popover> | null>(null)
 
-/** The engagement's chats, as the drawer switches between them. */
 function pickChat(id: string) {
   void chats.switchChat(id)
+  chatOpen.value = true
+  chatMenu.value?.hide()
+}
+
+function startNewChat() {
+  void chats.createChat()
+  chatOpen.value = true
   chatMenu.value?.hide()
 }
 
@@ -53,8 +61,6 @@ async function load() {
   }
 }
 
-// What the rail refetches on is what moves the status: a reload of the
-// workspace (every commit and import) or of its phases (every page edit).
 watch([workspace, phases], () => { void load() })
 onMounted(() => {
   void load()
@@ -62,11 +68,9 @@ onMounted(() => {
 })
 
 const runLive = computed(() => agent.isActive.value)
-const collapsed = ref(runLive.value)
-watch(runLive, live => { if (live) collapsed.value = true })
-// Sending is chatting: the status steps aside for the conversation.
-watch(() => chats.state.busy, busy => { if (busy) collapsed.value = true })
-// A run that ends restates the engagement.
+const chatOpen = ref(runLive.value)
+watch(runLive, live => { if (live) chatOpen.value = true })
+watch(() => chats.state.busy, busy => { if (busy) chatOpen.value = true })
 watch(runLive, (live, was) => { if (was && !live) void load() })
 
 const sections = computed(() => payload.value ? overviewSections(payload.value, buildRail(files.tree, files.reviewCount)) : [])
@@ -76,33 +80,45 @@ const stripParts = computed(() => payload.value
   : [])
 const next = computed(() => nextRow(sections.value))
 
+const recentChatTitle = computed(() => {
+  const active = chats.state.chat
+  if (!active?.messages.length) return ''
+  return active.title || 'Previous conversation'
+})
+const hasChats = computed(() => chats.state.summaries.length > 0)
+
 function suggest(message: string) {
-  collapsed.value = true
+  chatOpen.value = true
   void threadRef.value?.send(message, 'act', undefined, 'shortcut')
 }
 </script>
 
 <template>
-  <div class="overview" :class="{ collapsed }">
-    <div v-if="collapsed" class="strip">
-      <UiStateIcon v-if="next" state="next" />
-      <span class="strip-text">
-        <template v-for="(part, index) in stripParts" :key="index">
-          <span v-if="index" class="sep" aria-hidden="true">·</span>{{ part }}
-        </template>
-        <template v-if="!stripParts.length">{{ payload?.name ?? workspace.name }}</template>
-      </span>
-      <Button
-        label="Show status"
-        icon="aw-icon aw-icon-chevron-down"
-        icon-pos="right"
-        text
-        size="small"
-        severity="secondary"
-        @click="collapsed = false"
-      />
+  <div class="overview" :class="{ 'overview--chat': chatOpen }">
+    <!-- Chat mode: single-line status strip at the top -->
+    <div v-if="chatOpen" class="strip">
+      <div class="strip-inner">
+        <UiStateIcon v-if="next" state="next" />
+        <span class="strip-text">
+          <template v-for="(part, index) in stripParts" :key="index">
+            <span v-if="index" class="sep" aria-hidden="true">·</span>{{ part }}
+          </template>
+          <template v-if="!stripParts.length">{{ payload?.name ?? workspace.name }}</template>
+        </span>
+        <Button
+          label="Show overview"
+          icon="aw-icon aw-icon-chevron-down"
+          icon-pos="right"
+          text
+          size="small"
+          severity="secondary"
+          @click="chatOpen = false"
+        />
+      </div>
     </div>
-    <div v-else class="status-pane">
+
+    <!-- Overview mode: calm summary canvas above the docked composer -->
+    <div v-else class="status-canvas">
       <div class="status-inner">
         <p v-if="failed && !payload" class="failed">Could not read where the engagement stands: {{ failed }}</p>
         <OverviewStatus
@@ -111,24 +127,21 @@ function suggest(message: string) {
           :payload="payload"
           :sections="sections"
           :create="create"
+          :recent-chat-title="recentChatTitle"
+          @open-chat="chatOpen = true"
         />
         <p v-else class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the engagement…</p>
       </div>
-      <Button
-        v-if="chats.state.chat?.messages.length"
-        class="hide-status"
-        label="Hide status"
-        icon="aw-icon aw-icon-chevron-up"
-        icon-pos="right"
-        text
-        size="small"
-        severity="secondary"
-        @click="collapsed = true"
-      />
     </div>
 
-    <div class="chat">
-      <ConsoleThread ref="threadRef" :workspace="workspace">
+    <!-- Composer dock (Overview mode) OR full conversation thread (Chat mode) -->
+    <div class="chat" :class="{ 'chat--dock': !chatOpen }">
+      <ConsoleThread
+        ref="threadRef"
+        :workspace="workspace"
+        :hide-transcript="!chatOpen"
+        hide-next-steps
+      >
         <template #head-actions>
           <Button
             icon="aw-icon aw-icon-messages-square"
@@ -141,17 +154,27 @@ function suggest(message: string) {
           />
         </template>
         <template #above-composer>
-          <div v-if="offered.length" class="suggestions" aria-label="Suggested">
-            <span class="aw-label">Suggested</span>
+          <div v-if="!chatOpen && (offered.length || hasChats)" class="dock-bar">
+            <div v-if="offered.length" class="suggestions" aria-label="Suggested">
+              <span class="suggestions-label">Suggested</span>
+              <button
+                v-for="item in offered"
+                :key="item.label"
+                type="button"
+                class="suggest-chip"
+                :disabled="chats.state.busy"
+                @click="suggest(item.message)"
+              >{{ item.label }}</button>
+            </div>
+            <span class="grow" />
             <Button
-              v-for="item in offered"
-              :key="item.label"
-              :label="item.label"
+              v-if="hasChats"
+              icon="aw-icon aw-icon-messages-square"
+              label="Chats"
+              text
               size="small"
               severity="secondary"
-              outlined
-              :disabled="chats.state.busy"
-              @click="suggest(item.message)"
+              @click="chatMenu?.toggle($event)"
             />
           </div>
         </template>
@@ -164,7 +187,7 @@ function suggest(message: string) {
           :chats="chats.state.summaries"
           :activeId="chats.state.activeChatId"
           @select="pickChat"
-          @create="chats.createChat()"
+          @create="startNewChat"
           @rename="threadRef?.rename()"
           @remove="threadRef?.remove()"
         />
@@ -174,41 +197,143 @@ function suggest(message: string) {
 </template>
 
 <style scoped>
-/* One column down the page — the status, the chat's head, the transcript,
-   the suggestions and the composer all start at the same edge. Rules and
-   backgrounds still run the full width; only the content is held to it. */
 .overview {
-  --aw-thread-width: 52rem;
+  --aw-thread-width: 56rem;
   --gutter: max(1.5rem, calc((100% - var(--aw-thread-width)) / 2 + 1.5rem));
-  display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; background: var(--aw-panel);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--aw-canvas);
 }
-.status-pane {
-  position: relative; flex: 0 1 auto; max-height: 62%; overflow: auto;
-  border-bottom: 1px solid var(--aw-border);
+.overview--chat {
+  background: var(--aw-panel);
 }
-.status-inner { padding: 1.5rem var(--gutter) 1.25rem; }
-.hide-status { position: absolute; top: .75rem; right: .75rem; }
+
+/* --- Overview status canvas ---------------------------------------------- */
+.status-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.status-inner {
+  max-width: var(--aw-thread-width);
+  margin-inline: auto;
+  padding: 1.5rem 1.5rem 1.25rem;
+}
+
+/* --- Collapsed strip (Chat mode) ----------------------------------------- */
 .strip {
-  display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; padding: .25rem .75rem .25rem var(--gutter);
-  border-bottom: 1px solid var(--aw-border); font-size: var(--aw-text-sm);
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--aw-border);
+  background: var(--aw-canvas);
 }
-.strip-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sep { margin: 0 .4rem; color: var(--aw-muted); }
-.chat { flex: 1 1 18rem; min-height: 18rem; display: flex; }
-/* Docked under the status, the thread is a page, not a sidecar: its head is
-   the divider over the transcript. The transcript widens itself through
-   `--aw-thread-width` and its own container query. */
+.strip-inner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: var(--aw-thread-width);
+  min-height: 2.75rem;
+  margin-inline: auto;
+  padding: 0.25rem 1.5rem;
+  font-size: var(--aw-text-sm);
+}
+.strip-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--aw-ink);
+}
+.sep { margin: 0 0.45rem; color: var(--aw-muted); }
+
+/* --- Chat container (full height in Chat mode, bottom dock in Overview) -- */
+.chat {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat--dock {
+  flex: 0 0 auto;
+  padding-top: 0.25rem;
+}
 .chat :deep(.console-thread) { background: transparent; }
-/* The column centres on the page, not on the page less a scrollbar. */
 .chat :deep(.transcript) { scrollbar-gutter: stable both-edges; }
-.chat :deep(.thread-head) { padding-inline: var(--gutter) .75rem; }
+.chat :deep(.thread-head) { padding-inline: var(--gutter) var(--gutter); }
 .chat :deep(.composer) { padding-inline: var(--gutter); }
-.suggestions {
-  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
-  padding: .5rem var(--gutter) .25rem;
+
+/* Docked composer sits cleanly on the tinted canvas without a hard bar */
+.chat--dock :deep(.composer) {
+  border-top: 0;
+  background: transparent;
+  padding-top: 0.35rem;
+  padding-bottom: 1.25rem;
 }
+.chat--dock :deep(.composer-surface) {
+  border-color: var(--aw-border);
+  border-radius: var(--aw-radius-surface);
+  box-shadow: var(--aw-shadow-sm);
+  padding: 0.5rem 0.7rem 0.55rem;
+}
+.chat--dock :deep(.composer-surface:focus-within) {
+  border-color: var(--aw-teal-600);
+}
+
+/* --- Suggested row above docked composer --------------------------------- */
+.dock-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  max-width: var(--aw-thread-width);
+  margin-inline: auto;
+  padding: 0.25rem 1.5rem 0.15rem;
+}
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.suggestions-label {
+  color: var(--aw-muted);
+  font-size: var(--aw-text-xs);
+  font-weight: 600;
+  margin-right: 0.15rem;
+}
+.suggest-chip {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel);
+  color: var(--aw-ink);
+  font: inherit;
+  font-size: var(--aw-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s, color 0.12s;
+}
+.suggest-chip:hover:not(:disabled) {
+  border-color: var(--aw-teal-line);
+  background: var(--aw-teal-soft);
+  color: var(--aw-teal);
+}
+.suggest-chip:disabled { opacity: 0.55; cursor: default; }
+.grow { flex: 1; }
+
 .chat-popover { width: min(20rem, 80vw); max-height: 24rem; display: flex; }
 .chat-popover :deep(.chat-list) { flex: 1; min-height: 0; }
-.loading, .failed { margin: 0; display: flex; align-items: center; gap: .5rem; color: var(--aw-muted); font-size: var(--aw-text-sm); }
+.loading, .failed {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--aw-muted);
+  font-size: var(--aw-text-sm);
+}
 .failed { color: var(--aw-danger); }
 </style>

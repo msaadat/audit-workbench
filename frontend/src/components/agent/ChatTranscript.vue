@@ -16,7 +16,7 @@ import ChatArtifactCard from './ChatArtifactCard.vue'
 import ChatRunCard from './ChatRunCard.vue'
 import { plural } from '../../format'
 
-const props = defineProps<{ workspaceId: string; chat: AssistantChat; documents: AuditDocument[]; actionBusy?: boolean; busy?: boolean; liveTurn?: LiveTurnState | null; needsSources?: boolean }>()
+const props = defineProps<{ workspaceId: string; chat: AssistantChat; documents: AuditDocument[]; actionBusy?: boolean; busy?: boolean; liveTurn?: LiveTurnState | null; needsSources?: boolean; hideNextSteps?: boolean }>()
 const emit = defineEmits<{
   shortcut: [string, string]
   command: [string]
@@ -164,7 +164,7 @@ const liveProgress = computed(() => {
 // blocker), answers that question on its own, so the nudge stays out of its way.
 const canOfferNextStep = computed(() => {
   // With nothing imported, every suggestion would be for work that cannot run.
-  if (empty.value || props.busy || props.needsSources) return false
+  if (props.hideNextSteps || empty.value || props.busy || props.needsSources) return false
   const unresolved = props.chat.runs.some(
     item => !TERMINAL_STATUSES.includes(item.status) || item.pending_attention,
   )

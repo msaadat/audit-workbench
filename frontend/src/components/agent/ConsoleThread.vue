@@ -24,7 +24,13 @@ import { workspaceContextKey } from '../../composables/useWorkspaceContext'
  * chat list, the plan and the width, and hands them in through `head-actions`.
  */
 
-const props = defineProps<{ workspace: WorkspaceSummary }>()
+const props = defineProps<{
+  workspace: WorkspaceSummary
+  /** Overview landing mode docks only the composer until the auditor chats. */
+  hideTranscript?: boolean
+  /** Overview renders its own suggested strip above the composer. */
+  hideNextSteps?: boolean
+}>()
 const route = useRoute()
 const toast = useToast()
 const confirm = useConfirm()
@@ -321,8 +327,8 @@ defineExpose({ rename, remove, send })
 </script>
 
 <template>
-  <div class="console-thread">
-    <header class="thread-head">
+  <div class="console-thread" :class="{ 'console-thread--docked': hideTranscript }">
+    <header v-if="!hideTranscript" class="thread-head">
       <i class="aw-icon aw-icon-sparkles" />
       <!-- The title edits in place; renaming was a dialog over a sidecar. -->
       <button class="title static" @dblclick="rename"><strong>{{ activeChat?.title ?? 'Audit assistant' }}</strong></button>
@@ -339,8 +345,10 @@ defineExpose({ rename, remove, send })
       <Button icon="aw-icon aw-icon-plus" text size="small" severity="secondary" aria-label="New chat" @click="chats.createChat()" />
       <slot name="head-actions" />
     </header>
-    <div v-if="chats.state.loading && !displayChat" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading chat…</div>
-    <ChatTranscript v-else-if="displayChat" :workspaceId="workspace.id" :chat="displayChat" :documents="documents" :actionBusy="actionBusy" :busy="chats.state.busy" :liveTurn="chats.state.liveTurn" :needsSources="needsSources" @shortcut="shortcut" @suggestion="nextStep" @command="send($event, 'act')" @feedback="sendFeedback" @import="shell?.requestImport()" @retry="chats.retry($event, mode).catch(error => fail('Message failed', error))" @changed="chats.refresh" @respond="respond" @decide="decide" />
+    <template v-if="!hideTranscript">
+      <div v-if="chats.state.loading && !displayChat" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading chat…</div>
+      <ChatTranscript v-else-if="displayChat" :workspaceId="workspace.id" :chat="displayChat" :documents="documents" :actionBusy="actionBusy" :busy="chats.state.busy" :liveTurn="chats.state.liveTurn" :needsSources="needsSources" :hideNextSteps="hideNextSteps" @shortcut="shortcut" @suggestion="nextStep" @command="send($event, 'act')" @feedback="sendFeedback" @import="shell?.requestImport()" @retry="chats.retry($event, mode).catch(error => fail('Message failed', error))" @changed="chats.refresh" @respond="respond" @decide="decide" />
+    </template>
     <!-- What a frame offers above the composer: Overview's suggestions. -->
     <slot name="above-composer" />
     <ChatComposer
@@ -385,6 +393,7 @@ defineExpose({ rename, remove, send })
 /* Positioned so the chat-history panel, which pins itself below the head, has a
    containing block in both the console and the drawer. */
 .console-thread{position:relative;flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--aw-panel)}
+.console-thread--docked{flex:0 0 auto;background:transparent;overflow:visible}
 .thread-head{display:flex;align-items:center;gap:.45rem;min-height:3.1rem;padding:.55rem .7rem;border-bottom:1px solid var(--aw-border)}
 .thread-head>i{color:var(--aw-teal)}
 .title{display:flex;align-items:center;gap:.3rem;min-width:0;padding:.2rem;border:0;background:transparent;color:inherit;cursor:pointer}

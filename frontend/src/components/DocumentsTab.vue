@@ -74,6 +74,8 @@ const selectedHighlightKey = ref<string | null>(null)
 const activeHighlightKey = computed(() => hoveredHighlightKey.value || selectedHighlightKey.value)
 const activeNoteKey = ref<string | null>(null)
 const activeDocxCitationId = ref<string | null>(null)
+const pdfShowFields = ref(true)
+const pdfShowNotes = ref(true)
 const docxShowCitations = ref(true)
 const docxShowNotes = ref(true)
 const docxAnnotations = ref<DocxAnnotationResult | null>(null)
@@ -780,15 +782,16 @@ const indexingProgress = computed(() => {
   return `${Math.min(status.completed_documents, status.total_documents)} of ${status.total_documents}`
 })
 
-/**
- * Paging belongs to whatever is rendering the document, and only the
- * extracted-text view is rendered by this component — the PDF goes to the
- * browser's own viewer, which has page controls and a find of its own, and the
- * .docx renderer lays the whole file out at once. Duplicating the controls put
- * a second, worse pager above the real one: each arrow rebuilt the iframe at a
- * new `#page=` anchor, which reloads the file.
- */
-const showPageNav = computed(() => showTextView.value)
+const pdfHighlightItems = computed(() => (showAnnotated.value ? highlights.value?.items ?? [] : []))
+const pdfNoteItems = computed(() => (showAnnotated.value ? pageNotes.value : []))
+const pdfPageFieldCount = computed(() => pdfHighlightItems.value.filter(item => item.page === currentPage.value).length)
+const pdfPageNoteCount = computed(() => pdfNoteItems.value.filter(note => note.page === currentPage.value).length)
+const totalViewerPages = computed(() => (
+  showPdfSheet.value
+    ? Math.max(1, highlights.value?.page_count || selected.value?.pages || 1)
+    : Math.max(1, selected.value?.pages || previewPages.value.length || 1)
+))
+const showPageNav = computed(() => (showPdfSheet.value || showTextView.value) && totalViewerPages.value > 1)
 /** What the head still has to say once the viewer says the rest. */
 // Searching inside one document reads the content index, not the page on
 // screen — it spans the extracted text and any vision transcript, and returns
@@ -809,6 +812,9 @@ function toggleFind() {
   void nextTick(() => (findInput.value?.$el as HTMLInputElement | undefined)?.focus?.())
 }
 const secondaryActions = computed<MenuItem[]>(() => [
+  ...(documents.value.length >= 2
+    ? [{ label: 'Gap assessment', icon: 'aw-icon aw-icon-list-checks', command: () => void nav.push('registers') }]
+    : []),
   { label: 'Reindex search', icon: 'aw-icon aw-icon-refresh-ccw', command: () => void reindexAll() },
   { label: 'Methodology knowledge', icon: 'aw-icon aw-icon-book-open', command: () => void openKnowledge() },
   // Server-wide assistant configuration, so an administrator's to set. A
@@ -823,6 +829,17 @@ const secondaryActions = computed<MenuItem[]>(() => [
   },
 ])
 const documentActions = computed<MenuItem[]>(() => [
+  {
+    label: 'Open original file',
+    icon: 'aw-icon aw-icon-external-link',
+    command: () => { if (fileUrl.value) window.open(fileUrl.value, '_blank', 'noopener,noreferrer') },
+  },
+  {
+    label: 'Add to assistant',
+    icon: 'aw-icon aw-icon-paperclip',
+    command: () => void attachToAssistant(),
+  },
+  { separator: true },
   { label: 'Re-extract text', icon: 'aw-icon aw-icon-refresh-cw', command: () => void reextract() },
   { label: 'Delete document', icon: 'aw-icon aw-icon-trash-2', command: () => remove() },
 ])
@@ -1191,12 +1208,6 @@ async function reindexAll() {
 
 const typeReviewOpen = ref(false)
 
-/** Documents the classifier could not name. Naming one is what lets it fill a
- *  role in a cycle test, so the count is surfaced rather than left to a menu. */
-const unidentifiedCount = computed(
-  () => documents.value.filter(doc => doc.classification?.document_type === 'other').length,
-)
-
 async function onRetyped(): Promise<void> {
   await loadDocuments()
 }
@@ -1382,27 +1393,9 @@ onUnmounted(() => {
   <section class="documents-tab">
     <header class="page-head">
       <h1>Documents</h1>
-      <!-- What the AI did to these documents, then what a person did. Each
-           chore sits on the step it finishes. -->
-      <ol v-if="documents.length" class="pipeline" aria-label="What has been done to these documents">
-        <li class="step" data-by="ai">
+      <div v-if="documents.length" class="pipeline" aria-label="Document analysis status">
+        <span class="step" data-by="ai">
           <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          <span>Classified</span>
-          <b class="aw-figure">{{ pipeline.classified }}</b>
-          <span v-if="pipeline.types" class="muted">· {{ plural(pipeline.types, 'type') }}</span>
-          <button v-if="unidentifiedCount" type="button" class="step-action" data-tone="warn" @click="typeReviewOpen = true">
-            {{ unidentifiedCount }} untyped
-          </button>
-        </li>
-        <template v-if="pipeline.schemas">
-          <li class="step-sep" aria-hidden="true">›</li>
-          <li class="step" data-by="ai">
-            <b class="aw-figure">{{ pipeline.schemas }}</b>
-            <span class="muted">{{ pipeline.schemas === 1 ? 'schema' : 'schemas' }}</span>
-          </li>
-        </template>
-        <li class="step-sep" aria-hidden="true">›</li>
-        <li class="step" data-by="ai">
           <span>Analysed</span>
           <b class="aw-figure">{{ pipeline.analysed }}</b>
           <span class="muted">of {{ pipeline.total }}</span>
@@ -1416,18 +1409,8 @@ onUnmounted(() => {
             <i :class="analysisBusy ? 'aw-icon aw-icon-spin aw-icon-loader-circle' : 'aw-icon aw-icon-play'" aria-hidden="true" />
             Analyse {{ eligibleDocuments.length }}
           </button>
-        </li>
-        <li class="step-sep" aria-hidden="true">›</li>
-        <li class="step" data-by="you">
-          <i class="aw-icon aw-icon-user-round-check" aria-hidden="true" />
-          <template v-if="pipeline.analysed">
-            <span>Reviewed</span>
-            <b class="aw-figure">{{ pipeline.reviewed }}</b>
-            <span class="muted">of {{ pipeline.analysed }}</span>
-          </template>
-          <span v-else class="muted">Not analysed</span>
-        </li>
-      </ol>
+        </span>
+      </div>
       <span class="grow" />
       <!-- A background job, reported at the size of a background job. -->
       <span
@@ -1439,19 +1422,6 @@ onUnmounted(() => {
       >
         <i class="aw-icon aw-icon-spin aw-icon-loader-circle" />Indexing<template v-if="indexingProgress"> {{ indexingProgress }}</template>
       </span>
-      <!-- The page's one filled button is the review itself — `Mark reviewed
-           and next`, where the reading ends. -->
-      <!-- A gap assessment of a regulation against the policies is filed as a
-           requirement register now, and runs from there. -->
-      <Button
-        v-if="documents.length >= 2"
-        label="Gap assessment"
-        icon="aw-icon aw-icon-list-checks"
-        size="small"
-        outlined
-        severity="secondary"
-        @click="nav.push('registers')"
-      />
       <Button v-if="documents.length" label="Add documents" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="emit('import-requested')" />
       <UiOverflowMenu :items="secondaryActions" tooltip="More document actions" />
     </header>
@@ -1464,16 +1434,15 @@ onUnmounted(() => {
               <InputIcon class="aw-icon aw-icon-search" />
               <InputText v-model="search" size="small" :placeholder="`Search ${plural(filtered.length, 'document')}`" />
             </IconField>
+            <div v-if="leftToReview > 0 || reviewOnly" class="aw-segmented rail-review-seg" role="group" aria-label="Show">
+              <button type="button" :class="{ on: reviewOnly }" :aria-pressed="reviewOnly" @click="setReviewOnly(true)">
+                To review <span class="aw-figure">{{ leftToReview }}</span>
+              </button>
+              <button type="button" :class="{ on: !reviewOnly }" :aria-pressed="!reviewOnly" @click="setReviewOnly(false)">
+                All <span class="aw-figure">{{ documents.length }}</span>
+              </button>
+            </div>
             <div class="rail-filters">
-              <div class="aw-segmented" role="group" aria-label="Show">
-                <button type="button" :class="{ on: reviewOnly }" :aria-pressed="reviewOnly" @click="setReviewOnly(true)">
-                  To review <span class="aw-figure">{{ leftToReview }}</span>
-                </button>
-                <button type="button" :class="{ on: !reviewOnly }" :aria-pressed="!reviewOnly" @click="setReviewOnly(false)">
-                  All <span class="aw-figure">{{ documents.length }}</span>
-                </button>
-              </div>
-              <span class="grow" />
               <Select
                 class="refine-select"
                 :modelValue="refineValue"
@@ -1485,12 +1454,8 @@ onUnmounted(() => {
                 aria-label="Narrow the list"
                 @update:modelValue="setRefine"
               />
+              <button type="button" class="group-by" @click="cycleGrouping">By {{ groupBy }} <i class="aw-icon aw-icon-chevron-down" aria-hidden="true" /></button>
             </div>
-          </div>
-          <div class="rail-groupby">
-            <!-- A link, not a full-width select: grouping is chosen once and
-                 then read past. -->
-            <button type="button" class="group-by" @click="cycleGrouping">By {{ groupBy }} <i class="aw-icon aw-icon-chevron-down" aria-hidden="true" /></button>
           </div>
           <div v-if="!filtered.length" class="rail-empty">No document matches this view.</div>
           <section
@@ -1511,7 +1476,6 @@ onUnmounted(() => {
                 <p v-if="part.label" class="type-head" :data-warn="part.warn || null">
                   {{ sentenceCase(part.label) }}
                   <span class="aw-figure">{{ part.items.length }}</span>
-                  <i v-if="part.byModel" class="aw-icon aw-icon-sparkles ai-mark" role="img" aria-label="Type assigned by AI" title="Type assigned by AI" />
                 </p>
                 <button
                   v-for="doc in part.items"
@@ -1532,7 +1496,6 @@ onUnmounted(() => {
                     </span>
                   </span>
                   <span v-if="rowTone(doc)" class="dot" :data-tone="rowTone(doc)" role="img" :aria-label="rowStatus(doc)" :title="rowStatus(doc)" />
-                  <i v-if="isReviewed(doc)" class="aw-icon aw-icon-check reviewed-mark" role="img" aria-label="Reviewed" title="Reviewed" />
                 </button>
               </div>
             </template>
@@ -1563,25 +1526,68 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <!-- The original. One row of controls: what it is held as, its name,
-             and how it is being looked at. Review lives with the reading. -->
+        <!-- The original. One unified header for filename, page nav, overlay
+             toggles, view mode, search, and document actions. -->
         <main v-if="selected" class="viewer-pane">
           <header class="viewer-head">
-            <!-- What the document is held as moved to the reading, beside the
-                 AI's classification it overrides. -->
             <FileBadge :file="selected.file" />
             <h2 :title="selected.source">{{ selected.source }}</h2>
             <span class="grow" />
             <span v-if="showPageNav" class="page-nav">
-              <Button icon="aw-icon aw-icon-chevron-left" text size="small" :disabled="currentPage <= 1" aria-label="Previous page" @click="currentPage--" /><span class="aw-figure">{{ currentPage }} / {{ selected.pages || previewPages.length || 1 }}</span><Button icon="aw-icon aw-icon-chevron-right" text size="small" :disabled="currentPage >= (selected.pages || previewPages.length || 1)" aria-label="Next page" @click="currentPage++" />
+              <Button icon="aw-icon aw-icon-chevron-left" text size="small" severity="secondary" :disabled="currentPage <= 1" aria-label="Previous page" @click="currentPage--" /><span class="aw-figure">{{ currentPage }} / {{ totalViewerPages }}</span><Button icon="aw-icon aw-icon-chevron-right" text size="small" severity="secondary" :disabled="currentPage >= totalViewerPages" aria-label="Next page" @click="currentPage++" />
             </span>
-            <div v-if="hasOriginalView || hasRecords || hasHighlights" class="source-toggle" role="group" aria-label="Preview mode">
-              <!-- One choice of what to look at. Whether the AI's highlights are
-                   drawn on the page is the page's own Fields / Notes switch,
-                   so there is no separate Annotated and Original. -->
-              <button v-if="hasOriginalView || isImage" :class="{ active: pageView }" @click="showPage">Page</button>
-              <button v-if="!isImage" :class="{ active: showTextView }" @click="sourceView = 'text'">Text</button>
-              <button v-if="hasRecords" :class="{ active: showFields }" @click="sourceView = 'fields'">Fields</button>
+            <div v-if="showPdfSheet && (pdfHighlightItems.length || pdfNoteItems.length)" class="viewer-layers" role="group" aria-label="Highlight overlays">
+              <button
+                v-if="pdfHighlightItems.length"
+                type="button"
+                class="layer-pill"
+                :class="{ on: pdfShowFields }"
+                :aria-pressed="pdfShowFields"
+                v-tooltip.bottom="`${plural(pdfPageFieldCount, 'field')} on page ${currentPage}`"
+                @click="pdfShowFields = !pdfShowFields"
+              >
+                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
+                <span>Fields</span>
+              </button>
+              <button
+                v-if="pdfNoteItems.length"
+                type="button"
+                class="layer-pill warn"
+                :class="{ on: pdfShowNotes }"
+                :aria-pressed="pdfShowNotes"
+                v-tooltip.bottom="`${plural(pdfPageNoteCount, 'audit note')} on page ${currentPage}`"
+                @click="pdfShowNotes = !pdfShowNotes"
+              >
+                <span>Notes</span>
+              </button>
+            </div>
+            <div v-else-if="isDocx && sourceView === 'original' && (docxAnnotations?.citedCount || docxNotes.length)" class="viewer-layers" role="group" aria-label="Document overlays">
+              <button
+                v-if="docxAnnotations?.citedCount"
+                type="button"
+                class="layer-pill"
+                :class="{ on: docxShowCitations }"
+                :aria-pressed="docxShowCitations"
+                v-tooltip.bottom="plural(docxAnnotations.citedCount, 'cited passage')"
+                @click="docxShowCitations = !docxShowCitations"
+              >
+                <span>Citations</span>
+              </button>
+              <button
+                v-if="docxNotes.length"
+                type="button"
+                class="layer-pill warn"
+                :class="{ on: docxShowNotes }"
+                :aria-pressed="docxShowNotes"
+                v-tooltip.bottom="plural(docxNotes.length, 'audit note')"
+                @click="docxShowNotes = !docxShowNotes"
+              >
+                <span>Notes</span>
+              </button>
+            </div>
+            <div v-if="(hasOriginalView || isImage) && !isImage" class="source-toggle" role="group" aria-label="Preview mode">
+              <button :class="{ active: pageView }" @click="showPage">Page</button>
+              <button :class="{ active: showTextView }" @click="sourceView = 'text'">Text</button>
             </div>
             <Button
               icon="aw-icon aw-icon-search"
@@ -1592,18 +1598,6 @@ onUnmounted(() => {
               aria-label="Find in this document"
               v-tooltip.bottom="'Find in this document'"
               @click="toggleFind"
-            />
-            <a :href="fileUrl" target="_blank" rel="noopener noreferrer" class="icon-link" aria-label="Open the original file" v-tooltip.bottom="'Open the original file'">
-              <i class="aw-icon aw-icon-external-link" aria-hidden="true" />
-            </a>
-            <Button
-              icon="aw-icon aw-icon-paperclip"
-              size="small"
-              text
-              severity="secondary"
-              aria-label="Add to the assistant's context"
-              v-tooltip.bottom="'Add to the assistant’s context'"
-              @click="attachToAssistant"
             />
             <UiOverflowMenu :items="documentActions" tooltip="Document actions" />
           </header>
@@ -1650,12 +1644,15 @@ onUnmounted(() => {
               :workspace-id="props.workspace.id"
               :document-id="selected.id"
               :page="currentPage"
-              :page-count="highlights?.page_count || selected.pages || 1"
-              :items="showAnnotated ? highlights?.items ?? [] : []"
-              :notes="showAnnotated ? pageNotes : []"
+              :page-count="totalViewerPages"
+              :items="pdfHighlightItems"
+              :notes="pdfNoteItems"
               :active-key="activeHighlightKey"
               :active-note-key="activeNoteKey"
               :cache-bust="selected.sha1"
+              :show-fields="pdfShowFields"
+              :show-notes="pdfShowNotes"
+              hide-bar
               @update:page="currentPage = $event"
               @hover="hoveredHighlightKey = $event"
               @select="onHighlightSelect"
@@ -1664,23 +1661,6 @@ onUnmounted(() => {
             />
             <img v-else-if="isImage" class="document-image" :src="fileUrl" :alt="selected.title" />
             <div v-else-if="isDocx && sourceView === 'original'" :key="selected.id" class="docx-stage" @click="activeNoteKey && (activeNoteKey = null)">
-              <div v-if="(docxAnnotations?.citedCount || docxNotes.length)" class="docx-hl-bar" @click.stop>
-                <span class="docx-hl-stat">
-                  <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-                  <strong v-if="docxAnnotations?.citedCount">{{ plural(docxAnnotations.citedCount, 'cited passage') }}</strong>
-                  <template v-if="docxAnnotations?.citedCount && docxNotes.length"><span aria-hidden="true">·</span></template>
-                  <strong v-if="docxNotes.length" class="stat-notes">{{ plural(docxNotes.length, 'audit note') }}</strong>
-                </span>
-                <span class="grow" />
-                <label v-if="docxAnnotations?.citedCount" class="docx-layer-toggle">
-                  <input v-model="docxShowCitations" type="checkbox" />
-                  <span>Citations</span>
-                </label>
-                <label v-if="docxNotes.length" class="docx-layer-toggle warn">
-                  <input v-model="docxShowNotes" type="checkbox" />
-                  <span>Notes</span>
-                </label>
-              </div>
               <article v-if="openDocxNote" class="docx-callout" role="dialog" :aria-label="`Audit note ${openDocxNote.number}`" @click.stop>
                 <header class="docx-callout-head">
                   <span class="docx-callout-badge">Audit note #{{ openDocxNote.number }}</span>
@@ -1741,7 +1721,6 @@ onUnmounted(() => {
               <!-- AI Classification & Rationale: visible whether or not full analysis has finished. -->
               <section v-if="selectedClassification" class="ai-class-card" :class="{ thin: selectedVocabulary?.thin, other: selectedClassification.isOther }">
                 <div class="ai-class-head">
-                  <!-- The icon alone says who made the call; the words are its tooltip. -->
                   <i
                     class="aw-icon by"
                     :class="readingSource?.edited || !selectedClassification.isModel ? 'aw-icon-user-pen' : 'aw-icon-sparkles'"
@@ -1750,8 +1729,14 @@ onUnmounted(() => {
                     role="img"
                     :aria-label="readingSource?.edited ? 'Edited by auditor' : selectedClassification.isModel ? 'AI classified' : 'Classified by auditor'"
                   />
-                  <strong class="ai-class-type">{{ selectedClassification.primary }}</strong>
-                  <span v-if="selectedClassification.secondary" class="ai-class-under">{{ selectedClassification.secondary }}</span>
+                  <button
+                    v-if="isEvidence"
+                    type="button"
+                    class="ai-class-type ai-class-type-btn"
+                    v-tooltip.bottom="'Change document type'"
+                    @click="typeReviewOpen = true"
+                  >{{ selectedClassification.primary }}</button>
+                  <strong v-else class="ai-class-type">{{ selectedClassification.primary }}</strong>
                   <span class="grow" />
                   <Select
                     class="held-select"
@@ -1767,51 +1752,62 @@ onUnmounted(() => {
                   />
                   <UiOverflowMenu :items="readingActions" tooltip="Reading actions" />
                 </div>
-                <div v-if="selectedClassification.confidence || selectedClassification.rationale || isEvidence" class="ai-class-sub">
-                  <span v-if="selectedClassification.confidence" class="conf" :data-level="selectedClassification.confidence">
-                    <span class="conf-bars" aria-hidden="true">
-                      <i v-for="bar in 3" :key="bar" :class="{ on: bar <= selectedClassification.confidenceBars }" />
+                <div v-if="selectedClassification.confidence || selectedClassification.rationale || selectedVocabulary || readingSource?.meta" class="ai-class-meta">
+                  <template v-if="selectedClassification.confidence">
+                    <button
+                      v-if="selectedClassification.rationale"
+                      type="button"
+                      class="conf conf-btn"
+                      :data-level="selectedClassification.confidence"
+                      :aria-expanded="whyOpen"
+                      v-tooltip.bottom="'Show classification rationale'"
+                      @click="whyOpen = !whyOpen"
+                    >
+                      <span class="conf-bars" aria-hidden="true">
+                        <i v-for="bar in 3" :key="bar" :class="{ on: bar <= selectedClassification.confidenceBars }" />
+                      </span>
+                      <span>{{ sentenceCase(selectedClassification.confidence) }} confidence</span>
+                      <i class="aw-icon" :class="whyOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" aria-hidden="true" />
+                    </button>
+                    <span v-else class="conf" :data-level="selectedClassification.confidence">
+                      <span class="conf-bars" aria-hidden="true">
+                        <i v-for="bar in 3" :key="bar" :class="{ on: bar <= selectedClassification.confidenceBars }" />
+                      </span>
+                      {{ sentenceCase(selectedClassification.confidence) }} confidence
                     </span>
-                    {{ sentenceCase(selectedClassification.confidence) }} confidence
-                  </span>
-                  <template v-if="selectedClassification.rationale">
-                    <span v-if="selectedClassification.confidence" class="sep" aria-hidden="true">·</span>
+                  </template>
+                  <button
+                    v-else-if="selectedClassification.rationale"
+                    type="button"
+                    class="fields-link"
+                    :aria-expanded="whyOpen"
+                    @click="whyOpen = !whyOpen"
+                  >
+                    Why
+                    <i class="aw-icon" :class="whyOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" aria-hidden="true" />
+                  </button>
+                  <template v-if="selectedVocabulary">
+                    <span v-if="selectedClassification.confidence || selectedClassification.rationale" aria-hidden="true">·</span>
                     <button
                       type="button"
                       class="fields-link"
-                      :aria-expanded="whyOpen"
-                      @click="whyOpen = !whyOpen"
+                      v-tooltip.bottom="`Induced from ${plural(selectedVocabulary.documents_read.length, 'document')}`"
+                      @click="fieldsOpen = !fieldsOpen"
                     >
-                      Why
-                      <i class="aw-icon" :class="whyOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" aria-hidden="true" />
-                    </button>
-                  </template>
-                  <span class="grow" />
-                  <Button
-                    v-if="isEvidence"
-                    label="Change type"
-                    size="small"
-                    severity="secondary"
-                    text
-                    @click="typeReviewOpen = true"
-                  />
-                </div>
-                <p v-if="whyOpen && selectedClassification.rationale" class="ai-class-rationale">{{ selectedClassification.rationale }}</p>
-                <div v-if="readingSource?.meta || selectedVocabulary" class="ai-class-meta">
-                  <span v-if="readingSource?.meta" class="aw-type-meta">{{ readingSource.meta }}</span>
-                  <template v-if="selectedVocabulary">
-                    <span v-if="readingSource?.meta" aria-hidden="true">·</span>
-                    <button type="button" class="fields-link" @click="fieldsOpen = !fieldsOpen">
                       {{ plural(selectedVocabulary.fields.length, 'schema field') }}
                       <i class="aw-icon" :class="fieldsOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" />
                     </button>
-                    <span class="aw-type-meta">from {{ plural(selectedVocabulary.documents_read.length, 'document') }}</span>
                     <template v-if="selectedHeldFields.length">
                       <span aria-hidden="true">·</span>
                       <span class="aw-type-meta held-count">{{ plural(selectedHeldFields.length, 'held field') }}</span>
                     </template>
                   </template>
+                  <template v-if="readingSource?.meta">
+                    <span v-if="selectedClassification.confidence || selectedClassification.rationale || selectedVocabulary" aria-hidden="true">·</span>
+                    <span class="aw-type-meta">{{ readingSource.meta }}</span>
+                  </template>
                 </div>
+                <p v-if="whyOpen && selectedClassification.rationale" class="ai-class-rationale">{{ selectedClassification.rationale }}</p>
                 <p v-if="selectedVocabulary?.thin" class="strip warn inline">
                   <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
                   <span>{{ thinReason(selectedVocabulary) }}</span>
@@ -1880,13 +1876,8 @@ onUnmounted(() => {
                 <Button label="Analyse document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
               </UiEmptyState>
               <template v-else>
-                <!-- A clean result is one quiet line, not a warning. -->
-                <p v-if="quietObservation" class="ai-quiet">
-                  <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-                  <span>{{ quietObservation }}</span>
-                </p>
                 <!-- What the AI noticed that a person should weigh. -->
-                <section v-else-if="findings.length" class="observations-card">
+                <section v-if="findings.length" class="observations-card">
                   <header class="observations-head">
                     <span class="observations-title">
                       <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
@@ -2241,17 +2232,14 @@ onUnmounted(() => {
 
 /* --- the list ------------------------------------------------------------- */
 .document-rail { min-height: 0; padding: .75rem; border-right: 1px solid var(--aw-border); background: var(--aw-canvas); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.rail-tools { position: sticky; top: -.75rem; z-index: 1; display: flex; align-items: center; gap: .5rem; margin: -.75rem -.75rem .5rem; padding: .75rem; border-bottom: 1px solid var(--aw-border); background: var(--aw-canvas); }
-.rail-tools :deep(.p-iconfield) { flex: 1; min-width: 0; }
+.rail-tools { position: sticky; top: -.75rem; z-index: 1; display: flex; flex-direction: column; gap: .45rem; margin: -.75rem -.75rem .625rem; padding: .75rem; border-bottom: 1px solid var(--aw-border); background: var(--aw-canvas); }
+.rail-tools :deep(.p-iconfield) { width: 100%; min-width: 0; }
 .rail-tools :deep(.p-inputtext) { width: 100%; }
-.rail-tools { flex-wrap: wrap; }
-.rail-filters { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; flex-basis: 100%; min-width: 0; }
-.rail-filters .aw-segmented { flex: none; }
-.rail-filters :deep(.refine-select.p-select) { flex: 1 1 6.5rem; min-width: 6.5rem; min-height: 1.75rem; }
-.rail-filters > .grow { display: none; }
+.rail-review-seg { align-self: flex-start; }
+.rail-filters { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+.rail-filters :deep(.refine-select.p-select) { flex: 1 1 auto; min-width: 0; min-height: 1.75rem; }
 .rail-filters :deep(.refine-select .p-select-label) { padding: .125rem .25rem .125rem .5rem; font-size: var(--aw-text-xs); }
-.rail-groupby { display: flex; justify-content: flex-end; margin: -.125rem 0 .25rem; }
-.group-by { display: inline-flex; align-items: center; gap: .25rem; flex: none; padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; text-transform: capitalize; cursor: pointer; }
+.group-by { display: inline-flex; align-items: center; gap: .2rem; flex: none; padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; text-transform: capitalize; white-space: nowrap; cursor: pointer; }
 .rail-empty { padding: 2rem .5rem; text-align: center; color: var(--aw-muted); }
 
 /* Each category is its own band, so the rules and the transactions tested
@@ -2276,7 +2264,7 @@ onUnmounted(() => {
 .type-head .aw-figure { color: var(--aw-muted); font-weight: 500; }
 .type-head .ai-mark { color: var(--aw-accent); font-size: var(--aw-text-2xs); }
 .type-head[data-warn] { color: var(--aw-warn-ink); }
-.doc-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .55rem; width: 100%; padding: .3rem .5rem .3rem .6rem; border: 1px solid transparent; border-radius: var(--aw-radius-control); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.doc-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .55rem; width: 100%; padding: .3rem .5rem .3rem .6rem; border: 1px solid transparent; border-radius: var(--aw-radius-control); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .doc-row:hover { border-color: var(--aw-border); background: var(--aw-panel); }
 .doc-row.active { border-color: var(--aw-teal-line); background: var(--aw-teal-soft); }
 .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--aw-border-strong); }
@@ -2307,12 +2295,23 @@ onUnmounted(() => {
 .viewer-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--aw-raised); }
 /* One row. A control keeps its label whole and the filename gives way. */
 .viewer-head { display: flex; align-items: center; gap: .375rem; min-height: 3rem; padding: .375rem .75rem; border-bottom: 1px solid var(--aw-border); background: var(--aw-panel); }
-.viewer-head > :deep(.p-button), .viewer-head > .icon-link, .viewer-head > .source-toggle, .viewer-head > .page-nav { flex: none; }
+.viewer-head > :deep(.p-button), .viewer-head > .source-toggle, .viewer-head > .page-nav, .viewer-head > .viewer-layers { flex: none; }
 .viewer-head h2 { flex: 0 1 auto; min-width: 3rem; margin: 0 0 0 .25rem; overflow: hidden; color: var(--aw-ink-strong); font-size: var(--aw-text-base); font-weight: 600; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
 .viewer-head :deep(.find-on) { color: var(--aw-teal); }
-.icon-link { display: grid; place-items: center; width: var(--aw-control-height); height: var(--aw-control-height); border-radius: var(--aw-radius-control); color: var(--aw-ink-soft); }
-.icon-link:hover { background: var(--aw-raised); color: var(--aw-ink-strong); }
-.page-nav { display: flex; align-items: center; gap: .125rem; color: var(--aw-muted); font-size: var(--aw-text-sm); white-space: nowrap; }
+.viewer-layers { display: inline-flex; align-items: center; gap: .25rem; }
+.layer-pill {
+  display: inline-flex; align-items: center; gap: .25rem;
+  height: 1.625rem; padding: 0 .5rem;
+  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-pill);
+  background: var(--aw-canvas); color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+}
+.layer-pill:hover { border-color: var(--aw-border-strong); color: var(--aw-ink-strong); }
+.layer-pill.on { border-color: var(--aw-accent-line); background: var(--aw-accent-soft); color: var(--aw-accent); }
+.layer-pill.warn.on { border-color: var(--aw-warn-line); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
+.layer-pill .aw-icon { font-size: var(--aw-text-2xs); }
+.page-nav { display: flex; align-items: center; gap: .125rem; color: var(--aw-muted); font-size: var(--aw-text-xs); white-space: nowrap; }
 .source-toggle { display: flex; padding: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
 .source-toggle button { height: 1.5rem; padding: 0 .625rem; border: 0; border-radius: 6px; background: transparent; color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); cursor: pointer; white-space: nowrap; }
 .source-toggle button.active { background: var(--aw-panel); color: var(--aw-ink-strong); font-weight: 600; box-shadow: var(--aw-shadow-sm); }
@@ -2430,54 +2429,50 @@ onUnmounted(() => {
 .reading-where { color: var(--aw-ink-strong); font-size: var(--aw-text-sm); font-weight: 600; }
 .reading-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: .75rem; padding: .875rem; overflow-y: auto; overscroll-behavior: contain; font-size: var(--aw-text-sm); line-height: 1.5; }
 
-/* AI classification & rationale card */
+/* AI classification & rationale header */
 .ai-class-card {
-  display: flex; flex-direction: column; gap: .25rem;
-  padding: .5rem .625rem;
-  border: 1px solid var(--aw-accent-line);
-  border-radius: var(--aw-radius-surface);
-  background: color-mix(in srgb, var(--aw-accent-soft) 55%, var(--aw-panel));
+  display: flex; flex-direction: column; gap: .35rem;
+  padding: 0 0 .625rem;
+  border-bottom: 1px solid var(--aw-border);
 }
 .ai-class-card.thin, .ai-class-card.other {
-  border-color: var(--aw-warn-line);
+  padding: .5rem .625rem;
+  border: 1px solid var(--aw-warn-line);
+  border-radius: var(--aw-radius-control);
   background: var(--aw-warn-soft);
 }
-/* One line: who decided (icon), the decision, what it sits under, and the
-   person's override. The rationale and fields fold beneath. */
-.ai-class-head { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; }
+/* One non-wrapping line: icon, type, category select, overflow menu. */
+.ai-class-head { display: flex; align-items: center; flex-wrap: nowrap; gap: .375rem; min-width: 0; }
 .ai-class-head .by { flex: none; color: var(--aw-accent); font-size: var(--aw-text-sm); }
 .ai-class-head .by[data-edited] { color: var(--aw-ink-soft); }
-.ai-class-head :deep(.p-button) { width: 1.75rem; height: 1.75rem; }
-.ai-class-sub { display: flex; align-items: center; flex-wrap: wrap; gap: .125rem .4rem; min-height: 1.5rem; }
-.ai-class-sub .sep { color: var(--aw-muted); }
-.ai-class-sub :deep(.p-button) { height: 1.5rem; padding: 0 .4rem; font-size: var(--aw-text-xs); }
-/* The decision, large; what it sits under, small. */
-.ai-class-type { color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; line-height: 1.25; }
-.ai-class-under { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
+.ai-class-head :deep(.p-button) { flex: none; width: 1.75rem; height: 1.75rem; }
+.ai-class-head :deep(.held-select.p-select) { flex: none; min-height: 1.75rem; }
+.ai-class-head :deep(.held-select .p-select-label) { padding: .125rem .25rem .125rem .5rem; font-size: var(--aw-text-xs); font-weight: 600; }
+.ai-class-type {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; line-height: 1.25;
+}
+.ai-class-type-btn {
+  padding: 0; border: 0; background: none; font-family: inherit; text-align: left; cursor: pointer;
+}
+.ai-class-type-btn:hover { color: var(--aw-teal-strong); text-decoration: underline; text-underline-offset: 3px; }
 /* Confidence as three bars and a word: the word is the meaning. */
-.conf { display: inline-flex; align-items: center; gap: .45rem; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
+.conf { display: inline-flex; align-items: center; gap: .35rem; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); white-space: nowrap; }
+.conf-btn { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+.conf-btn:hover { color: var(--aw-ink-strong); }
+.conf-btn .aw-icon { font-size: var(--aw-text-2xs); color: var(--aw-muted); }
 .conf-bars { display: inline-flex; gap: 2px; }
-.conf-bars i { width: .8rem; height: 4px; border-radius: 2px; background: var(--aw-accent-line); }
+.conf-bars i { width: .65rem; height: 4px; border-radius: 2px; background: var(--aw-accent-line); }
 .conf-bars i.on { background: var(--aw-accent); }
 .conf[data-level='medium'], .conf[data-level='low'] { color: var(--aw-warn-ink); font-weight: 600; }
 .ai-class-rationale {
-  margin: 0;
+  margin: .15rem 0 0;
   color: var(--aw-ink-soft);
-  font-size: var(--aw-text-sm);
+  font-size: var(--aw-text-xs);
   line-height: 1.45;
 }
-.held-as { display: inline-flex; align-items: center; gap: .4rem; color: var(--aw-muted); font-size: var(--aw-text-xs); }
-.held-as :deep(.held-select.p-select) { min-height: 1.75rem; }
-.held-as :deep(.held-select .p-select-label) { padding: .125rem .25rem .125rem .5rem; font-size: var(--aw-text-xs); font-weight: 600; }
-
-/* A clean result: one quiet line, still marked as the AI's check. */
-.ai-quiet {
-  display: flex; align-items: flex-start; gap: .45rem; margin: 0; padding: 0 .125rem;
-  color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.45;
-}
-.ai-quiet .aw-icon { flex: none; margin-top: .2rem; color: var(--aw-accent); font-size: var(--aw-text-xs); }
 .ai-class-meta {
-  display: flex; align-items: center; flex-wrap: wrap; gap: .35rem;
+  display: flex; align-items: center; flex-wrap: wrap; gap: .2rem .35rem;
   color: var(--aw-muted); font-size: var(--aw-text-xs);
 }
 

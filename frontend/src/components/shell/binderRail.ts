@@ -101,10 +101,15 @@ function nodesOf(tree: FileTree | null): FileNode[] {
   return (tree?.folders ?? []).flatMap(filesIn)
 }
 
+/** The count shown in the rail: prefer backend `item_count` over raw `member_count`. */
+function countOf(node: FileNode): number {
+  return node.item_count ?? node.member_count ?? 0
+}
+
 /** A bundle's record count, or `null` when the bundle does not exist. */
 function membersOf(nodes: FileNode[], kind: string): number | null {
   const bundles = nodes.filter(node => node.kind === kind)
-  return bundles.length ? bundles.reduce((sum, node) => sum + (node.member_count || 0), 0) : null
+  return bundles.length ? bundles.reduce((sum, node) => sum + countOf(node), 0) : null
 }
 
 function linkFor(node: FileNode, fallback: WorkspaceDestination): RailLink {
@@ -252,30 +257,43 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
         link: null,
         group: true,
         children: [
-          heading('rcm', 'Risk & control matrix', 'aw-icon aw-icon-table', { destination: 'rcm' }, {
-            empty: matrices.length === 0,
-            create: 'rcm',
-            multi: true,
-            // Until Phase 3 folds them into the matrix as tabs, the cycle and
-            // the chain are pages of their own, reached from each matrix.
-            children: matrices.length ? matrices.map(node => heading(node.id, node.title, 'aw-icon aw-icon-table',
-              matrixLink(node), {
-                count: node.member_count || null,
+          // Single-matrix engagements draw the one matrix directly under
+          // Criteria instead of nesting `Risk & control matrix` inside itself.
+          matrices.length === 1
+            ? heading(matrices[0].id, matrices[0].title, 'aw-icon aw-icon-table', matrixLink(matrices[0]), {
+                count: countOf(matrices[0]) || null,
+                create: 'rcm',
+                multi: true,
                 children: [
-                  heading(`${node.id}:matrix`, 'Matrix', 'aw-icon aw-icon-table', matrixLink(node)),
-                  heading(`${node.id}:cycle`, 'Cycle', 'aw-icon aw-icon-network', { destination: 'cycle' }),
-                  heading(`${node.id}:chain`, 'Chain', 'aw-icon aw-icon-share-2', { destination: 'chain' }),
+                  heading(`${matrices[0].id}:matrix`, 'Matrix', 'aw-icon aw-icon-table', matrixLink(matrices[0])),
+                  heading(`${matrices[0].id}:cycle`, 'Cycle', 'aw-icon aw-icon-network', { destination: 'cycle' }),
+                  heading(`${matrices[0].id}:chain`, 'Chain', 'aw-icon aw-icon-share-2', { destination: 'chain' }),
                 ],
-              })) : undefined,
-          }),
+              })
+            : heading('rcm', 'Risk & control matrix', 'aw-icon aw-icon-table', { destination: 'rcm' }, {
+                empty: matrices.length === 0,
+                create: 'rcm',
+                multi: true,
+                // Until Phase 3 folds them into the matrix as tabs, the cycle and
+                // the chain are pages of their own, reached from each matrix.
+                children: matrices.length ? matrices.map(node => heading(node.id, node.title, 'aw-icon aw-icon-table',
+                  matrixLink(node), {
+                    count: countOf(node) || null,
+                    children: [
+                      heading(`${node.id}:matrix`, 'Matrix', 'aw-icon aw-icon-table', matrixLink(node)),
+                      heading(`${node.id}:cycle`, 'Cycle', 'aw-icon aw-icon-network', { destination: 'cycle' }),
+                      heading(`${node.id}:chain`, 'Chain', 'aw-icon aw-icon-share-2', { destination: 'chain' }),
+                    ],
+                  })) : undefined,
+              }),
           heading('registers', 'Requirement registers', 'aw-icon aw-icon-list-checks', { destination: 'registers' }, {
             empty: registers.length === 0,
             create: 'registers',
             multi: true,
             children: registers.length ? registers.map(node => heading(node.id, node.title, 'aw-icon aw-icon-list-checks',
-              // A register is one item file: its member count is not its
-              // requirements, so it carries no figure until the tree says.
-              linkFor(node, 'registers'))) : undefined,
+              linkFor(node, 'registers'), {
+                count: node.item_count || null,
+              })) : undefined,
           }),
         ],
       },

@@ -120,6 +120,12 @@ describe('suggestions', () => {
     data.sections[0].rows[0] = row('documents', 'Documents', 'next', { figures: ['84', '12 unread'] })
     expect(suggestions(data, overviewSections(data, rail))[0].label).toBe('Read the 12 unread documents')
   })
+
+  it('says Draft remaining findings when findings already exist', () => {
+    const data = payload({ next: 'findings' })
+    data.sections[1].rows[3] = row('findings', 'Findings', 'next', { figures: ['18', '18 confirmed', '0 draft'] })
+    expect(suggestions(data, overviewSections(data, rail))[0].label).toBe('Draft remaining findings')
+  })
 })
 
 describe('strip', () => {

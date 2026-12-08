@@ -285,7 +285,7 @@ def tree(workspace: Workspace) -> dict:
     anything.
     """
 
-    from . import free_files, sign_off
+    from . import finding_consolidation, free_files, requirement_registers, sign_off
 
     files = list_files(workspace)
     order = list(artifact_kinds.FILE_MODES)
@@ -294,6 +294,35 @@ def tree(workspace: Workspace) -> dict:
         str(item.get("id")): str(item.get("parent_id") or "")
         for item in workspace.documents
     }
+    register_items: dict[str, int] = {}
+    try:
+        register_items = {
+            str(entry["id"]): int(entry.get("items") or 0)
+            for entry in requirement_registers.registers(workspace)
+        }
+    except Exception:
+        register_items = {}
+    active_findings = sum(
+        1 for entry in workspace.findings if not finding_consolidation.is_absorbed(entry)
+    )
+
+    def item_count_of(file: Mapping) -> int | None:
+        """Human-facing count for the binder rail, excluding companion members
+        (cycles, rulesets, doc-test items, consolidations, absorbed findings)."""
+        kind = str(file.get("kind") or "")
+        members = file.get("members") or ()
+        if kind == "rcm":
+            return sum(1 for ref in members if str(ref).startswith("rcm:"))
+        if kind == "doctest":
+            return sum(1 for ref in members if str(ref).startswith("doctest:"))
+        if kind == "datatest":
+            return sum(1 for ref in members if str(ref).startswith("datatest:"))
+        if kind == "finding":
+            return active_findings
+        if kind == "requirement_register":
+            reg_id = str(file.get("id") or "").partition(".")[2]
+            return register_items.get(reg_id)
+        return None
 
     def node(file: Mapping) -> dict:
         if file["mode"] == "native":
@@ -304,6 +333,9 @@ def tree(workspace: Workspace) -> dict:
             key: file.get(key)
             for key in ("id", "ref", "kind", "title", "mode", "grain", "viewer", "member_count", "updated")
         }
+        counted = item_count_of(file)
+        if counted is not None:
+            item["item_count"] = counted
         item["sign_off"] = signed
         # The one file the index lists before anything is written: the
         # planning record always projects a memorandum, so a brief alone would

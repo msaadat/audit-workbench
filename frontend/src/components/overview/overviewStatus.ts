@@ -185,11 +185,17 @@ export function suggestions(payload: OverviewPayload, sections: OverviewSection[
         { label: 'Run the untested tests', message: 'Write and run the tests the criteria still need.' },
         { label: 'What is still untested?', message: 'Which criteria have no test, or tests that have not run?' },
       ]
-    case 'findings':
+    case 'findings': {
+      const existing = rows.get('findings')
+      const hasFindings = Boolean(existing && existing.figures.length)
       return [
-        { label: 'Draft findings', message: 'Draft findings from the exceptions the tests raised.' },
+        {
+          label: hasFindings ? 'Draft remaining findings' : 'Draft findings',
+          message: 'Draft findings from the exceptions the tests raised.',
+        },
         { label: 'Explain the exceptions', message: 'Summarise the exceptions the tests raised, by criterion.' },
       ]
+    }
     case 'report':
       return [{ label: 'Draft the report', message: 'Draft the report from the confirmed findings.' }]
   }
