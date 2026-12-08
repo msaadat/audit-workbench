@@ -182,8 +182,10 @@ _TOOL_SCHEMAS = [
                 "procedures, or a general workspace overview. Prefer area "
                 "'analysis' over re-running a test when the question is what the "
                 "analyses already found. Area 'review' is what still awaits a "
-                "person's sign-off — findings to confirm, rows to review, rules "
-                "to approve, readings, files and skills — counted by act."
+                "person's sign-off — findings to confirm, matrices to review "
+                "(a matrix is reviewed as a whole, not row by row), rules to "
+                "approve, files and skills — counted by act. Reviewing a "
+                "document reading is optional and never listed."
             ),
             "parameters": {
                 "type": "object",

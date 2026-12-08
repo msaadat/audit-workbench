@@ -9,7 +9,6 @@ import Menu from 'primevue/menu'
 import Select from 'primevue/select'
 import SplitButton from 'primevue/splitbutton'
 import Textarea from 'primevue/textarea'
-import ToggleSwitch from 'primevue/toggleswitch'
 
 import { api, ApiError } from '../api'
 import { useAgentRun } from '../composables/useAgentRun'
@@ -108,10 +107,6 @@ const conclusion = computed(() => {
 const agentSet = computed(
   () => row.value?.created_by === 'agent' && row.value.review_status !== 'reviewed',
 )
-const reviewed = computed({
-  get: () => row.value?.review_status === 'reviewed',
-  set: value => { if (row.value) row.value.review_status = value ? 'reviewed' : 'draft' },
-})
 
 function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
@@ -238,12 +233,6 @@ async function save() {
     toast.add({ severity: 'success', summary: 'RCM row saved', life: 1800 })
   } catch (error) { fail('Could not save the RCM row', error) }
   finally { saving.value = false }
-}
-/** Agreeing with an agent-set conclusion is a sign-off, not an edit of it. */
-async function acceptAndReview() {
-  if (!row.value) return
-  row.value.review_status = 'reviewed'
-  await save()
 }
 function remove() {
   const current = row.value
@@ -522,16 +511,9 @@ useTrail(() => [
               <div class="section-head">
                 <strong>Conclusion: {{ conclusion.label }}</strong>
               </div>
-              <p v-if="agentSet" class="by-agent">Set by the agent. No one has read it yet.</p>
-              <Button
-                v-if="agentSet"
-                label="Accept and mark reviewed"
-                icon="aw-icon aw-icon-check"
-                size="small"
-                outlined
-                :loading="saving"
-                @click="acceptAndReview"
-              />
+              <p v-if="agentSet" class="by-agent">
+                Set by the agent. It is reviewed with the matrix, which has not been reviewed since.
+              </p>
             </section>
 
             <section class="card">
@@ -587,12 +569,6 @@ useTrail(() => [
               </div>
             </section>
 
-            <section class="card reviewed-card">
-              <ToggleSwitch v-model="reviewed" inputId="row-reviewed" />
-              <label for="row-reviewed">Reviewed by an auditor</label>
-              <span class="grow" />
-              <span class="muted">{{ reviewed ? 'Reviewed' : 'Draft' }}</span>
-            </section>
           </aside>
         </div>
 
@@ -775,8 +751,6 @@ label :deep(.p-inputtext), label :deep(.p-textarea), label :deep(.p-select) { wi
 .finding-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .finding-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .125rem .5rem; border: 1px solid var(--aw-warn-line); border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer; }
 .finding-chip .finding-id { font-family: var(--aw-font-mono); }
-.reviewed-card { flex-direction: row; align-items: center; }
-.reviewed-card label { flex-direction: row; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); font-weight: 500; letter-spacing: 0; text-transform: none; }
 
 .wide-tab { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
 .tests-tab .test-card { background: var(--aw-panel); }

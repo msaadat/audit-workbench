@@ -13,6 +13,7 @@ function item(over: Partial<QueueItem>): QueueItem {
 describe('the review queue', () => {
   it('opens each item on the page that shows it', () => {
     expect(pageFor(item({}))).toEqual({ destination: 'rcm-row', state: { rcm: 'RCM-1' } })
+    expect(pageFor(item({ kind: 'rcm_matrix', id: 'default' }))).toEqual({ destination: 'rcm', state: {} })
     expect(pageFor(item({ kind: 'finding', id: 'F-1' }))).toEqual({ destination: 'findings', state: { finding: 'F-1' } })
     expect(pageFor(item({ kind: 'document_analysis', id: 'D1' }))).toEqual({ destination: 'documents', state: { doc: 'D1' } })
     expect(pageFor(item({ kind: 'file', id: 'FILE-1' }))).toEqual({ destination: 'files', state: { file: 'FILE-1' } })

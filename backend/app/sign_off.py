@@ -2,15 +2,21 @@
 
 Six kinds carry a person's sign-off, and they are six different acts:
 
-- an RCM row is **reviewed** — someone other than its preparer has read the
-  risk and the control it states (``review_status``);
+- a risk and control matrix is **reviewed** as a whole — someone other than
+  its preparer has read the risks and the controls it states. The act is the
+  matrix's (``rcm_matrix:<matrix>``), and it is recorded on each of its rows
+  (``review_status``), so a row added or edited afterwards puts the matrix
+  back in front of the reviewer. A single row's reading (``rcm:<id>``) is
+  still served, but no one is asked to sign rows one at a time;
 - a finding is **confirmed** for reporting — only a confirmed finding reaches
   the report, and an auto-mode run may confirm on the auditor's delegation
   (``auditor_confirmed``, ``confirmed_by_kind``);
 - a cycle ruleset is **approved** — approval is what turns proposed rules into
   rules that produce results (``approved_by``, ``approved_by_kind``);
 - a document's analysis is **reviewed** — the reading the pipeline made of it
-  has been checked (``review_state``);
+  has been checked (``review_state``). This one is optional: a person may
+  review a reading, but nothing awaits it, so it is never owed in the queue
+  and an unreviewed reading does not hold its document's file open;
 - a free file is **signed off** as it now reads (``sign_off``);
 - a skill is **accepted** — the agent drafts skills, and a draft is what a
   person has not yet accepted (``accepted``, at the skill's version).
@@ -68,6 +74,7 @@ class Act:
 
 
 ACTS: dict[str, Act] = {
+    "rcm_matrix": Act("rcm_matrix", "reviewed", "Reviewed"),
     "rcm": Act("rcm", "reviewed", "Reviewed"),
     "finding": Act("finding", "confirmed", "Confirmed for reporting"),
     # An approved ruleset is replaced by approving another, never unapproved:
@@ -198,6 +205,76 @@ def _rcm(workspace: Workspace, item_id: str, ref: str) -> dict:
     )
 
 
+def rcm_matrix_sha1(rows: list[Mapping]) -> str:
+    """What a reviewer of a matrix read: every row's definition, by id."""
+
+    return canonical_sha1(sorted((str(row.get("id")), rcm_row_sha1(row)) for row in rows))
+
+
+def _matrix_rows(workspace: Workspace, item_id: str) -> tuple[str, list[dict]]:
+    from . import rcm_files
+
+    instance = str(item_id or "").strip() or rcm_files.DEFAULT
+    return instance, rcm_files.rows(workspace, instance)
+
+
+def _rcm_matrix(workspace: Workspace, item_id: str, ref: str) -> dict:
+    """A matrix's review: every row in it reviewed, as it now reads.
+
+    Signed when each row is reviewed and unchanged since; ``changed_since``
+    when a reviewed row moved after its review; otherwise open — a row added
+    after the review leaves the matrix not reviewed as a whole.
+    """
+
+    _instance, rows = _matrix_rows(workspace, item_id)
+    act = ACTS["rcm_matrix"]
+    if not rows:
+        return _projection(
+            ref, act, state="not_applicable", prepared_by=None,
+            detail={"reason": "the matrix has no rows", "rows": 0, "reviewed": 0},
+        )
+    reviewed = [row for row in rows if str(row.get("review_status") or "draft") == "reviewed"]
+    moved = [
+        row for row in reviewed
+        if row.get("reviewed_sha1") and row.get("reviewed_sha1") != rcm_row_sha1(row)
+    ]
+    if moved:
+        state = "changed_since"
+    elif len(reviewed) < len(rows):
+        state = "open"
+    elif any(not row.get("reviewed_sha1") for row in reviewed):
+        state = "unverified"
+    else:
+        state = "signed"
+    latest = max(reviewed, key=lambda row: str(row.get("reviewed_at") or ""), default={})
+    now = rcm_matrix_sha1(rows)
+    preparers = {str(row.get("prepared_by") or "") for row in rows} - {""}
+    agent_made = any(
+        (artifact_provenance.provenance("rcm", row).get("produced_by") or {}).get("by") == "agent"
+        for row in rows
+    )
+    prepared_by = (
+        {"by": "person", "name": preparers.pop()} if len(preparers) == 1 and not agent_made
+        else {"by": "agent"} if agent_made
+        else _prepared_by("rcm", rows[0])
+    )
+    return _projection(
+        ref, act,
+        state=state,
+        prepared_by=prepared_by,
+        by=latest.get("reviewed_by"),
+        by_kind=latest.get("reviewed_by_kind"),
+        at=latest.get("reviewed_at"),
+        sha1_at_sign_off=now if state == "signed" else None,
+        sha1=now,
+        detail={
+            "rows": len(rows),
+            "reviewed": len(reviewed),
+            "changed_since": [f"rcm:{row['id']}" for row in moved][:20],
+        },
+    )
+
+
 def _finding(workspace: Workspace, item_id: str, ref: str) -> dict:
     finding = next((item for item in workspace.findings if str(item.get("id")) == item_id), None)
     if finding is None:
@@ -314,6 +391,7 @@ def _skill(workspace: Workspace, item_id: str, ref: str) -> dict:
 
 
 _READERS = {
+    "rcm_matrix": _rcm_matrix,
     "rcm": _rcm,
     "finding": _finding,
     "cycle_ruleset": _cycle_ruleset,
@@ -358,10 +436,29 @@ def file_summary(
 
     if members is None:
         members = engagement_files.members(workspace, file_id)
+    # A matrix's file is reviewed as the matrix: its rows are not signed one
+    # by one, and its rulesets are approved on the cycle page.
+    if file_id.startswith("rcm."):
+        reading = of(workspace, f"rcm_matrix:{file_id.split('.', 1)[1]}")
+        return {
+            "ref": f"file:{file_id}",
+            "state": reading["state"] if reading["state"] != "unverified" else "signed",
+            "records": int((reading.get("detail") or {}).get("rows") or 0),
+            "counts": {reading["state"]: 1},
+            "changed_since": list((reading.get("detail") or {}).get("changed_since") or []),
+            "matrix": f"rcm_matrix:{file_id.split('.', 1)[1]}",
+        }
     members = [ref for ref in members if signable(ref.split(":", 1)[0])]
-    # A document's file holds the document; its analysis is what is reviewed.
+    # A document's file holds the document; its analysis is what is reviewed,
+    # and reviewing it is optional: an unreviewed reading owes nothing.
     if file_id.startswith("document."):
-        members = [f"document_analysis:{file_id.split('.', 1)[1]}"]
+        reading = of(workspace, f"document_analysis:{file_id.split('.', 1)[1]}")
+        if reading["state"] == "open":
+            return {
+                "ref": f"file:{file_id}", "state": "not_applicable", "records": 0,
+                "counts": {}, "changed_since": [],
+            }
+        members = [reading["ref"]]
     counts = {state: 0 for state in STATES}
     changed: list[str] = []
     for ref in members:
@@ -395,26 +492,27 @@ def file_summary(
 # --------------------------------------------------------------------------- #
 #: The order the queue shows the acts in: what reaches the report first, then
 #: what the plan stands on, then what the pipeline and the agent wrote.
-QUEUE_ORDER = ("finding", "rcm", "cycle_ruleset", "document_analysis", "file", "skill")
+#: A document reading's review is optional, so it is never owed here; nor is a
+#: single matrix row, which is reviewed as part of its matrix.
+QUEUE_ORDER = ("finding", "rcm_matrix", "cycle_ruleset", "file", "skill")
 #: The states a person still owes something for.
 AWAITING = ("changed_since", "open")
 
 
 def _queue_refs(workspace: Workspace) -> list[str]:
-    from . import cycle_rulesets, skills
+    from . import cycle_rulesets, rcm_files, skills
 
     refs: list[str] = []
     for finding in workspace.findings:
         # An absorbed finding is reported through its lead, never confirmed.
         if str((finding.get("consolidation") or {}).get("role") or "") != "absorbed":
             refs.append(f"finding:{finding['id']}")
-    refs.extend(f"rcm:{row['id']}" for row in workspace.rcm)
+    refs.extend(f"rcm_matrix:{matrix['id']}" for matrix in rcm_files.instances(workspace))
     refs.extend(
         f"cycle_ruleset:{record['ruleset_id']}"
         for record in cycle_rulesets.list_rulesets(workspace)
         if record.get("ruleset_id") and record.get("status") == "proposed"
     )
-    refs.extend(f"document_analysis:{item['id']}" for item in workspace.documents)
     refs.extend(f"file:{item['id']}" for item in workspace.files)
     refs.extend(f"skill:{meta['name']}" for meta in skills.list_skills(workspace))
     return refs
@@ -448,13 +546,13 @@ def queue(workspace: Workspace) -> dict:
             continue
         if reading["state"] not in AWAITING:
             continue
-        title_ref = f"document:{item_id}" if kind == "document_analysis" else ref
-        item = {
-            **reading,
-            "kind": kind,
-            "id": item_id,
-            "title": titles.get(title_ref) or item_id,
-        }
+        if kind == "rcm_matrix":
+            from . import rcm_files
+
+            title = rcm_files.title_of(workspace, item_id)
+        else:
+            title = titles.get(ref) or item_id
+        item = {**reading, "kind": kind, "id": item_id, "title": title}
         if kind == "finding":
             issues = findings.support_issues(workspace, by_finding[item_id])
             if issues:
@@ -478,6 +576,15 @@ def queue(workspace: Workspace) -> dict:
 # --------------------------------------------------------------------------- #
 # Writing: the one route, each kind's own act
 # --------------------------------------------------------------------------- #
+def _as_matrix(ref: str) -> str:
+    """A matrix's file is signed as its matrix."""
+
+    kind, _separator, item_id = str(ref).partition(":")
+    if kind == "file" and item_id.startswith("rcm."):
+        return f"rcm_matrix:{item_id.split('.', 1)[1]}"
+    return str(ref)
+
+
 def sign(workspace: Workspace, ref: str, *, sha1: str | None = None) -> dict:
     """A person signs one record off as it now reads.
 
@@ -488,6 +595,7 @@ def sign(workspace: Workspace, ref: str, *, sha1: str | None = None) -> dict:
     reviewed, a file signed off.
     """
 
+    ref = _as_matrix(ref)
     current = of(workspace, ref)
     if "act" not in current:
         raise WorkspaceError("A file of records is signed off record by record.")
@@ -499,7 +607,18 @@ def sign(workspace: Workspace, ref: str, *, sha1: str | None = None) -> dict:
         )
     kind, _separator, item_id = str(ref).partition(":")
     who = _editor_id()
-    if kind == "rcm":
+    if kind == "rcm_matrix":
+        _instance, rows = _matrix_rows(workspace, item_id)
+        for row in rows:
+            reviewed = str(row.get("review_status") or "draft") == "reviewed"
+            if reviewed and row.get("reviewed_sha1") == rcm_row_sha1(row):
+                continue
+            if reviewed:
+                # Reviewed before it moved, or before the hash was kept: what
+                # is reviewed now is the row as it reads now.
+                workspace.update_rcm(str(row["id"]), {"review_status": "draft"})
+            workspace.update_rcm(str(row["id"]), {"review_status": "reviewed"})
+    elif kind == "rcm":
         if current["state"] in ("changed_since", "unverified"):
             # A new review of a row already marked reviewed: what is reviewed
             # now is the row as it reads now.
@@ -533,6 +652,7 @@ def sign(workspace: Workspace, ref: str, *, sha1: str | None = None) -> dict:
 def withdraw(workspace: Workspace, ref: str) -> dict:
     """A person withdraws a sign-off; the record is open again."""
 
+    ref = _as_matrix(ref)
     current = of(workspace, ref)
     if "act" not in current:
         raise WorkspaceError("A file of records is signed off record by record.")
@@ -542,7 +662,12 @@ def withdraw(workspace: Workspace, ref: str) -> dict:
             "Approve another to supersede it."
         )
     kind, _separator, item_id = str(ref).partition(":")
-    if kind == "rcm":
+    if kind == "rcm_matrix":
+        _instance, rows = _matrix_rows(workspace, item_id)
+        for row in rows:
+            if str(row.get("review_status") or "draft") == "reviewed":
+                workspace.update_rcm(str(row["id"]), {"review_status": "draft"})
+    elif kind == "rcm":
         workspace.update_rcm(item_id, {"review_status": "draft"})
     elif kind == "finding":
         from . import findings
@@ -568,6 +693,7 @@ __all__ = [
     "finding_sha1",
     "of",
     "queue",
+    "rcm_matrix_sha1",
     "rcm_row_sha1",
     "sign",
     "signable",

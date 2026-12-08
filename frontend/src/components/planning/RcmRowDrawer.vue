@@ -5,18 +5,17 @@ import InputText from 'primevue/inputtext'
 import Menu from 'primevue/menu'
 import Select from 'primevue/select'
 import Textarea from 'primevue/textarea'
-import ToggleSwitch from 'primevue/toggleswitch'
 
 import { plural, sentenceCase } from '../../format'
 import type { FindingSummary, RcmMatrix, RcmRow, TestRollup } from '../../types'
 
 /**
- * One row, quickly — read and sign off first, edit on click.
+ * One row, quickly — read first, edit on click.
  *
  * Opening a row during a review or walkthrough presents the risk, control,
- * policy grounding (`criteria_refs`), linked Data/Document tests, and a direct
- * auditor sign-off control instead of dropping the reader straight into four
- * editable textboxes. Clicking "Edit" switches inline to the editable form over
+ * policy grounding (`criteria_refs`) and linked Data/Document tests instead of
+ * dropping the reader straight into four editable textboxes. There is no
+ * row sign-off here: the matrix is reviewed as a whole, from the matrix. Clicking "Edit" switches inline to the editable form over
  * a copy of the row.
  */
 
@@ -31,7 +30,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   save: [changes: Partial<RcmRow>]
-  approve: []
   close: []
   remove: []
   move: [matrix: string]
@@ -80,10 +78,6 @@ watch(() => props.row.updated, () => {
   if (!editing.value) draft.value = snapshot()
 })
 
-const reviewed = computed({
-  get: () => draft.value.review_status === 'reviewed',
-  set: value => { draft.value.review_status = value ? 'reviewed' : 'draft' },
-})
 const conclusion = computed(() => {
   const key = String(props.row.execution_rollup.control_conclusion ?? '') || 'no_conclusion'
   return CONCLUSIONS[key] ?? { label: 'No conclusion', tone: 'neutral', icon: 'aw-icon-circle-dashed' }
@@ -301,14 +295,10 @@ function saveEdit() {
       <p v-if="!editing && row.review_status !== 'reviewed'" class="handover">
         <i class="aw-icon" :class="row.created_by === 'agent' ? 'aw-icon-sparkles' : 'aw-icon-user-pen'" aria-hidden="true" />
         {{ row.created_by === 'agent' ? 'Drafted by AI from policies and data' : 'Drafted by an auditor' }} ·
-        <b>waiting for your sign-off</b>
+        <b>awaiting the matrix review</b>
       </p>
       <div class="foot-row">
         <template v-if="editing">
-          <label class="toggle">
-            <ToggleSwitch v-model="reviewed" />
-            <span>Mark reviewed</span>
-          </label>
           <span class="grow" />
           <Button
             v-tooltip.top="'Remove row'"
@@ -365,16 +355,8 @@ function saveEdit() {
             @click="emit('remove')"
           />
           <span class="grow" />
-          <Button
-            v-if="row.review_status !== 'reviewed'"
-            :label="position && position.at < position.of ? 'Sign off and next' : 'Sign off'"
-            icon="aw-icon aw-icon-check"
-            size="small"
-            :loading="saving"
-            @click="emit('approve')"
-          />
-          <span v-else class="signed-chip">
-            <i class="aw-icon aw-icon-circle-check" aria-hidden="true" />Signed off
+          <span v-if="row.review_status === 'reviewed'" class="signed-chip">
+            <i class="aw-icon aw-icon-circle-check" aria-hidden="true" />Reviewed with the matrix
           </span>
         </template>
       </div>
@@ -520,7 +502,6 @@ label :deep(.p-inputtext), label :deep(.p-textarea), label :deep(.p-select) { wi
 .foot-row { display: flex; align-items: center; gap: .5rem; }
 .step { display: inline-flex; align-items: center; gap: .1rem; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .step :deep(.p-button) { width: 1.75rem; height: 1.75rem; }
-.toggle { flex-direction: row; align-items: center; gap: .5rem; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); font-weight: 500; letter-spacing: 0; text-transform: none; }
 .signed-chip {
   display: inline-flex; align-items: center; gap: .3rem;
   padding: .25rem .6rem;

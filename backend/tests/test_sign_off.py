@@ -203,6 +203,8 @@ def test_an_analysis_reviewed_reads_changed_once_its_notes_are_overridden(worksp
     assert summary["state"] == "changed_since" and summary["changed_since"] == [ref]
 
     assert sign_off.withdraw(ws.reload(), ref)["state"] == "open"
+    # Reviewing a reading is optional: unreviewed, its file owes nothing.
+    assert sign_off.of(ws.reload(), f"file:document.{document_id}")["state"] == "not_applicable"
 
 
 # --------------------------------------------------------------------------- #
@@ -234,20 +236,21 @@ def test_a_free_file_is_signed_off_through_the_route(workspace_with_data):
 # --------------------------------------------------------------------------- #
 # Projected files and the agent's read
 # --------------------------------------------------------------------------- #
-def test_the_matrix_file_counts_its_rows_and_is_signed_record_by_record(workspace_with_data):
+def test_the_matrix_file_is_reviewed_as_the_matrix(workspace_with_data):
     ws = workspace_with_data
     first = ws.add_rcm({"process": "Payables", "risk": "Duplicate payments"})
     ws.add_rcm({"process": "Payables", "risk": "Payments to unapproved vendors"})
     ws = ws.reload()
     assert sign_off.of(ws, "file:rcm.default")["state"] == "open"
 
+    # A row reviewed on its own does not review the matrix.
     sign_off.sign(ws, f"rcm:{first['id']}")
     summary = sign_off.of(ws.reload(), "file:rcm.default")
-    assert summary["state"] == "partly"
-    assert summary["records"] == 2 and summary["counts"] == {"open": 1, "signed": 1}
+    assert summary["state"] == "open" and summary["records"] == 2
 
-    with pytest.raises(workspaces.WorkspaceError, match="record by record"):
-        sign_off.sign(ws.reload(), "file:rcm.default")
+    signed = sign_off.sign(ws.reload(), "file:rcm.default")
+    assert signed["ref"] == "rcm_matrix:default" and signed["state"] == "signed"
+    assert sign_off.of(ws.reload(), "file:rcm.default")["state"] == "signed"
 
 
 def test_the_agent_reads_a_sign_off_and_has_no_way_to_make_one(workspace_with_data):

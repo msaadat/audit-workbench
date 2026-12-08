@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import { useConfirm } from 'primevue/useconfirm'
@@ -71,6 +71,31 @@ const matrix = ref('default')
 const matrixOf = (row: RcmRow) => row.file_id || 'default'
 const matrixRows = computed(() => (data.value?.rcm ?? []).filter(row => matrixOf(row) === matrix.value))
 const currentMatrix = computed(() => matrices.value.find(entry => entry.id === matrix.value) ?? null)
+/**
+ * The matrix on screen's review, read from the backend's one sign-off act
+ * (`rcm_matrix:<id>`): the matrix is reviewed as a whole, and a row added or
+ * edited since leaves it open again.
+ */
+interface MatrixSignOff {
+  ref: string
+  state: 'open' | 'signed' | 'changed_since' | 'unverified' | 'not_applicable'
+  sha1: string | null
+  detail?: { rows?: number; reviewed?: number }
+}
+const matrixSignOff = ref<MatrixSignOff | null>(null)
+const matrixOwed = computed(
+  () => matrixSignOff.value?.state === 'open' || matrixSignOff.value?.state === 'changed_since',
+)
+async function loadMatrixSignOff() {
+  const ref = `rcm_matrix:${matrix.value}`
+  try {
+    const reading = await api.get<MatrixSignOff>(
+      `/api/workspaces/${props.workspace.id}/sign-off?ref=${encodeURIComponent(ref)}`,
+    )
+    if (reading.ref === `rcm_matrix:${matrix.value}`) matrixSignOff.value = reading
+  } catch { matrixSignOff.value = null }
+}
+watch(matrix, () => { void loadMatrixSignOff() })
 // The cycle the matrix on screen is read through: the default's is the
 // engagement's designed cycle, another's the steps its own record holds.
 const matrixCycle = computed<CycleShape | null>(() => (
@@ -194,6 +219,7 @@ async function onMatricesChanged() {
 async function reload() {
   data.value = await api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`)
   void loadMatrices()
+  void loadMatrixSignOff()
   // The gates only feed the bar's disclosures. A matrix that loads is more use
   // than an error toast, so losing them costs the disclosures and nothing else.
   api.get<RcmCompletion>(`/api/workspaces/${props.workspace.id}/rcm/completion`)
@@ -412,23 +438,6 @@ async function saveRcmRow(changes: Partial<RcmRow>) {
     fail('Saved, but could not reload the matrix', error)
   } finally { saving.value = false }
 }
-/** One-click auditor sign-off from the read-first row drawer. */
-async function approveRcmRow() {
-  const id = selectedRcmId.value
-  if (!id) return
-  saving.value = true
-  try {
-    // Read before the reload: a signed-off row may leave a filtered view, and
-    // the next row is the one after it as the auditor saw the matrix.
-    const next = drawnOrder.value[drawnAt.value + 1] ?? null
-    if (!(await updateRcm(id, { review_status: 'reviewed' }))) return
-    await reload()
-    toast.add({ severity: 'success', summary: 'Row signed off by auditor', life: 2200 })
-    if (next && data.value?.rcm.some(row => row.id === next.id)) openRcm(next)
-  } catch (error) {
-    fail('Signed off, but could not reload the matrix', error)
-  } finally { saving.value = false }
-}
 /** The drawer asks for removal; the prompt is the one the row's own page asks. */
 function removeRcmRow() {
   const current = selectedRcm.value
@@ -559,43 +568,39 @@ async function runAllDocumentTests(only?: string[]) {
   finally { runningAllDocumentTests.value = false }
 }
 /**
- * Sign off a set of rows in one pass.
+ * Review the matrix as a whole.
  *
- * Blanket sign-off is a real audit act, not a tidy-up, so it asks first and
- * says what it changes: a reviewed row is auditor-owned, and the planning
- * executor preserves rather than rewrites a row whose `created_by` is no
- * longer `agent`. The rows are walked one at a time because there is no bulk
- * route, and a run that only got partway must still report which rows moved.
+ * A real audit act, not a tidy-up, so it asks first and says what it changes:
+ * every row is marked reviewed, which makes it auditor-owned, and the planning
+ * executor preserves rather than rewrites a row whose `created_by` is no longer
+ * `agent`. Sent with the hash the page read, so a matrix that moved meanwhile
+ * is refused rather than signed unread.
  */
-function markRowsReviewed(ids: string[]) {
-  if (!ids.length) return
+function markMatrixReviewed() {
+  const reading = matrixSignOff.value
+  if (!reading) return
+  const rows = reading.detail?.rows ?? matrixRows.value.length
   confirm.require({
-    header: 'Mark rows reviewed',
-    message: `Mark ${plural(ids.length, 'RCM row')} as reviewed? `
-      + 'Sign-off makes each row auditor-owned, so rerunning the agent will '
-      + 'preserve it rather than update it.',
+    header: 'Mark matrix reviewed',
+    message: `Mark the matrix (${plural(rows, 'row')}) as reviewed? `
+      + 'Review makes every row auditor-owned, so rerunning the agent will '
+      + 'preserve them rather than update them.',
     icon: 'aw-icon aw-icon-circle-check',
     acceptProps: { label: 'Mark reviewed' },
     rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
     accept: async () => {
       markingReviewed.value = true
-      const failed: string[] = []
       try {
-        for (const id of ids) {
-          try {
-            await api.patch(`/api/workspaces/${props.workspace.id}/rcm/${id}`, { review_status: 'reviewed' })
-          } catch { failed.push(id) }
-        }
+        await api.post(`/api/workspaces/${props.workspace.id}/sign-off`, {
+          ref: reading.ref, sha1: reading.sha1 ?? undefined,
+        })
         await reload()
         emit('changed')
-        toast.add({
-          severity: failed.length ? 'warn' : 'success',
-          summary: `${plural(ids.length - failed.length, 'row')} marked reviewed`,
-          detail: failed.length
-            ? `${plural(failed.length, 'row')} could not be updated: ${failed.join(', ')}`
-            : undefined,
-          life: failed.length ? 6000 : 2200,
-        })
+        toast.add({ severity: 'success', summary: 'Matrix marked reviewed', life: 2200 })
+      } catch (error) {
+        const moved = error instanceof ApiError && error.status === 409
+        if (moved) await reload()
+        fail(moved ? 'The matrix changed since it was read; read it again' : 'Could not mark the matrix reviewed', error)
       } finally { markingReviewed.value = false }
     },
   })
@@ -635,9 +640,6 @@ const findingsPending = computed(() => matrixRows.value.filter(row => {
   return (conclusion === 'ineffective' || conclusion === 'partially_effective' || conclusion === 'no_control')
     && !(data.value?.finding_rollups.by_rcm[row.id]?.length)
 }))
-const unreviewedRows = computed(
-  () => matrixRows.value.filter(row => row.review_status !== 'reviewed').map(row => row.id),
-)
 /** Running is one act with three scopes, so it is one split button. */
 const runOptions = computed(() => [
   {
@@ -757,9 +759,10 @@ const rcmActions = computed(() => [
         <li class="step-sep" aria-hidden="true">›</li>
         <li class="step" data-by="you">
           <i class="aw-icon aw-icon-user-round-check" aria-hidden="true" />
-          <span>You signed off</span>
-          <b class="aw-figure">{{ aiRcmSummary.reviewed }}</b>
-          <span class="muted">of {{ aiRcmSummary.total }}</span>
+          <span>You reviewed</span>
+          <b>{{ matrixSignOff?.state === 'signed' || matrixSignOff?.state === 'unverified'
+            ? 'the matrix'
+            : matrixSignOff?.state === 'changed_since' ? 'an earlier version' : 'not yet' }}</b>
         </li>
       </ol>
       <span class="grow" />
@@ -830,18 +833,18 @@ const rcmActions = computed(() => [
             <InputIcon class="aw-icon aw-icon-search" />
             <InputText v-model="search" size="small" placeholder="Search risks and controls" aria-label="Search risks and controls" />
           </IconField>
-          <!-- Blanket sign-off writes to the file, so it is a button, not a
-               filter, and it asks before it does anything. -->
+          <!-- The matrix is reviewed as a whole: one act over every row,
+               and it asks before it does anything. -->
           <Button
-            v-if="unreviewedRows.length"
+            v-if="matrixOwed"
             class="settle"
-            :label="`Sign off ${unreviewedRows.length}`"
+            :label="matrixSignOff?.state === 'changed_since' ? 'Review matrix again' : 'Mark matrix reviewed'"
             icon="aw-icon aw-icon-check"
             size="small"
             outlined
             severity="secondary"
             :disabled="rcmBusy"
-            @click="markRowsReviewed(unreviewedRows)"
+            @click="markMatrixReviewed"
           />
         </div>
 
@@ -881,7 +884,6 @@ const rcmActions = computed(() => [
         :saving="saving"
         :position="drawerPosition"
         @save="saveRcmRow"
-        @approve="approveRcmRow"
         @close="closeRcm"
         @remove="removeRcmRow"
         @move="moveRcmRow"

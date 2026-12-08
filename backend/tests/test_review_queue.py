@@ -42,8 +42,8 @@ def test_an_engagement_with_nothing_signable_owes_nothing(workspace_with_data):
 
 def test_the_queue_lists_what_awaits_a_person_by_act(workspace_with_data):
     ws = workspace_with_data
-    first = ws.add_rcm({"process": "Payables", "risk": "Duplicate payments"})
-    second = ws.add_rcm({"process": "Payables", "risk": "Unapproved vendors"})
+    ws.add_rcm({"process": "Payables", "risk": "Duplicate payments"})
+    ws.add_rcm({"process": "Payables", "risk": "Unapproved vendors"})
     note = free_files.add(ws, free_files.build(title="Follow-ups", content="# Notes\n", content_type="markdown"))
     skills.save_skill(
         ws, skill_md=SKILL_MD, script="result = transactions.head(1)",
@@ -53,14 +53,14 @@ def test_the_queue_lists_what_awaits_a_person_by_act(workspace_with_data):
     ws = ws.reload()
 
     queue = _queue(ws)
-    assert [group["kind"] for group in queue["groups"]] == ["finding", "rcm", "file", "skill"]
-    assert queue["count"] == 5
+    assert [group["kind"] for group in queue["groups"]] == ["finding", "rcm_matrix", "file", "skill"]
+    assert queue["count"] == 4
 
-    rows = _group(queue, "rcm")
-    assert rows["act"] == "reviewed" and rows["label"] == "Reviewed"
-    assert {item["ref"] for item in rows["items"]} == {f"rcm:{first['id']}", f"rcm:{second['id']}"}
-    # Named as the index names them, with what the act is checked against.
-    assert all(item["title"] != item["id"] and item["sha1"] for item in rows["items"])
+    # The matrix is reviewed as a whole: one item, not one per row.
+    (matrix,) = _group(queue, "rcm_matrix")["items"]
+    assert _group(queue, "rcm_matrix")["act"] == "reviewed"
+    assert matrix["ref"] == "rcm_matrix:default" and matrix["title"] == "Risk and control matrix"
+    assert matrix["sha1"] and matrix["detail"] == {"rows": 2, "reviewed": 0, "changed_since": []}
 
     (file_item,) = _group(queue, "file")["items"]
     assert file_item["title"] == "Follow-ups" and file_item["id"] == note["id"]
@@ -73,25 +73,44 @@ def test_the_queue_lists_what_awaits_a_person_by_act(workspace_with_data):
     assert "no criteria reference" in finding_item["blocked"]
 
 
-def test_signing_takes_a_record_off_and_a_change_puts_it_back_first(workspace_with_data):
+def test_signing_the_matrix_reviews_every_row_and_a_change_puts_it_back(workspace_with_data):
     ws = workspace_with_data
     first = ws.add_rcm({"process": "Payables", "risk": "A duplicate payment"})
-    ws.add_rcm({"process": "Payables", "risk": "B unapproved vendor"})
+    second = ws.add_rcm({"process": "Payables", "risk": "B unapproved vendor"})
     client = TestClient(create_app())
     base = f"/api/workspaces/{ws.id}/sign-off"
 
-    (item, _other) = sorted(_group(_queue(ws), "rcm")["items"], key=lambda value: value["title"])
-    assert item["id"] == first["id"]
+    (item,) = _group(_queue(ws), "rcm_matrix")["items"]
     assert client.post(base, json={"ref": item["ref"], "sha1": item["sha1"]}).status_code == 200
-    assert [value["id"] for value in _group(_queue(ws), "rcm")["items"]] != [first["id"]]
-    assert _queue(ws)["count"] == 1
-
-    # Edited after review: owed again, and ahead of what was never reviewed.
+    assert _queue(ws)["count"] == 0
     ws = ws.reload()
+    assert all(row["review_status"] == "reviewed" for row in ws.rcm)
+    assert sign_off.of(ws, f"rcm:{second['id']}")["state"] == "signed"
+
+    # One row edited after review: the matrix is owed again, as changed.
     ws.update_rcm(first["id"], {"review_status": "reviewed", "risk": "A duplicate or split payment"})
-    rows = _group(_queue(ws.reload()), "rcm")["items"]
-    assert [value["state"] for value in rows] == ["changed_since", "open"]
-    assert rows[0]["id"] == first["id"]
+    (owed,) = _group(_queue(ws.reload()), "rcm_matrix")["items"]
+    assert owed["state"] == "changed_since"
+    assert owed["detail"]["changed_since"] == [f"rcm:{first['id']}"]
+
+    # A row added after review leaves the matrix not reviewed as a whole.
+    assert client.post(base, json={"ref": owed["ref"]}).status_code == 200
+    ws = ws.reload()
+    ws.add_rcm({"process": "Payables", "risk": "C split purchase"})
+    (owed,) = _group(_queue(ws.reload()), "rcm_matrix")["items"]
+    assert owed["state"] == "open" and owed["detail"]["reviewed"] == 2
+
+    # Withdrawn: every row is draft again.
+    assert client.post(f"{base}/withdraw", json={"ref": owed["ref"]}).status_code == 200
+    assert all(row["review_status"] == "draft" for row in ws.reload().rcm)
+
+
+def test_a_document_reading_is_never_owed(workspace_with_data):
+    from app import documents
+
+    ws = workspace_with_data
+    documents.add_document(ws, "memo.txt", b"A memo.")
+    assert _group(_queue(ws.reload()), "document_analysis") is None
 
 
 def test_an_absorbed_finding_is_not_owed(workspace_with_data):

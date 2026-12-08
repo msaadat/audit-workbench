@@ -95,7 +95,8 @@ describe('RcmGrid', () => {
 
     expect(wrapper.findAll('.verdict')[0].text()).toBe('Partially effective')
     expect(wrapper.find('.limit').text()).toBe('2 requirements not tested')
-    expect(wrapper.findAll('.by').map(node => node.text())).toEqual(['AI draft', 'Signed off'])
+    // A reviewed row carries no per-row mark: the matrix is reviewed as a whole.
+    expect(wrapper.findAll('.by').map(node => node.text())).toEqual(['AI draft'])
   })
   it('names a risk with nothing written against it', () => {
     const wrapper = mountGrid([row({ control: '   ' })])

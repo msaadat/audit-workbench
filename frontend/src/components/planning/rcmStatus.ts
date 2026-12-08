@@ -35,7 +35,7 @@ export type RcmFilter =
   | 'no_control'
   | 'effective' | 'partially_effective' | 'ineffective' | 'not_applicable' | 'no_conclusion'
   | 'missing_finding' | 'has_finding'
-  | 'agent_concluded' | 'evidence_limit' | 'unreviewed_row'
+  | 'agent_concluded' | 'evidence_limit'
 
 /** What a lane's action asks for. `PlanningTab` owns how each is carried out. */
 export type RcmActionKey =
@@ -431,28 +431,8 @@ function disclosuresFor(counts: Counts): StatusDisclosure[] {
       filter: 'evidence_limit',
     })
   }
-  // Sign-off only becomes a question once there is executed work to sign off.
-  if (counts.completed) {
-    items.push({
-      key: 'review',
-      mark: 'Sign-off',
-      tone: 'muted',
-      message: `${counts.reviewedRows} of ${counts.rows} ${
-        pluralWord(counts.rows, 'row')} reviewed. The rest are still marked draft.`,
-      filter: 'unreviewed_row',
-      // Scoped to the rows the sentence counted, so signing off from here can
-      // never reach a row the reader was not just told about. Dropped once
-      // there is nothing left to sign, rather than left as a dead button.
-      action: counts.unreviewedRows.length
-        ? {
-            key: 'mark_reviewed',
-            label: `Mark ${plural(counts.unreviewedRows.length, 'row')} reviewed`,
-            tone: 'ghost',
-            ids: counts.unreviewedRows,
-          }
-        : undefined,
-    })
-  }
+  // No sign-off line: the matrix is reviewed as a whole, by its own act on
+  // the matrix's toolbar, and every disclosure here narrows to rows.
   return items
 }
 
@@ -517,16 +497,16 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
       label: 'Sign-off',
       options: [
         { key: 'agent_concluded', label: 'Agent-set, unread', value: counts.agentRows, tone: 'warn' },
-        { key: 'unreviewed_row', label: 'Not reviewed', value: counts.unreviewedRows.length, tone: 'neutral' },
       ],
     },
   ]
 }
 
 /**
- * The six narrowings worth a permanent chip on the matrix, in reading order:
+ * The five narrowings worth a permanent chip on the matrix, in reading order:
  * what failed, what is owed a write-up, what the evidence cannot carry, what
- * has no control at all, what nobody has read, and what nobody has signed.
+ * has no control at all, and what nobody has read. Sign-off is not a row
+ * filter: the matrix is reviewed as a whole.
  */
 export const RCM_CHIPS: ReviewChip[] = [
   { filter: 'ineffective', tone: 'bad', label: 'Ineffective' },
@@ -534,7 +514,6 @@ export const RCM_CHIPS: ReviewChip[] = [
   { filter: 'evidence_limit', tone: 'warn', label: 'Evidence limits' },
   { filter: 'no_control', tone: 'warn', label: 'No control' },
   { filter: 'agent_concluded', tone: 'agent', label: 'Agent-set, unread' },
-  { filter: 'unreviewed_row', tone: 'neutral', label: 'Unreviewed' },
 ]
 
 
@@ -568,7 +547,6 @@ export const FILTER_LABELS: Record<RcmFilter, string> = {
   has_finding: 'controls with a finding',
   agent_concluded: 'agent conclusions not reviewed',
   evidence_limit: 'conclusions with a stated evidence limit',
-  unreviewed_row: 'rows not yet reviewed',
 }
 
 /**
@@ -607,7 +585,6 @@ export function filterRows(
       case 'has_finding': return findingsFor(findingRollups, row.id).length > 0
       case 'agent_concluded': return agentRows.has(row.id)
       case 'evidence_limit': return Boolean(rollup.evidence_ceiling)
-      case 'unreviewed_row': return row.review_status !== 'reviewed'
       default: return true
     }
   })

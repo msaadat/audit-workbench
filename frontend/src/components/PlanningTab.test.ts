@@ -136,6 +136,16 @@ function mountTab(rows: RcmRow[], query: Record<string, string> = {}) {
     if (url.endsWith('/working-paper')) {
       return Promise.resolve({ rcm_id: 'R1', markdown: '# Paper', html: '<h1>Paper</h1>' } as never)
     }
+    if (url.includes('/sign-off?ref=')) {
+      // The backend reads the matrix as one act; the stub reads it off the rows.
+      const reviewed = rows.filter(item => item.review_status === 'reviewed').length
+      return Promise.resolve({
+        ref: 'rcm_matrix:default',
+        state: reviewed === rows.length ? 'signed' : 'open',
+        sha1: 'matrix-sha',
+        detail: { rows: rows.length, reviewed },
+      } as never)
+    }
     return Promise.resolve({} as never)
   })
   return mount(PlanningTab, {
@@ -161,52 +171,42 @@ describe('PlanningTab sign-off', () => {
   beforeEach(() => { vi.restoreAllMocks(); toastAdd.mockClear(); confirmRequire.mockClear() })
   afterEach(() => { vi.restoreAllMocks() })
 
-  it('signs off every unreviewed row the strip counted, and says what that costs', async () => {
+  it('reviews the matrix as a whole, and says what that costs', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({} as never)
     const patch = vi.spyOn(api, 'patch').mockResolvedValue({} as never)
     const wrapper = mountTab([row('R1', 'reviewed'), row('R2', 'draft'), row('R3', 'draft')])
     await flushPromises()
 
     // The settle action sits in the matrix's toolbar, beside its filters.
     const settle = wrapper.find('.rcm-toolbar .settle')
-    expect(settle.text()).toBe('Sign off 2')
+    expect(settle.text()).toBe('Mark matrix reviewed')
     await settle.trigger('click')
     await flushPromises()
 
-    // The signed row is left alone; the two unsigned ones are written once each.
-    expect(patch.mock.calls.map(call => call[0])).toEqual([
-      '/api/workspaces/WS-1/rcm/R2', '/api/workspaces/WS-1/rcm/R3',
-    ])
-    expect(patch.mock.calls[0][1]).toEqual({ review_status: 'reviewed' })
-    // Sign-off is not reversible in the way a status change looks: it makes the
-    // row auditor-owned, and the prompt has to say so before it happens.
+    // One act over the matrix, against the hash the page read; no row writes.
+    expect(post).toHaveBeenCalledWith('/api/workspaces/WS-1/sign-off', {
+      ref: 'rcm_matrix:default', sha1: 'matrix-sha',
+    })
+    expect(patch).not.toHaveBeenCalled()
     expect(confirmRequire.mock.calls[0][0].message).toContain('auditor-owned')
     expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({
-      severity: 'success', summary: '2 rows marked reviewed',
+      severity: 'success', summary: 'Matrix marked reviewed',
     }))
   })
 
-  it('reports the rows a partial pass could not move rather than claiming them', async () => {
-    vi.spyOn(api, 'patch').mockImplementation((url: string) => (
-      url.endsWith('/R3') ? Promise.reject(new Error('nope')) : Promise.resolve({} as never)
-    ))
+  it('offers no per-row sign-off filter', async () => {
     const wrapper = mountTab([row('R2', 'draft'), row('R3', 'draft')])
     await flushPromises()
 
-    await wrapper.find('.rcm-toolbar .settle').trigger('click')
-    await flushPromises()
-
-    expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({
-      severity: 'warn',
-      summary: '1 row marked reviewed',
-      detail: expect.stringContaining('R3'),
-    }))
+    expect(wrapper.findAll('.rcm-toolbar .aw-segmented button').map(node => node.text()))
+      .not.toContain(expect.stringContaining('Unreviewed'))
   })
 
   it('offers no sign-off button once every row is signed', async () => {
     const wrapper = mountTab([row('R1', 'reviewed')])
     await flushPromises()
 
-    // Nothing left to sign, so neither the filter nor the button is drawn.
+    // The matrix is reviewed, so the button is not drawn.
     expect(wrapper.find('.rcm-toolbar .settle').exists()).toBe(false)
     expect(wrapper.findAll('.rcm-toolbar .aw-segmented button').map(node => node.text().replace(/\s+/g, ' ')))
       .toEqual(['All 1', 'No control 1'])

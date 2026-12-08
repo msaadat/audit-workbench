@@ -1475,21 +1475,40 @@ def _open_points(workspace: Workspace) -> list[dict]:
             "destination": "findings",
         })
 
-    # Unsigned rather than literally ``draft``, which is the same predicate the
-    # planning status bar filters on. The two must agree: a row this counts as
-    # outstanding is a row that screen offers to sign.
-    draft = [row for row in workspace.rcm if str(row.get("review_status") or "") != "reviewed"]
-    if draft:
+    # The matrix is reviewed as a whole: a matrix with any row not reviewed,
+    # or reviewed and edited since, is one review owed, not a count of rows.
+    from . import rcm_files
+    from .sign_off import rcm_row_sha1
+
+    titles = {
+        str(record.get("id")): str(record.get("title") or rcm_files.DEFAULT_TITLE)
+        for record in (getattr(workspace, "rcm_files", None) or [])
+    }
+    by_matrix: dict[str, list[dict]] = {}
+    for row in workspace.rcm:
+        by_matrix.setdefault(rcm_files.instance_of(row), []).append(row)
+    owed = []
+    for instance, rows in by_matrix.items():
+        reviewed = [row for row in rows if str(row.get("review_status") or "") == "reviewed"]
+        moved = any(
+            row.get("reviewed_sha1") and row.get("reviewed_sha1") != rcm_row_sha1(row)
+            for row in reviewed
+        )
+        if moved or len(reviewed) < len(rows):
+            matrix = {"title": titles.get(instance, rcm_files.DEFAULT_TITLE)}
+            owed.append((matrix, "changed_since" if moved else "open"))
+    if owed:
+        names = ", ".join(str(matrix["title"]) for matrix, _state in owed)
+        moved = any(state == "changed_since" for _matrix, state in owed)
         points.append({
             "key": "draft_rcm",
             "capability": "planning.rcm_ready",
             "message": (
-                f"{len(draft)} of {len(workspace.rcm)} rows are still marked draft."
-                # Only true while nothing has been signed. Stated unconditionally,
-                # it contradicted its own first sentence on a part-reviewed matrix.
-                + (" None has been reviewed." if len(draft) == len(workspace.rcm) else "")
+                (f"{len(owed)} matrices have" if len(owed) > 1 else "The matrix has")
+                + (" changed since review" if moved else " not been reviewed")
+                + (f": {names}." if len(owed) > 1 else ".")
             ),
-            "action": "Review rows",
+            "action": "Review matrix",
             "destination": "rcm",
         })
 

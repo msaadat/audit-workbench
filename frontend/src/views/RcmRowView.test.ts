@@ -187,20 +187,14 @@ describe('RcmRowView', () => {
     expect(useShell().trail.value).toEqual([])
   })
 
-  it('offers sign-off as one act while the conclusion is the agent’s', async () => {
+  it('offers no row sign-off: the row is reviewed with its matrix', async () => {
     const wrapper = mountView()
     await flushPromises()
 
     expect(wrapper.get('.conclusion').text()).toContain('Conclusion: Ineffective')
-    expect(wrapper.get('.by-agent').text()).toContain('No one has read it yet')
-
-    const patch = vi.spyOn(api, 'patch').mockResolvedValue({} as never)
-    await wrapper.findAll('.conclusion button').find(node =>
-      node.text().includes('Accept and mark reviewed'))!.trigger('click')
-    await flushPromises()
-
-    expect(patch.mock.calls[0][0]).toBe('/api/workspaces/WS-1/rcm/RCM-A')
-    expect(patch.mock.calls[0][1]).toMatchObject({ review_status: 'reviewed' })
+    expect(wrapper.get('.by-agent').text()).toContain('reviewed with the matrix')
+    expect(wrapper.findAll('.conclusion button')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('Reviewed by an auditor')
   })
 
   it('renders the paper only once its tab is asked for, with a list of its sections', async () => {

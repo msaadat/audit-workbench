@@ -66,9 +66,11 @@ def test_the_agent_reads_what_awaits_review_by_act(workspace_with_data):
     )
 
     review = _review(ws.reload())
-    assert review["awaiting"] == 5
+    # Three rows are one matrix, reviewed as a whole: one item, not three.
+    assert review["awaiting"] == 3
     by_kind = {act["kind"]: act for act in review["acts"]}
-    assert by_kind["rcm"]["count"] == 3 and by_kind["rcm"]["act"] == "reviewed"
+    assert by_kind["rcm_matrix"]["count"] == 1 and by_kind["rcm_matrix"]["act"] == "reviewed"
+    assert "rcm" not in by_kind
     assert by_kind["file"]["changed_since"] == 1
     (file_item,) = by_kind["file"]["items"]
     assert file_item["state"] == "changed_since" and file_item["ref"] == f"file:{note['id']}"
@@ -80,7 +82,7 @@ def test_the_review_listing_is_bounded_but_its_counts_are_whole(workspace_with_d
     ws = workspace_with_data
     total = assistant._Session.REVIEW_ITEMS_PER_ACT + 4
     for index in range(total):
-        ws.add_rcm({"process": "Payables", "risk": f"Risk {index:02d}"})
+        free_files.create(ws.reload(), title=f"Note {index:02d}", content="A note.\n")
     (rows,) = _review(ws.reload())["acts"]
     assert rows["count"] == total
     assert len(rows["items"]) == assistant._Session.REVIEW_ITEMS_PER_ACT

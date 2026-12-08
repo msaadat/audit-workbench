@@ -192,10 +192,15 @@ backend/app/
 |                                ``artifact_kinds.FOLDERS``), with its viewer
 |                                and sign-off state
 |- sign_off.py                 - sign-off read in one shape (framework 1e):
-|                                six acts kept apart — a row reviewed, a
-|                                finding confirmed for reporting, a ruleset
-|                                approved, an analysis reviewed, a free file
-|                                signed off, a skill accepted — each with its
+|                                six acts kept apart — a matrix reviewed as
+|                                a whole (``rcm_matrix:<id>``, recorded on
+|                                each row, so a row added or edited reopens
+|                                it), a finding confirmed for reporting, a
+|                                ruleset approved, an analysis reviewed
+|                                (optional: never queued, and an unreviewed
+|                                one leaves its document's file not
+|                                applicable), a free file signed off, a
+|                                skill accepted — each with its
 |                                own write path,
 |                                which records the content hash at the act,
 |                                so ``changed_since`` is read, not tracked; a

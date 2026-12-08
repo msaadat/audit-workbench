@@ -64,10 +64,15 @@ def test_the_tree_puts_each_file_in_its_kinds_folder(workspace_with_data):
     (matrix,) = [item for item in _folder(tree, "planning")["items"] if item["kind"] == "rcm"]
     assert matrix["id"] == "rcm.default" and matrix["member_count"] >= 2
     assert matrix["sign_off"] == "open"
+    # The matrix is reviewed as a whole: one row reviewed leaves it open.
     sign_off.sign(ws, f"rcm:{first['id']}")
     reread = engagement_files.tree(ws.reload())
     (matrix,) = [item for item in _folder(reread, "planning")["items"] if item["kind"] == "rcm"]
-    assert matrix["sign_off"] == "partly"
+    assert matrix["sign_off"] == "open"
+    sign_off.sign(ws.reload(), "rcm_matrix:default")
+    reread = engagement_files.tree(ws.reload())
+    (matrix,) = [item for item in _folder(reread, "planning")["items"] if item["kind"] == "rcm"]
+    assert matrix["sign_off"] == "signed"
 
     (register,) = _folder(tree, "reporting")["items"]
     assert register["id"] == "finding.default" and register["viewer"] == "findings"

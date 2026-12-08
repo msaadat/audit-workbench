@@ -17,8 +17,9 @@ import type { QueueItem, ReviewQueue } from './reviewQueue'
  * Everything a person still owes a sign-off, in one list.
  *
  * Six acts carry a person's sign-off — a finding confirmed for reporting, a
- * matrix row reviewed, cycle rules approved, a document's reading reviewed, a
- * file signed off, a skill accepted — and each stays its own act, on its own
+ * matrix reviewed as a whole, cycle rules approved, a document's reading
+ * reviewed (optional, so never listed here), a file signed off, a skill
+ * accepted — and each stays its own act, on its own
  * page. This page collects what is owed across them: what was never signed,
  * and, first in each act, what moved after it was. Every item opens on its
  * page, and can be signed from here as it reads now; nothing is signed in
@@ -123,7 +124,7 @@ async function sign(item: QueueItem) {
       v-else-if="queue && !groups.length"
       icon="aw-icon aw-icon-clipboard-check"
       title="Nothing awaits review"
-      description="Every finding, matrix row, set of cycle rules, document reading, file and skill that a person signs is signed, and none has changed since."
+      description="Every finding, matrix, set of cycle rules, file and skill that a person signs is signed, and none has changed since."
     />
 
     <section v-for="group in groups" :key="group.kind" class="group">
@@ -136,7 +137,7 @@ async function sign(item: QueueItem) {
               {{ item.title }}
             </RouterLink>
             <span class="aw-type-meta">
-              {{ standing(item).label }}<template v-if="preparedWords(item)"> · {{ preparedWords(item) }}</template>
+              {{ standing(item).label }}<template v-if="item.kind === 'rcm_matrix' && item.detail?.rows"> · {{ plural(item.detail.rows, 'row') }}</template><template v-if="preparedWords(item)"> · {{ preparedWords(item) }}</template>
             </span>
             <span v-if="item.blocked?.length" class="blocked">
               Cannot be confirmed yet: {{ item.blocked.join('; ') }}.

@@ -101,7 +101,8 @@ const active = computed(() => props.activeId === props.entry.id)
   border-radius: var(--aw-radius-control);
 }
 .rail-entry__row:hover { background: var(--aw-panel-wash); }
-.rail-entry__row--active { background: var(--aw-accent-soft); box-shadow: inset 2px 0 0 var(--aw-accent); }
+.rail-entry__row--active,
+.rail-entry__row--active:hover { background: color-mix(in srgb, var(--aw-ink) 7%, transparent); }
 
 .rail-entry__toggle {
   display: inline-grid;
@@ -137,7 +138,7 @@ const active = computed(() => props.activeId === props.entry.id)
 .rail-entry__link > .aw-icon { flex: none; color: var(--aw-muted); font-size: var(--aw-text-sm); }
 .rail-entry__link--group { color: var(--aw-ink-strong); font-weight: 600; }
 .rail-entry__row--active .rail-entry__link { color: var(--aw-ink-strong); font-weight: 600; }
-.rail-entry__row--active .rail-entry__link > .aw-icon { color: var(--aw-accent); }
+.rail-entry__row--active .rail-entry__link > .aw-icon { color: var(--aw-ink-strong); }
 .rail-entry__row--empty .rail-entry__link,
 .rail-entry__row--empty .rail-entry__link > .aw-icon { color: var(--aw-muted); }
 

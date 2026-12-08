@@ -28,6 +28,7 @@ import contextlib
 import io
 import json
 import keyword
+import ntpath
 import os
 import shutil
 import subprocess
@@ -388,7 +389,9 @@ def _child_environment() -> dict[str, str]:
         if os.environ.get(key):
             environment[key] = os.environ[key]
     system_root = environment.setdefault("SYSTEMROOT", r"C:\Windows")
-    environment["PATH"] = os.pathsep.join([str(Path(system_root) / "System32"), system_root])
+    # Windows' own separator and path rules, not the host's: on a POSIX host
+    # (tests) ``os.pathsep`` is ``:``, the drive letter's own character.
+    environment["PATH"] = ";".join([ntpath.join(system_root, "System32"), system_root])
     return environment
 
 

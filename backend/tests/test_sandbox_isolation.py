@@ -203,7 +203,7 @@ def test_a_windows_child_environment_can_start_polars(monkeypatch):
     environment = sandbox._child_environment()
     assert environment["PROCESSOR_ARCHITECTURE"] == "AMD64"
     assert environment["SYSTEMROOT"] == r"C:\Windows"
-    assert environment["PATH"].split(os.pathsep)[0].endswith("System32")
+    assert environment["PATH"].split(";")[0] == r"C:\Windows\System32"
     assert "HOME" not in environment
     assert "OPENAI_API_KEY" not in environment
 

@@ -212,34 +212,9 @@ describe('disclosures', () => {
     expect(status.disclosures.map(item => item.key)).toContain('limit')
   })
 
-  it('holds the sign-off line back until there is executed work to sign off', () => {
-    const untested = rcmStatus([row('R1', {})])
-    expect(untested.disclosures.map(item => item.key)).not.toContain('review')
-
+  it('states no row sign-off: the matrix is reviewed as a whole', () => {
     const executed = rcmStatus([row('R1', { test_rollups: [test({ test_id: 'T1' })] })])
-    expect(executed.disclosures.map(item => item.key)).toContain('review')
-  })
-
-  it('scopes sign-off to the rows the line just counted as unsigned', () => {
-    const rows = [
-      row('R1', { test_rollups: [test({ test_id: 'T1' })] }, { review_status: 'reviewed' }),
-      row('R2', {}, { review_status: 'draft' }),
-      row('R3', {}),
-    ]
-    const review = rcmStatus(rows).disclosures.find(item => item.key === 'review')
-
-    expect(review?.message).toBe('1 of 3 rows reviewed. The rest are still marked draft.')
-    expect(review?.action).toEqual({
-      key: 'mark_reviewed', label: 'Mark 2 rows reviewed', tone: 'ghost', ids: ['R2', 'R3'],
-    })
-  })
-
-  it('drops the sign-off action once every row is signed, leaving the count', () => {
-    const rows = [row('R1', { test_rollups: [test({ test_id: 'T1' })] }, { review_status: 'reviewed' })]
-    const review = rcmStatus(rows).disclosures.find(item => item.key === 'review')
-
-    expect(review?.message).toBe('1 of 1 row reviewed. The rest are still marked draft.')
-    expect(review?.action).toBeUndefined()
+    expect(executed.disclosures.map(item => item.key)).not.toContain('review')
   })
 })
 
@@ -283,7 +258,6 @@ describe('row filters', () => {
   it('selects the rows each disclosure counted', () => {
     expect(ids('agent_concluded')).toEqual(['R2'])
     expect(ids('evidence_limit')).toEqual(['R1'])
-    expect(ids('unreviewed_row')).toEqual(['R1', 'R2', 'R3'])
   })
 
   it('treats an effective row without a finding as covered, not missing one', () => {
@@ -331,7 +305,7 @@ describe('the review bar vocabulary', () => {
     const known = new Set(groups.flatMap(group => group.options.map(option => option.key)))
 
     for (const chip of RCM_CHIPS) expect(known.has(chip.filter)).toBe(true)
-    expect(RCM_CHIPS).toHaveLength(6)
+    expect(RCM_CHIPS).toHaveLength(5)
   })
 
   it('counts rows, because every predicate beside it selects rows', () => {

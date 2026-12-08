@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import PrimeVue from 'primevue/config'
+import ToastService from 'primevue/toastservice'
 
 import AppHeader from './AppHeader.vue'
 import { resetShell, useShell } from '../../composables/useShell'
@@ -36,7 +37,8 @@ const session = vi.hoisted(() => ({
 vi.mock('../../composables/useSession', () => ({ useSession: () => session }))
 
 function render() {
-  return mount(AppHeader, { global: { plugins: [PrimeVue] } })
+  // The header holds the vision settings drawer, which reports through a toast.
+  return mount(AppHeader, { global: { plugins: [PrimeVue, ToastService] } })
 }
 
 /** What the kebab holds, flattened to labels. */
@@ -142,8 +144,8 @@ describe('AppHeader', () => {
     const names = wrapper.findAll('.switcher__name').map(node => node.text())
     expect(names).toEqual([
       'Engagement record',
-      'Audit planning memorandum', 'Cycle design', 'Risk and control matrix',
-      'Data tests', 'Document tests', 'Findings', 'Chain', 'Draft audit report',
+      'Audit planning memorandum', 'Cycle design', 'Risk and control matrix', 'Requirement registers',
+      'Data tests', 'Document tests', 'Findings', 'Chain', 'Draft audit report', 'Files', 'Review',
       'Documents', 'Source tables', 'Query', 'Analysis',
     ])
   })

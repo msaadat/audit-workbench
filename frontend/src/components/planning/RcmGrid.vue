@@ -262,10 +262,8 @@ function owesFinding(row: RcmRow): boolean {
               <i class="aw-icon" :class="conclusionMeta(row).icon" aria-hidden="true" />{{ conclusionMeta(row).label }}
             </span>
             <span v-if="limitNote(row)" class="limit" :title="row.execution_rollup.evidence_ceiling ?? ''">{{ limitNote(row) }}</span>
-            <span v-if="row.review_status === 'reviewed'" class="by" data-by="you">
-              <i class="aw-icon aw-icon-check" aria-hidden="true" />Signed off
-            </span>
-            <span v-else-if="row.created_by === 'agent'" class="by" data-by="ai">
+            <!-- No per-row sign-off: the matrix is reviewed as a whole. -->
+            <span v-if="row.review_status !== 'reviewed' && row.created_by === 'agent'" class="by" data-by="ai">
               <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI draft
             </span>
           </span>

@@ -10,7 +10,12 @@
 import type { WorkspaceDestination } from '../../composables/useWorkspaceNavigation'
 import type { UiState } from '../ui/UiStateIcon.vue'
 
-export type QueueKind = 'finding' | 'rcm' | 'cycle_ruleset' | 'document_analysis' | 'file' | 'skill'
+/**
+ * The queue owes a matrix review as a whole (`rcm_matrix`); single rows and
+ * document readings are never owed, but stay in the type for older payloads.
+ */
+export type QueueKind =
+  | 'finding' | 'rcm_matrix' | 'rcm' | 'cycle_ruleset' | 'document_analysis' | 'file' | 'skill'
 
 export interface PreparedBy {
   by: 'agent' | 'person'
@@ -31,6 +36,8 @@ export interface QueueItem {
   prepared_by: PreparedBy | null
   signed_at: string | null
   sha1: string | null
+  /** A matrix's row counts; a finding's reason for being blocked is `blocked`. */
+  detail?: { rows?: number; reviewed?: number; changed_since?: string[] }
   /** A finding's support issues: confirming it would be refused until they are met. */
   blocked?: string[]
 }
@@ -51,6 +58,7 @@ export interface ReviewQueue {
 /** Each act's heading, as the work a person has to do. */
 export const GROUP_TITLE: Record<QueueKind, string> = {
   finding: 'Findings to confirm for reporting',
+  rcm_matrix: 'Matrices to review',
   rcm: 'Matrix rows to review',
   cycle_ruleset: 'Cycle rules to approve',
   document_analysis: 'Document readings to review',
@@ -61,6 +69,7 @@ export const GROUP_TITLE: Record<QueueKind, string> = {
 /** The button that performs the act: the kind's own verb. */
 export const ACT_BUTTON: Record<QueueKind, string> = {
   finding: 'Confirm',
+  rcm_matrix: 'Mark matrix reviewed',
   rcm: 'Mark reviewed',
   cycle_ruleset: 'Approve',
   document_analysis: 'Mark reviewed',
@@ -81,6 +90,8 @@ export function pageFor(item: QueueItem): { destination: WorkspaceDestination; s
   switch (item.kind) {
     case 'finding':
       return { destination: 'findings', state: { finding: item.id } }
+    case 'rcm_matrix':
+      return { destination: 'rcm', state: {} }
     case 'rcm':
       return { destination: 'rcm-row', state: { rcm: item.id } }
     case 'cycle_ruleset':

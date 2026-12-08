@@ -1696,17 +1696,15 @@ def test_a_debt_always_has_a_row_to_sit_on(stub_store):
     assert row["status"] == ""
     assert [point["key"] for point in row["open_points"]] == ["draft_rcm"]
     # The absolute claim is only made where it holds.
-    assert row["open_points"][0]["message"] == (
-        "1 of 1 rows are still marked draft. None has been reviewed."
-    )
+    assert row["open_points"][0]["message"] == "The matrix has not been reviewed."
     attached = {
         point["key"] for stage in result["stages"] for point in stage["open_points"]
     }
     assert {point["key"] for point in result["open_points"]} <= attached
 
 
-def test_a_part_reviewed_matrix_does_not_claim_nothing_was_reviewed(stub_store):
-    """The count and the claim after it must describe the same matrix."""
+def test_a_part_reviewed_matrix_is_one_review_owed(stub_store):
+    """The matrix is reviewed as a whole: a row left draft leaves it owed."""
     stub_store([])
     result = engagement_record.record(_Workspace(rcm=[
         {"id": "R1", "review_status": "reviewed"},
@@ -1714,7 +1712,7 @@ def test_a_part_reviewed_matrix_does_not_claim_nothing_was_reviewed(stub_store):
     ]))
 
     point = next(item for item in result["open_points"] if item["key"] == "draft_rcm")
-    assert point["message"] == "1 of 2 rows are still marked draft."
+    assert point["message"] == "The matrix has not been reviewed."
 
 
 def test_a_fully_reviewed_matrix_leaves_no_sign_off_debt(stub_store):
