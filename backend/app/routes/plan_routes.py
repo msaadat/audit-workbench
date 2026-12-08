@@ -443,6 +443,18 @@ def list_changes(
 
 
 # ---------------------------------------------------------- full import / export
+@router.get("/template")
+def download_template(
+    workspace_id: str,
+    year: int | None = Query(default=None),
+):
+    """Download a blank ``.xlsx`` import template matching the workspace's methodology
+    (or a starter template if no methodology is saved yet)."""
+    ws = _ws(workspace_id)
+    data = excel_io.export_template_xlsx(ws, year=year)
+    return _xlsx_response(data, f"{ws.dir_name}_import_template.xlsx")
+
+
 @router.post("/import/preview")
 async def preview_full_import(
     workspace_id: str,

@@ -312,6 +312,18 @@ async function commitImport() {
   }
 }
 
+async function downloadTemplate() {
+  try {
+    const query = selectedYear.value ? `?year=${selectedYear.value}` : ''
+    await api.downloadGet(
+      `/api/plan/${props.id}/template${query}`,
+      `${workspace.value?.name || 'audit-plan'}-template.xlsx`,
+    )
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Template download failed', detail: String(error), life: 5000 })
+  }
+}
+
 async function exportWorkbook() {
   try {
     if (selectedYear.value) {
@@ -490,10 +502,11 @@ onMounted(loadWorkspace)
       <template v-else-if="!methPayload.methodology">
         <div class="plan-placeholder">
           <h3>Configure a methodology first</h3>
-          <p>Define your factor groups, factors, score formula, rating bands, and coverage cycle (or import an Excel template).</p>
+          <p>Define your factor groups, factors, score formula, rating bands, and coverage cycle (or download and fill in the Excel template).</p>
           <div class="plan-placeholder__actions">
             <Button label="Go to Methodology" @click="activeTab = 'methodology'" />
-            <Button label="Import .xlsx" severity="secondary" outlined @click="openImportDialog" />
+            <Button label="Download template (.xlsx)" icon="aw-icon aw-icon-download" severity="secondary" outlined @click="downloadTemplate" />
+            <Button label="Import .xlsx" icon="aw-icon aw-icon-upload" severity="secondary" outlined @click="openImportDialog" />
           </div>
         </div>
       </template>
@@ -501,10 +514,11 @@ onMounted(loadWorkspace)
       <template v-else-if="!assessment">
         <div class="plan-placeholder">
           <h3>Create your first assessment year</h3>
-          <p>Start a yearly risk assessment under methodology v{{ methPayload.methodology.version }}, or import an Excel workbook.</p>
+          <p>Start a yearly risk assessment under methodology v{{ methPayload.methodology.version }}, or download the template and import an Excel workbook.</p>
           <div class="plan-placeholder__actions">
             <Button label="New year" icon="aw-icon aw-icon-plus" @click="openNewYearDialog" />
-            <Button label="Import .xlsx" severity="secondary" outlined @click="openImportDialog" />
+            <Button label="Download template (.xlsx)" icon="aw-icon aw-icon-download" severity="secondary" outlined @click="downloadTemplate" />
+            <Button label="Import .xlsx" icon="aw-icon aw-icon-upload" severity="secondary" outlined @click="openImportDialog" />
           </div>
         </div>
       </template>
@@ -633,6 +647,25 @@ onMounted(loadWorkspace)
         <p class="dialog-hint">
           Upload a template workbook (methodology sheets, assessment sheets, or both). Everything is validated and previewed before anything is written.
         </p>
+        <div class="template-bar">
+          <span>
+            Need the format?
+            <template v-if="methPayload.methodology">
+              Download a blank template pre-configured with your saved methodology's factor columns.
+            </template>
+            <template v-else>
+              Download a blank template with starter methodology sheets and instructions.
+            </template>
+          </span>
+          <Button
+            label="Download template (.xlsx)"
+            icon="aw-icon aw-icon-download"
+            size="small"
+            severity="secondary"
+            outlined
+            @click="downloadTemplate"
+          />
+        </div>
         <input type="file" accept=".xlsx" @change="onImportFileChosen" />
         <div v-if="importLoading" class="dialog-hint">Validating workbook…</div>
         <template v-else-if="importPreview">
@@ -878,5 +911,18 @@ onMounted(loadWorkspace)
 
 .import-block {
   font-size: var(--aw-text-sm);
+}
+
+.template-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-panel-alt, #f6f8fb);
+  font-size: var(--aw-text-xs);
+  color: var(--aw-muted);
 }
 </style>

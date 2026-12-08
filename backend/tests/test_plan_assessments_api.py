@@ -414,3 +414,44 @@ def test_full_assessment_excel_export_and_reimport_round_trip():
     assert any(e["sheet"] == "Units" and e["column"] == "materiality" for e in bad_prev["errors"])
     assert any(e["sheet"] == "Units" and e["column"] == "Override justification" for e in bad_prev["errors"])
     assert any(e["sheet"] == "Audit history" and e["column"] == "Unit ID" for e in bad_prev["errors"])
+
+
+def test_download_blank_import_template_and_round_trip():
+    import fastexcel
+
+    client = TestClient(main.create_app())
+
+    # 1. Brand-new workspace (no methodology saved yet) downloads a valid starter template
+    ws_new = client.post(
+        "/api/workspaces",
+        json={"name": "Fresh Plan", "kind": "audit_plan"},
+    ).json()["id"]
+    resp = client.get(f"/api/plan/{ws_new}/template", params={"year": 2026})
+    assert resp.status_code == 200
+    assert "spreadsheetml" in resp.headers["content-type"]
+
+    reader = fastexcel.read_excel(resp.content)
+    assert {"Instructions", "Methodology", "Ratings", "Factor groups", "Factors", "Assessment", "Units", "Audit history", "Top-down", "Plan lines"} <= set(reader.sheet_names)
+    units_df = reader.load_sheet_by_name("Units").to_polars()
+    assert units_df.height == 0
+    assert "materiality" in units_df.columns
+
+    # The blank template validates cleanly if uploaded straight back (Instructions sheet ignored)
+    prev = client.post(
+        f"/api/plan/{ws_new}/import/preview",
+        files={"file": ("template.xlsx", resp.content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert prev.status_code == 200
+    assert prev.json()["ok"] is True, prev.json()["errors"]
+    assert prev.json()["methodology_change"]["action"] == "create"
+    assert prev.json()["assessment_preview"]["year"] == 2026
+
+    # 2. Workspace WITH saved custom methodology gets a template headed by its own Factor IDs
+    ws_id, _ = _setup_workspace_and_2026(client)
+    resp2 = client.get(f"/api/plan/{ws_id}/template", params={"year": 2027})
+    assert resp2.status_code == 200
+    reader2 = fastexcel.read_excel(resp2.content)
+    units_cols = reader2.load_sheet_by_name("Units").to_polars().columns
+    assert "conduct_reputational_legal" in units_cols
+    assert "prior_ia_results" in units_cols
+

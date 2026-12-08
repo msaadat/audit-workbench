@@ -1216,6 +1216,154 @@ def export_methodology_xlsx(methodology: dict) -> bytes:
     return buf.getvalue()
 
 
+def _blank_starter_methodology() -> dict:
+    """Minimal valid starter methodology used when generating a template for a
+    workspace that has not saved a methodology yet."""
+    return {
+        "name": "Annual Audit Plan Risk Assessment",
+        "groups": [
+            {"id": "IR", "name": "Inherent risk", "aggregation": "sum"},
+            {"id": "CR", "name": "Control risk", "aggregation": "sum"},
+        ],
+        "factors": [
+            {
+                "id": "materiality",
+                "group": "IR",
+                "name": "Materiality / Criticality",
+                "scale_min": 1,
+                "scale_max": 10,
+                "weight": None,
+                "guidance": "7-10 high, 4-6 medium, 1-3 low",
+            },
+            {
+                "id": "operational",
+                "group": "IR",
+                "name": "Operational risk",
+                "scale_min": 1,
+                "scale_max": 10,
+                "weight": None,
+                "guidance": "7-10 high, 4-6 medium, 1-3 low",
+            },
+            {
+                "id": "control_environment",
+                "group": "CR",
+                "name": "Control environment",
+                "scale_min": 1,
+                "scale_max": 10,
+                "weight": None,
+                "guidance": "7-10 weak controls, 4-6 fair, 1-3 strong",
+            },
+        ],
+        "score_formula": "round(IR * 0.8 + CR * 0.2)",
+        "rating_rule": "bands",
+        "ratings": [
+            {"id": "H", "label": "High", "min_score": 14, "cycle_years": 1, "colour": "#DC2626"},
+            {"id": "M", "label": "Medium", "min_score": 8, "cycle_years": 3, "colour": "#D97706"},
+            {"id": "L", "label": "Low", "min_score": 0, "cycle_years": 5, "colour": "#16A34A"},
+        ],
+        "override": {"allowed": True, "justification_required": True, "direction": "any"},
+        "coverage": {
+            "never_audited": "due",
+            "engagement_rating": "highest",
+            "engagement_due": "any_unit_due",
+        },
+        "opinions": list(meth_mod.DEFAULT_OPINIONS),
+        "plan_line_types": list(meth_mod.DEFAULT_PLAN_LINE_TYPES),
+        "coverage_scenarios": [],
+    }
+
+
+def export_template_xlsx(workspace: Workspace, *, year: int | None = None) -> bytes:
+    """Generate a blank-data ``.xlsx`` import template ready to fill in.
+
+    If the workspace already has a saved methodology, its exact groups, factors,
+    ratings, and factor-ID columns on ``Units`` are pre-filled; otherwise a clean
+    editable starter methodology is included so the workbook can be edited and
+    imported directly. Includes an ``Instructions`` sheet (ignored on import).
+    """
+    meth = meth_mod.load_methodology(workspace) or _blank_starter_methodology()
+    target_year = int(year) if year is not None else datetime.now(timezone.utc).year
+
+    buf = io.BytesIO()
+    with xlsxwriter.Workbook(buf, {"in_memory": True}) as wb:
+        hdr_fmt = wb.add_format({"bold": True, "bg_color": "#E8EEF5", "border": 1})
+        title_fmt = wb.add_format({"bold": True, "font_size": 12})
+
+        # Instructions sheet (ignored on import)
+        ws_info = wb.add_worksheet("Instructions")
+        ws_info.set_column(0, 0, 22)
+        ws_info.set_column(1, 1, 80)
+        ws_info.write(0, 0, "Audit Plan Import Template", title_fmt)
+        ws_info.write_row(2, 0, ["Sheet", "What to put here (every sheet is optional)"], hdr_fmt)
+        guide_rows = [
+            ("Methodology", "Key/value methodology settings (name, score_formula, rating_rule, override & coverage rules)."),
+            ("Ratings", "Rating levels ordered highest risk first (Rating ID, Label, Min score for bands, Cycle years, Colour)."),
+            ("Factor groups", "Group IDs referenced by score_formula and their aggregation (sum, mean, max, weighted_sum, weighted_mean)."),
+            ("Factors", "One row per scoring factor. Each Factor ID becomes a column header on the Units sheet."),
+            ("Opinions", "Audit opinion scale ordered best first (used to validate Audit history)."),
+            ("Plan line types", "Allowed plan line types (e.g. Risk-based, Regulatory, Special, Ad hoc)."),
+            ("Assessment", "Assessment year (required when importing data sheets) and optional as_of date."),
+            ("Units", "One row per auditable unit. Put numeric factor scores under each Factor ID column. Computed totals/ratings are calculated automatically."),
+            ("Audit history", "One row per (Unit ID, Year) audited, with Opinion and optional Engagement."),
+            ("Top-down", "Optional strategic/regulatory risk drivers and impacted Unit IDs (repeat driver fields on each row)."),
+            ("Plan lines", "Optional manual plan additions (Action = Add) or deferrals (Action = Defer). Due risk-based lines are computed automatically."),
+        ]
+        for idx, (sname, desc) in enumerate(guide_rows, start=3):
+            ws_info.write_row(idx, 0, [sname, desc])
+
+        _write_methodology_sheets(wb, meth)
+
+        # Assessment sheet
+        ws_a = wb.add_worksheet("Assessment")
+        ws_a.write_row(0, 0, ["Setting", "Value"], hdr_fmt)
+        ws_a.write_row(1, 0, ["year", target_year])
+        ws_a.write_row(2, 0, ["as_of", ""])
+
+        # Units sheet (blank rows, headed by the methodology's Factor IDs)
+        ws_u = wb.add_worksheet("Units")
+        factors = meth.get("factors") or []
+        unit_headers = [
+            "Unit ID",
+            "Business group",
+            "Unit",
+            "Engagement",
+            "Description",
+            "Materiality basis",
+            "In scope",
+            *[f["id"] for f in factors],
+            "Rationale",
+            "Override",
+            "Override justification",
+        ]
+        ws_u.write_row(0, 0, unit_headers, hdr_fmt)
+        ws_u.set_column(0, 6, 18)
+
+        # Audit history sheet (blank)
+        ws_h = wb.add_worksheet("Audit history")
+        ws_h.write_row(0, 0, ["Unit ID", "Year", "Opinion", "Engagement"], hdr_fmt)
+
+        # Top-down sheet (blank)
+        ws_t = wb.add_worksheet("Top-down")
+        ws_t.write_row(
+            0, 0,
+            ["Driver ID", "Area", "Risk factors", "Assessment", "Unit ID", "Impact"],
+            hdr_fmt,
+        )
+
+        # Plan lines sheet (blank)
+        ws_p = wb.add_worksheet("Plan lines")
+        ws_p.write_row(
+            0, 0,
+            [
+                "Action", "Engagement", "Type", "Unit IDs", "Reason",
+                "Frequency", "Due days after period", "Entities", "Recurring", "Notes",
+            ],
+            hdr_fmt,
+        )
+
+    return buf.getvalue()
+
+
 def export_assessment_xlsx(workspace: Workspace, year: int) -> bytes:
     """Render an assessment + its pinned methodology as an ``.xlsx`` workbook.
 
