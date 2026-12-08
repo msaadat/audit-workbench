@@ -128,14 +128,13 @@ describe('ExceptionExplorer rulings', () => {
     // A ruling made against evidence that has since moved stands on the record
     // but stops counting, so the group is open again.
     expect(stale.find('.tally').text()).toContain('2 rows still open')
-    expect(stale.findAll('.ruling-line')[0].text()).toContain('Not ruled on')
-    expect(stale.text()).toContain('evidence that has since changed')
+    expect(stale.findAll('.ruling-line')[0].text()).toContain('Previous ruling is stale.')
   })
 
   it('says when a ruling came from an unattended run rather than a person', () => {
     const wrapper = mountExplorer([ruling({ state: 'exception', source: 'agent', actor: 'agent' })])
 
-    expect(wrapper.find('.by-agent').text()).toContain('suggested by the AI')
+    expect(wrapper.find('.by-agent').text()).toContain('AI suggestion')
   })
 })
 

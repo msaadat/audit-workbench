@@ -140,10 +140,11 @@ describe('ReportView', () => {
     expect(wrapper.text()).toContain('Findings it cannot include · 2')
   })
 
-  it('says who generated it and whether anyone has edited it since', async () => {
-    const written = (await mountView()).findAll('.card').find(card => card.text().startsWith('Written'))
+  it('shows authorship on the cover without duplicating a Written rail card', async () => {
+    const wrapper = await mountView()
 
-    expect(written?.text()).toContain('assistant')
-    expect(written?.text()).toContain('not since')
+    expect(wrapper.text()).toContain('Generated')
+    expect(wrapper.text()).toContain('Assistant')
+    expect(wrapper.findAll('.card').some(card => card.text().startsWith('Written'))).toBe(false)
   })
 })

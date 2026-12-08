@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue'
 
 import type { DataTest, RcmRow } from '../../types'
-import { plural } from '../../format'
 
 const props = defineProps<{
   tests: DataTest[]
@@ -75,9 +74,9 @@ const groups = computed(() => {
         stage,
         items: sorted,
         summary: [
-          plural(items.length, 'test'),
+          `${items.length}`,
           toRule ? `${toRule} to rule` : '',
-          done ? `${done} concluded` : '',
+          done ? `${done} done` : '',
         ].filter(Boolean).join(' · '),
       }
     })
@@ -133,8 +132,8 @@ function mark(test: DataTest): { text: string; tone: string; title: string } {
               v-if="hasWarning(test) && needOf(test) !== 'done'"
               class="aw-icon aw-icon-triangle-alert warn"
               role="img"
-              aria-label="The run flagged a problem with this test"
-              title="The run flagged a problem with this test"
+              aria-label="Run warning"
+              title="Run warning"
             />
             <i
               v-if="mark(test).tone === 'done'"
@@ -148,7 +147,7 @@ function mark(test: DataTest): { text: string; tone: string; title: string } {
         </button>
       </template>
     </section>
-    <p v-if="!tests.length" class="empty">No data test matches this filter.</p>
+    <p v-if="!tests.length" class="empty">No matching tests.</p>
   </div>
 </template>
 

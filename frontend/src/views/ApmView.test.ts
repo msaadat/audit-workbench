@@ -121,23 +121,18 @@ describe('ApmView', () => {
     expect(wrapper.text()).toContain('1 template')
   })
 
-  it('separates a source held out of scope from one that was unavailable', async () => {
+  it('omits LLM telemetry and technical metadata from the auditor page', async () => {
     const wrapper = await mountView()
+    const text = wrapper.text()
 
-    expect(wrapper.text()).toContain("outside this step's scope")
-    expect(wrapper.text()).toContain('not available')
-  })
-
-  it('says who wrote it in the rail, where the rest of the provenance is', async () => {
-    const wrapper = await mountView()
-    const written = wrapper.findAll('.rail .card')
-      .find(card => card.text().startsWith('Written'))
-
-    expect(written?.text()).toContain('assistant')
-    expect(written?.text()).toContain('Drafted')
-    expect(written?.text()).toContain('Edited')
-    // The band that used to say this across the top of the page is gone.
+    expect(text).not.toContain('characters supplied')
+    expect(text).not.toContain('Not supplied')
+    expect(text).not.toContain('deepseek-v4')
+    expect(text).not.toContain('Committed revision')
+    expect(text).not.toContain('workspace revision')
     expect(wrapper.find('.verdict-bar').exists()).toBe(false)
+    expect(text).toContain('Assistant draft')
+    expect(text).toContain('Last edited')
   })
 
   it('says nothing about staleness while the cycle matches the memorandum', async () => {

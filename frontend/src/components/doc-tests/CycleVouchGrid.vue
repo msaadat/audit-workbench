@@ -390,7 +390,6 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
   <section class="cycle-grid" aria-label="Cycle vouch grid review">
     <header class="grid-head">
       <div>
-        <Button label="All document work" icon="aw-icon aw-icon-arrow-left" text size="small" @click="emit('close')" />
         <p class="eyebrow">Cycle vouch · {{ payload?.population.table ?? 'Loading population' }}</p>
         <h3>{{ payload?.title ?? 'Cycle vouch review' }}</h3>
       </div>
@@ -627,7 +626,6 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
             <th class="sticky transaction-column" scope="row">
               <button type="button" class="transaction-link" @click="openDetail(row.item_id, null)">
                 <strong>{{ row.label || row.item_id }}</strong>
-                <small>{{ row.item_id }}</small>
               </button>
               <small v-if="row.missing_roles.length" class="missing-role-text">Missing {{ row.missing_roles.map(label).join(', ') }}</small>
             </th>
@@ -699,15 +697,14 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
                 <div v-if="row.cells[column.key]?.comparisons.length" class="comparison-list">
                   <article v-for="(comparison, index) in row.cells[column.key].comparisons" :key="index">
                     <div><strong>{{ comparisonTitle(comparison) }}</strong><UiTestStatus :status="comparison.verdict ?? comparison.state ?? 'not_run'" showLabel /></div>
-                    <p>{{ comparison.display_values.length ? comparison.display_values.map(displayValue).join(' · ') : 'No display value projected' }}</p>
+                    <p>{{ comparison.display_values.length ? comparison.display_values.map(displayValue).join(' · ') : 'No value' }}</p>
                     <small>
                       {{ comparison.entry_count }} extracted entr{{ comparison.entry_count === 1 ? 'y' : 'ies' }} ·
                       {{ comparison.evidence_count }} evidence reference{{ comparison.evidence_count === 1 ? '' : 's' }}
-                      <template v-if="comparison.record_ids.length"> · {{ comparison.record_ids.join(', ') }}</template>
                     </small>
                   </article>
                 </div>
-                <p v-else class="muted">No per-document comparison has been projected for this cell.</p>
+                <p v-else class="muted">No comparison details available for this cell.</p>
                 <Button label="Open assertion evidence" icon="aw-icon aw-icon-arrow-right" size="small" @click="openDetail(row.item_id, column.key)" />
               </div>
             </td>
@@ -720,7 +717,7 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
     <UiEmptyState v-else-if="loadError" icon="aw-icon aw-icon-triangle-alert" title="Cycle grid unavailable" :description="loadError" compact>
       <Button label="Try again" icon="aw-icon aw-icon-refresh-cw" size="small" outlined @click="loadGrid" />
     </UiEmptyState>
-    <UiEmptyState v-else icon="aw-icon aw-icon-spin aw-icon-loader-circle" title="Loading Cycle vouch grid" description="Reading the bounded grid projection." compact />
+    <UiEmptyState v-else icon="aw-icon aw-icon-spin aw-icon-loader-circle" title="Loading grid" description="Loading transaction comparisons…" compact />
 
     <!-- Its own `v-if` rather than a place in the chain above: the empty states
          are the `v-else` arms of the grid itself, and a sibling between them

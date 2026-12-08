@@ -354,9 +354,9 @@ export function docTestStatus(
 export const DOC_TEST_CHIPS: ReviewChip[] = [
   { filter: 'exceptions', tone: 'bad', label: 'Exception' },
   { filter: 'awaiting_evidence', tone: 'warn', label: 'Waiting for evidence' },
-  { filter: 'agent_concluded', tone: 'agent', label: 'Concluded by the AI, not you' },
+  { filter: 'agent_concluded', tone: 'agent', label: 'AI concluded' },
   { filter: 'no_call', tone: 'neutral', label: 'Not ruled' },
-  { filter: 'needs_review', tone: 'warn', label: 'Needs evidence' },
+  { filter: 'needs_review', tone: 'warn', label: 'Needs review' },
 ]
 
 

@@ -37,13 +37,11 @@ const displayTable = computed(() => {
 <template>
   <header class="detail-head">
     <div class="detail-copy">
-      <p v-if="analysis" class="detail-id">
+      <p v-if="analysis && (isAi || origin || displayTable)" class="detail-id">
         <span v-if="isAi" class="ai-badge"><i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI authored</span>
-        <span class="id">{{ analysis.id }}</span>
-        <span v-if="origin && !isAi" class="sep" aria-hidden="true">·</span>
-        <span v-if="origin && !isAi">{{ origin.label }}</span>
+        <span v-else-if="origin">{{ origin.label }}</span>
         <template v-if="displayTable">
-          <span class="sep" aria-hidden="true">·</span>
+          <span v-if="isAi || origin" class="sep" aria-hidden="true">·</span>
           <span class="table">{{ displayTable }}</span>
         </template>
       </p>

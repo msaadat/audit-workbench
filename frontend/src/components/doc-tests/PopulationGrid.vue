@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
 
 import { api } from '../../api'
+import { sentenceCase } from '../../format'
 import type {
   AuditFinding,
   DocTest,
@@ -488,12 +489,12 @@ defineExpose({ loadGrid })
               <tr>
                 <th class="status-column" scope="col">Verdict</th>
                 <th v-for="column in columns" :key="column" scope="col">
-                  {{ column }}
+                  {{ sentenceCase(column) }}
                   <button
                     v-if="extraColumns.includes(column)"
                     type="button"
                     class="drop-column"
-                    :aria-label="`Remove the ${column} column`"
+                    :aria-label="`Remove the ${sentenceCase(column)} column`"
                     @click="removeColumn(column)"
                   >×</button>
                 </th>
@@ -511,7 +512,6 @@ defineExpose({ loadGrid })
                 <td class="status-column"><UiTestStatus :status="row.outcome" /></td>
                 <td v-for="column in columns" :key="column" :class="{ missing: isMissing(row, column) }">
                   <span :title="displayValue(row, column)">{{ displayValue(row, column) }}</span>
-                  <small v-if="isMissing(row, column)">not stated</small>
                 </td>
                 <td class="reason-column"><span :title="row.conclusion || row.answer">{{ row.conclusion || row.answer || '—' }}</span></td>
                 <td class="call-column" @click.stop>
@@ -572,7 +572,7 @@ defineExpose({ loadGrid })
           <header>
             <div>
               <strong>{{ selected.document_title || selected.document_id }}</strong>
-              <small>record {{ selected.record_index }} · {{ selected.document_id }}</small>
+              <small>Record {{ selected.record_index }}</small>
             </div>
             <Button icon="aw-icon aw-icon-x" text rounded size="small" aria-label="Close record detail" @click="selectedKey = null" />
           </header>
@@ -581,7 +581,7 @@ defineExpose({ loadGrid })
           <p v-else class="muted">This record has not been assessed yet.</p>
           <dl v-if="Object.keys(selected.values).length" class="fields">
             <template v-for="column in columns" :key="column">
-              <dt>{{ column }}</dt>
+              <dt>{{ sentenceCase(column) }}</dt>
               <dd>
                 {{ displayValue(selected, column) }}
                 <small v-if="selected.field_citations[column]">cited {{ selected.field_citations[column] }}</small>

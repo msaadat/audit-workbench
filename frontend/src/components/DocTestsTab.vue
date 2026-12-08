@@ -179,11 +179,6 @@ const cycleOrder = computed(() => {
 })
 const stageGroups = computed(() => groupByStage(rows.value, planning.value?.rcm ?? [], cycleOrder.value))
 const allRows = computed(() => testRows(summary.value?.entries ?? []))
-const headCount = computed(() => {
-  const total = allRows.value.length
-  const concluded = allRows.value.filter(row => row.need === 'done').length
-  return total ? `${plural(total, 'test')} · you have concluded ${concluded}` : ''
-})
 const selectedTestId = computed(() => currentTest.value?.id ?? selectedCycleTestId.value)
 const titles = computed(() => new Map(allRows.value.map(row => [row.id, row.title])))
 const waitingIds = computed(() => new Set(allRows.value.filter(row => row.need === 'waiting').map(row => row.id)))
@@ -625,7 +620,7 @@ async function runTest() {
       { command: 'run_document_tests', source: 'tab_button', runContext: { test_id: testId } },
     )
     agent.openPanel()
-    toast.add({ severity: 'info', summary: 'Document test started', detail: 'Progress is visible in the assistant.', life: 3000 })
+    toast.add({ severity: 'info', summary: 'Document test started', life: 3000 })
   } catch (error) { fail('Could not start the document test', error) }
   finally { running.value = false }
 }
@@ -642,8 +637,7 @@ async function runTestIds(testIds: string[], busy: typeof runningAll, failSummar
     agent.openPanel()
     toast.add({
       severity: 'info',
-      summary: `Running ${testIds.length} Document Test${testIds.length === 1 ? '' : 's'}`,
-      detail: 'Progress is visible in the assistant.',
+      summary: `Running ${plural(testIds.length, 'Document Test')}`,
       life: 4000,
     })
   } catch (error) { fail(failSummary, error) }
@@ -678,7 +672,7 @@ async function generateFinding(regenerate: boolean) {
       { command: 'draft_findings', source: 'tab_button', runContext: { rcm_id: rcmId } },
     )
     agent.openPanel()
-    toast.add({ severity: 'success', summary: regenerate ? 'Finding regeneration started' : 'Finding-draft workflow started', detail: 'Exception observations will be used directly.', life: 3600 })
+    toast.add({ severity: 'success', summary: regenerate ? 'Regenerating finding' : 'Drafting finding', life: 3600 })
   } catch (error) { fail('Could not start the finding-draft workflow', error) }
 }
 async function draftPendingFindings(testIds?: string[]) {
@@ -900,7 +894,6 @@ function onRulesetApproved(): void {
     <header class="page-head">
       <div class="head-copy">
         <h1>Document tests</h1>
-        <span v-if="headCount" class="head-count">{{ headCount }}</span>
       </div>
       <span class="grow" />
       <Button label="New test" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openCreate" />
@@ -933,7 +926,7 @@ function onRulesetApproved(): void {
       />
       <Button
         v-if="hasTests"
-        label="Draft missing tests"
+        label="Draft tests"
         icon="aw-icon aw-icon-sparkles"
         size="small"
         outlined
@@ -983,7 +976,6 @@ function onRulesetApproved(): void {
         <template v-if="currentTest && currentItem">
           <div class="detail-return">
             <Button label="Back to Cycle vouch grid" icon="aw-icon aw-icon-arrow-left" text @click="closeCycleDetail" />
-            <span v-if="focusedAssertionKey">Opened at assertion <code>{{ focusedAssertionKey }}</code></span>
           </div>
           <DocTestItemDetail
             :key="currentItem.id"
@@ -1095,10 +1087,10 @@ function onRulesetApproved(): void {
         <UiEmptyState
           v-else-if="!rows.length"
           icon="aw-icon aw-icon-circle-check"
-          title="Nothing in this view"
-          description="Pick All items above to review every worklist item."
+          title="No matching tests"
+          description="Clear the filter above to see all tests."
         />
-        <UiEmptyState v-else icon="aw-icon aw-icon-badge-check" title="Loading the test" description="Opening the selected document test." />
+        <UiEmptyState v-else icon="aw-icon aw-icon-badge-check" title="Loading…" />
         <EvidenceRequestPanel
           v-if="requestsOpen && requestList.length"
           :groups="requestList"
@@ -1113,10 +1105,10 @@ function onRulesetApproved(): void {
     <UiEmptyState
       v-else
       icon="aw-icon aw-icon-badge-check"
-      title="Prepare document fieldwork"
-      description="Create document tests for the RCM rows they cover, prioritising transactions that already have imported evidence."
+      title="No document tests yet"
+      description="Draft document tests from the RCM or add one manually."
     >
-      <Button label="Prepare with assistant" icon="aw-icon aw-icon-sparkles" :disabled="assistantUnavailable" @click="prepareTests" />
+      <Button label="Draft tests" icon="aw-icon aw-icon-sparkles" :disabled="assistantUnavailable" @click="prepareTests" />
       <Button label="New test" icon="aw-icon aw-icon-plus" severity="secondary" outlined @click="openCreate" />
     </UiEmptyState>
 

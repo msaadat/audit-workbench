@@ -190,18 +190,18 @@ async function loadVocabulary() {
 /** Why this type cannot carry a rule, in the terms it would be discovered in. */
 function thinReason(item: DocumentVocabulary): string {
   if (item.unread_documents.length) {
-    return `${item.unread_documents.length} document(s) of this type could not be read, so its vocabulary is withheld rather than stamped.`
+    return `${plural(item.unread_documents.length, 'document')} unread — schema withheld.`
   }
   if (item.documents_read.length < 2) {
-    return 'Read from one document, so nothing corroborates its field names.'
+    return 'Only one document read — schema uncorroborated.'
   }
   if (!item.corroborated_fields) {
-    return 'No field was stated by two documents of this type.'
+    return 'No shared fields across documents of this type.'
   }
   if (!item.joinable) {
-    return 'No identifier field, so nothing can join this document to another.'
+    return 'No identifier field to join on.'
   }
-  return 'Only identifier fields, so there is nothing to test once a document is joined.'
+  return 'Only identifier fields — nothing to test.'
 }
 /** What the review bar reads its counts from, and what the rows read theirs. */
 const documentFacts = computed(() => ({
@@ -598,33 +598,33 @@ const readingActions = computed<MenuItem[]>(() => {
   const items: MenuItem[] = []
   if (!doc) return items
   items.push(analysis.value?.generated
-    ? { label: 'Refresh the reading', icon: 'aw-icon aw-icon-refresh-cw', disabled: analysisBusy.value, command: () => void startAnalysis('refresh') }
-    : { label: 'Analyse this document', icon: 'aw-icon aw-icon-sparkles', disabled: analysisBusy.value, command: () => void startAnalysis('analyze') })
+    ? { label: 'Refresh reading', icon: 'aw-icon aw-icon-refresh-cw', disabled: analysisBusy.value, command: () => void startAnalysis('refresh') }
+    : { label: 'Analyse document', icon: 'aw-icon aw-icon-sparkles', disabled: analysisBusy.value, command: () => void startAnalysis('analyze') })
   if (doc.text_state === 'extracted' || doc.text_state === 'partial') {
     items.push({
-      label: fullVisualCoverage.value ? 'Full visual coverage is on' : 'Read pages visually too',
+      label: fullVisualCoverage.value ? 'Visual reading: on' : 'Include visual reading',
       icon: fullVisualCoverage.value ? 'aw-icon aw-icon-images' : 'aw-icon aw-icon-file',
       command: () => { fullVisualCoverage.value = !fullVisualCoverage.value },
     })
   }
   if (isEvidence.value) {
-    items.push({ label: 'Revise this type’s vocabulary', icon: 'aw-icon aw-icon-list-checks', disabled: analysisBusy.value, command: () => void startAnalysis('revise_vocabulary') })
+    items.push({ label: 'Revise schema', icon: 'aw-icon aw-icon-list-checks', disabled: analysisBusy.value, command: () => void startAnalysis('revise_vocabulary') })
   }
   if (analysis.value?.candidate) {
-    items.push({ label: 'Compare the refreshed reading', icon: 'aw-icon aw-icon-git-compare', command: () => { compareCandidate.value = !compareCandidate.value } })
+    items.push({ label: 'Compare reading', icon: 'aw-icon aw-icon-git-compare', command: () => { compareCandidate.value = !compareCandidate.value } })
   }
   if (analysis.value?.review.summary_override != null) {
-    items.push({ label: 'Revert to the generated summary', icon: 'aw-icon aw-icon-undo-2', command: () => void revertAnalysisField('summary') })
+    items.push({ label: 'Revert summary', icon: 'aw-icon aw-icon-undo-2', command: () => void revertAnalysisField('summary') })
   }
   // The notes editor and the model log used to be tabs beside the reading,
   // which split one document's account three ways. They are places you go to
   // from it, so they are here.
   items.push({ separator: true })
   if (analysis.value?.effective) {
-    items.push({ label: 'Edit audit notes', icon: 'aw-icon aw-icon-pencil', command: () => { readingTab.value = 'notes' } })
+    items.push({ label: 'Audit notes', icon: 'aw-icon aw-icon-pencil', command: () => { readingTab.value = 'notes' } })
   }
   items.push({
-    label: activity.value.length ? `Model activity (${activity.value.length})` : 'Model activity',
+    label: activity.value.length ? `Activity (${activity.value.length})` : 'Activity',
     icon: 'aw-icon aw-icon-history',
     command: () => { readingTab.value = 'activity' },
   })
@@ -636,14 +636,9 @@ const fieldsContext = computed(() => {
   const effective = analysis.value?.effective
   if (!effective) return ''
   const pages = new Set(effective.citations.map(citation => citation.page))
-  const parts: string[] = []
-  if (pages.size === 1) parts.push(`All on page ${[...pages][0]}`)
-  else if (pages.size > 1) parts.push(`Across ${plural(pages.size, 'page')}`)
-  if (effective.schema_ref?.document_type) {
-    parts.push(`against the ${documentTypeLabel(effective.schema_ref.document_type)} schema`)
-  }
-  if (analysis.value?.status.analysis_coverage_state === 'complete') parts.push('validated')
-  return parts.join(', ').replace(/^./, first => first.toUpperCase())
+  if (pages.size === 1) return `Page ${[...pages][0]}`
+  if (pages.size > 1) return plural(pages.size, 'page')
+  return ''
 })
 
 function cancelReadingEdit() {
@@ -1347,15 +1342,6 @@ watch(hasRecords, has => { if (!has && sourceView.value === 'fields') sourceView
  */
 
 
-async function copyText(value: string, label: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    toast.add({ severity: 'success', summary: `${label} copied`, life: 1800 })
-  } catch {
-    toast.add({ severity: 'error', summary: `Could not copy ${label.toLowerCase()}`, life: 3000 })
-  }
-}
-
 async function loadPacks() { packs.value = (await api.get<{ items: KnowledgePack[] }>(`/api/workspaces/${props.workspace.id}/knowledge-packs`)).items }
 async function openKnowledge() { await loadPacks(); knowledgeOpen.value = true }
 async function uploadPack(event: Event) {
@@ -1401,26 +1387,23 @@ onUnmounted(() => {
       <ol v-if="documents.length" class="pipeline" aria-label="What has been done to these documents">
         <li class="step" data-by="ai">
           <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          <span>AI classified</span>
+          <span>Classified</span>
           <b class="aw-figure">{{ pipeline.classified }}</b>
-          <span v-if="pipeline.types" class="muted">into {{ plural(pipeline.types, 'type') }}</span>
+          <span v-if="pipeline.types" class="muted">· {{ plural(pipeline.types, 'type') }}</span>
           <button v-if="unidentifiedCount" type="button" class="step-action" data-tone="warn" @click="typeReviewOpen = true">
-            {{ unidentifiedCount }} {{ unidentifiedCount === 1 ? 'needs' : 'need' }} a type
+            {{ unidentifiedCount }} untyped
           </button>
         </li>
         <template v-if="pipeline.schemas">
           <li class="step-sep" aria-hidden="true">›</li>
           <li class="step" data-by="ai">
-            <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-            <span>AI learned</span>
             <b class="aw-figure">{{ pipeline.schemas }}</b>
-            <span class="muted">field {{ pipeline.schemas === 1 ? 'schema' : 'schemas' }}</span>
+            <span class="muted">{{ pipeline.schemas === 1 ? 'schema' : 'schemas' }}</span>
           </li>
         </template>
         <li class="step-sep" aria-hidden="true">›</li>
         <li class="step" data-by="ai">
-          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          <span>AI analysed</span>
+          <span>Analysed</span>
           <b class="aw-figure">{{ pipeline.analysed }}</b>
           <span class="muted">of {{ pipeline.total }}</span>
           <button
@@ -1438,11 +1421,11 @@ onUnmounted(() => {
         <li class="step" data-by="you">
           <i class="aw-icon aw-icon-user-round-check" aria-hidden="true" />
           <template v-if="pipeline.analysed">
-            <span>You reviewed</span>
+            <span>Reviewed</span>
             <b class="aw-figure">{{ pipeline.reviewed }}</b>
             <span class="muted">of {{ pipeline.analysed }}</span>
           </template>
-          <span v-else class="muted">Nothing to review until analysed</span>
+          <span v-else class="muted">Not analysed</span>
         </li>
       </ol>
       <span class="grow" />
@@ -1520,7 +1503,6 @@ onUnmounted(() => {
               <span v-if="groupBy === 'type'" class="cat-tile" aria-hidden="true"><i :class="['aw-icon', categoryMeta(group.value).icon]" /></span>
               <span class="group-copy">
                 <span class="group-name">{{ sentenceCase(group.label) }} <span class="group-count aw-figure">{{ group.items.length }}</span></span>
-                <span v-if="groupBy === 'type' && categoryMeta(group.value).role" class="group-role">{{ categoryMeta(group.value).role }}</span>
               </span>
               <i :class="collapsedGroups.has(group.key) ? 'aw-icon aw-icon-chevron-right' : 'aw-icon aw-icon-chevron-down'" class="group-chev" />
             </button>
@@ -1771,21 +1753,18 @@ onUnmounted(() => {
                   <strong class="ai-class-type">{{ selectedClassification.primary }}</strong>
                   <span v-if="selectedClassification.secondary" class="ai-class-under">{{ selectedClassification.secondary }}</span>
                   <span class="grow" />
-                  <label class="held-as">
-                    <span>Held as</span>
-                    <Select
-                      class="held-select"
-                      :modelValue="selected.category"
-                      :options="documentCategoryOptions"
-                      optionLabel="label"
-                      optionValue="value"
-                      :disabled="classificationBusy"
-                      placeholder="Not yet read"
-                      size="small"
-                      aria-label="What this engagement holds the document as"
-                      @update:modelValue="updateClassification"
-                    />
-                  </label>
+                  <Select
+                    class="held-select"
+                    :modelValue="selected.category"
+                    :options="documentCategoryOptions"
+                    optionLabel="label"
+                    optionValue="value"
+                    :disabled="classificationBusy"
+                    placeholder="Category"
+                    size="small"
+                    aria-label="Document category"
+                    @update:modelValue="updateClassification"
+                  />
                   <UiOverflowMenu :items="readingActions" tooltip="Reading actions" />
                 </div>
                 <div v-if="selectedClassification.confidence || selectedClassification.rationale || isEvidence" class="ai-class-sub">
@@ -1840,7 +1819,7 @@ onUnmounted(() => {
                 <div v-if="selectedHeldFields.length" class="held-fields-box">
                   <p class="strip warn inline">
                     <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
-                    <span>{{ plural(selectedHeldFields.length, 'candidate field') }} held for auditor review — schema version stays unchanged until accepted.</span>
+                    <span>{{ plural(selectedHeldFields.length, 'candidate field') }} pending review.</span>
                   </p>
                   <table class="vocabulary-fields">
                     <tbody>
@@ -1894,11 +1873,11 @@ onUnmounted(() => {
               <UiEmptyState
                 v-if="!analysis?.effective"
                 icon="aw-icon aw-icon-sparkles"
-                title="Not read yet"
-                description="Nothing has been read from this file. The original remains the authoritative source; a reading is what the matrix and the tests draw on."
+                title="Not analysed yet"
+                description="Analyse this document to extract key fields and summary notes."
                 compact
               >
-                <Button label="Analyse this document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
+                <Button label="Analyse document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
               </UiEmptyState>
               <template v-else>
                 <!-- A clean result is one quiet line, not a warning. -->
@@ -2047,30 +2026,12 @@ onUnmounted(() => {
                     </button>
                   </details>
                 </details>
-                <p v-else class="muted">No validated source citations were generated.</p>
-
-                <details class="technical-details">
-                  <summary>Technical provenance</summary>
-                  <dl>
-                    <div><dt>Analysis ID</dt><dd><code>{{ analysis.effective.id }}</code></dd></div>
-                    <div><dt>Generated</dt><dd>{{ analysis.effective.generated_at }}</dd></div>
-                    <div><dt>Provider / model</dt><dd>{{ analysis.effective.provider || '—' }} / {{ analysis.effective.model || '—' }}</dd></div>
-                    <div><dt>Vision used</dt><dd>{{ analysis.effective.vision_used ? 'Yes' : 'No' }}</dd></div>
-                    <div v-for="profile in analysis.effective.generation_profiles" :key="profile.profile_hash">
-                      <dt>{{ profile.name === 'vision' ? 'Vision profile' : 'Text profile' }}</dt>
-                      <dd>{{ profile.provider }} / {{ profile.model }} · <code>{{ profile.profile_hash }}</code></dd>
-                    </div>
-                    <div><dt>Prompt version</dt><dd><code>{{ analysis.effective.prompt_version }}</code></dd></div>
-                    <div><dt>Extracted text hash</dt><dd><code>{{ analysis.effective.extracted_text_sha1 }}</code></dd></div>
-                    <div><dt>Transcription hash</dt><dd><code>{{ analysis.effective.derived_text_sha256 || '—' }}</code></dd></div>
-                    <div><dt>Prepared media</dt><dd><code>{{ analysis.effective.prepared_media_set_hash || '—' }}</code></dd></div>
-                  </dl>
-                </details>
+                <p v-else class="muted">No citations.</p>
               </template>
             </template>
 
             <template v-else-if="readingTab === 'notes'">
-              <p class="aw-type-meta notes-hint">Freeform observations — what an auditor noticed. They are not evidence that a control operated.</p>
+              <p class="aw-type-meta notes-hint">Auditor notes (not control-test evidence).</p>
               <MarkdownEditor v-model="notesDraft" class="reading-editor" />
               <div class="notes-actions">
                 <Button v-if="analysis?.review.audit_notes_override != null" label="Revert to generated" text size="small" severity="secondary" @click="revertAnalysisField('notes')" />
@@ -2080,11 +2041,11 @@ onUnmounted(() => {
             </template>
 
             <div v-else class="timeline">
-              <article v-for="item in activity" :key="item.id"><i class="aw-icon aw-icon-sparkles" /><div><strong>{{ sentenceCase(item.purpose) }} · {{ item.disposition }}</strong><p>{{ item.at }} · {{ item.provider }} / {{ item.model }}</p><p>Pages {{ item.page_ranges?.join(', ') || '—' }}</p><details><summary>Technical details</summary><code>{{ item.id }} · response {{ item.response_hash || 'not available' }}</code></details></div></article>
-              <p v-if="!activity.length" class="muted">No model activity references this document.</p>
+              <article v-for="item in activity" :key="item.id"><i class="aw-icon aw-icon-sparkles" /><div><strong>{{ sentenceCase(item.purpose) }} · {{ sentenceCase(item.disposition) }}</strong><p>{{ item.at }}</p><p v-if="item.page_ranges?.length">Pages {{ item.page_ranges.join(', ') }}</p></div></article>
+              <p v-if="!activity.length" class="muted">No activity recorded for this document.</p>
               <details class="technical-details">
-                <summary>Technical details</summary>
-                <dl><div><dt>Document ID</dt><dd><code>{{ selected.id }}</code><Button icon="aw-icon aw-icon-copy" text rounded size="small" aria-label="Copy document ID" @click="copyText(selected.id, 'Document ID')" /></dd></div><div><dt>Content hash</dt><dd><code>{{ selected.sha1 }}</code><Button icon="aw-icon aw-icon-copy" text rounded size="small" aria-label="Copy content hash" @click="copyText(selected.sha1, 'Content hash')" /></dd></div><div><dt>Stored file</dt><dd><code>{{ selected.file }}</code></dd></div><div v-if="selected.relative_path"><dt>Imported path</dt><dd>{{ selected.relative_path }}</dd></div><div><dt>Added</dt><dd>{{ selected.created }}</dd></div><div v-if="selected.updated"><dt>Replaced</dt><dd>{{ selected.updated }}</dd></div></dl>
+                <summary>File details</summary>
+                <dl><div v-if="selected.relative_path"><dt>Imported path</dt><dd>{{ selected.relative_path }}</dd></div><div><dt>Added</dt><dd>{{ selected.created }}</dd></div><div v-if="selected.updated"><dt>Replaced</dt><dd>{{ selected.updated }}</dd></div></dl>
               </details>
             </div>
           </div>
@@ -2161,10 +2122,10 @@ onUnmounted(() => {
             </div>
           </footer>
         </aside>
-        <UiEmptyState v-if="!selected" class="no-selection" icon="aw-icon aw-icon-file" title="Choose a document" description="Select a document from the list to read it beside what was read from it." compact />
+        <UiEmptyState v-if="!selected" class="no-selection" icon="aw-icon aw-icon-file" title="Select a document" description="Choose a document from the list to inspect it." compact />
       </div>
     </div>
-    <UiEmptyState v-else icon="aw-icon aw-icon-file-plus" title="Add engagement documents" description="Upload policies, contracts, evidence, reports, and other files. Extraction happens locally.">
+    <UiEmptyState v-else icon="aw-icon aw-icon-file-plus" title="Add engagement documents" description="Upload policies, contracts, evidence, and reports.">
       <Button label="Add documents" icon="aw-icon aw-icon-plus" @click="emit('import-requested')" />
     </UiEmptyState>
 
@@ -2172,7 +2133,7 @@ onUnmounted(() => {
       <div class="pack-toolbar">
         <input ref="packInput" type="file" hidden accept=".md,.markdown,.txt" @change="uploadPack" />
         <Button label="Add Markdown pack" icon="aw-icon aw-icon-plus" size="small" @click="packInput?.click()" />
-        <InputText v-model="packSearch" size="small" placeholder="Search local methodology" @keyup.enter="searchPacks" />
+        <InputText v-model="packSearch" size="small" placeholder="Search methodology…" @keyup.enter="searchPacks" />
         <Button label="Search" size="small" severity="secondary" outlined @click="searchPacks" />
       </div>
       <div class="pack-list">
@@ -2180,7 +2141,6 @@ onUnmounted(() => {
           <strong>{{ pack.name }}</strong>
           <span class="pack-scope">{{ pack.scope }}</span>
           <p>Version {{ pack.version }} · updated {{ pack.updated }}</p>
-          <details><summary>Technical details</summary><code>{{ pack.id }} · {{ pack.sha1 }}</code></details>
         </article>
       </div>
       <div v-if="packResults.length" class="search-results">

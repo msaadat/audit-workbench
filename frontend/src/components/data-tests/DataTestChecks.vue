@@ -54,11 +54,11 @@ function resultMain(check: CheckResult): string {
   return count(n)
 }
 function resultSub(check: CheckResult): string {
-  if (check.status !== 'bad') return check.warnings.length ? 'the run has a note on it' : ''
-  if (check.doubted) return 'the run doubts this check'
-  if (check.sameAs) return `the same ${check.records.length} as check ${check.sameAs}`
-  if (check.reasons.length > 1) return `for ${check.reasons.length} reasons`
-  return check.warnings.length ? 'the run has a note on it' : ''
+  if (check.status !== 'bad') return check.warnings.length ? 'Check warning' : ''
+  if (check.doubted) return 'Doubtful check'
+  if (check.sameAs) return `Same as check ${check.sameAs}`
+  if (check.reasons.length > 1) return `${check.reasons.length} reasons`
+  return check.warnings.length ? 'Check warning' : ''
 }
 
 /** Column headings in words. */
@@ -190,7 +190,7 @@ const recordLabels = computed(() => ({
                 {{ value.value }} <b class="aw-figure">{{ value.count }}</b>
               </span>
             </p>
-            <p class="judged-ask">If one of these meets the requirement, the check is wrong, not the {{ noun }}: rule it explained and say why, or edit the code.</p>
+            <p class="judged-ask">If any value is valid, rule it explained or edit the code.</p>
           </div>
 
           <p v-if="check.error" class="step-error">{{ check.error }}</p>
@@ -206,7 +206,7 @@ const recordLabels = computed(() => ({
                 <b :class="{ raw: !reason.readable }">{{ reason.words }}</b>
                 <span class="aw-figure count">{{ reason.records.length ? count(reason.records.length) : '' }}</span>
                 <span v-if="reason.alsoIn.length" class="also">
-                  · also flagged by check {{ reason.alsoIn.join(', ') }}; one ruling covers both
+                  · also in check {{ reason.alsoIn.join(', ') }}
                 </span>
               </span>
               <span class="rulings" role="group" :aria-label="`Rule on ${reason.words}`">
@@ -223,12 +223,12 @@ const recordLabels = computed(() => ({
             </div>
             <p v-if="state(reason.label) !== 'pending' || ruling(reason.label)?.stale" class="ruling-line">
               <template v-if="state(reason.label) === 'pending'">
-                An earlier ruling was made against evidence that has since changed.
+                Previous ruling is stale.
               </template>
               <template v-else>
                 <b :data-state="state(reason.label)">{{ RULING_LABELS[state(reason.label)] }}</b>
                 <span v-if="ruling(reason.label)?.source === 'agent'" class="by-agent">
-                  <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /> suggested by the AI; not yet ruled by you.
+                  <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /> AI suggestion
                 </span>
                 <span v-else-if="ruling(reason.label)?.note" class="quoted">“{{ ruling(reason.label)?.note }}”</span>
                 <button type="button" class="link" :disabled="busy" @click="clear(reason.label)">Clear</button>
@@ -236,7 +236,7 @@ const recordLabels = computed(() => ({
             </p>
             <form v-if="noting === reason.label" class="accept" @submit.prevent="commitAccept">
               <label>
-                Why these {{ noun }} are explained, not a control failure <span class="optional">(optional)</span>
+                Explanation <span class="optional">(optional)</span>
                 <textarea v-model="note" rows="2" />
               </label>
               <span class="accept-actions">
@@ -256,10 +256,8 @@ const recordLabels = computed(() => ({
             </div>
           </article>
 
-          <p v-if="check.status === 'ok'" class="nothing">Every {{ reading.nounOne }} passed this check.</p>
-
           <button v-if="check.code" type="button" class="link code-toggle" :aria-expanded="codeShown.has(check.key)" @click="toggleCode(check.key)">
-            {{ codeShown.has(check.key) ? 'Hide the code' : 'Show the code' }}
+            {{ codeShown.has(check.key) ? 'Hide code' : 'Show code' }}
           </button>
           <pre v-if="codeShown.has(check.key)" class="code"><code>{{ check.code }}</code></pre>
         </div>
@@ -269,14 +267,12 @@ const recordLabels = computed(() => ({
     <div v-else class="by-record">
       <FrameTable :frame="byRecord" :columnLabels="recordLabels" scrollHeight="24rem" />
       <p v-if="doubted.length" class="note">
-        {{ doubted.length === 1 ? 'Check' : 'Checks' }} {{ doubted.map(check => check.number).join(', ') }}
-        {{ doubted.length === 1 ? 'is' : 'are' }} left out: {{ doubted.length === 1 ? 'it flags' : 'they flag' }}
-        nearly every {{ reading.nounOne }} and the run doubts {{ doubted.length === 1 ? 'it' : 'them' }}.
+        {{ doubted.length === 1 ? 'Check' : 'Checks' }} {{ doubted.map(check => check.number).join(', ') }} excluded (flagged as doubtful).
       </p>
     </div>
 
     <p v-if="reading.truncated" class="note">
-      The stored result keeps only the first rows, so these counts may be short of the run's own.
+      Showing first rows only; counts may be partial.
     </p>
   </section>
 </template>

@@ -85,7 +85,7 @@ const conclusion = computed(() => {
 /** What the tests turned up, said once under the verdict. */
 const testsLine = computed(() => {
   const all = tests.value
-  if (!all.length) return 'No test has run against this control.'
+  if (!all.length) return ''
   const exceptions = props.row.execution_rollup.exceptions ?? 0
   const failing = all.filter(item => (item.exception_count ?? 0) > 0).length
   return exceptions
@@ -176,10 +176,10 @@ function saveEdit() {
           <span class="grow" />
           <button type="button" class="link" @click="emit('openRow', 'tests')">Change</button>
         </div>
-        <p class="tests-line">{{ testsLine }}</p>
+        <p v-if="testsLine" class="tests-line">{{ testsLine }}</p>
         <p v-if="ceiling" class="ceiling">{{ ceiling }}</p>
         <p v-if="agentSet" class="by-agent">
-          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />Set by AI · not yet read by you
+          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI-drafted · unreviewed
         </p>
         <div v-if="findings.length" class="findings">
           <button
@@ -252,13 +252,13 @@ function saveEdit() {
             <span>{{ testResult(rollup).word }}</span>
           </span>
         </button>
-        <p v-if="!tests.length" class="muted">This risk has no linked test and cannot pass coverage.</p>
+        <p v-if="!tests.length" class="muted">No linked tests.</p>
       </section>
 
       <!-- 4. What the control must show, which is what the tests answer. -->
       <section class="group">
         <div class="group-head">
-          <p class="aw-label">What the control must show · {{ row.control_attributes.length }}</p>
+          <p class="aw-label">Control attributes · {{ row.control_attributes.length }}</p>
           <span class="grow" />
           <button type="button" class="link" @click="emit('openRow', 'attributes')">Add</button>
         </div>
@@ -270,7 +270,7 @@ function saveEdit() {
             </span>
           </li>
         </ul>
-        <p v-else class="muted">No attribute is recorded against this control.</p>
+        <p v-else class="muted">None recorded.</p>
       </section>
 
       <!-- 5. Why the row exists, folded: it grounds the risk, it is not what
@@ -292,11 +292,6 @@ function saveEdit() {
     </div>
 
     <footer class="drawer-foot">
-      <p v-if="!editing && row.review_status !== 'reviewed'" class="handover">
-        <i class="aw-icon" :class="row.created_by === 'agent' ? 'aw-icon-sparkles' : 'aw-icon-user-pen'" aria-hidden="true" />
-        {{ row.created_by === 'agent' ? 'Drafted by AI from policies and data' : 'Drafted by an auditor' }} ·
-        <b>awaiting the matrix review</b>
-      </p>
       <div class="foot-row">
         <template v-if="editing">
           <span class="grow" />

@@ -239,15 +239,12 @@ const sheets = computed(() => props.records.map((record, index) => {
 <template>
   <div class="sheets" :class="{ compact }">
     <article v-for="sheet in sheets" :key="sheet.index" class="sheet">
-      <header v-if="!compact || sheets.length > 1">
+      <header v-if="(!compact && (records.length > 1 || schema?.document_type || validated)) || sheets.length > 1">
         <span class="eyebrow">
-          Record {{ sheet.index + 1 }} of {{ records.length }}<template v-if="schema?.document_type"> · {{ sentenceCase(schema.document_type) }}</template>
+          <template v-if="records.length > 1">Record {{ sheet.index + 1 }} of {{ records.length }}</template><template v-if="records.length > 1 && schema?.document_type"> · </template><template v-if="schema?.document_type">{{ sentenceCase(schema.document_type) }}</template>
         </span>
-        <!-- In the reading pane the heading above the list already says who
-             read these and against what. -->
         <template v-if="!compact">
           <span v-if="validated" class="pill">Validated</span>
-          <span class="by-model"><i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI extracted</span>
         </template>
       </header>
 

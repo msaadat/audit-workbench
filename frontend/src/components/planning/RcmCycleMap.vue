@@ -56,7 +56,7 @@ function note(counts: Tally): string {
   return [
     counts.nocontrol ? `${counts.nocontrol} no control` : '',
     counts.ineffective ? `${counts.ineffective} ineffective` : '',
-    counts.partial ? `${counts.partial} partially` : '',
+    counts.partial ? `${counts.partial} partial` : '',
     counts.effective ? `${counts.effective} effective` : '',
     counts.open ? `${counts.open} open` : '',
   ].filter(Boolean).join(' · ')
@@ -125,7 +125,7 @@ function toggleStage(name: string) {
       </span>
       <span class="legend">
         <span v-if="totals.effective" data-verdict="effective"><b class="aw-figure">{{ totals.effective }}</b> effective</span>
-        <span v-if="totals.partial" data-verdict="partial"><b class="aw-figure">{{ totals.partial }}</b> partially</span>
+        <span v-if="totals.partial" data-verdict="partial"><b class="aw-figure">{{ totals.partial }}</b> partial</span>
         <span v-if="totals.ineffective" data-verdict="ineffective"><b class="aw-figure">{{ totals.ineffective }}</b> ineffective</span>
         <span v-if="totals.nocontrol" data-verdict="nocontrol"><b class="aw-figure">{{ totals.nocontrol }}</b> no control</span>
         <span v-if="totals.open" data-verdict="open"><b class="aw-figure">{{ totals.open }}</b> open</span>
@@ -168,7 +168,7 @@ function toggleStage(name: string) {
       </button>
 
       <template v-if="outside.length">
-        <p class="list-head">Outside the cycle steps</p>
+        <p class="list-head">Outside cycle</p>
         <button
           v-for="stage in outside"
           :key="stage.name"

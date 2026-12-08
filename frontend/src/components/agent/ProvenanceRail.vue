@@ -313,8 +313,8 @@ const withheldTallies = computed<WithheldTally[]>(() => {
       kind: bucket.kind,
       label: countLabel(bucket.key, bucket.seen.size),
       reason: WITHHELD_PHRASE[bucket.kind],
-      note: bucket.original && bucket.supplied
-        ? `${size(bucket.original)} → ${size(bucket.supplied)}`
+      note: bucket.original && bucket.supplied && bucket.original.characters > 0
+        ? `${Math.round((bucket.supplied.characters / bucket.original.characters) * 100)}% supplied`
         : '',
     }))
 })
@@ -327,27 +327,6 @@ function toggleGroup(group: SourceGroup) {
   expanded.value = expanded.value.includes(group.key)
     ? expanded.value.filter(key => key !== group.key)
     : [...expanded.value, group.key]
-}
-
-function size(value?: ProvenanceSize) {
-  if (!value) return ''
-  if (value.media_items) return plural(value.media_items, 'image')
-  if (!value.characters) return plural(value.items, 'item')
-  return `${value.characters.toLocaleString()} chars · ~${value.estimated_tokens.toLocaleString()} tokens`
-}
-
-function shortHash(value?: string | null) {
-  if (!value) return ''
-  const digest = value.startsWith('sha256:') ? value.slice(7) : value
-  return digest.slice(0, 12)
-}
-
-function duration(from?: string | null, to?: string | null) {
-  if (!from || !to) return ''
-  const ms = Date.parse(to) - Date.parse(from)
-  if (!Number.isFinite(ms) || ms <= 0) return ''
-  const seconds = Math.round(ms / 1000)
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
 async function load() {
@@ -384,11 +363,11 @@ defineExpose({ reload: load })
   <aside class="provenance">
     <header>
       <i class="aw-icon aw-icon-shield" />
-      <strong>Where this came from</strong>
+      <strong>Provenance</strong>
       <button class="refresh" title="Reload provenance" @click="load"><i class="aw-icon aw-icon-refresh-cw" /></button>
     </header>
 
-    <p v-if="loading" class="note"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the run record…</p>
+    <p v-if="loading" class="note"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</p>
     <p v-else-if="error" class="note bad"><i class="aw-icon aw-icon-triangle-alert" /> {{ error }}</p>
 
     <div v-else-if="payload?.state === 'unattributed'" class="card">
@@ -427,20 +406,19 @@ defineExpose({ reload: load })
                     <b :title="row.ref">{{ row.label }}</b>
                     <!-- Supporting context already leads with its kind, so the
                          ref is the line that adds something underneath it. -->
-                    <small>
-                      {{ [size(row.size), ...(group.key === 'other' ? [row.ref] : row.kinds)].filter(Boolean).join(' · ') }}
+                    <small v-if="group.key === 'other' ? row.ref : row.kinds.length">
+                      {{ (group.key === 'other' ? [row.ref] : row.kinds).filter(Boolean).join(' · ') }}
                     </small>
                     <button
                       v-if="row.documentId"
                       class="jump"
                       @click="nav.push('documents', { doc: row.documentId })"
-                    >Open the document</button>
+                    >Open</button>
                   </span>
                 </div>
               </div>
             </section>
-            <p v-if="!selections.length" class="muted">Nothing was supplied to the model for this step.</p>
-            <p v-if="context.supplied_size" class="total">Total supplied: {{ size(context.supplied_size) }}</p>
+            <p v-if="!selections.length" class="muted">No sources supplied.</p>
           </template>
         </div>
       </div>
@@ -462,54 +440,15 @@ defineExpose({ reload: load })
             <small v-if="row.note">{{ row.note }}</small>
           </div>
           <p v-if="!omissions.length && !truncations.length" class="muted">
-            Nothing was omitted or truncated — the model saw every candidate source in full.
+            All candidate sources were supplied in full.
           </p>
-        </div>
-      </div>
-
-      <!-- How it was generated. -->
-      <div class="card">
-        <h6>Generation</h6>
-        <div class="body kv">
-          <span>Step</span><b>{{ attributed.unit.stage_title }}</b>
-          <span>Capability</span><code>{{ attributed.unit.capability }}</code>
-          <template v-if="attributed.model.model">
-            <span>Model</span><b>{{ attributed.model.provider }} / {{ attributed.model.model }}</b>
-          </template>
-          <template v-if="attributed.model.usage?.calls">
-            <span>Calls</span>
-            <b>
-              {{ attributed.model.usage.calls }} ·
-              {{ (attributed.model.usage.prompt_tokens ?? 0).toLocaleString() }} prompt tokens
-              <em v-if="attributed.model.scope === 'worker_across_run'" class="scope">for this worker across the run</em>
-            </b>
-          </template>
-          <template v-if="duration(attributed.unit.started_at, attributed.unit.finished_at)">
-            <span>Took</span><b>{{ duration(attributed.unit.started_at, attributed.unit.finished_at) }}</b>
-          </template>
-          <template v-if="context?.manifest_hash">
-            <span>Context</span><code>{{ shortHash(context.manifest_hash) }}…</code>
-          </template>
-          <template v-if="attributed.receipt.state === 'available'">
-            <span>Receipt</span><code>{{ shortHash(attributed.receipt.receipt_hash) }}…</code>
-            <span>Committed</span><b>revision {{ attributed.receipt.workspace_revision_after }}</b>
-          </template>
-          <template v-else>
-            <span>Receipt</span><b class="broken">{{ attributed.receipt.reason }}</b>
-          </template>
         </div>
       </div>
 
       <!-- What this rail does and does not prove. -->
       <div class="card">
-        <h6>Trust</h6>
+        <h6>Coverage</h6>
         <div class="body">
-          <!-- Four different facts, reported as four. A source the selector
-               declined is a scope decision and an absent optional source is a
-               fact about the engagement; neither casts doubt on the work
-               product, and one undifferentiated warning over all of them read
-               as a disclaimer on it. "Unsupported" is reserved for material
-               that was genuinely cut short. -->
           <template v-if="context?.state === 'available'">
             <p v-if="intact" class="verdict ok">
               <i class="aw-icon aw-icon-circle-check" />
@@ -534,11 +473,7 @@ defineExpose({ reload: load })
             </p>
           </template>
           <p v-else class="verdict warn">
-            <i class="aw-icon aw-icon-triangle-alert" /> No usable context record — what this step read cannot be established.
-          </p>
-          <p class="muted">
-            The generated text itself is not reproduced here; provenance identifies it by hash
-            <code v-if="attributed.proposal.payload_hash">{{ shortHash(attributed.proposal.payload_hash) }}…</code>
+            <i class="aw-icon aw-icon-triangle-alert" /> Context record unavailable.
           </p>
         </div>
       </div>

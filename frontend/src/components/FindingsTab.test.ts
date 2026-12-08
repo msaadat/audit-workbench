@@ -146,7 +146,7 @@ describe('FindingsTab', () => {
     const wrapper = await mountTab([finding('F-1', { cause_pending: true })])
 
     const pending = wrapper.find('.narrative .pending')
-    expect(pending.text()).toContain('The report will carry this section empty')
+    expect(pending.text()).toContain('omitted from the report until recorded')
 
     await pending.find('button').trigger('click')
     expect(wrapper.findComponent({ name: 'MarkdownEditor' }).exists()).toBe(true)
@@ -205,7 +205,7 @@ describe('FindingsTab', () => {
     })])
 
     expect(wrapper.find('.verdict-bar .stale').text())
-      .toContain('has changed since the narrative was drafted')
+      .toContain('changed since drafting')
     expect(wrapper.find('.card-row .pill').text()).toBe('Changed')
 
     const reaffirm = wrapper.findAll('.verdict-bar button')
@@ -223,7 +223,7 @@ describe('FindingsTab', () => {
 
     const unlinked = await mountTab([finding('F-1', { rcm_refs: [] })])
     expect(unlinked.find('.rail .missing').text())
-      .toContain('The report cannot place this finding in a process')
+      .toContain('Not linked to an RCM risk')
   })
 
   it('offers a redraft for a lead whose narrative is still pending', async () => {
@@ -313,7 +313,7 @@ describe('FindingsTab', () => {
     expect(wrapper.find('.sev-pill').text()).toBe('High')
     expect(wrapper.find('.source-pill').text()).toContain('AI drafted')
     expect(wrapper.find('.head-edit').exists()).toBe(false)
-    expect(wrapper.find('.rail').text()).toContain('Local Polars test · DAT-1')
+    expect(wrapper.find('.rail').text()).toContain('Data test · DAT-1')
 
     await wrapper.find('.detail-head button').trigger('click')
     expect(wrapper.find('.head-edit').exists()).toBe(true)
@@ -384,8 +384,7 @@ describe('FindingsTab', () => {
 
     const banner = wrapper.find('[data-testid="consolidation-banner"]')
     expect(banner.exists()).toBe(true)
-    expect(banner.text()).toContain('1 suggested consolidation awaiting review')
-    expect(banner.text()).toContain('2 related observations can be merged into 1 finding')
+    expect(banner.text()).toContain('1 consolidation suggestion (2 observations)')
     expect(wrapper.find('[data-testid="consolidation-group"]').exists()).toBe(false)
 
     const reviewBtn = banner.findAll('button').find(btn => btn.text().includes('Review (1)'))

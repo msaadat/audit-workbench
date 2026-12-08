@@ -41,8 +41,8 @@ async function onCreated({ id, withImport }: { id: string; withImport: boolean }
 
 function remove(ws: WorkspaceListItem) {
   confirm.require({
-    header: 'Delete workspace',
-    message: `Delete "${ws.name}" and all its data files? This cannot be undone.`,
+    header: 'Delete engagement',
+    message: `Delete "${ws.name}" and all its files? This cannot be undone.`,
     icon: 'aw-icon aw-icon-triangle-alert',
     acceptProps: { label: 'Delete', severity: 'danger' },
     rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
@@ -55,7 +55,7 @@ function remove(ws: WorkspaceListItem) {
 
 function workspaceActions(ws: WorkspaceListItem): MenuItem[] {
   return [{
-    label: `Delete ${ws.name}`,
+    label: 'Delete',
     icon: 'aw-icon aw-icon-trash-2',
     command: () => remove(ws),
   }]
@@ -68,9 +68,7 @@ onMounted(load)
   <div class="page">
     <div class="home-hero">
       <div>
-        <p class="eyebrow">Engagement index</p>
-        <h1>Your audit workspaces</h1>
-        <p class="home-lede">An engagement holds the audit file — the planning memorandum, the risk and control matrix, the tests and their evidence, and the report they support. Bring in the folder and the assistant works through it with you.</p>
+        <h1>Engagements</h1>
       </div>
       <!-- One primary action per screen. While the list is empty the empty
            state below owns it; a hero button here made two. -->
@@ -84,9 +82,9 @@ onMounted(load)
       <div>
         <span class="empty-state-icon"><i class="aw-icon aw-icon-folder-open" /></span>
         <h3>Start your first engagement</h3>
-        <p>Name it, point it at the audit folder, and the assistant proposes the plan before it changes anything.</p>
+        <p>Create an engagement and import your audit folder to begin.</p>
         <Button label="New engagement" icon="aw-icon aw-icon-plus" @click="showCreate = true" />
-        <p class="empty-aside"><a href="/about.html">Why this exists <i class="aw-icon aw-icon-arrow-up-right" /></a></p>
+        <p class="empty-aside"><a href="/about.html">About <i class="aw-icon aw-icon-arrow-up-right" /></a></p>
       </div>
     </div>
 
@@ -103,7 +101,7 @@ onMounted(load)
           <p v-if="ws.description" class="desc">{{ ws.description }}</p>
           <div class="workspace-meta">
             <span><i class="aw-icon aw-icon-database" /> {{ ws.table_count }} table{{ ws.table_count === 1 ? '' : 's' }}</span>
-            <span><i class="aw-icon aw-icon-calendar" /> Created {{ ws.created || '—' }}</span>
+            <span><i class="aw-icon aw-icon-calendar" /> {{ ws.created || '—' }}</span>
           </div>
         </template>
         <template #footer>

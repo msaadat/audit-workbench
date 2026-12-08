@@ -309,12 +309,11 @@ defineExpose({ payload })
       optionValue="value"
       filter
       showClear
-      placeholder="Leave it empty for standalone document work"
+      placeholder="None (standalone)"
       :class="{ 'is-missing': isCycle && !draft.rcmId }"
     />
     <p v-if="!draft.rcmId" class="note">
-      Without an RCM row this is standalone document work: it will not count
-      towards coverage and cannot support a formal finding.
+      Standalone tests don't count toward coverage or findings.
     </p>
   </section>
 
@@ -323,16 +322,11 @@ defineExpose({ payload })
 
     <template v-if="isCycle">
       <p v-if="!isRulesetCycle && !cycleLoading" class="missing">
-        This engagement has no approved cycle ruleset, so there are no rules to
-        vouch against. Propose and approve one in the cycle rules review.
+        Approve a cycle ruleset first in Cycle rules.
       </p>
       <div v-if="isRulesetCycle" class="approved-cycle">
         <div class="approved-head">
           <strong>{{ rulesetCandidate?.cycle_label || 'Approved cycle' }}</strong>
-          <small>
-            Roles, join keys and assertions were approved in the cycle rules
-            review. Choose which rows to test.
-          </small>
         </div>
         <dl>
           <div>
@@ -507,11 +501,10 @@ defineExpose({ payload })
           <label>Seed<InputNumber v-model="draft.populationSeed" :useGrouping="false" /></label>
         </div>
         <p v-if="populationPreview" class="note">
-          This resolves to <strong>{{ populationPreview.drawn }}</strong> of
+          {{ populationPreview.drawn }} of
           {{ populationPreview.records }} record{{ populationPreview.records === 1 ? '' : 's' }}
           across {{ populationPreview.documents }} document{{ populationPreview.documents === 1 ? '' : 's' }}
-          — {{ populationPreview.full ? 'full population' : 'a sample, reported as one' }}.
-          One model call per record.
+          ({{ populationPreview.full ? 'full population' : 'sample' }}).
         </p>
       </template>
 

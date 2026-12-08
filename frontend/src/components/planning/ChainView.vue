@@ -20,7 +20,7 @@ import {
   visibleRows,
 } from './chainStatus'
 import type { ChainFilter } from './chainStatus'
-import { plural } from '../../format'
+import { plural, sentenceCase } from '../../format'
 
 /**
  * One risk, followed from the sentence it rests on to the finding it produced.
@@ -227,10 +227,8 @@ function openAnchor(item: CriterionRef) {
               </button>
             </template>
             <p v-else class="muted">
-              No cited source. The criterion reads
-              <em v-if="selected.criteria">“{{ selected.criteria }}”</em>
-              <em v-else>as unset</em>, which points at a document in prose but
-              carries no anchor to open.
+              <template v-if="selected.criteria">No cited source — criterion text only: <em>“{{ selected.criteria }}”</em></template>
+              <template v-else>No cited source.</template>
             </p>
           </div>
         </article>
@@ -253,7 +251,7 @@ function openAnchor(item: CriterionRef) {
               :key="test.id"
               class="linked"
               @click="nav.push('doc-tests', { test: test.id })"
-            ><i class="aw-icon aw-icon-file-check" /><span>{{ test.title }}</span><small>{{ test.status.replaceAll('_', ' ') }}</small></button>
+            ><i class="aw-icon aw-icon-file-check" /><span>{{ test.title }}</span><small>{{ sentenceCase(test.status) }}</small></button>
             <p v-if="!linkedDataTests.length && !linkedDocTests.length" class="muted">
               No test covers this row, so it cannot pass coverage.
             </p>

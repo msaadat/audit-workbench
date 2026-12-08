@@ -190,7 +190,7 @@ describe('DataTestsTab list', () => {
     await flushPromises()
 
     expect(wrapper.findAll('.list .group-head').map(node => node.text().replace(/\s+/g, ' ')))
-      .toEqual(['Invoice3 tests · 1 to rule'])
+      .toEqual(['Invoice3 · 1 to rule'])
     expect(wrapper.findAll('.list .mark').map(node => node.text())).toEqual(['2', '–', '–'])
     // The run's own doubt about a test is a mark on its row.
     expect(wrapper.findAll('.list .row')[2].find('.warn').exists()).toBe(true)
@@ -203,7 +203,7 @@ describe('DataTestsTab conclusion', () => {
     await flushPromises()
 
     expect(wrapper.get('.decision-state').text().replace(/\s+/g, ' '))
-      .toBe('AI suggests Ineffective · not yet concluded by you')
+      .toBe('Ineffective · AI suggestion')
     expect(wrapper.findAll('.decision-state')).toHaveLength(1)
   })
 
@@ -211,7 +211,7 @@ describe('DataTestsTab conclusion', () => {
     const wrapper = mountTab()
     await flushPromises()
 
-    expect(wrapper.get('.detail .stale').text()).toContain('recorded against an earlier run')
+    expect(wrapper.get('.detail .stale').text()).toContain('Concluded against an earlier run')
     expect(wrapper.findAll('.detail .stale')).toHaveLength(1)
   })
 
@@ -250,7 +250,7 @@ describe('DataTestsTab conclusion', () => {
     const conclude = wrapper.findAll('.decision button')
       .find(node => node.text().includes('Conclude Ineffective'))
     expect(conclude?.attributes('disabled')).toBeDefined()
-    expect(wrapper.get('.decision-hint').text()).toBe('Rule each reason in the checks to conclude')
+    expect(wrapper.get('.decision-hint').text()).toBe('Rule all reasons first')
   })
 
   it('asks for a reason before concluding on a test the run doubts', async () => {
@@ -278,7 +278,7 @@ describe('DataTestsTab conclusion', () => {
     const row = wrapper.findAll('.list .row').find(node => node.text().includes('Test DAT-B'))!
     await row.trigger('click')
     await flushPromises()
-    expect(wrapper.get('.detail-id').text()).toBe('DAT-B')
+    expect(wrapper.get('.detail-head h2').text()).toBe('Test DAT-B')
 
     // Conclude it: exactly what the auditor does behind Change.
     await wrapper.get('.change-form .select-stub').trigger('click')
@@ -286,7 +286,7 @@ describe('DataTestsTab conclusion', () => {
 
     // Choosing a value is a draft, so the narrowed list does not re-sort itself
     // out from under the record being written up.
-    expect(wrapper.get('.detail-id').text()).toBe('DAT-B')
+    expect(wrapper.get('.detail-head h2').text()).toBe('Test DAT-B')
     expect(wrapper.findAll('.list .title').some(node => node.text() === 'Test DAT-B')).toBe(true)
 
     const patch = vi.spyOn(api, 'patch').mockResolvedValue({})

@@ -117,16 +117,6 @@ const otherSources = computed(() => {
     return { type, count, label: plural(count, one, many) }
   })
 })
-const omissions = computed(() => {
-  const groups = new Map<string, number>()
-  for (const item of context.value?.omissions ?? []) {
-    const reason = /did not match|selector item limit/i.test(item.reason ?? '')
-      ? "outside this step's scope"
-      : /limit/i.test(item.reason ?? '') ? 'held back by a size limit' : 'not available'
-    groups.set(reason, (groups.get(reason) ?? 0) + 1)
-  }
-  return [...groups].map(([reason, count]) => ({ reason, count }))
-})
 
 /**
  * Whether the memorandum has been edited since the cycle was read out of it.
@@ -333,7 +323,7 @@ const runningHead = computed<SheetLine>(() => [
   'Audit planning memorandum',
 ])
 const footer = computed<SheetLine>(() => [
-  `${props.workspace.name} · workspace revision ${props.workspace.revision}`,
+  props.workspace.name,
   'Audit Workbench',
 ])
 /** The memorandum's process list is drawn as steps when it names these. */
@@ -464,7 +454,7 @@ const exportItems = computed(() => [
     <template v-else>
       <UiDocumentPage
         :entries="entries"
-        outlineLabel="On this memorandum"
+        outlineLabel="Contents"
         railWidth="18.75rem"
         :fills="editing"
       >
@@ -485,7 +475,7 @@ const exportItems = computed(() => [
 
         <template #rail>
           <section class="card">
-            <h3 class="aw-label">Where this came from</h3>
+            <h3 class="aw-label">Sources</h3>
             <template v-if="attributed">
               <button
                 v-for="document in readDocuments.slice(0, 4)"
@@ -502,47 +492,8 @@ const exportItems = computed(() => [
                 {{ plural(readDocuments.length - 4, 'more document') }}
               </p>
               <p v-for="source in otherSources" :key="source.type" class="line">{{ source.label }}</p>
-              <p v-if="context?.supplied_size" class="total aw-figure">
-                {{ plural(context.supplied_size.items, 'source') }} ·
-                {{ context.supplied_size.characters.toLocaleString() }} characters supplied
-              </p>
             </template>
-            <p v-else class="none">No context manifest was recorded for this memorandum.</p>
-          </section>
-
-          <section v-if="omissions.length" class="card">
-            <h3 class="aw-label">Not supplied</h3>
-            <p v-for="item in omissions" :key="item.reason" class="line">
-              <b class="aw-figure">{{ item.count }}</b> {{ item.count === 1 ? 'source' : 'sources' }} · {{ item.reason }}
-            </p>
-          </section>
-
-          <!-- Who wrote it and when. It was a band across the top of the
-               page restating what this column already answers — the sources it
-               read are the card above, and what was derived from it the card
-               below. -->
-          <section class="card">
-            <h3 class="aw-label">Written</h3>
-            <dl class="stats">
-              <div>
-                <dt>Drafted</dt>
-                <dd :data-tone="attributed ? 'agent' : undefined">
-                  {{ attributed ? `assistant · ${stamp(attributed.unit.finished_at)}` : 'by an auditor' }}
-                </dd>
-              </div>
-              <div v-if="planning?.updated">
-                <dt>Edited</dt>
-                <dd>{{ planning.created_by === 'user' ? 'auditor · ' : '' }}{{ stamp(planning.updated) }}</dd>
-              </div>
-              <template v-if="attributed">
-                <div><dt>Step</dt><dd>{{ attributed.unit.stage_title || attributed.unit.title }}</dd></div>
-                <div><dt>Model</dt><dd>{{ attributed.model.model }}</dd></div>
-                <div v-if="attributed.model.usage?.calls"><dt>Calls</dt><dd>{{ attributed.model.usage.calls }}</dd></div>
-                <div v-if="attributed.receipt.workspace_revision_after">
-                  <dt>Committed revision</dt><dd>{{ attributed.receipt.workspace_revision_after }}</dd>
-                </div>
-              </template>
-            </dl>
+            <p v-else class="none">Written manually.</p>
           </section>
 
           <section v-if="analytics && (analytics.state !== 'none' || memoWritten)" class="card">

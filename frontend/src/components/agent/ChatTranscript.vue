@@ -265,7 +265,6 @@ function messageTime(value: string) {
           <i v-else-if="item.kind === 'error'" class="aw-icon aw-icon-triangle-alert" />
           <MarkdownView v-if="item.role === 'assistant' && item.kind === 'text'" class="bubble-markdown" :markdown="item.content" />
           <p v-else>{{ item.content }}</p>
-          <small v-if="item.role === 'user' && item.requested_intent !== 'auto'" class="intent">{{ item.requested_intent }}</small>
         </div>
         <Button v-if="item.state === 'failed' && item.role === 'user'" label="Retry" icon="aw-icon aw-icon-refresh-cw" text size="small" @click="emit('retry', item)" />
         <details v-if="item.tool_trace?.length" class="trace">

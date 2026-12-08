@@ -21,7 +21,7 @@ import UiTestStatus from '../ui/UiTestStatus.vue'
 import UiVerdictBar from '../ui/UiVerdictBar.vue'
 import { CONTROL_CONCLUSIONS, useConclusionDraft } from './conclusionDraft'
 import type { ConclusionChanges } from './conclusionDraft'
-import { plural, pluralWord, verb } from '../../format'
+import { plural, pluralWord, sentenceCase, verb } from '../../format'
 
 const props = defineProps<{
   test: DocTest
@@ -105,23 +105,22 @@ const dispositionState = computed<DocTestDispositionState>(
   () => (disposition.value.state ?? 'pending') as DocTestDispositionState,
 )
 const isStale = computed(() => Boolean(disposition.value.stale))
-const hasRun = computed(() => !['not_run', 'stale'].includes(evaluationState.value))
 
 /* ---- The verdict bar ---------------------------------------------------- */
 
 /** What the run found, in its own voice: a fact about the evidence. */
 const RUN_LEAD: Record<string, string> = {
-  passed: 'The run found no exception',
-  failed: 'The run found an exception',
-  inconclusive: 'The run could not settle this',
-  agent_checked: 'The run has not finished settling this',
-  incomplete: 'The run could not complete this',
-  needs_review: 'The run left this for review',
-  not_run: 'This item has not been run',
-  stale: 'The run behind this item is out of date',
+  passed: 'No exception',
+  failed: 'Exception found',
+  inconclusive: 'Inconclusive',
+  agent_checked: 'Inconclusive',
+  incomplete: 'Incomplete',
+  needs_review: 'Needs review',
+  not_run: 'Not run',
+  stale: 'Stale',
 }
 const runLead = computed(() => RUN_LEAD[evaluationState.value]
-  ?? `The run recorded ${evaluationState.value.replaceAll('_', ' ')}`)
+  ?? sentenceCase(evaluationState.value))
 const verdictTone = computed<'ok' | 'warn' | 'bad' | 'neutral'>(() => ({
   passed: 'ok' as const,
   failed: 'bad' as const,
@@ -136,16 +135,15 @@ const ranAt = computed(() => (evaluation.value.ran_at
 /** Only a live call counts. A stale one stands on the record, not as current. */
 const settled = computed(() => dispositionState.value !== 'pending' && !isStale.value)
 const CALL_PHRASE: Record<string, string> = {
-  confirmed: 'You confirmed this',
-  exception: 'You recorded an exception',
-  needs_review: 'You left this for review',
+  confirmed: 'Confirmed',
+  exception: 'Exception',
+  needs_review: 'Needs review',
 }
 const calledOn = computed(() => (disposition.value.at
   ? new Date(disposition.value.at).toLocaleDateString()
   : null))
 const staleSentence = computed(() => (isStale.value
-  ? 'The evidence or procedure changed after your sign-off, so it no longer counts '
-    + 'as current. Run the item again, then record your call.'
+  ? 'Evidence or procedure changed since sign-off — re-run and update ruling.'
   : undefined))
 
 // Every call stays available at all times. Gating them on the runner's verdict
@@ -341,7 +339,7 @@ onMounted(() => { void focusAssertion() })
           <span v-if="test.created_by === 'agent'" class="ai-badge">
             <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI authored
           </span>
-          {{ kindLabel[test.kind ?? ''] ?? 'Document work' }} · <span class="item-id">{{ item.id }}</span>
+          {{ kindLabel[test.kind ?? ''] ?? 'Document work' }}
         </p>
         <h2>{{ item.label || test.title || item.id }}</h2>
         <p v-if="test.title && test.title !== item.label" class="context">Test: {{ test.title }}</p>
@@ -382,11 +380,10 @@ onMounted(() => { void focusAssertion() })
 
         <template #recorded>
           <template v-if="!settled">
-            Your call is not recorded.
-            <template v-if="!isStale && hasRun"> Agree with the run, or record a different one.</template>
+            No ruling recorded.
           </template>
           <template v-else>
-            {{ CALL_PHRASE[dispositionState] ?? 'You recorded a call' }}<template v-if="calledOn"> on {{ calledOn }}</template>.
+            {{ CALL_PHRASE[dispositionState] ?? 'Ruled' }}<template v-if="calledOn"> · {{ calledOn }}</template>
             <span v-if="disposition.note" class="quoted">“{{ disposition.note }}”</span>
           </template>
         </template>
@@ -414,7 +411,7 @@ onMounted(() => { void focusAssertion() })
                 {{ disposition.note ? 'Edit reason' : 'Add a reason' }}
               </button>
               <button type="button" class="link" :disabled="busy" @click="emit('setState', 'pending')">
-                Clear my call
+                Clear
               </button>
             </p>
           </div>
@@ -459,8 +456,7 @@ onMounted(() => { void focusAssertion() })
       <p class="instruction">{{ item.instruction || 'No instruction was recorded for this item.' }}</p>
       <UiAdvancedSection
         v-if="item.question"
-        title="Question as put to the model"
-        description="The instruction as the runner phrased it"
+        title="Raw prompt"
       >
         <p class="question">{{ item.question }}</p>
       </UiAdvancedSection>
@@ -572,7 +568,7 @@ onMounted(() => { void focusAssertion() })
             {{ comparison.role ?? comparison.side ?? 'Comparison' }}
             <template v-if="comparison.document_id"> · {{ documentTitle(String(comparison.document_id)) }}</template>
           </span>
-          <code>{{ comparison.verdict ?? comparison.state ?? '—' }}</code>
+          <span class="comparison-verdict">{{ sentenceCase(String(comparison.verdict ?? comparison.state ?? '')) || '—' }}</span>
           <span class="path">
             {{ comparisonRecordIds(comparison) || plural(comparisonEntryCount(comparison), 'value') }}
           </span>

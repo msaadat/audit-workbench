@@ -73,15 +73,6 @@ const selected = computed(() => analyses.value.find(item => item.id === selected
 const outstanding = computed(() => analyses.value.filter(isOutstanding))
 const assistantUnavailable = computed(() => agent.isActive.value || assistantChat.state.busy)
 
-const aiAnalysisSummary = computed(() => {
-  const total = analyses.value.length
-  if (!total) return null
-  const aiCount = analyses.value.filter(item => item.source === 'ai').length
-  const runCount = analyses.value.filter(item => Boolean(item.last_result && !item.last_result.error)).length
-  const withExceptions = analyses.value.filter(item => (item.last_result?.exception_count ?? 0) > 0).length
-  return { total, aiCount, runCount, withExceptions }
-})
-
 /** The lanes, the chips and the whole filter vocabulary, from one tally. */
 const status = computed(() => analysisStatus(analyses.value))
 
@@ -364,10 +355,6 @@ function fail(summaryText: string, error: unknown) {
     <header class="page-head">
       <div class="head-copy">
         <h1>Analysis</h1>
-        <span v-if="aiAnalysisSummary && aiAnalysisSummary.aiCount" class="ai-corpus-pill">
-          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          {{ plural(aiAnalysisSummary.aiCount, 'AI procedure') }} · {{ aiAnalysisSummary.runCount }} run locally<template v-if="aiAnalysisSummary.withExceptions"> · {{ aiAnalysisSummary.withExceptions }} flagged</template>
-        </span>
       </div>
       <span class="grow" />
       <template v-if="analyses.length">
@@ -392,15 +379,15 @@ function fail(summaryText: string, error: unknown) {
           @click="runOutstanding"
         />
         <Button
-          v-else-if="view === 'summary'"
-          :label="hasSummary ? 'Regenerate' : 'Write the summary'"
+          v-else-if="view === 'summary' && !hasSummary"
+          label="Write summary"
           icon="aw-icon aw-icon-sparkles"
           size="small"
           :disabled="assistantUnavailable"
           @click="writeSummary()"
         />
         <Button
-          v-else
+          v-else-if="view !== 'summary'"
           label="Analyse with assistant"
           icon="aw-icon aw-icon-sparkles"
           size="small"

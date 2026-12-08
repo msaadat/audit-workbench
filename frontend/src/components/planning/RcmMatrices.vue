@@ -222,7 +222,7 @@ function remove() {
   if (!target || target.default) return
   confirm.require({
     header: `Delete ${target.title}?`,
-    message: 'The matrix is removed. It must hold no rows: move or remove them first.',
+    message: 'The matrix must hold no rows: move or remove them first.',
     acceptProps: { label: 'Delete', severity: 'danger', outlined: true },
     rejectProps: { label: 'Cancel', severity: 'secondary', text: true },
     accept: async () => {
@@ -238,7 +238,7 @@ function remove() {
 }
 
 const menu = computed(() => [
-  { label: 'Import a workbook into this matrix', icon: 'aw-icon aw-icon-upload', command: () => importInput.value?.click() },
+  { label: 'Import workbook', icon: 'aw-icon aw-icon-upload', command: () => importInput.value?.click() },
   ...(current.value && !current.value.default
     ? [
         { label: 'Edit details', icon: 'aw-icon aw-icon-pencil', command: openRename },
@@ -266,9 +266,7 @@ const menu = computed(() => [
       >{{ entry.title }} <span class="aw-figure">{{ entry.rows }}</span></button>
     </div>
     <span v-if="current && !current.default" class="aw-type-meta">{{
-      current.drafted
-        ? 'Drafted by the agent, for what its description names.'
-        : 'Imported or written by hand; nothing in a workflow drafts it.'
+      current.drafted ? 'AI-drafted' : 'Manual'
     }}</span>
     <span class="grow" />
     <UiOverflowMenu :items="menu" tooltip="Matrix actions" />
@@ -278,7 +276,7 @@ const menu = computed(() => [
   <Dialog
     v-model:visible="editOpen"
     modal
-    :header="editMode === 'create' ? 'New risk and control matrix' : 'Edit the matrix'"
+    :header="editMode === 'create' ? 'New matrix' : 'Edit matrix'"
     :closable="!busy"
     :style="{ width: 'min(32rem, 96vw)' }"
   >
@@ -295,8 +293,8 @@ const menu = computed(() => [
         </div>
         <span class="aw-type-meta">{{
           drafted
-            ? 'The agent drafts its cycle and rows from the memorandum, for what the description names, the next time the plan is drafted.'
-            : 'Nothing in a workflow writes it: import a workbook or add rows yourself.'
+            ? 'Assistant drafts cycle and rows on the next plan run.'
+            : 'Manual or imported; not overwritten by workflows.'
         }}</span>
       </div>
       <label class="field">
@@ -334,8 +332,8 @@ const menu = computed(() => [
         />
         <span class="aw-type-meta">{{
           drafted
-            ? 'Drafting reads only these. A list left empty covers every one; with no memo named, it draws on the memos written over its tables.'
-            : 'What it is about. A list left empty covers every one.'
+            ? 'Leave blank to include all (memos default to selected tables).'
+            : 'Leave blank to include all.'
         }}</span>
       </div>
       <div v-if="editMode === 'create' && !drafted" class="field">
@@ -350,7 +348,7 @@ const menu = computed(() => [
             severity="secondary"
             @click="workbookInput?.click()"
           />
-          <span class="aw-type-meta">Optional. Needs a risk column; the export's columns are read where present.</span>
+          <span class="aw-type-meta">Optional (.xlsx/.csv with a Risk column).</span>
         </div>
       </div>
     </div>
@@ -368,15 +366,12 @@ const menu = computed(() => [
   <Dialog
     v-model:visible="stagesOpen"
     modal
-    header="Stages of this matrix"
+    header="Matrix stages"
     :closable="!busy"
     :style="{ width: 'min(32rem, 96vw)' }"
   >
     <div class="edit">
-      <p class="aw-type-meta">
-        One step per line, in the order the cycle runs. A row whose process names
-        no step is shown outside the cycle.
-      </p>
+      <p class="aw-type-meta">One step per line, in cycle order.</p>
       <Textarea v-model="stagesText" rows="8" auto-resize aria-label="Stages" class="stages" />
     </div>
     <template #footer>

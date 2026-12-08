@@ -128,7 +128,6 @@ watch(agent.isActive, (active) => {
 onUnmounted(() => window.clearInterval(ticker))
 
 const stages = computed(() => data.value?.stages ?? [])
-const totals = computed(() => data.value?.totals ?? null)
 
 /**
  * `2h 14m`, `47s`. Sub-minute work is stated in seconds rather than rounded to
@@ -472,25 +471,6 @@ const leadStage = computed(
  * The strip above draws what the engagement holds; what it cost to get there
  * is a footnote, and reads as one.
  */
-const totalLine = computed(() => {
-  const value = totals.value
-  if (!value) return ''
-  const parts: string[] = []
-  if (value.elapsed_ms !== null) parts.push(`${duration(value.elapsed_ms)} of assistant time`)
-  if (value.runs) parts.push(plural(value.runs, 'run'))
-  if (value.attempts > value.work_products) {
-    parts.push(`${plural(value.attempts, 'attempt')} at ${plural(value.runs_that_filed, 'stage')}`)
-  }
-  return parts.join(' · ')
-})
-
-// A run that committed nothing filed nothing. Stating it is more honest than a
-// record that silently drops a third of the history.
-const quietRuns = computed(() => {
-  const value = totals.value
-  return value ? Math.max(0, value.runs - value.runs_that_filed) : 0
-})
-
 /* --- the phases the record is drawn in ------------------------------------- */
 
 type PhaseState = 'done' | 'current' | 'later'
@@ -839,7 +819,6 @@ const viewGroups = computed<RecordPhaseGroup[]>(() =>
     <div class="bar">
       <div class="bar-title">
         <h2>Engagement record</h2>
-        <span v-if="layout !== 'phases'" class="subtitle">Local Polars compute · Human-gated sign-off</span>
       </div>
       <span v-if="data?.refreshing" class="updating" role="status">
         <i class="aw-icon aw-icon-spin aw-icon-loader-circle" aria-hidden="true" />Updating status…
@@ -893,7 +872,7 @@ const viewGroups = computed<RecordPhaseGroup[]>(() =>
       v-else-if="!stages.length"
       icon="aw-icon aw-icon-book-open"
       title="No stages to show"
-      detail="The engagement plan could not be read, so there is nothing to lay out yet."
+      description="The engagement plan could not be loaded."
     />
 
     <template v-else>
@@ -1143,13 +1122,6 @@ const viewGroups = computed<RecordPhaseGroup[]>(() =>
           </div>
         </section>
       </section>
-
-      <!-- What the engagement cost is bookkeeping; the Phases layout leaves it to Debug. -->
-      <footer v-if="layout !== 'phases'" class="summary">
-        <span>{{ totalLine }}</span>
-        <span class="grow"></span>
-        <span v-if="quietRuns" class="quiet">{{ plural(quietRuns, 'run') }} filed nothing</span>
-      </footer>
     </template>
   </div>
 </template>

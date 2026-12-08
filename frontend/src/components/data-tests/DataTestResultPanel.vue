@@ -125,15 +125,15 @@ const libraryTest = computed(() => {
  */
 const sourceLine = computed(() => {
   const r = reading.value
-  const over = r.population ? `all ${r.population.toLocaleString()} ${r.noun}` : 'every row'
+  const over = r.population ? `${r.population.toLocaleString()} ${r.noun}` : 'all rows'
   if (props.test.engine !== 'polars') {
-    return `A library test${libraryTest.value ? ` (${libraryTest.value})` : ''}, run on this machine over ${over}.`
+    return `Library test${libraryTest.value ? ` · ${libraryTest.value}` : ''} · ${over}`
   }
   const count = r.checks.length
   const what = `${count} ${count === 1 ? 'check' : 'checks'}`
   return props.test.created_by === 'agent'
-    ? `${what} written by the AI as code, run on this machine over ${over}. No rows went to the AI.`
-    : `${what} written as code, run on this machine over ${over}.`
+    ? `${what} · AI authored · ${over}`
+    : `${what} · ${over}`
 })
 
 const view = ref<'check' | 'record'>('check')
@@ -179,7 +179,7 @@ const doubtedNote = computed(() => {
   const doubted = r.checks.filter(check => check.doubted)
   if (!doubted.length || r.truncated) return ''
   const names = doubted.map(check => check.number).join(' and ')
-  return `not counting check ${names}, which the run doubts`
+  return `excl. check ${names} (flagged)`
 })
 
 const moreOpen = ref(false)
@@ -212,14 +212,14 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
       <p class="source-line">
         <i v-if="test.created_by === 'agent'" class="aw-icon aw-icon-sparkles" aria-hidden="true" />
         <span>{{ sourceLine }}</span>
-        <button v-if="test.engine === 'polars'" type="button" class="link edit-code" @click="emit('edit-code')">Edit the code</button>
+        <button v-if="test.engine === 'polars'" type="button" class="link edit-code" @click="emit('edit-code')">Edit code</button>
       </p>
 
       <!-- What the runner could not vouch for, where it names no one check.
            The warnings about a check sit on that check. -->
       <div v-if="generalWarnings.length || test.semantic_review" class="warnings">
         <template v-if="generalWarnings.length">
-          <p class="aw-label">Before relying on this result</p>
+          <p class="aw-label">Warnings</p>
           <ul>
             <li v-for="issue in generalWarnings" :key="issue">{{ issue }}</li>
           </ul>
@@ -234,17 +234,16 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
          conclude over. Without this the test is stranded: it cannot be released
          and nobody could say why the failure does not matter. -->
     <div v-if="needsSemanticReview" class="warnings" data-blocking="true">
-      <p class="aw-label">This run produced no usable evidence</p>
+      <p class="aw-label">No usable evidence</p>
       <p class="warn-body">
-        Run it again once the definition or the data is fixed, or record that you
-        have read what went wrong and it does not stand against the control.
+        Fix the definition or data and re-run, or mark this reviewed.
       </p>
       <button v-if="!reviewing" type="button" class="link" @click="reviewing = true">
-        I have reviewed this and it does not invalidate the result
+        Mark reviewed
       </button>
       <form v-else class="review" @submit.prevent="commitReview">
         <label>
-          Why this does not invalidate the result <span class="optional">(optional)</span>
+          Note <span class="optional">(optional)</span>
           <textarea v-model="reviewNote" rows="2" />
         </label>
         <span class="review-actions">

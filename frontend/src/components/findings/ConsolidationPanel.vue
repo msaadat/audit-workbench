@@ -117,18 +117,18 @@ function consolidate() {
 const basisState = computed(() => {
   const payload = props.payload
   if (!payload) return null
-  if ((payload.candidates ?? 0) < 2) return { tone: 'idle', text: 'Consolidation needs at least two exceptions.' }
+  if ((payload.candidates ?? 0) < 2) return { tone: 'idle', text: 'Needs at least two exceptions.' }
   if (payload.current) {
     return groups.value.length
-      ? { tone: 'warn', text: `${plural(groups.value.length, 'suggested consolidation')} awaiting a decision. Until then their exceptions are drafted separately.` }
-      : { tone: 'ok', text: decided.value.length ? 'Every suggestion has been decided. Suggestions current.' : 'The exceptions have been reviewed: each stands on its own.' }
+      ? { tone: 'warn', text: `${plural(groups.value.length, 'suggestion')} awaiting review.` }
+      : { tone: 'ok', text: decided.value.length ? 'All suggestions reviewed.' : 'No overlaps found.' }
   }
-  if ((payload.groupable ?? 0) < 2) return { tone: 'ok', text: 'Every exception is drafted or grouped; nothing is left to review.' }
+  if ((payload.groupable ?? 0) < 2) return { tone: 'ok', text: 'Nothing left to review.' }
   return {
     tone: 'warn',
     text: payload.stale_suggestion
-      ? 'Exceptions changed since the last consolidation review — refresh the suggestions.'
-      : 'The exceptions have not been reviewed for consolidation.',
+      ? 'Exceptions changed — refresh suggestions.'
+      : 'Exceptions not yet reviewed for consolidation.',
   }
 })
 </script>
@@ -189,7 +189,7 @@ const basisState = computed(() => {
           <dt>Shared records</dt>
           <dd>
             <span v-for="entry in sharedEntries(group)" :key="entry.key" class="shared">
-              <span class="key">{{ entry.key }}</span> {{ entry.ids.join(', ') }}
+              <span class="key">{{ entry.key }}</span> {{ entry.ids.slice(0, 5).join(', ') }}<template v-if="entry.ids.length > 5"> +{{ entry.ids.length - 5 }} more</template>
             </span>
           </dd>
         </template>
@@ -210,8 +210,8 @@ const basisState = computed(() => {
         <dd>{{ group.rationale }}</dd>
       </dl>
 
-      <p v-if="confirmedIn(group)" class="note">A confirmed finding is in this group. Accepting merges it and leaves the combined finding unconfirmed.</p>
-      <p v-else-if="draftedIn(group)" class="note">{{ plural(draftedIn(group), 'member is', 'members are') }} already drafted. Accepting merges the drafts and redrafts the lead from every member.</p>
+      <p v-if="confirmedIn(group)" class="note">Includes a confirmed finding — merging resets confirmation.</p>
+      <p v-else-if="draftedIn(group)" class="note">Merges existing drafts and redrafts the lead.</p>
 
       <div class="actions">
         <Button label="Accept" icon="aw-icon aw-icon-check" size="small" :disabled="busy" @click="accept(group)" />
@@ -222,7 +222,6 @@ const basisState = computed(() => {
     <article v-if="manual" class="card manual" data-testid="consolidation-manual">
       <div class="card-head">
         <span class="chip" data-relation="manual">Consolidate selected</span>
-        <span class="basis">Pick the findings that report one issue, then the one that leads.</span>
       </div>
       <Listbox
         v-model="manualChoice.ids"

@@ -130,7 +130,7 @@ describe('CycleRulesetReview', () => {
     const wrapper = render()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Reaches per value (p95)')
+    expect(wrapper.text()).toContain('Fan-out (p95)')
     expect(wrapper.text()).toContain('Unmatched')
   })
 

@@ -192,7 +192,7 @@ function remove(index: number) {
 
 <template>
   <section class="attributes">
-    <div class="heading"><div><strong>Control attributes</strong><small>A transaction-cycle requirement states what must agree, written against the fields this engagement's documents carry.</small></div><Button label="Add attribute" icon="aw-icon aw-icon-plus" size="small" outlined @click="add" /></div>
+    <div class="heading"><div><strong>Control attributes</strong></div><Button label="Add attribute" icon="aw-icon aw-icon-plus" size="small" outlined @click="add" /></div>
     <article v-for="(attribute, index) in modelValue" :key="index" class="attribute">
       <label>Key<InputText :modelValue="attribute.key" @update:modelValue="replace(index, { key: $event })" /></label>
       <label>Assertion<Select :modelValue="attribute.assertion" :options="assertions" @update:modelValue="replace(index, { assertion: $event })" /></label>
@@ -203,16 +203,11 @@ function remove(index: number) {
         <div class="comparison-heading">
           <div>
             <strong>What must agree</strong>
-            <small>
-              Every generated cycle test must assert exactly these, so a
-              comparison that is merely nearby proves something else.
-            </small>
           </div>
           <Button label="Add comparison" icon="aw-icon aw-icon-plus" size="small" outlined :disabled="!documentTypeOptions.length" @click="addComparison(index)" />
         </div>
         <small v-if="!documentTypeOptions.length" class="warn">
-          No document type has an induced schema yet, so there are no fields to
-          write a requirement against. Classify and induce first.
+          No document schemas induced yet. Classify and induce documents first.
         </small>
         <article v-for="(comparison, comparisonIndex) in comparisons(attribute)" :key="comparisonIndex" class="comparison">
           <label>Key<InputText :modelValue="comparison.key" @update:modelValue="replaceComparison(index, comparisonIndex, { key: String($event) })" /></label>
@@ -230,14 +225,11 @@ function remove(index: number) {
             <label>Right field<Select :modelValue="comparison.right.field" :options="schemaFieldOptions(comparison.right.document_type)" optionLabel="label" optionValue="value" filter @update:modelValue="setOperand(index, comparisonIndex, 'right', { field: String($event) })" /></label>
             <span />
           </template>
-          <label class="wide">What these fields must show<InputText :modelValue="comparison.rationale ?? ''" @update:modelValue="replaceComparison(index, comparisonIndex, { rationale: String($event) })" /></label>
+          <label class="wide">Rationale<InputText :modelValue="comparison.rationale ?? ''" @update:modelValue="replaceComparison(index, comparisonIndex, { rationale: String($event) })" /></label>
           <Button icon="aw-icon aw-icon-trash-2" label="Remove comparison" text severity="danger" size="small" @click="removeComparison(index, comparisonIndex)" />
         </article>
         <small v-if="!comparisons(attribute).length && documentTypeOptions.length" class="note">
-          Which fields must agree is decided by the cycle design, against this
-          engagement's own documents. State them here to settle it yourself; leave
-          them unstated and the cycle design will, or will report that no field
-          these documents carry can answer the requirement.
+          Optional — leave blank to let cycle design infer comparisons.
         </small>
       </section>
 

@@ -169,7 +169,7 @@ function clear(label: string) {
         <span class="tally aw-figure" :data-open="openRows > 0">
           {{ plural(profile.reasons.length, 'reason') }}<template v-if="openRows">
             · {{ openRows }} {{ openRows === 1 ? 'row' : 'rows' }} still open</template>
-          <template v-else> · all accepted</template>
+          <template v-else> · all explained</template>
         </span>
       </p>
 
@@ -193,20 +193,14 @@ function clear(label: string) {
             </span>
           </button>
 
-          <!-- One line, whatever the state: what was decided, and what
-               qualifies it. The old block stacked a verdict word, a staleness
-               note, an authorship note and a quoted reason as four rows. -->
-          <p class="ruling-line">
+          <p v-if="state(reason.label) !== 'pending' || ruling(reason.label)?.stale" class="ruling-line">
             <template v-if="state(reason.label) === 'pending'">
-              Not ruled on.
-              <span v-if="ruling(reason.label)?.stale" class="qualifier">
-                An earlier ruling was made against evidence that has since changed.
-              </span>
+              <span class="qualifier">Previous ruling is stale.</span>
             </template>
             <template v-else>
               <b :data-state="state(reason.label)">{{ RULING_LABELS[state(reason.label)] }}</b>
               <span v-if="ruling(reason.label)?.source === 'agent'" class="by-agent">
-                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /> suggested by the AI; not yet ruled by you.
+                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /> AI suggestion
               </span>
               <span v-else-if="ruling(reason.label)?.note" class="quoted">
                 “{{ ruling(reason.label)?.note }}”
@@ -233,12 +227,9 @@ function clear(label: string) {
           >{{ option.label }}</button>
         </span>
 
-        <!-- Accepting retires exceptions from the control conclusion, so the
-             note is worth asking for. Asked for, not required: an auditor who
-             has decided can record it and write the reasoning up afterwards. -->
         <form v-if="noting === reason.label" class="accept" @submit.prevent="commitAccept">
           <label>
-            Why these rows are explained, not a control failure <span class="optional">(optional)</span>
+            Explanation <span class="optional">(optional)</span>
             <textarea v-model="note" rows="2" />
           </label>
           <span class="accept-actions">
@@ -249,7 +240,7 @@ function clear(label: string) {
       </article>
 
       <p v-if="selected" class="filtered">
-        Showing the {{ plural(rows.length, 'row') }} that failed on “{{ selected }}”.
+        Filtered to “{{ selected }}” ({{ plural(rows.length, 'row') }}).
         <button type="button" class="link" @click="selected = null">Show all</button>
       </p>
     </div>
@@ -263,15 +254,12 @@ function clear(label: string) {
         expandable
         scrollHeight="22rem"
       />
-      <p v-if="withheldColumns > 0 || truncated > 0 || profile.row_count !== profile.record_count" class="note">
+      <p v-if="withheldColumns > 0 || truncated > 0" class="note">
         <template v-if="withheldColumns > 0">
-          Open a row for the other {{ plural(withheldColumns, 'field') }} of the record.
-        </template>
-        <template v-if="profile.row_count !== profile.record_count">
-          A record that fails more than one check returns one row per check.
+          Expand a row for {{ plural(withheldColumns, 'more field') }}.
         </template>
         <template v-if="truncated > 0">
-          The stored result keeps the first {{ frame.rows.length }} rows; {{ truncated }} more are counted above but not listed.
+          Showing first {{ frame.rows.length }} of {{ frame.rows.length + truncated }} rows.
         </template>
       </p>
     </div>

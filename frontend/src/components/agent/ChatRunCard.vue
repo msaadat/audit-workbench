@@ -50,9 +50,12 @@ const runElapsedMs = computed(() => {
 // Status, counts and elapsed on one line. While the run is working the phase
 // and its timer are stated directly above the card, so repeating them here just
 // gave the same wait two labels and two clocks.
+const hasStatusTag = computed(
+  () => props.projection.status === 'failed' || props.projection.status === 'completed_with_failures',
+)
 const subline = computed(() => {
   const label = props.projection.status_label || props.projection.status.replaceAll('_', ' ')
-  const parts = [label]
+  const parts = hasStatusTag.value ? [] : [label]
   const activity = (props.projection.current_activity || '').trim()
   if (!working.value && activity && activity !== props.projection.status.replaceAll('_', ' ')) {
     parts.push(activity)

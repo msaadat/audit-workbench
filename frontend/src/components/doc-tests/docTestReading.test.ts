@@ -53,7 +53,7 @@ describe('rulings', () => {
 describe('coverageSentence', () => {
   it('says how little a targeted test reached', () => {
     expect(coverageSentence({ population_rows: 41, selected_rows: 1, selection_basis: 'evidence_linked' }, 'DEAL_ID'))
-      .toBe('1 of the 41 deals was tested: the only one with its documents on file. This is not a sample, so it says nothing about the other 40.')
+      .toBe('Tested 1 of 41 deals (evidence-linked, not a sample; 40 untested).')
     expect(coverageSentence({ population_rows: 4, selected_rows: 4 }, 'DEAL_ID')).toBe('All 4 deals were tested.')
     expect(coverageSentence({}, 'DEAL_ID')).toBe('')
   })
@@ -85,9 +85,9 @@ describe('the list', () => {
     const rcm = [{ id: 'RCM-A', process: 'Pay' }, { id: 'RCM-B', process: 'Order' }] as unknown as RcmRow[]
     const groups = groupByStage(rows, rcm, ['Order', 'Pay'])
     expect(groups.map(group => [group.stage, group.rows.map(row => row.id), group.summary])).toEqual([
-      ['Order', ['B'], '1 test · 1 to rule'],
-      ['Pay', ['A'], '1 test'],
-      ['Not linked to a risk', ['C'], '1 test'],
+      ['Order', ['B'], '1 · 1 to rule'],
+      ['Pay', ['A'], '1'],
+      ['Not linked to a risk', ['C'], '1'],
     ])
   })
 })

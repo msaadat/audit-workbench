@@ -263,7 +263,7 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
       key: 'reporting',
       label: 'Reporting',
       options: [
-        { key: 'unconfirmed', label: 'Not confirmed', value: counts.unconfirmed.length, tone: 'warn' },
+        { key: 'unconfirmed', label: 'Unconfirmed', value: counts.unconfirmed.length, tone: 'warn' },
         { key: 'confirmed', label: 'Confirmed', value: counts.confirmed, tone: 'ok' },
       ],
     },
@@ -271,25 +271,25 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
       key: 'support',
       label: 'Support',
       options: [
-        { key: 'no_rcm_link', label: 'Not linked to a risk', value: counts.noRcmLink, tone: 'bad' },
+        { key: 'no_rcm_link', label: 'No risk', value: counts.noRcmLink, tone: 'bad' },
         { key: 'no_evidence', label: 'No evidence', value: counts.noEvidence, tone: 'bad' },
-        { key: 'evidence_warning', label: 'Evidence moved', value: counts.evidenceWarnings, tone: 'bad' },
-        { key: 'no_test_link', label: 'Not linked to a test', value: counts.noTestLink, tone: 'warn' },
+        { key: 'evidence_warning', label: 'Stale evidence', value: counts.evidenceWarnings, tone: 'bad' },
+        { key: 'no_test_link', label: 'No test', value: counts.noTestLink, tone: 'warn' },
       ],
     },
     {
       key: 'follow_up',
       label: 'Follow-up',
       options: [
-        { key: 'cause_pending', label: 'Root cause pending', value: counts.causePending, tone: 'warn' },
-        { key: 'no_response', label: 'No management response', value: counts.responseMissing, tone: 'warn' },
+        { key: 'cause_pending', label: 'Cause pending', value: counts.causePending, tone: 'warn' },
+        { key: 'no_response', label: 'No response', value: counts.responseMissing, tone: 'warn' },
       ],
     },
     {
       key: 'authorship',
       label: 'Authorship',
       options: [
-        { key: 'agent_authored', label: 'Drafted by the assistant', value: counts.agentAuthored, tone: 'neutral' },
+        { key: 'agent_authored', label: 'AI drafted', value: counts.agentAuthored, tone: 'neutral' },
       ],
     },
   ]
@@ -315,12 +315,12 @@ export function findingsStatus(items: AuditFinding[]): StatusModel {
  */
 export const FINDING_CHIPS: ReviewChip[] = [
   { filter: 'unconfirmed', tone: 'warn', label: 'Unconfirmed' },
-  { filter: 'no_rcm_link', tone: 'bad', label: 'Not linked to a risk' },
+  { filter: 'no_rcm_link', tone: 'bad', label: 'No risk' },
   { filter: 'no_evidence', tone: 'bad', label: 'No evidence' },
-  { filter: 'evidence_warning', tone: 'bad', label: 'Evidence moved' },
-  { filter: 'cause_pending', tone: 'warn', label: 'Root cause pending' },
-  { filter: 'no_response', tone: 'warn', label: 'No management response' },
-  { filter: 'agent_authored', tone: 'agent', label: 'Drafted by the assistant' },
+  { filter: 'evidence_warning', tone: 'bad', label: 'Stale evidence' },
+  { filter: 'cause_pending', tone: 'warn', label: 'Cause pending' },
+  { filter: 'no_response', tone: 'warn', label: 'No response' },
+  { filter: 'agent_authored', tone: 'agent', label: 'AI drafted' },
 ]
 
 /**

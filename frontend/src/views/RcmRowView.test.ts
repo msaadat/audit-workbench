@@ -154,7 +154,7 @@ describe('RcmRowView', () => {
 
     expect(wrapper.get('h1').text()).toBe('A risk statement.')
     expect(wrapper.findAll('.ui-tab').map(node => node.text().replace(/\s+/g, ' ')))
-      .toEqual(['Definition', 'Attributes 1', 'Tests 1 · 2 exc', 'Working paper', 'Where this came from'])
+      .toEqual(['Definition', 'Attributes 1', 'Tests 1 · 2 exc', 'Working paper', 'Provenance'])
     // The open-exception badge is what makes the tab worth reading first.
     expect(wrapper.findAll('.ui-tab__badge')[1].attributes('data-tone')).toBe('bad')
   })
@@ -191,8 +191,8 @@ describe('RcmRowView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.get('.conclusion').text()).toContain('Conclusion: Ineffective')
-    expect(wrapper.get('.by-agent').text()).toContain('reviewed with the matrix')
+    expect(wrapper.get('.conclusion').text()).toContain('Ineffective')
+    expect(wrapper.get('.by-agent').text()).toContain('matrix unreviewed')
     expect(wrapper.findAll('.conclusion button')).toHaveLength(0)
     expect(wrapper.text()).not.toContain('Reviewed by an auditor')
   })

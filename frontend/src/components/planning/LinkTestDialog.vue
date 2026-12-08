@@ -62,7 +62,6 @@ const matches = computed(() => {
 /** Unlinked tests first: an exploratory test is the likeliest thing to adopt. */
 const unlinked = computed(() => matches.value.filter(entry => !entry.rcmId))
 const elsewhere = computed(() => matches.value.filter(entry => entry.rcmId))
-const alreadyHere = computed(() => entries.value.filter(entry => entry.rcmId === props.rcmId).length)
 
 function fail(summary: string, error: unknown) {
   toast.add({
@@ -133,22 +132,21 @@ async function link() {
   <Dialog
     v-model:visible="visible"
     modal
-    :header="`Link an existing test to ${rcmId}`"
+    :header="`Link test to ${rcmId}`"
     :style="{ width: 'min(46rem, 94vw)' }"
   >
     <div class="link-body">
-      <InputText v-model="query" placeholder="Search tests by title, objective or id" size="small" />
+      <InputText v-model="query" placeholder="Search tests…" size="small" />
 
-      <p v-if="loading" class="muted">Loading the registers…</p>
+      <p v-if="loading" class="muted">Loading tests…</p>
       <p v-else-if="!available.length" class="muted">
-        There is no other test to link.
-        <template v-if="alreadyHere">Every test in the engagement is already on this row.</template>
+        No other tests available.
       </p>
-      <p v-else-if="!matches.length" class="muted">No test matches that search.</p>
+      <p v-else-if="!matches.length" class="muted">No matching tests.</p>
 
       <div v-else class="groups">
         <section v-if="unlinked.length">
-          <p class="aw-label">Not linked to a row · {{ unlinked.length }}</p>
+          <p class="aw-label">Unlinked · {{ unlinked.length }}</p>
           <button
             v-for="entry in unlinked"
             :key="entry.key"
@@ -169,7 +167,7 @@ async function link() {
              written against the wrong row is the other half of this gap —
              but the move is stated, not implied. -->
         <section v-if="elsewhere.length">
-          <p class="aw-label">Linked to another row · {{ elsewhere.length }}</p>
+          <p class="aw-label">Linked elsewhere · {{ elsewhere.length }}</p>
           <button
             v-for="entry in elsewhere"
             :key="entry.key"
@@ -189,7 +187,7 @@ async function link() {
       </div>
 
       <p v-if="selected?.rcmId" class="warn">
-        This test covers {{ selected.rcmId }}. Linking it here moves it; that row loses the coverage.
+        Moves this test from {{ selected.rcmId }} to {{ rcmId }}.
       </p>
     </div>
 

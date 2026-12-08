@@ -80,8 +80,8 @@ const sections = computed(() => {
            it: while the cause is pending there is nothing else true to say
            there, and the report carries the section empty. -->
       <p v-if="section.cause && causePending" class="pending">
-        <span>Pending auditor follow-up. The report will carry this section empty until a cause is recorded.</span>
-        <button type="button" @click="$emit('recordCause')">Record the cause</button>
+        <span>Pending follow-up — omitted from the report until recorded.</span>
+        <button type="button" @click="$emit('recordCause')">Record cause</button>
       </p>
       <MarkdownView
         v-if="section.body && !(section.cause && causePending)"
@@ -89,7 +89,7 @@ const sections = computed(() => {
         class="body"
       />
     </section>
-    <p v-if="!sections.length" class="empty">This finding has no narrative yet.</p>
+    <p v-if="!sections.length" class="empty">No narrative yet.</p>
   </div>
 </template>
 

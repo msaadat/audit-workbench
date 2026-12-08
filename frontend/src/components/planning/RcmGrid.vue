@@ -125,9 +125,9 @@ function limitNote(row: RcmRow): string {
   const untested = /subject of (\d+) control requirement/i.exec(ceiling)
   if (untested) {
     const count = Number(untested[1])
-    return `${count} ${count === 1 ? 'requirement' : 'requirements'} not tested`
+    return `${count} untested`
   }
-  if (/documentation describes/i.test(ceiling)) return 'Design evidence only'
+  if (/documentation describes/i.test(ceiling)) return 'Design only'
   return 'Evidence limited'
 }
 
@@ -235,7 +235,7 @@ function owesFinding(row: RcmRow): boolean {
               <span v-if="controlMeta(row)" class="control-meta">{{ controlMeta(row) }}</span>
             </template>
             <span v-else class="no-control">
-              <i class="aw-icon aw-icon-info" />No control identified
+              <i class="aw-icon aw-icon-info" />No control
             </span>
           </span>
 
@@ -281,7 +281,7 @@ function owesFinding(row: RcmRow): boolean {
               <i class="aw-icon aw-icon-flag" aria-hidden="true" />
               {{ findingsFor(row).length === 1 ? 'Finding' : `${findingsFor(row).length} findings` }}
             </button>
-            <span v-else-if="owesFinding(row)" class="finding-owed" title="An adverse conclusion with no finding drafted from it">
+            <span v-else-if="owesFinding(row)" class="finding-owed" title="Adverse conclusion with no finding">
               Not drafted
             </span>
           </span>

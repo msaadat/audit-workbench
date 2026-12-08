@@ -213,9 +213,9 @@ describe('DocTestItemDetail verdict bar', () => {
   it('keeps what the run found apart from what is recorded, and says each once', () => {
     const wrapper = mount(itemFirst('failed'))
 
-    expect(wrapper.find('.verdict-bar .found').text()).toContain('The run found an exception')
+    expect(wrapper.find('.verdict-bar .found').text()).toContain('Exception found')
     expect(wrapper.find('.verdict-bar .recorded').text().replace(/\s+/g, ' '))
-      .toContain('Your call is not recorded. Agree with the run, or record a different one.')
+      .toContain('No ruling recorded.')
     // The Result block, the rail's two readings and the status chip were three
     // more renderings of the same two facts.
     expect(wrapper.findAll('.verdict-bar')).toHaveLength(1)
@@ -227,9 +227,9 @@ describe('DocTestItemDetail verdict bar', () => {
       state: 'confirmed', at: '2026-08-09T09:00:00Z', actor: 'auditor',
     }))
 
-    expect(wrapper.find('.verdict-bar .recorded').text()).toContain('You confirmed this on')
+    expect(wrapper.find('.verdict-bar .recorded').text()).toContain('Confirmed ·')
     // The run stays on the record as the fact about the evidence it is.
-    expect(wrapper.find('.verdict-bar .found').text()).toContain('The run could not settle this')
+    expect(wrapper.find('.verdict-bar .found').text()).toContain('Inconclusive')
   })
 
   it('warns that a sign-off went stale rather than hiding it', () => {
@@ -237,9 +237,9 @@ describe('DocTestItemDetail verdict bar', () => {
       state: 'confirmed', stale: true, note: 'Agreed.', at: '2026-08-09T09:00:00Z',
     }))
 
-    expect(wrapper.find('.verdict-bar .stale').text()).toContain('no longer counts as current')
+    expect(wrapper.find('.verdict-bar .stale').text()).toContain('changed since sign-off')
     // A stale call is not a current one, so the bar asks for it again.
-    expect(wrapper.find('.verdict-bar .recorded').text()).toContain('Your call is not recorded')
+    expect(wrapper.find('.verdict-bar .recorded').text()).toContain('No ruling recorded')
   })
 })
 
@@ -258,7 +258,7 @@ describe('DocTestItemDetail auditor disposition', () => {
     const wrapper = mount(itemFirst('not_run'))
 
     expect(dispositionButtons(wrapper)).toEqual(['Confirm', 'Exception', 'Needs review'])
-    expect(wrapper.find('.verdict-bar .found').text()).toContain('has not been run')
+    expect(wrapper.find('.verdict-bar .found').text()).toContain('Not run')
   })
 
   it('marks the call in force, so a settled item cannot read as unresolved', () => {

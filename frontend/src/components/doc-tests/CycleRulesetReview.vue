@@ -139,7 +139,7 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
       </div>
 
       <p v-if="!props.matrix && matrixTitle(selected)" class="aw-type-meta" data-testid="ruleset-matrix">
-        The cycle of the {{ matrixTitle(selected) }} matrix.
+        {{ matrixTitle(selected) }} matrix
       </p>
 
       <Message
@@ -148,16 +148,11 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
         :closable="false"
         class="mb-3"
       >
-        Measured against this engagement's documents, {{ selected.concerns.length }}
-        of these rules behave in a way worth checking before you approve them.
+        {{ selected.concerns.length }} {{ selected.concerns.length === 1 ? 'rule has a warning' : 'rules have warnings' }} to check before approving.
       </Message>
 
       <section class="rule-group">
         <h4>Roles</h4>
-        <p class="rule-group__why">
-          A role is a position in the cycle, not a document type — which is what
-          lets one cycle hold two of the same type.
-        </p>
         <ul class="rule-list">
           <li v-for="role in selected.roles" :key="role.name">
             <strong>{{ role.name }}</strong> — {{ role.document_type }}
@@ -169,11 +164,6 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
 
       <section class="rule-group">
         <h4>Join keys</h4>
-        <p class="rule-group__why">
-          These decide which documents belong together. A key whose values reach
-          about one record is a transaction reference; one reaching many is an
-          entity identifier, and joining on it would fuse unrelated transactions.
-        </p>
         <div v-for="key in selected.join_keys" :key="key.id" class="rule">
           <div class="rule__what">
             <code>{{ roleType(key.left.role) }}.{{ key.left.field }}</code>
@@ -183,7 +173,7 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
           <p v-if="key.rationale" class="rule__why">{{ key.rationale }}</p>
           <dl v-if="fanOut(key.id)" class="rule__measured">
             <div>
-              <dt>Reaches per value (p95)</dt>
+              <dt>Fan-out (p95)</dt>
               <dd :class="{ 'rule__measured--alarming': (fanOut(key.id)!.fan_out_p95 ?? 0) > 5 }">
                 {{ fanOut(key.id)!.fan_out_p95 }}
               </dd>
@@ -202,9 +192,6 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
 
       <section class="rule-group">
         <h4>Assertions</h4>
-        <p class="rule-group__why">
-          What must agree once the documents are linked. These are the tests.
-        </p>
         <div v-for="check in selected.assertions" :key="check.id" class="rule">
           <div class="rule__what">
             <strong>{{ check.label || check.id }}</strong>
@@ -227,11 +214,6 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
 
       <section v-if="selected.declined_pairs?.length" class="rule-group">
         <h4>Declined field pairs</h4>
-        <p class="rule-group__why">
-          Matched by field name in the document schemas and turned down on review,
-          so nothing compares them. Disagree with one, and these rules leave that
-          comparison untested.
-        </p>
         <div v-for="pair in selected.declined_pairs" :key="pair.id" class="rule">
           <div class="rule__what">
             <span class="aw-figure">{{ pair.left.role }}.{{ pair.left.field }}</span>
@@ -244,11 +226,6 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
 
       <section v-if="selected.implied_pairs?.length" class="rule-group">
         <h4>Implied field pairs</h4>
-        <p class="rule-group__why">
-          The same vendor, currency or address compared between neighbouring
-          documents already establishes these, so they are not separate rules.
-          A requirement naming one is tested by the rules it is chained through.
-        </p>
         <div v-for="pair in selected.implied_pairs" :key="pair.id" class="rule">
           <div class="rule__what">
             <span class="aw-figure">{{ pair.left.role }}.{{ pair.left.field }}</span>
@@ -261,9 +238,6 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
     </template>
 
     <template #footer>
-      <span class="ruleset-footnote">
-        Approving makes these rules the ones results are produced under.
-      </span>
       <Button label="Reject" severity="secondary" text :disabled="!selected || busy" @click="reject" />
       <Button label="Approve" :loading="busy" :disabled="!selected" @click="approve" />
       <Button label="Close" text @click="visible = false" />

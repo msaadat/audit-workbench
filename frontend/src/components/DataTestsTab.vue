@@ -148,8 +148,6 @@ const coverage = computed(() => findingCoverage(
 const status = computed(() => dataTestStatus(
   tests.value, planning.value?.findings ?? [], planning.value?.observations ?? [],
 ))
-/** How many tests a person has concluded, for the header's count. */
-const ruledCount = computed(() => tests.value.filter(test => test.control_conclusion_source === 'auditor').length)
 /**
  * The bar keeps the three meters — run, concluded, written up — and one chip,
  * the write-ups owed. The list below already groups the tests by what each
@@ -205,9 +203,9 @@ const canAccept = computed(() => {
     || test.control_conclusion_stale
 })
 const staleSentence = computed(() => (selected.value?.control_conclusion_stale
-  ? 'The conclusion was recorded against an earlier run. Accepting re-affirms it against this one.'
+  ? 'Concluded against an earlier run — accept to re-affirm.'
   : selected.value?.result_stale
-    ? 'The definition or the data has changed since this run. Everything below describes the earlier state.'
+    ? 'Out of date — definition or data changed since this run.'
     : undefined))
 /**
  * The exception groups nobody has ruled on yet. A ruling the AI recorded is a
@@ -260,11 +258,11 @@ const conclusionState = computed(() => {
 const findingNote = computed(() => {
   const test = selected.value
   if (!test) return ''
-  if (!test.rcm_id) return 'This test supports no RCM row, so no finding is owed.'
+  if (!test.rcm_id) return 'Exploratory (unlinked).'
   if (test.open_exception_count) {
-    return `None yet. ${plural(test.open_exception_count, 'exception row')} still open.`
+    return `${plural(test.open_exception_count, 'exception')} still open.`
   }
-  return test.status === 'completed_with_exception' ? 'None yet.' : 'No exception to write up.'
+  return test.status === 'completed_with_exception' ? 'No finding drafted.' : ''
 })
 
 function fail(summary: string, error: unknown) {
@@ -629,7 +627,7 @@ function findingSeverity(id: string) {
 /** This test's own occasional actions, behind one menu on its header. */
 const detailMenu = computed(() => [
   {
-    label: 'Edit the definition',
+    label: 'Edit definition',
     icon: 'aw-icon aw-icon-sliders-horizontal',
     disabled: !selected.value,
     command: () => openDefinition(),
@@ -642,7 +640,7 @@ const detailMenu = computed(() => [
   },
   { separator: true },
   {
-    label: 'Delete this test',
+    label: 'Delete',
     icon: 'aw-icon aw-icon-trash-2',
     disabled: !selected.value,
     command: () => deleteTest(),
@@ -679,9 +677,6 @@ onUnmounted(unsubscribe)
          ordinary next act takes the slot. -->
     <header class="page-head">
       <h1>Data tests</h1>
-      <span v-if="tests.length" class="head-count">
-        {{ plural(tests.length, 'test') }} · you have concluded {{ ruledCount }}
-      </span>
       <span class="grow" />
       <!-- With no tests the empty state offers the first one, and there is
            nothing to run; the header holds back both. -->
@@ -765,11 +760,10 @@ onUnmounted(unsubscribe)
         <header class="detail-head">
           <div class="detail-copy">
             <h2>{{ selected.title }}</h2>
-            <p class="detail-meta">
-              <button v-if="selected.rcm_id" type="button" class="quiet-link" @click="openRcm">
+            <p v-if="selected.rcm_id" class="detail-meta">
+              <button type="button" class="quiet-link" @click="openRcm">
                 For risk {{ selected.rcm_id }}<i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
               </button>
-              <span class="detail-id">{{ selected.id }}</span>
             </p>
           </div>
           <Button label="Run" icon="aw-icon aw-icon-play" size="small" outlined severity="secondary" :loading="running" :disabled="runningAll" @click="runTest" />
@@ -804,17 +798,17 @@ onUnmounted(unsubscribe)
             </p>
             <p v-if="conclusionState" class="decision-state" :data-by="conclusionState.by">
               <template v-if="conclusionState.by === 'you'">
-                <i class="aw-icon aw-icon-circle-check" aria-hidden="true" />Concluded <b>{{ conclusionState.label }}</b> by you
+                <i class="aw-icon aw-icon-circle-check" aria-hidden="true" /><b>{{ conclusionState.label }}</b> · concluded
               </template>
               <template v-else-if="conclusionState.by === 'ai'">
-                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />AI suggests <b>{{ conclusionState.label }}</b> · not yet concluded by you
+                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /><b>{{ conclusionState.label }}</b> · AI suggestion
               </template>
               <template v-else-if="conclusionState.by === 'run'">
-                The run reads this as <b>{{ conclusionState.label }}</b> · not concluded
+                <b>{{ conclusionState.label }}</b> · suggested
               </template>
               <template v-else>Not run yet</template>
             </p>
-            <p class="decision-finding">
+            <p v-if="linkedFindings.length || findingNote" class="decision-finding">
               <template v-if="linkedFindings.length">
                 <button
                   v-for="finding in linkedFindings"
@@ -833,7 +827,7 @@ onUnmounted(unsubscribe)
           </div>
           <span class="decision-actions">
             <span v-if="canAccept && unruledGroups.length" class="decision-hint">
-              Rule each reason in the checks to conclude
+              Rule all reasons first
             </span>
             <span v-else-if="canAccept && hasDoubt" class="decision-hint">The run doubts this test</span>
             <Button
@@ -887,8 +881,8 @@ onUnmounted(unsubscribe)
     <UiEmptyState
       v-else
       icon="aw-icon aw-icon-shield"
-      title="Run analytics over the imported data"
-      description="Pick an analytic from the library, or write Polars code, and link it to an RCM row so the result counts as coverage."
+      title="No data tests yet"
+      description="Pick an analytic from the library or write Polars code, then link it to an RCM risk."
     >
       <Button label="New test" icon="aw-icon aw-icon-plus" @click="openNewDefinition" />
     </UiEmptyState>
@@ -927,7 +921,7 @@ onUnmounted(unsubscribe)
          and `Edit definition` a right drawer, for the same fields. -->
     <UiDefinitionDrawer
       v-model="definitionOpen"
-      :eyebrow="definitionMode === 'edit' ? `Definition · ${selectedId}` : 'New test'"
+      :eyebrow="definitionMode === 'edit' ? 'Definition' : 'New test'"
       :title="definitionDraft.title || 'Untitled data test'"
       :editing="definitionMode === 'edit'"
       :ready="definitionReady"

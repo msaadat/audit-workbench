@@ -71,15 +71,11 @@ async function startPlanningUpdate() {
   <Dialog v-model:visible="confirmOpen" modal header="Update planning from these documents?" :style="{ width: 'min(38rem, 94vw)' }" :closable="!starting">
     <div class="planning-confirmation">
       <p>
-        The planning assistant will use the selected documents to propose updates to the
-        engagement context, APM, RCM rows, and their tests. It will use the global
-        {{ launchMode }} mode selected in the audit assistant.
+        Use the selected documents to propose updates to the engagement context, APM, RCM rows, and tests.
       </p>
       <div class="context-preview">
-        <strong><i class="aw-icon aw-icon-file" /> Document context</strong>
-        <p>The assistant will include up to the first 8 extracted pages per document.</p>
+        <strong><i class="aw-icon aw-icon-file" /> Selected documents</strong>
         <ul><li v-for="document in action.documents" :key="document.id">{{ document.title }} <small>({{ document.category }})</small></li></ul>
-        <p>Model activity and source hashes are recorded with the engagement.</p>
       </div>
       <p v-if="agent.state.status && !agent.state.status.configured" class="optin-note"><i class="aw-icon aw-icon-key-round" /> Configure an assistant provider and model before running this update.</p>
       <p v-if="error" class="inline-error"><i class="aw-icon aw-icon-triangle-alert" />{{ error }}</p>

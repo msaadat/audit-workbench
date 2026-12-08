@@ -164,7 +164,6 @@ const cover = computed<DocumentCover>(() => ({
       : { label: 'Basis', value: 'Current', note: 'no conclusion has changed since', tone: 'ok' },
     { label: 'Cites', value: `${cited.value.length} of ${plural(scoped.value.length, 'procedure')}`, note: `${plural(exhibits.value, 'exhibit')}` },
     ...(scopedTables.value.length ? [{ label: 'Tables', value: scopedTables.value.join(', ') }] : []),
-    ...(memo.value?.run_id ? [{ label: 'Run', value: memo.value.run_id }] : []),
   ],
 }))
 const runningHead = computed<SheetLine>(() => [
@@ -223,7 +222,7 @@ const staleSentence = computed(() => {
       </template>
       <template #recorded>
         <span v-if="memo?.unrepaired?.length" class="unrepaired" :title="memo.unrepaired.join('\n')">
-          Committed with {{ plural(memo.unrepaired.length, 'shape fault') }} its repair did not reach.
+          Formatting issues remain in this draft.
         </span>
         <template v-if="uncitedFlagging.length">
           <b>{{ plural(uncitedFlagging.length, 'procedure') }}</b> that found something
@@ -261,7 +260,7 @@ const staleSentence = computed(() => {
     <UiDocumentPage
       :entries="entries"
       :marks="marks"
-      outlineLabel="On this summary"
+      outlineLabel="Contents"
       railWidth="18.75rem"
     >
       <MemoView
@@ -290,7 +289,7 @@ const staleSentence = computed(() => {
             <span class="dot" :data-tone="classificationTone(item.classification)" aria-hidden="true" />
             <span class="copy">
               <span class="name">{{ item.title }}</span>
-              <span class="found aw-figure">{{ item.id }} · {{ foundSummary(item) }}</span>
+              <span class="found aw-figure">{{ foundSummary(item) }}</span>
             </span>
           </button>
           <p v-if="cited.length > 4" class="line">
@@ -311,21 +310,12 @@ const staleSentence = computed(() => {
             <span class="dot" :data-tone="classificationTone(item.classification)" aria-hidden="true" />
             <span class="copy">
               <span class="name">{{ item.title }}</span>
-              <span class="found aw-figure">{{ item.id }} · {{ foundSummary(item) }}</span>
+              <span class="found aw-figure">{{ foundSummary(item) }}</span>
             </span>
           </button>
           <p v-if="uncited.length > 3" class="line">
             {{ plural(uncited.length - 3, 'more') }}
           </p>
-        </section>
-
-        <section v-if="memo" class="card">
-          <h3 class="aw-label">Written</h3>
-          <dl class="stats">
-            <div><dt>Written</dt><dd data-tone="agent">assistant · {{ written }}</dd></div>
-            <div v-if="memo.run_id"><dt>Run</dt><dd>{{ memo.run_id }}</dd></div>
-            <div><dt>Results read</dt><dd>{{ cited.length }}</dd></div>
-          </dl>
         </section>
 
         <section class="card">

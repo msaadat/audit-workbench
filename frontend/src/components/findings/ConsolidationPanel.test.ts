@@ -57,8 +57,7 @@ describe('ConsolidationPanel', () => {
     expect(card.text()).toContain('2 exceptions')
     const leads = card.findAll('input[type="radio"]')
     expect(leads.map(node => (node.element as HTMLInputElement).checked)).toEqual([false, true])
-    expect(wrapper.find('.state').text()).toContain('1 suggested consolidation awaiting a decision')
-    expect(wrapper.find('.state').text()).toContain('drafted separately')
+    expect(wrapper.find('.state').text()).toContain('1 suggestion awaiting review.')
   })
 
   it('accepts with the lead and title the auditor chose', async () => {
@@ -84,10 +83,10 @@ describe('ConsolidationPanel', () => {
     const wrapper = mountPanel({ payload: payload([drafted]) })
     const card = wrapper.find('[data-testid="consolidation-group"]')
     expect(card.text()).toContain('drafted as F-A')
-    expect(card.text()).toContain('A confirmed finding is in this group')
+    expect(card.text()).toContain('Includes a confirmed finding')
 
     const unconfirmed = mountPanel({ payload: payload([group({ members: drafted.members!.map(member => ({ ...member, auditor_confirmed: false })) })]) })
-    expect(unconfirmed.find('.note').text()).toContain('2 members are already drafted')
+    expect(unconfirmed.find('.note').text()).toContain('Merges existing drafts')
   })
 
   it('dismisses without merging, and hides decided groups', async () => {
@@ -99,14 +98,14 @@ describe('ConsolidationPanel', () => {
 
   it('says the exceptions have outgrown the suggestions and offers a refresh', async () => {
     const wrapper = mountPanel({ payload: payload([], { current: false, suggestion: null, stale_suggestion: { basis_sha1: 'old', groups: 2 } }) })
-    expect(wrapper.find('.state').text()).toContain('Exceptions changed since the last consolidation review')
+    expect(wrapper.find('.state').text()).toContain('Exceptions changed — refresh suggestions')
     await wrapper.find('button').trigger('click')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
 
   it('has nothing to ask once every exception is drafted or grouped', () => {
     const wrapper = mountPanel({ payload: payload([], { current: false, suggestion: null, groupable: 0, drafts: 4 }) })
-    expect(wrapper.find('.state').text()).toContain('nothing is left to review')
+    expect(wrapper.find('.state').text()).toContain('Nothing left to review')
   })
 
   it('stays closed with fewer than two exceptions', () => {

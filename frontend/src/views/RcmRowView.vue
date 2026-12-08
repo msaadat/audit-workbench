@@ -58,7 +58,7 @@ const TABS = [
   { key: 'attributes', label: 'Attributes' },
   { key: 'tests', label: 'Tests' },
   { key: 'paper', label: 'Working paper' },
-  { key: 'provenance', label: 'Where this came from' },
+  { key: 'provenance', label: 'Provenance' },
 ] as const
 type TabKey = typeof TABS[number]['key']
 
@@ -501,7 +501,7 @@ useTrail(() => [
                 <span class="requirement">{{ attribute.requirement }}</span>
               </div>
               <p v-if="!row.control_attributes.length" class="muted">
-                No attribute is recorded against this control.
+                None recorded.
               </p>
             </section>
           </div>
@@ -509,10 +509,10 @@ useTrail(() => [
           <aside class="side">
             <section class="conclusion" :data-tone="conclusion.tone">
               <div class="section-head">
-                <strong>Conclusion: {{ conclusion.label }}</strong>
+                <strong>{{ conclusion.label }}</strong>
               </div>
               <p v-if="agentSet" class="by-agent">
-                Set by the agent. It is reviewed with the matrix, which has not been reviewed since.
+                AI-drafted · matrix unreviewed
               </p>
             </section>
 
@@ -541,11 +541,11 @@ useTrail(() => [
                 <button type="button" class="test-title" @click="openTest(rollup)">{{ rollup.title }}</button>
                 <p v-if="rollup.assurance_label" class="muted">
                   {{ plural(rollup.tested_items ?? 0, 'item') }} tested ·
-                  {{ rollup.conclusion_eligible ? 'population conclusion eligible' : 'no population conclusion' }}
+                  {{ rollup.conclusion_eligible ? 'Population eligible' : 'Limited scope' }}
                 </p>
               </article>
               <p v-if="!tests.length" class="muted">
-                This risk has no linked test and cannot pass coverage.
+                No linked tests.
               </p>
             </section>
 
@@ -597,10 +597,8 @@ useTrail(() => [
             <p class="muted">{{ rollup.result_summary || 'Not executed yet.' }}</p>
             <p v-if="rollup.assurance_scope" class="muted">
               <strong>{{ rollup.assurance_label }}</strong> ·
-              {{ plural(rollup.tested_items ?? 0, 'tested item') }} ·
-              {{ rollup.failed_items ?? 0 }} failed ·
-              {{ rollup.incomplete_items ?? 0 }} incomplete ·
-              {{ rollup.conclusion_eligible ? 'population conclusion eligible' : 'no population conclusion' }}
+              {{ plural(rollup.tested_items ?? 0, 'item') }} tested<template v-if="rollup.failed_items"> · {{ rollup.failed_items }} failed</template><template v-if="rollup.incomplete_items"> · {{ rollup.incomplete_items }} incomplete</template> ·
+              {{ rollup.conclusion_eligible ? 'Population eligible' : 'Limited scope' }}
             </p>
             <p v-if="rollup.scope_limitations" class="muted">Limitation: {{ rollup.scope_limitations }}</p>
           </article>
@@ -608,15 +606,15 @@ useTrail(() => [
             v-if="!tests.length"
             compact
             icon="aw-icon aw-icon-shield"
-            title="No test covers this risk"
-            description="Link a data or document test to it, or ask the assistant to write one."
+            title="No linked tests"
+            description="Link a test or draft one with the assistant."
           />
         </div>
 
         <!-- The working paper, as a document rather than as a dialog. -->
         <div v-else-if="tab === 'paper'" class="paper-tab">
           <aside class="paper-nav">
-            <p class="aw-label">On this paper</p>
+            <p class="aw-label">Contents</p>
             <button
               v-for="(section, index) in paper.sections"
               :key="section.id"
@@ -631,15 +629,15 @@ useTrail(() => [
               <p class="aw-label">Generated</p>
               <p v-if="paperGenerated" class="aw-figure">{{ paperGenerated }}</p>
               <p v-else class="muted">Not generated yet.</p>
-              <p v-if="agentSet" class="by-agent">Not yet read by a person</p>
+              <p v-if="agentSet" class="by-agent">Unreviewed</p>
             </div>
           </aside>
           <article v-if="workingPaper" class="paper" v-html="paper.html" />
           <UiEmptyState
             v-else
             :icon="paperLoading ? 'aw-icon aw-icon-loader-circle aw-icon-spin' : 'aw-icon aw-icon-file'"
-            :title="paperLoading ? 'Rendering the paper' : 'No working paper yet'"
-            description="The paper is drafted from the row and the runs that filed its test results."
+            :title="paperLoading ? 'Loading working paper…' : 'No working paper yet'"
+            description="Generated from this row and its test runs."
           />
         </div>
 

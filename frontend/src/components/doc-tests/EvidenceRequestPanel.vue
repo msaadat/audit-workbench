@@ -34,7 +34,7 @@ async function copy() {
 }
 const lead = computed(() => {
   const asks = props.groups.length
-  return `${asks} ${asks === 1 ? 'request' : 'requests'} would unblock ${props.waitingTests} waiting ${props.waitingTests === 1 ? 'test' : 'tests'}.`
+  return `${asks} ${asks === 1 ? 'request' : 'requests'} · ${props.waitingTests} waiting ${props.waitingTests === 1 ? 'test' : 'tests'}`
 })
 </script>
 
@@ -61,10 +61,10 @@ const lead = computed(() => {
         <span class="count aw-figure" :title="`${group.testIds.length} waiting ${group.testIds.length === 1 ? 'test' : 'tests'}`">{{ group.testIds.length }}</span>
       </li>
     </ol>
-    <p v-if="!groups.length" class="lead">No test is waiting for evidence.</p>
+    <p v-if="!groups.length" class="lead">No open requests.</p>
     <footer v-if="groups.length" class="panel-foot">
       <Button
-        :label="copied ? 'Copied' : 'Copy as a request list'"
+        :label="copied ? 'Copied' : 'Copy list'"
         :icon="copied ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-copy'"
         size="small"
         outlined

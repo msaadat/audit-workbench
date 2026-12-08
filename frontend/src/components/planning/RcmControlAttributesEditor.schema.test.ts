@@ -82,7 +82,7 @@ describe('RcmControlAttributesEditor, against induced schemas', () => {
   it('says what to do when nothing has been induced yet', () => {
     const wrapper = render([cycleAttribute()], false)
 
-    expect(wrapper.text()).toContain('Classify and induce first')
+    expect(wrapper.text()).toContain('Classify and induce documents first')
   })
 
   it('takes the comparisons with the strategy that owned them', async () => {
@@ -168,7 +168,7 @@ describe('RcmControlAttributesEditor, against induced schemas', () => {
     // they have to fix.
     const wrapper = render([cycleAttribute()])
 
-    expect(wrapper.text()).toContain('decided by the cycle design')
+    expect(wrapper.text()).toContain('cycle design infer comparisons')
   })
 
   it('leaves an attribute uncontracted rather than stating an empty contract', () => {

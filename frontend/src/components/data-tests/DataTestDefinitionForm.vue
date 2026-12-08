@@ -111,7 +111,7 @@ function applyDefaults(label: string, description: string) {
       class="link"
       @click="draft.engine = draft.engine === 'polars' ? 'analytics' : 'polars'"
     >
-      {{ draft.engine === 'polars' ? 'Back to the analytics library' : 'Write Polars code instead' }}
+      {{ draft.engine === 'polars' ? 'Use analytics library' : 'Switch to Polars' }}
     </button>
   </section>
 
@@ -128,12 +128,12 @@ function applyDefaults(label: string, description: string) {
         showClear
         placeholder="No default frame"
       />
-      <small>Code can read every table; this one is the default frame.</small>
+      <small>Default frame (code can still read any table).</small>
     </label>
   </section>
 
   <section class="section">
-    <p class="aw-label">Counts as coverage for</p>
+    <p class="aw-label">RCM risk (optional)</p>
     <Select
       v-model="draft.rcmId"
       :options="rcmOptions"
@@ -141,27 +141,26 @@ function applyDefaults(label: string, description: string) {
       optionValue="value"
       filter
       showClear
-      placeholder="Leave it empty for an exploratory test"
+      placeholder="None (exploratory)"
     />
     <p v-if="!draft.rcmId" class="note">
-      Leave it empty for an exploratory test. Exploratory results do not count as
-      coverage and cannot support a formal finding.
+      Exploratory tests don't count toward coverage or findings.
     </p>
   </section>
 
   <section class="section">
     <p class="aw-label">Title and objective</p>
     <label :data-missing="!draft.title.trim()">
-      <InputText v-model="draft.title" placeholder="What this test is called" />
+      <InputText v-model="draft.title" placeholder="Test title" />
     </label>
     <label :data-missing="!draft.objective.trim()">
-      <Textarea v-model="draft.objective" rows="2" autoResize placeholder="What it sets out to establish" />
+      <Textarea v-model="draft.objective" rows="2" autoResize placeholder="Objective" />
     </label>
     <button type="button" class="link chevron" :aria-expanded="criteriaOpen" @click="criteriaOpen = !criteriaOpen">
       <i class="aw-icon" :class="criteriaOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" />Criteria
     </button>
     <label v-if="criteriaOpen">
-      <Textarea v-model="draft.criteria" rows="2" autoResize placeholder="The rule this test is measured against" />
+      <Textarea v-model="draft.criteria" rows="2" autoResize placeholder="Criteria" />
     </label>
   </section>
 </template>

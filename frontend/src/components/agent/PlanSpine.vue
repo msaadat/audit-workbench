@@ -242,20 +242,20 @@ const note = computed(() => {
       : { title: 'No run yet', detail: 'Ask the agent to start, and its plan appears here.' }
   }
   if (value.engine === 'intake') {
-    return { title: 'Importing files', detail: 'Staging and routing an audit folder. This run has no capability graph.' }
+    return { title: 'Importing files', detail: 'Staging and importing files.' }
   }
   // The steering loop's plan is the runs it starts, each of which has its own
   // spine; its own record carries no capability graph.
   if (value.engine === 'agent') {
     return {
-      title: 'Working it out',
-      detail: 'The agent is deciding what to run. Each run it starts shows its own plan.',
+      title: 'Choosing next steps',
+      detail: 'Selecting the next stage to run.',
     }
   }
   if (workflow.value && !stages.value.length) {
-    return { title: 'Nothing to schedule', detail: 'Every requested outcome was already up to date.' }
+    return { title: 'Up to date', detail: 'Nothing needs to run.' }
   }
-  return { title: 'No plan yet', detail: 'This run has not resolved a workflow.' }
+  return { title: 'No plan yet', detail: 'Waiting for plan.' }
 })
 </script>
 
@@ -289,14 +289,13 @@ const note = computed(() => {
             <i :class="UNIT_ICONS[unit.status] ?? 'aw-icon aw-icon-circle'" aria-hidden="true" />
             <span>
               <b>{{ unit.title }}</b>
-              <small>{{ unit.status.replaceAll('_', ' ') }}<template v-if="unit.attempts"> · attempt {{ unit.attempts }}</template></small>
+              <small>{{ unit.status.replaceAll('_', ' ') }}<template v-if="unit.attempts && unit.attempts > 1"> · attempt {{ unit.attempts }}</template></small>
               <small v-if="unit.error" class="error">{{ unit.error }}</small>
             </span>
           </div>
-          <p v-if="!row.units.length" class="unit-note">Units will be resolved after prerequisites complete.</p>
-          <p class="unit-meta">
-            <code>{{ row.capability }}</code>
-            <span v-if="row.elapsed">{{ row.elapsed }}</span>
+          <p v-if="!row.units.length" class="unit-note">Waiting on prerequisites.</p>
+          <p v-if="row.elapsed" class="unit-meta">
+            <span>{{ row.elapsed }}</span>
           </p>
         </div>
       </li>

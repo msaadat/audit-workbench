@@ -198,9 +198,7 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
       </Message>
       <template v-else>
         <Message severity="info" :closable="false" class="mb-3">
-          These documents matched nothing in the catalogue. Naming one lets it take
-          part in cycle testing; a name you coin here is offered for the rest of
-          this engagement.
+          Assign a catalogue type or name a new one for this engagement.
         </Message>
 
         <div v-for="item in bucket" :key="item.document_id" class="type-row">
@@ -248,11 +246,6 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
 
     <section class="type-identified">
       <h4 class="type-section">Identified</h4>
-      <Message severity="secondary" :closable="false" class="mb-3">
-        A type the model was confident about never reaches the bucket above. Read
-        down a type whose count looks wrong for what this engagement holds — that
-        is where a document filed as something it is not will be sitting.
-      </Message>
 
       <InputText v-model="filter" placeholder="Filter by title or type" class="w-full mb-3" />
 
@@ -310,8 +303,7 @@ watch(visible, open => { if (open) void load() }, { immediate: true })
 
     <template #footer>
       <span v-if="reclassifiable.length" class="type-review__pending">
-        {{ reclassifiable.length }} still unidentified can be re-examined against
-        the types you have named.
+        {{ reclassifiable.length }} unidentified ready to re-examine.
       </span>
       <Button
         v-if="reclassifiable.length"

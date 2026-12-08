@@ -6,6 +6,7 @@ import Select from 'primevue/select'
 import Textarea from 'primevue/textarea'
 
 import { api } from '../../api'
+import { plural } from '../../format'
 import type {
   AuditFinding,
   ControlConclusion,
@@ -245,7 +246,6 @@ const chain = computed(() => {
 })
 const deals = computed(() => cycle.value?.rows ?? [])
 const dealNoun = computed(() => recordNoun(cycle.value?.population.column, null, 2))
-const dealNounOne = computed(() => recordNoun(cycle.value?.population.column, null, 1))
 
 /** A role's document type in a sentence, acronyms kept: `the FX contract`. */
 function docWords(role: string | undefined) {
@@ -314,9 +314,9 @@ function comparisonResult(c: ComparisonView): { main: string; sub: string; tone:
   if (!c.total) return { main: 'Not run', sub: '', tone: 'open' }
   if (c.total === 1) {
     const sides = cellSides(deals.value[0].item_id, c.key)
-    if (c.differs.length) return { main: 'Differs', sub: sides.gap || 'a different value', tone: 'bad' }
-    if (c.unread) return { main: 'Couldn’t read', sub: 'a value could not be read', tone: 'warn' }
-    if (c.missing) return { main: 'No document', sub: 'one side is missing', tone: 'warn' }
+    if (c.differs.length) return { main: 'Differs', sub: sides.gap || '', tone: 'bad' }
+    if (c.unread) return { main: 'Couldn’t read', sub: '', tone: 'warn' }
+    if (c.missing) return { main: 'No document', sub: '', tone: 'warn' }
     return { main: 'Agrees', sub: sides.left, tone: 'ok' }
   }
   if (c.differs.length) return { main: `${c.differs.length} of ${c.total} differ`, sub: '', tone: 'bad' }
@@ -385,15 +385,15 @@ const headline = computed<{ text: string; tone: string }>(() => {
 
 const sourceLine = computed(() => {
   if (isCycle.value) {
-    return 'The AI read each document into its fields, citing the page. The comparisons ran on this machine, field against field: the AI does not decide a match.'
+    return 'Field-by-field comparison of extracted documents'
   }
   const answered = questions.value.filter(q => q.total)
   const count = questions.value.length
   if (!answered.length) {
-    return `The AI will answer ${count === 1 ? 'this question' : `these ${count} questions`} from the documents, quoting the line each answer rests on.`
+    return `${count === 1 ? '1 question' : `${count} questions`} against engagement documents`
   }
-  const noun = answered[0].records.length ? `${answered[0].total} ${answered[0].total === 1 ? answered[0].nounOne : answered[0].noun}` : 'the documents'
-  return `The AI read ${noun} and answered for each, quoting the line it relied on. You rule on every answer.`
+  const noun = answered[0].records.length ? `${answered[0].total} ${answered[0].total === 1 ? answered[0].nounOne : answered[0].noun}` : 'documents'
+  return `AI Q&A · ${noun}`
 })
 
 const opened = ref<Set<string>>(new Set())
@@ -698,7 +698,7 @@ const showConclude = computed(() =>
                   <p v-if="record.row.disposition_note && noting !== record.key" class="ruling-note">“{{ record.row.disposition_note }}”</p>
                   <form v-if="noting === record.key" class="note-form" @submit.prevent="commitNote(q.item.id, record.key)">
                     <label>
-                      Why this is explained, not a control failure <span class="optional">(optional)</span>
+                      Explanation <span class="optional">(optional)</span>
                       <textarea v-model="note" rows="2" />
                     </label>
                     <span class="note-actions">
@@ -711,9 +711,9 @@ const showConclude = computed(() =>
 
               <span v-if="!q.waiting" class="entry-links">
                 <button v-if="q.raw" type="button" class="link quiet" :aria-expanded="rawShown.has(q.item.id)" @click="toggleRaw(q.item.id)">
-                  {{ rawShown.has(q.item.id) ? 'Hide the question as the AI was given it' : 'Show the question as the AI was given it' }}
+                  {{ rawShown.has(q.item.id) ? 'Hide prompt' : 'Raw prompt' }}
                 </button>
-                <button type="button" class="link quiet" @click="emit('openItem', q.item.id)">Open the full record</button>
+                <button type="button" class="link quiet" @click="emit('openItem', q.item.id)">Full record</button>
               </span>
               <pre v-if="rawShown.has(q.item.id)" class="raw">{{ q.raw }}</pre>
             </div>
@@ -746,7 +746,6 @@ const showConclude = computed(() =>
                   <b v-if="deals.length > 1 || c.differs.length" class="record-name aw-figure">{{ deal.label }}</b>
                   <span class="grow" />
                   <template v-if="c.differs.includes(deal.item_id)">
-                    <span class="muted small">Ruling on {{ dealNounOne }} {{ deal.label }}</span>
                     <span class="rulings" role="group" :aria-label="`Your ruling on ${deal.label}`">
                       <button
                         v-for="option in DEAL_RULINGS"
@@ -786,25 +785,24 @@ const showConclude = computed(() =>
         </p>
         <p class="decision-state">
           <template v-if="filed?.by === 'you'">
-            <i class="aw-icon aw-icon-circle-check ok" aria-hidden="true" />Concluded <b>{{ filed.label }}</b> by you
+            <i class="aw-icon aw-icon-circle-check ok" aria-hidden="true" /><b>{{ filed.label }}</b> · concluded
           </template>
           <template v-else-if="filed?.by === 'ai'">
-            <i class="aw-icon aw-icon-sparkles ai" aria-hidden="true" />The AI concluded <b>{{ filed.label }}</b> · not yet reviewed by you
+            <i class="aw-icon aw-icon-sparkles ai" aria-hidden="true" /><b>{{ filed.label }}</b> · AI concluded (unreviewed)
           </template>
-          <template v-else-if="allWaiting">Nothing to rule yet: the test has not run.</template>
+          <template v-else-if="allWaiting">Not run yet.</template>
           <template v-else-if="ruling.total">
-            <i v-if="!isCycle" class="aw-icon aw-icon-sparkles ai" aria-hidden="true" />{{ isCycle ? 'The comparisons read as' : 'AI suggests' }}
-            <b :data-tone="suggested">{{ conclusionLabel(suggested) }}</b> · not yet concluded by you
+            <i v-if="!isCycle" class="aw-icon aw-icon-sparkles ai" aria-hidden="true" /><b :data-tone="suggested">{{ conclusionLabel(suggested) }}</b> · {{ isCycle ? 'suggested' : 'AI suggestion' }}
           </template>
           <template v-else>Not run yet.</template>
         </p>
         <p v-if="filed && filed.value === 'effective' && ruling.exceptions" class="decision-warn">
           <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
-          Concluded Effective, but {{ ruling.exceptions }} {{ ruling.exceptions === 1 ? 'answer stands' : 'answers stand' }} as an exception.
+          Concluded Effective with {{ plural(ruling.exceptions, 'exception') }}.
         </p>
       </div>
       <span class="decision-actions">
-        <span v-if="showConclude && unruled" class="decision-hint">Rule each {{ ruling.noun }} to conclude</span>
+        <span v-if="showConclude && unruled" class="decision-hint">Rule all {{ ruling.noun }}s first</span>
         <template v-if="findings.length">
           <button v-for="finding in findings" :key="finding.id" type="button" class="finding-flag" :title="finding.title" @click="emit('openFinding', finding.id)">
             <i class="aw-icon aw-icon-flag" aria-hidden="true" />Finding<template v-if="finding.severity"> · {{ finding.severity }}</template>
@@ -821,7 +819,7 @@ const showConclude = computed(() =>
           @click="emit('generateFinding', findings.length > 0)"
         />
         <Button
-          :label="allWaiting ? 'Conclude with a scope limitation…' : 'Change'"
+          :label="allWaiting ? 'Scope limitation…' : 'Change'"
           :icon="allWaiting ? undefined : 'aw-icon aw-icon-chevron-down'"
           iconPos="right"
           size="small"

@@ -354,7 +354,7 @@ const runningHead = computed<SheetLine>(() => [
   context.value?.preliminary ? 'Internal audit report · preliminary draft' : 'Internal audit report',
 ])
 const footer = computed<SheetLine>(() => [
-  [props.workspace.name, report.value?.generated_by_run ? `run ${report.value.generated_by_run}` : ''].filter(Boolean).join(' · '),
+  props.workspace.name,
   'Audit Workbench',
 ])
 
@@ -592,9 +592,9 @@ function runStrip(issue: ReportQualityIssue) {
           <section class="card">
             <header>
               <h3 class="aw-label">Issues</h3>
-              <span class="count aw-figure">{{ issues.all.length }}<template v-if="issues.checkedAt"> · checked {{ stamp(issues.checkedAt) }}</template></span>
+              <span class="count aw-figure">{{ issues.aboutReport.length + blockedFindings.length }}<template v-if="issues.checkedAt"> · checked {{ stamp(issues.checkedAt) }}</template></span>
             </header>
-            <p v-if="!issues.all.length" class="none">Nothing outstanding.</p>
+            <p v-if="!issues.aboutReport.length && !blockedFindings.length" class="none">Nothing outstanding.</p>
 
             <template v-if="issues.aboutReport.length">
               <p class="group">About the report · <b class="aw-figure">{{ issues.aboutReport.length }}</b></p>
@@ -651,27 +651,6 @@ function runStrip(issue: ReportQualityIssue) {
               <div>
                 <dt>Scope limitations recorded</dt>
                 <dd>{{ (context?.scope_limitations ?? []).length }}</dd>
-              </div>
-            </dl>
-          </section>
-
-          <!-- Who wrote it and when, where the rest of the provenance is. -->
-          <section class="card">
-            <h3 class="aw-label">Written</h3>
-            <dl class="stats">
-              <div>
-                <dt>Generated</dt>
-                <dd :data-tone="report.generated_at ? 'agent' : undefined">
-                  {{ report.generated_at ? `assistant · ${stamp(report.generated_at)}` : 'by an auditor' }}
-                </dd>
-              </div>
-              <div>
-                <dt>Edited</dt>
-                <dd>{{ report.edited ? `auditor · ${stamp(report.updated)}` : 'not since' }}</dd>
-              </div>
-              <div v-if="issues.checkedAt">
-                <dt>Checked</dt>
-                <dd>{{ stamp(issues.checkedAt) }}</dd>
               </div>
             </dl>
           </section>

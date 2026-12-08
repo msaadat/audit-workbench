@@ -115,13 +115,11 @@ export function coverageSentence(coverage: Record<string, unknown> | null | unde
   const many = recordNoun(column, null, 2)
   const basis = String(coverage?.selection_basis ?? '')
   if (selected >= population) return `All ${population.toLocaleString()} ${many} were tested.`
-  const tested = `${selected.toLocaleString()} of the ${population.toLocaleString()} ${many}`
   if (basis === 'evidence_linked') {
-    return selected === 1
-      ? `${tested} was tested: the only one with its documents on file. This is not a sample, so it says nothing about the other ${(population - 1).toLocaleString()}.`
-      : `${tested} were tested: the ones with their documents on file. This is not a sample, so it says nothing about the other ${(population - selected).toLocaleString()}.`
+    const untested = (population - selected).toLocaleString()
+    return `Tested ${selected.toLocaleString()} of ${population.toLocaleString()} ${many} (evidence-linked, not a sample; ${untested} untested).`
   }
-  return `${tested} were tested, as a sample.`
+  return `Tested ${selected.toLocaleString()} of ${population.toLocaleString()} ${many} (sample).`
 }
 
 /* ---- The list: one row per test ------------------------------------------- */
@@ -205,10 +203,10 @@ export function groupByStage(rows: TestRow[], rcm: RcmRow[], cycleOrder: string[
         stage,
         rows: sorted,
         summary: [
-          `${items.length} ${items.length === 1 ? 'test' : 'tests'}`,
+          `${items.length}`,
           toRule ? `${toRule} to rule` : '',
-          waiting ? `${waiting} waiting for evidence` : '',
-          done ? `${done} concluded` : '',
+          waiting ? `${waiting} waiting` : '',
+          done ? `${done} done` : '',
         ].filter(Boolean).join(' · '),
       }
     })

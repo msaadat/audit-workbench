@@ -177,9 +177,9 @@ void loadTests()
           </label>
         </div>
         <p v-if="!table" class="missing">
-          Pick a table — the column pickers read its schema.
+          Select a table to pick columns.
         </p>
-        <p v-else-if="!selected.params.length" class="muted">This analytic takes no parameters.</p>
+        <p v-else-if="!selected.params.length" class="muted">No parameters.</p>
       </div>
     </template>
   </section>

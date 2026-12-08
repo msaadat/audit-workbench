@@ -94,7 +94,7 @@ describe('RcmGrid', () => {
     } as Partial<RcmRow>), row({ id: 'RCM-R2', review_status: 'reviewed' })])
 
     expect(wrapper.findAll('.verdict')[0].text()).toBe('Partially effective')
-    expect(wrapper.find('.limit').text()).toBe('2 requirements not tested')
+    expect(wrapper.find('.limit').text()).toBe('2 untested')
     // A reviewed row carries no per-row mark: the matrix is reviewed as a whole.
     expect(wrapper.findAll('.by').map(node => node.text())).toEqual(['AI draft'])
   })
@@ -103,7 +103,7 @@ describe('RcmGrid', () => {
 
     // An empty control cell was indistinguishable from one that had scrolled
     // out of view.
-    expect(wrapper.find('.no-control').text()).toBe('No control identified')
+    expect(wrapper.find('.no-control').text()).toBe('No control')
   })
 
   it('opens a row from the keyboard as a click does', async () => {

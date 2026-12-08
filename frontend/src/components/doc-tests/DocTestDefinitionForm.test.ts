@@ -135,8 +135,8 @@ describe('DocTestDefinitionForm, cycle on approved rules', () => {
     } as never)
     const wrapper = await cycle()
 
-    expect(wrapper.text()).toContain('no approved cycle ruleset')
-    expect(wrapper.text()).toContain('cycle rules review')
+    expect(wrapper.text()).toContain('Approve a cycle ruleset first')
+    expect(wrapper.text()).toContain('Cycle rules')
   })
 })
 

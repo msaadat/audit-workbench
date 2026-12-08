@@ -49,12 +49,12 @@ describe('RcmCycleMap', () => {
     // comes after them under its own heading.
     const names = wrapper.findAll('.stage-card .stage-name').map(n => n.text())
     expect(names).toEqual(['Raise requisition', 'Issue PO', 'Release payment', 'Override & segregation'])
-    expect(wrapper.text()).toContain('Outside the cycle steps')
+    expect(wrapper.text()).toContain('Outside cycle')
 
     const notes = wrapper.findAll('.stage-note').map(n => n.text())
-    expect(notes).toEqual(['All effective', '1 ineffective · 1 partially', 'No risks', 'Not concluded'])
+    expect(notes).toEqual(['All effective', '1 ineffective · 1 partial', 'No risks', 'Not concluded'])
     // The engagement's totals, over the same rows.
-    expect(wrapper.findAll('.legend > span').map(n => n.text())).toEqual(['1 effective', '1 partially', '1 ineffective', '1 open'])
+    expect(wrapper.findAll('.legend > span').map(n => n.text())).toEqual(['1 effective', '1 partial', '1 ineffective', '1 open'])
   })
 
   it('toggles stage selection on click and clears via All stages', async () => {

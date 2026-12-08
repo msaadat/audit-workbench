@@ -87,8 +87,8 @@ const adjustedPassedPct = computed(() => {
       </header>
 
       <template v-if="!ran">
-        <strong class="step-title muted">Not yet executed</strong>
-        <p class="step-detail">Run this test to verify extracted document evidence with page citations.</p>
+        <strong class="step-title muted">Not run yet</strong>
+        <p class="step-detail">Run to verify document evidence.</p>
       </template>
       <template v-else>
         <div class="headline-row">
@@ -126,7 +126,7 @@ const adjustedPassedPct = computed(() => {
         <span class="step-num">3</span>
         <span class="step-pill" :data-kind="humanTone === 'ok' ? 'ok' : 'warn'">
           <i class="aw-icon" :class="humanTone === 'ok' ? 'aw-icon-circle-check' : 'aw-icon-user-pen'" aria-hidden="true" />
-          {{ humanBadge || 'Human in the loop' }}
+          {{ humanBadge || 'Auditor review' }}
         </span>
       </header>
       <strong class="step-title">{{ humanTitle }}</strong>

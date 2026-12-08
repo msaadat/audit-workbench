@@ -122,8 +122,8 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
       label: 'Analysis',
       options: [
         { key: 'not_analysed', label: 'Not analysed', value: counts.notAnalysed, tone: 'warn' },
-        { key: 'needs_review', label: 'Analysis to review', value: counts.needsReview, tone: 'warn' },
-        { key: 'stale_analysis', label: 'Analysis stale', value: counts.stale, tone: 'warn' },
+        { key: 'needs_review', label: 'To review', value: counts.needsReview, tone: 'warn' },
+        { key: 'stale_analysis', label: 'Stale', value: counts.stale, tone: 'warn' },
       ],
     },
     {
@@ -135,10 +135,10 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
     },
     {
       key: 'type',
-      label: 'What it is read as',
+      label: 'Document type',
       options: [
         { key: 'unidentified', label: 'Not identified', value: counts.unidentified, tone: 'warn' },
-        { key: 'model_typed', label: 'Typed by the model', value: counts.modelTyped, tone: 'neutral' },
+        { key: 'model_typed', label: 'AI-typed', value: counts.modelTyped, tone: 'neutral' },
         { key: 'thin_vocabulary', label: 'Thin vocabulary', value: counts.thin, tone: 'warn' },
       ],
     },

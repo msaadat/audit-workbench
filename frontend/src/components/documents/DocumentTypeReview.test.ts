@@ -163,7 +163,7 @@ describe('DocumentTypeReview', () => {
     stubGet(classifications([]))
     const wrapper = render()
     await flushPromises()
-    expect(wrapper.text()).not.toContain('can be re-examined')
+    expect(wrapper.text()).not.toContain('ready to re-examine')
 
     const second = mount(DocumentTypeReview, {
       props: { workspaceId: 'ws-1', modelValue: true },
@@ -173,7 +173,7 @@ describe('DocumentTypeReview', () => {
       (url.endsWith('/types') ? CATALOG : classifications(['doc-9'])) as never)
     await (second.vm as never as { load: () => Promise<void> }).load()
     await flushPromises()
-    expect(second.text()).toContain('can be re-examined')
+    expect(second.text()).toContain('ready to re-examine')
   })
 
   it('groups the already-identified documents by the type they carry', async () => {

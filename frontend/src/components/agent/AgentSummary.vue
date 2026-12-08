@@ -4,6 +4,7 @@ import Button from 'primevue/button'
 import { useToast } from 'primevue/usetoast'
 
 import { api, ApiError } from '../../api'
+import { sentenceCase } from '../../format'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import type { AgentAuditOutcome, AgentFinding, AuditFinding } from '../../types'
 import MarkdownView from '../MarkdownView.vue'
@@ -55,7 +56,7 @@ async function promote(finding: AgentFinding) {
         <span>Draft findings<strong>{{ auditOutcome.draft_findings }}</strong></span>
       </div>
       <Tag
-        :value="auditOutcome.audit_complete ? 'audit complete' : auditOutcome.completion_status.replaceAll('_', ' ')"
+        :value="auditOutcome.audit_complete ? 'Audit complete' : sentenceCase(auditOutcome.completion_status)"
         :severity="auditOutcome.audit_complete ? 'success' : 'warn'"
       />
     </div>
@@ -67,9 +68,6 @@ async function promote(finding: AgentFinding) {
           <span>{{ finding.statement }}</span>
           <small>
             {{ finding.basis === 'observed' ? 'Observed' : 'Interpretation' }}
-            <template v-if="finding.evidence_refs.length">
-              · evidence: {{ finding.evidence_refs.join(', ') }}
-            </template>
           </small>
           <Button label="Promote to finding" icon="aw-icon aw-icon-flag" size="small" text @click="promote(finding)" />
         </div>

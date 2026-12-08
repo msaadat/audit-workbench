@@ -99,7 +99,7 @@ describe('LinkTestDialog', () => {
     await flushPromises()
 
     expect(document.querySelector('.warn')?.textContent)
-      .toContain('This test covers RCM-B')
+      .toContain('Moves this test from RCM-B to RCM-A')
     expect([...document.querySelectorAll('.p-dialog-footer button')].map(node => node.textContent?.trim()))
       .toContain('Move to this row')
   })

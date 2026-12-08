@@ -310,7 +310,6 @@ async function onClick(event: MouseEvent) {
           <span class="exhibit-no">Exhibit {{ unit.exhibits[0].number }}</span>
           <span class="exhibit-title">{{ exhibitTitle(unit.exhibits[0]) }}</span>
           <span v-if="exhibitFound(unit.exhibits[0])" class="exhibit-found" :data-tone="exhibitTone(unit.exhibits[0])">{{ exhibitFound(unit.exhibits[0]) }}</span>
-          <span class="exhibit-id">{{ unit.exhibits[0].embed.analysis }}</span>
         </button>
         <MemoExhibitBody
           :embed="unit.exhibits[0].embed"
@@ -341,7 +340,6 @@ async function onClick(event: MouseEvent) {
             <span class="exhibit-no">{{ exhibit.number }}</span>
             <span class="exhibit-title">{{ exhibitTitle(exhibit) }}</span>
             <span v-if="exhibitFound(exhibit)" class="exhibit-found" :data-tone="exhibitTone(exhibit)">{{ exhibitFound(exhibit) }}</span>
-            <span class="exhibit-id">{{ exhibit.embed.analysis }}</span>
           </button>
           <div v-show="isOpen(unit, exhibit)" class="exhibit-row-body">
             <MemoExhibitBody

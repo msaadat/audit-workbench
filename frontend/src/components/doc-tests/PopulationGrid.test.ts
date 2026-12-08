@@ -164,7 +164,7 @@ describe('PopulationGrid', () => {
     await flushPromises()
 
     const accepted = wrapper.findAll('tbody tr')[1]
-    expect(accepted.find('td.missing').text()).toContain('not stated')
+    expect(accepted.find('td.missing').text()).toBe('—')
   })
 
   it('states partial coverage rather than presenting it as a full population', async () => {

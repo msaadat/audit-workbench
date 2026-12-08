@@ -491,8 +491,7 @@ async function generateAllFindings() {
     agent.openPanel()
     toast.add({
       severity: 'success',
-      summary: 'Generating all eligible findings',
-      detail: 'Exception observations are used directly for finding drafts.',
+      summary: 'Generating findings',
       life: 4000,
     })
   } catch (error) { fail('Could not start finding generation', error) }
@@ -560,8 +559,7 @@ async function runAllDocumentTests(only?: string[]) {
     agent.openPanel()
     toast.add({
       severity: 'info',
-      summary: `Running ${testIds.length} RCM Document Test${testIds.length === 1 ? '' : 's'}`,
-      detail: 'Progress and any required actions are visible in the Console.',
+      summary: `Running ${plural(testIds.length, 'Document Test')}`,
       life: 4000,
     })
   } catch (error) { fail('Could not start RCM Document Tests', error) }
@@ -582,9 +580,7 @@ function markMatrixReviewed() {
   const rows = reading.detail?.rows ?? matrixRows.value.length
   confirm.require({
     header: 'Mark matrix reviewed',
-    message: `Mark the matrix (${plural(rows, 'row')}) as reviewed? `
-      + 'Review makes every row auditor-owned, so rerunning the agent will '
-      + 'preserve them rather than update them.',
+    message: `Mark ${plural(rows, 'row')} as reviewed? Reviewed rows become auditor-owned and won't be overwritten by agent runs.`,
     icon: 'aw-icon aw-icon-circle-check',
     acceptProps: { label: 'Mark reviewed' },
     rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
@@ -666,7 +662,7 @@ const runOptions = computed(() => [
 // frequent enough to stand permanently beside the one that says what is
 // outstanding, so they live behind one menu instead of seven controls.
 const rcmActions = computed(() => [
-  { label: 'Add a risk', icon: 'aw-icon aw-icon-plus', command: () => void addRcm() },
+  { label: 'Add risk', icon: 'aw-icon aw-icon-plus', command: () => void addRcm() },
   { separator: true },
   ...runOptions.value,
   {
@@ -857,10 +853,6 @@ const rcmActions = computed(() => [
           @test="openTest"
           @finding="openFinding"
         />
-        <!-- A filter that hides every row would otherwise read as an empty RCM. -->
-        <p v-if="matrixRows.length && !visibleRcm.length" class="empty">
-          No row matches this filter. It was counted against the whole matrix, which may have moved since.
-        </p>
       </div>
     </section>
 

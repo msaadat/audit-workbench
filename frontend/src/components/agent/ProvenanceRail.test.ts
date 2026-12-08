@@ -104,8 +104,9 @@ describe('ProvenanceRail source grouping', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0].text()).toContain('po_data')
     expect(rows[0].text()).toContain('table metadata · table profile')
-    // Sizes add up rather than being reported twice.
-    expect(rows[0].text()).toContain('3,000 chars')
+    // Character and token telemetry stay off auditor views.
+    expect(rows[0].text()).not.toContain('chars')
+    expect(rows[0].text()).not.toContain('tokens')
   })
 
   it('names supporting context by what it is, not by its ref', async () => {
@@ -185,8 +186,8 @@ describe('ProvenanceRail withheld tally', () => {
     const text = withheld.text()
     expect(text).toContain('1 document')
     expect(text).toContain('Cut short')
-    expect(text).toContain('8,000 chars')
-    expect(text).toContain('4,000 chars')
+    expect(text).toContain('50% supplied')
+    expect(text).not.toContain('chars')
     expect(text).not.toContain('Minutes of Meeting - CFO.docx')
   })
 })
@@ -198,7 +199,7 @@ describe('ProvenanceRail trust verdict', () => {
       omissions: [omission('documents', SELECTOR_DECLINED, 'document:v1')],
     })
 
-    const trust = wrapper.findAll('.card').find(card => card.text().startsWith('Trust'))!
+    const trust = wrapper.findAll('.card').find(card => card.text().startsWith('Coverage'))!
     expect(trust.text()).toContain('Everything this step selected was supplied in full')
     expect(trust.text()).toContain("1 source was outside this step's scope")
     expect(trust.text()).not.toContain('unsupported')
@@ -216,7 +217,7 @@ describe('ProvenanceRail trust verdict', () => {
       }],
     })
 
-    const trust = wrapper.findAll('.card').find(card => card.text().startsWith('Trust'))!
+    const trust = wrapper.findAll('.card').find(card => card.text().startsWith('Coverage'))!
     expect(trust.text()).toContain('1 source was cut short')
     expect(trust.text()).toContain('unsupported')
   })
@@ -230,7 +231,7 @@ describe('ProvenanceRail trust verdict', () => {
       omissions: [omission('instruction', 'Optional context source is unavailable.')],
     })
 
-    const trust = wrapper.findAll('.card').find(card => card.text().startsWith('Trust'))!
+    const trust = wrapper.findAll('.card').find(card => card.text().startsWith('Coverage'))!
     expect(trust.text()).toContain('Everything this step selected was supplied in full')
     expect(trust.text()).not.toContain('not available')
   })

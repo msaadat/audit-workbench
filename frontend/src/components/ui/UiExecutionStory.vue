@@ -68,13 +68,13 @@ const rateLabel = computed(() => {
 })
 
 const coverageLabel = computed(() => {
-  if (!props.ran) return 'Not yet executed'
+  if (!props.ran) return 'Not run'
   if (props.executionError) return 'Execution error'
   if (popTotal.value && props.tested && props.tested < popTotal.value) {
     return `${props.tested.toLocaleString()} of ${popTotal.value.toLocaleString()} comparable`
   }
-  if (popTotal.value) return `100% of ${popTotal.value.toLocaleString()} rows scanned`
-  return 'Executed locally on full table'
+  if (popTotal.value) return 'Full population'
+  return 'Completed'
 })
 </script>
 
@@ -97,22 +97,19 @@ const coverageLabel = computed(() => {
       </p>
     </article>
 
-    <!-- Step 2: Deterministic Local Polars Execution -->
+    <!-- Step 2: Execution -->
     <article class="step-card local">
       <header class="step-head">
         <span class="step-num">2</span>
         <span class="step-pill" data-kind="local">
           <i class="aw-icon aw-icon-shield" aria-hidden="true" />
-          Local Polars
-        </span>
-        <span class="privacy-tag">
-          <i class="aw-icon aw-icon-lock" aria-hidden="true" />0 rows sent to AI
+          Execution
         </span>
       </header>
 
       <template v-if="!ran">
-        <strong class="step-title muted">Ready to run locally</strong>
-        <p class="step-detail">Runs deterministically on your machine over the full table.</p>
+        <strong class="step-title muted">Not run yet</strong>
+        <p class="step-detail">Run to evaluate the table.</p>
       </template>
       <template v-else-if="executionError">
         <strong class="step-title bad">Execution failed</strong>
@@ -152,7 +149,7 @@ const coverageLabel = computed(() => {
         <span class="step-num">3</span>
         <span class="step-pill" :data-kind="humanTone === 'ok' ? 'ok' : 'warn'">
           <i class="aw-icon" :class="humanTone === 'ok' ? 'aw-icon-circle-check' : 'aw-icon-user-pen'" aria-hidden="true" />
-          {{ humanBadge || 'Human in the loop' }}
+          {{ humanBadge || 'Auditor review' }}
         </span>
       </header>
       <strong class="step-title">{{ humanTitle }}</strong>

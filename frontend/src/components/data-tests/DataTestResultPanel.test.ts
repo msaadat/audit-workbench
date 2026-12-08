@@ -130,8 +130,8 @@ describe('DataTestResultPanel', () => {
       result({ semantic_issues: ['Step failed to execute: no such column.'] }),
     )
 
-    expect(wrapper.text()).toContain('This run produced no usable evidence')
-    expect(wrapper.text()).toContain('I have reviewed this and it does not invalidate the result')
+    expect(wrapper.text()).toContain('No usable evidence')
+    expect(wrapper.text()).toContain('Mark reviewed')
   })
 })
 

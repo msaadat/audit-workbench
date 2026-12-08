@@ -54,7 +54,7 @@ describe('DataTestDefinitionForm', () => {
 
     // Asking for a title first meant naming something that had not been chosen.
     expect(wrapper.findAll('.aw-label').map(node => node.text()))
-      .toEqual(['Analytic', 'Counts as coverage for', 'Title and objective'])
+      .toEqual(['Analytic', 'RCM risk (optional)', 'Title and objective'])
   })
 
   it('puts the table in the parameter grid it constrains, not in a scope block', async () => {
@@ -93,10 +93,10 @@ describe('DataTestDefinitionForm', () => {
   it('says what an empty coverage row means, where the row is chosen', async () => {
     const wrapper = render(draft())
     await flushPromises()
-    expect(wrapper.text()).toContain('Exploratory results do not count as coverage')
+    expect(wrapper.text()).toContain("Exploratory tests don't count toward coverage")
 
     await wrapper.setProps({ modelValue: draft({ rcmId: 'RCM-1' }) })
-    expect(wrapper.text()).not.toContain('Exploratory results do not count as coverage')
+    expect(wrapper.text()).not.toContain("Exploratory tests don't count toward coverage")
   })
 
   it('switches to Polars without leaving the drawer, and names the incomplete steps', async () => {
@@ -104,6 +104,6 @@ describe('DataTestDefinitionForm', () => {
     await flushPromises()
 
     expect(wrapper.get('.missing').text()).toContain('step 1 (label, instruction, code)')
-    expect(wrapper.get('.link').text()).toBe('Back to the analytics library')
+    expect(wrapper.get('.link').text()).toBe('Use analytics library')
   })
 })

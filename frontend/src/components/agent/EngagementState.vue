@@ -67,11 +67,11 @@ const standing = computed(() => {
   const first = open[0]
   const rest = open.slice(1).map(row => row.label)
   const clauses = [
-    status.value.position,
     first?.issues[0] ?? '',
     rest.length ? `${rest.join(' and ')} ${rest.length === 1 ? 'needs' : 'need'} attention.` : '',
   ].filter(Boolean)
-  return clauses.join(' · ')
+  if (clauses.length) return clauses.join(' · ')
+  return status.value.rows.length ? 'All phases on track.' : ''
 })
 
 /** The whole issue list, not its first entry — the rest are why it is open. */
@@ -86,7 +86,7 @@ function summary(row: PhaseRow) {
        and the way to the page that owns the rest. -->
   <section v-if="compact" class="standing">
     <header>
-      <h3 class="aw-label">Where the engagement stands</h3>
+      <h3 class="aw-label">Progress</h3>
       <span v-if="status.position" class="count aw-figure">{{ status.position }}</span>
     </header>
     <div v-if="status.arc.length" class="arc" aria-hidden="true">

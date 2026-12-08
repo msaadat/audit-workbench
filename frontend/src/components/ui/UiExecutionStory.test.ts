@@ -26,11 +26,12 @@ describe('UiExecutionStory', () => {
     expect(text).toContain('AI authored')
     expect(text).toContain('Polars steps')
     expect(text).toContain('invoice_data → po_data')
-    expect(text).toContain('Local Polars')
-    expect(text).toContain('0 rows sent to AI')
+    expect(text).toContain('Execution')
+    expect(text).not.toContain('Local Polars')
+    expect(text).not.toContain('0 rows sent to AI')
     expect(text).toContain('6 of 200 flagged')
     expect(text).toContain('3%')
-    expect(text).toContain('100% of 200 rows scanned')
+    expect(text).toContain('Full population')
     expect(text).toContain('6 open exceptions to rule on')
     expect(wrapper.find('.bar-ok').attributes('style')).toContain('width: 97%')
     expect(wrapper.find('.bar-exc').attributes('style')).toContain('width: 3%')
@@ -74,7 +75,7 @@ describe('UiExecutionStory', () => {
         humanTone: 'neutral',
       },
     })
-    expect(notRun.text()).toContain('Ready to run locally')
+    expect(notRun.text()).toContain('Not run yet')
     expect(notRun.find('.pop-bar').exists()).toBe(false)
 
     const errored = mount(UiExecutionStory, {

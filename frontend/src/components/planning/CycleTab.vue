@@ -200,12 +200,12 @@ const testScopeSet = computed<ReadonlySet<string> | null>(() =>
 const focusSummary = computed(() => {
   const current = focus.value
   const total = allAssertions.value.length
-  if (!total) return 'Skeleton view'
+  if (!total) return 'Structure only'
   if (current.kind === 'skeleton') {
-    return `Skeleton view · ${plural(total, 'assertion')} hidden (click a node, step, or rule)`
+    return `${plural(total, 'assertion')} hidden`
   }
   if (current.kind === 'all') {
-    return `All ${plural(total, 'assertion')} drawn`
+    return `All ${plural(total, 'assertion')} shown`
   }
   if (current.kind === 'node') {
     return `Document ${current.node} · ${plural(drawnAssertionCount.value, 'assertion')}`
@@ -422,20 +422,20 @@ onMounted(load)
               aria-label="Focus cycle vouch test assertion scope"
               @change="onSelectTest"
             >
-              <option value="">None (skeleton)</option>
+              <option value="">Structure only</option>
               <option v-for="test in cycleTests" :key="test.id" :value="test.id">
-                {{ test.id }} — {{ test.title }} ({{ test.assertion_scope.length }})
+                {{ test.title }} ({{ test.assertion_scope.length }})
               </option>
             </select>
           </label>
           <button
-            v-if="focus.kind !== 'skeleton'"
+            v-if="focus.kind !== 'skeleton' && focus.kind !== 'all'"
             type="button"
             class="cycle-tab__toggle"
             data-testid="cycle-clear-focus"
             @click="focus = { kind: 'skeleton' }"
           >
-            Skeleton only
+            Clear focus
           </button>
           <button
             v-if="allAssertions.length"

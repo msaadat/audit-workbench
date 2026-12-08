@@ -116,21 +116,17 @@ async function resetToDefault() {
   >
     <div class="vision-settings">
       <p>
-        Used only for scanned PDF page transcription and standalone image documents
-        (up to {{ settingsStatus?.visual_page_limit ?? 500 }} visual pages per run via
-        <code>DOCUMENT_VISUAL_PAGE_LIMIT</code>).
-        Once transcribed, later stages reuse the saved per-page markdown without resending page images.
+        Used for scanned PDFs and image documents (up to {{ settingsStatus?.visual_page_limit ?? 500 }} pages per run).
       </p>
 
       <div v-if="currentProfile" class="vision-summary">
         <span class="vision-summary__state" :data-configured="settingsStatus?.vision_configured ? 'yes' : 'no'">
           {{ settingsStatus?.vision_configured ? 'Active' : 'Not ready' }}
         </span>
-        <code>{{ currentProfile.provider }} / {{ currentProfile.model }}</code>
       </div>
 
       <p v-if="envOverrideActive" class="settings-notice">
-        Environment variables (<code>AGENT_VISION_PROVIDER</code> / <code>AGENT_VISION_MODEL</code>) are set and take precedence over saved UI settings.
+        Vision provider and model are configured by server environment settings and take precedence over saved UI settings.
       </p>
 
       <label>

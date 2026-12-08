@@ -87,7 +87,7 @@ function doorLinks(item: RecordStageItem) {
             @click="emit('start', leadItem.stage)"
           />
         </div>
-        <p v-else class="all-done">
+        <p v-else-if="totalCount > 0 && heldCount === totalCount" class="all-done">
           <i class="aw-icon aw-icon-circle-check" aria-hidden="true" />
           Every deliverable on the plan is in place.
         </p>

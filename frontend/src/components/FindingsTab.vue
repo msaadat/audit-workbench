@@ -91,8 +91,8 @@ const consolidationBanner = computed(() => {
     )
     return {
       tone: 'warn' as const,
-      title: `${plural(count, 'suggested consolidation')} awaiting review`,
-      detail: `${plural(members, 'related observation')} can be merged into ${plural(count, 'finding')}`,
+      title: `${plural(count, 'consolidation suggestion')} (${plural(members, 'observation')})`,
+      detail: '',
       action: `Review (${count})`,
       openDrawer: true,
     }
@@ -101,9 +101,9 @@ const consolidationBanner = computed(() => {
     return {
       tone: 'neutral' as const,
       title: payload.stale_suggestion
-        ? 'Exceptions changed since the last consolidation review'
-        : 'Exceptions have not been reviewed for consolidation',
-      detail: 'Group overlapping exceptions before finalizing the register',
+        ? 'Exceptions changed since last consolidation review'
+        : 'Exceptions not reviewed for consolidation',
+      detail: '',
       action: 'Refresh suggestions',
       openDrawer: false,
     }
@@ -174,17 +174,6 @@ const riskLinks = computed(() => linkedCriteria.value.map(ref => {
   }
 }))
 const owed = computed(() => (selected.value ? openItems(selected.value) : []))
-const registerSubtitle = computed(() => {
-  if (!items.value.length) return ''
-  const parts: string[] = [plural(items.value.length, 'finding')]
-  const critical = items.value.filter(item => item.severity === 'critical').length
-  const high = items.value.filter(item => item.severity === 'high').length
-  if (critical) parts.push(`${critical} critical`)
-  if (high) parts.push(`${high} high`)
-  const confirmed = items.value.length - unconfirmed.value.length
-  parts.push(`${confirmed} of ${items.value.length} confirmed`)
-  return parts.join(' · ')
-})
 /** The absorbed findings a lead carries, resolved against this payload. */
 const memberLinks = computed(() => (selected.value?.consolidation?.members ?? []).map(id => ({
   id, title: allItems.value.find(item => item.id === id)?.title ?? id,
@@ -641,7 +630,7 @@ type TestLink = {
   destination: 'data-tests' | 'doc-tests'
   title: string
   icon: string
-  engine: 'Local Polars' | 'Document test'
+  engine: 'Data test' | 'Document test'
   exceptions: number
 }
 function resolveTest(id: string): TestLink | null {
@@ -649,7 +638,7 @@ function resolveTest(id: string): TestLink | null {
   if (dataTest) {
     return {
       id, destination: 'data-tests', title: dataTest.title, icon: 'aw-icon aw-icon-shield',
-      engine: 'Local Polars',
+      engine: 'Data test',
       exceptions: dataTest.open_exception_count || dataTest.evaluation?.exception_count || 0,
     }
   }
@@ -664,7 +653,7 @@ function resolveTest(id: string): TestLink | null {
 }
 
 const EVIDENCE_KIND_LABELS: Record<string, string> = {
-  datatest: 'Local Polars test',
+  datatest: 'Data test',
   doctest: 'Document test',
   document: 'Source document',
   analysis: 'Data analysis',
@@ -713,7 +702,7 @@ const staleSentence = computed(() => {
   if (!item?.evidence_warnings?.length) return undefined
   const moved = item.evidence_refs.filter(anchorMoved)
   const names = moved.map(value => value.source_id).join(', ')
-  return `${names ? `The evidence this finding cites (${names})` : 'The evidence this finding cites'} has changed since the narrative was drafted. Re-read the condition against the source, then re-affirm the evidence.`
+  return `${names ? `Cited evidence (${names})` : 'Cited evidence'} changed since drafting — review and re-affirm.`
 })
 </script>
 
@@ -724,7 +713,6 @@ const staleSentence = computed(() => {
     <header class="page-head">
       <div class="head-copy">
         <h1>Findings</h1>
-        <span v-if="registerSubtitle" class="head-sub">{{ registerSubtitle }}</span>
       </div>
       <span class="grow" />
       <Button
@@ -771,18 +759,9 @@ const staleSentence = computed(() => {
       <i class="aw-icon aw-icon-sparkles bar-icon" aria-hidden="true" />
       <span class="bar-copy">
         <strong>{{ consolidationBanner.title }}</strong>
-        <span class="bar-detail">{{ consolidationBanner.detail }}</span>
+        <span v-if="consolidationBanner.detail" class="bar-detail">{{ consolidationBanner.detail }}</span>
       </span>
       <span class="grow" />
-      <Button
-        v-if="consolidationBanner.openDrawer"
-        label="Review again"
-        size="small"
-        text
-        severity="secondary"
-        :disabled="consolidating || agentBusy"
-        @click="refreshConsolidation"
-      />
       <Button
         :label="consolidationBanner.action"
         :icon="consolidationBanner.openDrawer ? 'aw-icon aw-icon-columns-3' : 'aw-icon aw-icon-sparkles'"
@@ -1014,7 +993,7 @@ const staleSentence = computed(() => {
                 <MarkdownEditor v-model="selected.narrative" />
                 <label class="cause-flag">
                   <input v-model="selected.cause_pending" type="checkbox" />
-                  The root cause is still pending auditor follow-up
+                  Root cause pending
                 </label>
               </div>
               <FindingNarrative
@@ -1030,7 +1009,7 @@ const staleSentence = computed(() => {
                 <h3 class="aw-label">Management response</h3>
                 <Button
                   v-if="!editingResponse"
-                  label="Record as received"
+                  :label="selected.management_response.trim() ? 'Edit' : 'Add response'"
                   icon="aw-icon aw-icon-pencil"
                   size="small"
                   text
@@ -1054,7 +1033,7 @@ const staleSentence = computed(() => {
                 rows="4"
                 autoResize
                 class="response-editor"
-                placeholder="Management's own response, recorded as received."
+                placeholder="Management response…"
               />
               <p v-else class="response" :class="{ none: !selected.management_response.trim() }">
                 {{ selected.management_response.trim() || 'None received.' }}
@@ -1095,8 +1074,8 @@ const staleSentence = computed(() => {
               <!-- The one gap the report cannot write around, said where the
                    link is made rather than as a lane count. -->
               <div v-else class="missing">
-                <p>Not linked to a risk. The report cannot place this finding in a process until it names the row it answers.</p>
-                <Button label="Choose a row" size="small" @click="riskPicker?.toggle($event)" />
+                <p>Not linked to an RCM risk.</p>
+                <Button label="Link risk" size="small" @click="riskPicker?.toggle($event)" />
               </div>
             </section>
 
@@ -1141,7 +1120,6 @@ const staleSentence = computed(() => {
                 <button
                   type="button"
                   class="card"
-                  :title="value.source_sha1 ? `Pinned to source hash ${value.source_sha1.slice(0, 8)}` : undefined"
                   @click="openEvidence(value)"
                 >
                   <span class="card-top">
@@ -1166,10 +1144,9 @@ const staleSentence = computed(() => {
 
             <section class="provenance">
               <details>
-                <summary>Where this came from</summary>
+                <summary>Sources</summary>
                 <ProvenanceRail :key="selected.id" :workspaceId="workspace.id" :artifactRef="`finding:${selected.id}`" />
               </details>
-              <p v-if="selected.agent_run_id" class="run-id aw-figure">Run {{ selected.agent_run_id }}</p>
             </section>
           </aside>
         </div>

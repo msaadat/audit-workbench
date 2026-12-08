@@ -343,21 +343,23 @@ describe('EngagementRecordTab', () => {
     expect(wrapper.html()).not.toContain('analysiss')
   })
 
-  it('renders sub-minute assistant time in seconds rather than rounding it to 0m', async () => {
+  it('keeps run cost and bookkeeping telemetry off the engagement record', async () => {
     const wrapper = await render([filed()], {
       totals: {
         work_products: 1,
-        runs: 1,
-        runs_that_filed: 1,
-        attempts: 1,
+        runs: 32,
+        runs_that_filed: 19,
+        attempts: 40,
         elapsed_ms: 382,
         first_at: null,
         last_at: null,
       },
     })
 
-    expect(wrapper.find('.summary').text()).toContain('<1s of assistant time')
-    expect(wrapper.find('.summary').text()).not.toContain('0m')
+    expect(wrapper.find('.summary').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('assistant time')
+    expect(wrapper.text()).not.toContain('filed nothing')
+    expect(wrapper.text()).not.toContain('Local Polars compute')
   })
 
   it('links the filed artifact to the surface that opens it', async () => {
@@ -394,13 +396,6 @@ describe('EngagementRecordTab', () => {
 
     expect(wrapper.text()).toContain('Audit planning memorandum')
     expect(wrapper.find('.ct').exists()).toBe(false)
-  })
-
-  it('reports the runs that filed nothing rather than dropping them silently', async () => {
-    const wrapper = await render([filed()])
-
-    // 32 runs, 19 of which filed something.
-    expect(wrapper.text()).toContain('13 runs filed nothing')
   })
 
   it('draws a stage the engagement holds that no run ever filed', async () => {
@@ -1084,15 +1079,6 @@ describe('EngagementRecordTab', () => {
     expect(wrapper.find('.brief.live').exists()).toBe(true)
     expect(wrapper.find('.pbar').exists()).toBe(false)
     wrapper.unmount()
-  })
-
-  it('leaves the footer what it cost, and the bar what the engagement holds', async () => {
-    const wrapper = await render(spine(HELD), {}, { phases: 'as drawn' })
-    const footer = wrapper.find('.summary')
-
-    expect(footer.text()).toContain('55m of assistant time')
-    expect(footer.text()).toContain('32 runs')
-    expect(footer.text()).not.toContain('work products')
   })
 
   /* --- the phases the record is drawn in ----------------------------------- */
