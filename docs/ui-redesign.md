@@ -336,14 +336,18 @@ The new shell is built beside the old one, not in place of it, because it will n
 
 ### Phase 1 — Binder Rail, Direct File Viewing & Creation Cleanup
 
-All of Phase 1–3 ships behind `aw.shell = binder`; the classic shell is untouched until Phase 4.
-- Add the collapsible Engagement Binder rail to `WorkspaceView.vue`, fed by existing endpoints (`GET /files/tree`, `GET /engagement/criteria-sources`, `GET /sign-off/queue`).
-- Draw every work-product heading on every engagement as a single muted row with an inline `+` when empty (Section 3), opening a clear empty state in the canvas.
-- Add the header **`+ New ▾`** menu (`Import`, `New Checklist`, `New Gap Assessment`, `New RCM`, `New Markdown file`, `Run Skill`), sharing the exact same creation dialogs as the rail's inline `+`.
-- Route freeform files and skill outputs (`Workpapers → Other`) directly to an inline file viewer/editor, replacing the standalone `FilesView.vue` detour. Done at the same URL (`/files?file=<id>`): in binder mode a named file opens alone, without the Files page's own tree and header, since the rail already lists every file. With no file named, the whole Files page remains (folder actions, upload) until those move to the rail's `+`.
-- Interim rail children until Phase 3 consolidates them: each matrix expands to *Matrix · Cycle*, `Data` to *Tables · Query*, so every destination is reachable from the rail alone.
-- A test holds the rail complete: every `WorkspaceDestination` (except `rcm-row` and `console`) is reachable from it, and every file kind `/files/tree` serves maps to exactly one heading.
-- Simplify `NewEngagementDialog.vue` (no hardcoded 20-step RCM preview) in binder mode.
+Done. All of Phase 1–3 ships behind `aw.shell = binder`; the classic shell is untouched until Phase 4.
+- **The rail** (`components/shell/BinderRail.vue`, model in `binderRail.ts`) in `WorkspaceView.vue`, collapsible to icons, fed by `GET /files/tree` and `GET /sign-off/queue` through one per-workspace store (`composables/useBinderFiles.ts`) that the rail, the start page and `+ New` share. It refetches whenever the shell reloads the workspace or its phase status. The tree marks the memorandum `empty` until text is written. Criteria sources are not read yet: the rail lists every matrix and register, and the declaration stays on the registers page until Engagement Setup (Phase 3).
+- **Empty headings** are one muted row with a `+`. The row opens `/start?heading=<id>` (`BinderStart.vue`, a binder-only section): what the workpaper is, what it is made from, and the ways to add one, the usual one filled. Once the heading holds something the page hands over to it.
+- **One table of additions** (`binderCreate.ts`) feeds the rail's `+` (a menu, or the one choice run directly), the start page and the header's **`+ New`** (`BinderNewMenu.vue`: Import, New checklist, Checklist from a document, Gap assessment, New matrix, New data/document test, New Markdown file, Run <skill>). `useBinderCreate.ts` carries a choice out the same way from all three:
+  - *Draft with the agent* sends the request the engagement record's row sends (prompt and `requested_outcomes`); a test holds every outcome to a capability the backend declares.
+  - The registers' document-led dialogs (`ChecklistDialog`, `AssessDialog`) are reused as they are; a hand-made checklist, a Markdown file and a folder are small forms in `BinderCreateHost.vue` posting what their pages post; workbook and file uploads open the picker in the click that asked.
+  - What a page already makes opens there with a `create` key: `apm?create=1` (the editor), `coverage?create=matrix` (the matrix page's own dialog), `data-tests` / `doc-tests` `?create=1`.
+- **Files and workpapers open alone.** A named file (`/files?file=<id>`), register (`?register=`), matrix (`?matrix=`, new) or memo (`?memo=`, new) opens without the page's own list or switcher, since the rail lists them. With nothing named, the page is whole (the Files page's folder actions, the registers page's create buttons).
+- **Interim rail children** until Phase 3: each matrix expands to *Matrix · Cycle · Chain*, `Data` to *Tables · Query*, Testing to *Data tests · Document tests*.
+- **Tests hold the rail complete**: every `WorkspaceDestination` (except `rcm-row` and `console`) is reachable from a rail row or a `+` choice, and every file kind `artifact_kinds.FILE_MODES` declares maps to one heading or is listed as deliberately unplaced.
+- **`NewEngagementDialog.vue`** in binder mode drops the controls-audit plan, the step count and the estimate, keeping where the agent's requests go.
+- Not done: the rail as an overlay on narrow screens, and the header crumb naming the binder path (`Workpapers > Criteria > …`). Both are left for Phase 2, which reworks the header beside Overview.
 
 ### Phase 2 — Overview & Docked Assistant
 - Replace the 4 record layouts (`List`, `Board`, `Phases`, `Overview`) with the single `Overview` of Section 5: exact rail order (`Sources` → `Workpapers`), state icons and terse counts, *at most one* `next` state, derived from the files present and `file_types.py` (backend: replace the fixed `_SPINE` in `engagement_record.py`, and have `WorkspaceProgress.vue` read the same derivation).

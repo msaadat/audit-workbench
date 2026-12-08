@@ -44,6 +44,7 @@ export type WorkspaceDestination =
   | 'data'
   | 'query'
   | 'analysis'
+  | 'start'
 
 interface DestinationSpec {
   surface: WorkspaceSurface
@@ -74,13 +75,16 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   // What the engagement holds, keyed by work product rather than by the chat
   // that asked for it. Drawn from the audit graph, with run history layered on.
   record: { surface: 'home', section: '', keys: [] },
-  apm: { surface: 'file', section: 'apm', keys: [] },
+  // `create` asks the page to open its editor on a memorandum not yet written.
+  apm: { surface: 'file', section: 'apm', keys: ['create'] },
   // The shape of the process, between the memorandum it is read from and the
   // matrix that takes its process names from it.
   cycle: { surface: 'file', section: 'cycle', keys: [] },
   // `paper` names the row whose working paper is open, so a rendered paper is
   // a link someone can send rather than a dialog only they can see.
-  rcm: { surface: 'file', section: 'coverage', keys: ['rcm', 'observation', 'paper'] },
+  // `matrix` names the matrix on screen, where the engagement holds several;
+  // `create=matrix` opens the dialog that makes another.
+  rcm: { surface: 'file', section: 'coverage', keys: ['rcm', 'observation', 'paper', 'matrix', 'create'] },
   // One row as a page: `?rcm=` opens the drawer over the matrix, this opens
   // the row itself. `tab` picks which of its tabs — definition, attributes,
   // tests, the working paper, or where the row came from.
@@ -105,8 +109,12 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   data: { surface: 'bench', section: 'tables', keys: [] },
   query: { surface: 'bench', section: 'query', keys: [] },
   // `view` picks Summary vs. Procedures; `filter` and `analysis` are
-  // Procedures-only (a triage bucket and the open procedure).
-  analysis: { surface: 'bench', section: 'analysis', keys: ['filter', 'analysis', 'view'] },
+  // Procedures-only (a triage bucket and the open procedure); `memo` names the
+  // memo the Summary shows, where there are several.
+  analysis: { surface: 'bench', section: 'analysis', keys: ['filter', 'analysis', 'view', 'memo'] },
+  // The binder layout's page for a heading that holds nothing yet: what the
+  // workpaper is and the ways to add one. `heading` names the rail heading.
+  start: { surface: 'file', section: 'start', keys: ['heading'] },
 }
 
 /** Every destination this build can route to. */
@@ -117,6 +125,8 @@ export const FILE_SECTIONS = [
   'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files', 'review',
 ] as const
 export const BENCH_SECTIONS = ['documents', 'tables', 'query', 'analysis'] as const
+/** Sections only the binder layout links to, so the section switcher omits them. */
+export const BINDER_SECTIONS = ['start'] as const
 
 export function isDestination(value: string): value is WorkspaceDestination {
   return value in DESTINATIONS
@@ -167,6 +177,7 @@ const DESTINATION_LABEL: Record<WorkspaceDestination, string> = {
   data: 'Source tables',
   query: 'Query',
   analysis: 'Analysis',
+  start: 'Start',
 }
 
 /** The label for a destination, or nothing for one this build cannot name. */

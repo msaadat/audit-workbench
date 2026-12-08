@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import { WORKSPACE_DESTINATIONS } from '../../composables/useWorkspaceNavigation'
 import type { FileFolder, FileNode, FileTree } from '../files/fileTree'
+import { createFacts, createOptions } from './binderCreate'
 import { RAIL_HEADING, buildRail, railEntries } from './binderRail'
 import type { RailEntry, RailSection } from './binderRail'
 
@@ -92,7 +93,13 @@ describe('binder rail', () => {
   })
 
   it('reaches every workspace destination from the rail alone', () => {
-    const reached = new Set(railEntries(buildRail(FULL, 4)).flatMap(entry => [entry.link?.destination, entry.add?.destination]))
+    // From a row, or from the additions its `+` offers; an engagement holding
+    // everything and one holding nothing between them draw every row there is.
+    const reached = new Set([FULL, EMPTY].flatMap(tree => railEntries(buildRail(tree, 4)).flatMap(entry => [
+      entry.link?.destination,
+      ...(entry.create ? createOptions(entry.create, createFacts(tree)) : [])
+        .map(option => (option.action.kind === 'navigate' ? option.action.link.destination : undefined)),
+    ])))
     // A row of the matrix is opened from the matrix, and the assistant is a
     // panel, not a page.
     const owed = WORKSPACE_DESTINATIONS.filter(destination => destination !== 'rcm-row' && destination !== 'console')
@@ -105,7 +112,8 @@ describe('binder rail', () => {
     for (const id of ['documents', 'data', 'planning', 'analysis', 'rcm', 'registers', 'testing', 'findings', 'report', 'other']) {
       const entry = find(rail, id)
       expect(entry.empty, id).toBe(true)
-      expect(entry.add, id).toBeTruthy()
+      expect(entry.create, id).toBeTruthy()
+      expect(entry.link, id).toEqual({ destination: 'start', state: { heading: entry.create } })
       expect(entry.children, id).toBeUndefined()
     }
     expect(find(rail, 'review').count).toBeNull()
@@ -127,6 +135,8 @@ describe('binder rail', () => {
     expect(find(rail, 'documents').count).toBe(2)
     expect(find(rail, 'data').count).toBe(1)
     expect(find(rail, 'rcm').children?.map(entry => entry.label)).toEqual(['Risk and control matrix', 'Payroll matrix'])
+    expect(find(rail, 'rcm.MTX-2').link).toEqual({ destination: 'rcm', state: { matrix: 'MTX-2' } })
+    expect(find(rail, 'analysis_summary.current').link).toEqual({ destination: 'analysis', state: { memo: 'current' } })
     expect(find(rail, 'registers').children?.map(entry => entry.link)).toEqual([
       { destination: 'registers', state: { register: 'R1' } },
     ])

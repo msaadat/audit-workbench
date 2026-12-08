@@ -21,7 +21,7 @@ const props = defineProps<{
   activeId: string | null
   routeFor: (link: RailLink) => RouteLocationRaw
 }>()
-const emit = defineEmits<{ toggle: [id: string] }>()
+const emit = defineEmits<{ toggle: [id: string]; create: [entry: RailEntry, event: MouseEvent] }>()
 
 const open = computed(() => props.expanded.has(props.entry.id))
 const hasChildren = computed(() => Boolean(props.entry.children?.length))
@@ -65,13 +65,15 @@ const active = computed(() => props.activeId === props.entry.id)
         <span v-if="entry.count" class="rail-entry__count">{{ entry.count }}</span>
       </button>
 
-      <RouterLink
-        v-if="entry.add && (entry.empty || entry.multi)"
-        :to="routeFor(entry.add)"
+      <button
+        v-if="entry.create && (entry.empty || entry.multi)"
+        type="button"
         class="rail-entry__add"
+        aria-haspopup="menu"
         :aria-label="`Add to ${entry.label}`"
         :title="`Add to ${entry.label}`"
-      ><i class="aw-icon aw-icon-plus" aria-hidden="true" /></RouterLink>
+        @click="event => emit('create', entry, event)"
+      ><i class="aw-icon aw-icon-plus" aria-hidden="true" /></button>
     </div>
 
     <ul v-if="hasChildren && open" class="rail-entry__children">
@@ -84,6 +86,7 @@ const active = computed(() => props.activeId === props.entry.id)
         :activeId="activeId"
         :routeFor="routeFor"
         @toggle="id => emit('toggle', id)"
+        @create="(child, event) => emit('create', child, event)"
       />
     </ul>
   </li>
@@ -164,9 +167,12 @@ const active = computed(() => props.activeId === props.entry.id)
   width: 1.5rem;
   height: 1.5rem;
   margin-right: 0.125rem;
+  padding: 0;
+  border: 0;
   border-radius: var(--aw-radius-control);
+  background: none;
   color: var(--aw-muted);
-  text-decoration: none;
+  cursor: pointer;
 }
 .rail-entry__add .aw-icon { font-size: var(--aw-text-xs); }
 .rail-entry__add:hover { background: var(--aw-panel); color: var(--aw-ink-strong); }

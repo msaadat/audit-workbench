@@ -7,6 +7,7 @@ import SelectButton from 'primevue/selectbutton'
 
 import { api, ApiError } from '../api'
 import type { AgentMode } from '../composables/useAgentRun'
+import { useShellLayout } from '../composables/useShellLayout'
 import type { EngagementBrief, EngagementPlan } from '../types'
 import UiAdvancedSection from './ui/UiAdvancedSection.vue'
 
@@ -23,6 +24,13 @@ import UiAdvancedSection from './ui/UiAdvancedSection.vue'
  */
 
 const visible = defineModel<boolean>('visible', { required: true })
+/**
+ * The binder layout (docs/ui-redesign.md §8, Phase 1) states no plan: the plan
+ * here is a full controls audit's, and an engagement there is whatever its
+ * files make it — a checklist, a gap assessment, a data review. Where the
+ * agent's requests go is still said, since it holds for any of them.
+ */
+const { binder } = useShellLayout()
 const emit = defineEmits<{ created: [{ id: string; withImport: boolean }] }>()
 
 const name = ref('')
@@ -83,10 +91,10 @@ async function create(withImport: boolean) {
     modal
     header="New engagement"
     :closable="!busy"
-    :style="{ width: 'min(56rem, 96vw)' }"
+    :style="{ width: binder ? 'min(34rem, 96vw)' : 'min(56rem, 96vw)' }"
     :contentStyle="{ maxHeight: '80vh', overflow: 'auto' }"
   >
-    <div class="brief">
+    <div class="brief" :class="{ 'brief--single': binder }">
       <section class="fields">
         <label class="field">
           <span>Engagement name</span>
@@ -105,10 +113,16 @@ async function create(withImport: boolean) {
           <SelectButton v-model="mode" :options="modeOptions" optionLabel="label" optionValue="value" :allowEmpty="false" size="small" />
         </label>
 
+        <p v-if="binder && plan" class="destination" :class="{ warn: !plan.destination.configured }">
+          <i :class="plan.destination.local ? 'aw-icon aw-icon-monitor' : 'aw-icon aw-icon-cloud'" />
+          {{ plan.destination.summary }}
+          <em v-if="plan.destination.model">{{ plan.destination.model }}</em>
+        </p>
+
         <p v-if="error" class="error">{{ error }}</p>
       </section>
 
-      <aside v-if="plan" class="proposal">
+      <aside v-if="plan && !binder" class="proposal">
         <h4>Here's what I'd do</h4>
 
         <!-- Grouped, because the twenty capability titles underneath are the
@@ -175,6 +189,11 @@ async function create(withImport: boolean) {
 
 <style scoped>
 .brief { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 1.4rem; align-items: start; }
+.brief--single { grid-template-columns: minmax(0, 1fr); }
+.destination { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.35rem; margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); line-height: 1.45; }
+.destination.warn { color: var(--aw-warn); }
+.destination i { padding-top: 0.15rem; color: var(--aw-muted); }
+.destination em { display: block; width: 100%; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-style: normal; }
 .fields { display: grid; gap: 0.85rem; }
 .field { display: grid; gap: 0.3rem; }
 .field > span { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 700; }

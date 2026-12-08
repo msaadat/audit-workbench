@@ -9,9 +9,12 @@ import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import type { EngagementPhase, EngagementSection, EngagementStatusPayload, WorkspaceSummary } from '../types'
 import AssistantPanel from '../components/agent/AssistantPanel.vue'
+import BinderCreateHost from '../components/shell/BinderCreateHost.vue'
+import BinderNewMenu from '../components/shell/BinderNewMenu.vue'
 import BinderRail from '../components/shell/BinderRail.vue'
 import ImportDialog from '../components/ImportDialog.vue'
 import { collectDroppedFiles, dragHasFiles } from '../composables/useFileDrop'
+import { binderCreateKey, createBinderCreate } from '../composables/useBinderCreate'
 import { useEngagementCrumb } from '../composables/useShell'
 import { useShellLayout } from '../composables/useShellLayout'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
@@ -121,6 +124,15 @@ function handleImported() {
   agent.invalidateWorkspace()
 }
 
+// Additions chosen in the binder: the rail's `+`, an empty heading's page and
+// the header's `+ New` carry out the same choice the same way.
+const binderCreate = createBinderCreate({
+  workspaceId: props.id,
+  requestImport: () => { importDialogRef.value?.pickFiles() },
+  reload: () => reload(),
+})
+provide(binderCreateKey, binderCreate)
+
 provide(workspaceContextKey, {
   // Surfaces only render below `v-if="workspace"`, so the non-null assertion
   // holds for every consumer.
@@ -208,6 +220,7 @@ onUnmounted(() => {
          every page for it bought nothing and cost the bar its one-control
          right cluster. -->
     <Teleport to="#shell-actions">
+      <BinderNewMenu v-if="shellLayout.binder.value" :create="binderCreate" />
       <Button
         :label="assistantAttention ? 'Assistant · needs you' : assistantLive ? 'Assistant · working' : 'Assistant'"
         icon="aw-icon aw-icon-sparkles"
@@ -243,6 +256,7 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <BinderCreateHost v-if="shellLayout.binder.value" :workspace-id="props.id" :create="binderCreate" />
     <ImportDialog
       ref="importDialogRef"
       v-model="folderImportOpen"

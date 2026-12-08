@@ -403,13 +403,15 @@ a.app-shell__crumb:hover { background: var(--aw-on-dark-hover); color: var(--aw-
    pages whose own primary is the next step of the audit; a screen gets one
    filled button and the bar does not spend it. Its icon carries the accent so
    it is still found first. Open reads as pressed, in the accent's own wash. */
-.app-shell__actions :deep(.assistant-toggle.p-button) {
+.app-shell__actions :deep(.assistant-toggle.p-button),
+.app-shell__actions :deep(.binder-new.p-button) {
   border-color: var(--aw-on-dark-line);
   background: var(--aw-on-dark-wash);
   color: var(--aw-on-dark);
 }
 .app-shell__actions :deep(.assistant-toggle.p-button .p-button-icon) { color: var(--aw-on-navy-accent); }
-.app-shell__actions :deep(.assistant-toggle.p-button:hover) {
+.app-shell__actions :deep(.assistant-toggle.p-button:hover),
+.app-shell__actions :deep(.binder-new.p-button:hover) {
   border-color: var(--aw-on-dark-line);
   background: var(--aw-on-dark-hover);
   color: var(--aw-on-dark);

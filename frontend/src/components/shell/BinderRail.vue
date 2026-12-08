@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import Menu from 'primevue/menu'
+import type { MenuItem } from 'primevue/menuitem'
 
-import { api } from '../../api'
+import { binderCreateKey } from '../../composables/useBinderCreate'
+import { useBinderFiles } from '../../composables/useBinderFiles'
 import { useShellLayout } from '../../composables/useShellLayout'
 import { workspaceRoute } from '../../composables/useWorkspaceNavigation'
+import { workspaceContextKey } from '../../composables/useWorkspaceContext'
 import type { WorkspaceSummary } from '../../types'
-import type { FileTree } from '../files/fileTree'
-import type { ReviewQueue } from '../review/reviewQueue'
 import BinderRailEntry from './BinderRailEntry.vue'
+import { createOptions } from './binderCreate'
 import { buildRail } from './binderRail'
 import type { RailEntry, RailLink } from './binderRail'
 
@@ -29,26 +32,36 @@ const route = useRoute()
 const router = useRouter()
 const { railCollapsed, toggleRail } = useShellLayout()
 
-const tree = ref<FileTree | null>(null)
-const reviewCount = ref<number | null>(null)
-const failed = ref(false)
+const { files, load } = useBinderFiles(props.workspace.id)
+const shell = inject(workspaceContextKey, null)
+const create = inject(binderCreateKey, null)
 
-async function load() {
-  const base = `/api/workspaces/${props.workspace.id}`
-  const [files, queue] = await Promise.allSettled([
-    api.get<FileTree>(`${base}/files/tree`),
-    api.get<ReviewQueue>(`${base}/sign-off/queue`),
-  ])
-  if (files.status === 'fulfilled') tree.value = files.value
-  failed.value = files.status === 'rejected'
-  reviewCount.value = queue.status === 'fulfilled' ? queue.value.count : null
+// The shell replaces its workspace object on every reload, and its phase
+// status on every page edit, so either is the signal that something the rail
+// lists may have moved.
+watch([() => props.workspace, () => shell?.phases.value], () => { void load() }, { immediate: true })
+
+const sections = computed(() => buildRail(files.tree, files.reviewCount))
+
+/** The `+` beside a heading: its one addition, or a menu of them. */
+const addMenu = ref<InstanceType<typeof Menu> | null>(null)
+const addItems = ref<MenuItem[]>([])
+function offer(entry: RailEntry, event: MouseEvent) {
+  if (!entry.create || !create) return
+  const options = createOptions(entry.create, create.facts.value)
+  if (options.length === 1 && !options[0].disabled) {
+    create.run(options[0])
+    return
+  }
+  addItems.value = options.map(option => ({
+    label: option.label,
+    icon: option.icon,
+    disabled: Boolean(option.disabled),
+    title: option.disabled,
+    command: () => create.run(option),
+  }))
+  addMenu.value?.toggle(event)
 }
-
-// The shell replaces its workspace object on every reload, so a new object is
-// the signal that something the rail lists may have moved.
-watch(() => props.workspace, () => { void load() }, { immediate: true })
-
-const sections = computed(() => buildRail(tree.value, reviewCount.value))
 
 function routeFor(link: RailLink) {
   return workspaceRoute(props.workspace.id, link.destination, link.state ?? {})
@@ -111,7 +124,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
         </button>
       </div>
       <div class="rail__body">
-        <p v-if="failed" class="rail__failed aw-type-meta">Couldn't load files.</p>
+        <p v-if="files.failed" class="rail__failed aw-type-meta">Couldn't load files.</p>
         <section v-for="section in sections" :key="section.id" class="rail__section" :class="`rail__section--${section.id}`">
           <h2 v-if="section.id !== 'pulse'" class="rail__section-label">{{ section.label }}</h2>
           <ul class="rail__list">
@@ -124,6 +137,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
               :activeId="activeId"
               :routeFor="routeFor"
               @toggle="toggle"
+              @create="offer"
             />
           </ul>
         </section>
@@ -144,6 +158,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
         :title="row.entry.label"
       ><i :class="row.entry.icon" aria-hidden="true" /></RouterLink>
     </template>
+    <Menu ref="addMenu" :model="addItems" popup />
   </nav>
 </template>
 

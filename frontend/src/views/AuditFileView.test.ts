@@ -15,8 +15,10 @@ import type { WorkspaceContext } from '../composables/useWorkspaceContext'
  */
 
 const replace = vi.fn()
+const query: Record<string, string> = {}
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace }),
+  useRoute: () => ({ query }),
   RouterLink: { props: ['to'], template: '<a :href="String(to?.path)"><slot /></a>' },
 }))
 // Only the router binding is stubbed. `FILE_SECTIONS` is the real list — it is
@@ -36,6 +38,7 @@ const stubs = {
   FindingsTab: { template: '<div class="stub-findings" />' },
   RegistersTab: { template: '<div class="stub-registers" />' },
   ReportView: { template: '<div class="stub-report" />' },
+  BinderStart: { template: '<div class="stub-start" />' },
 }
 
 function render(section: string) {
@@ -118,6 +121,17 @@ describe('AuditFileView', () => {
     const wrapper = render('apm')
     expect(wrapper.find('.ui-surface__rail').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  // The binder layout's page for an empty heading: answered here, absent from
+  // the section switcher, and named for the heading it starts.
+  it('answers for an empty heading\'s page, named for the heading', () => {
+    query.heading = 'rcm'
+    const wrapper = render('start')
+    expect(wrapper.find('.stub-start').exists()).toBe(true)
+    expect(useShell().trail.value).toEqual([{ label: 'Risk & control matrix' }])
+    wrapper.unmount()
+    delete query.heading
   })
 
   it('sends a section it does not answer for back to the first one', () => {

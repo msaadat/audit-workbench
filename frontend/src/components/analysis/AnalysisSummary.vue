@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import Button from 'primevue/button'
 import Select from 'primevue/select'
 
 import { api } from '../../api'
 import type { AnalysisMemo, AnalysisMemoSummary, SavedAnalysis, WorkspaceSummary } from '../../types'
 import { plural } from '../../format'
+import { useShellLayout } from '../../composables/useShellLayout'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import MemoView from './MemoView.vue'
 import UiDocumentPage from '../ui/UiDocumentPage.vue'
@@ -52,7 +54,13 @@ const emit = defineEmits<{
 const nav = useWorkspaceNav()
 const memo = ref<AnalysisMemo | null>(null)
 const memos = ref<AnalysisMemoSummary[]>([])
-const selected = ref('current')
+const route = useRoute()
+const { binder } = useShellLayout()
+/** `?memo=` names the memo shown: the binder's rail opens each memo so. */
+const selected = ref(String(route.query.memo || '') || 'current')
+watch(() => route.query.memo, value => { if (value) selected.value = String(value) })
+/** Named by the rail, which lists every memo, the page picks no other. */
+const memoNamed = computed(() => binder.value && Boolean(route.query.memo))
 const loading = ref(false)
 
 async function load() {
@@ -231,7 +239,7 @@ const staleSentence = computed(() => {
       </template>
       <template #actions>
         <Select
-          v-if="memoOptions.length > 1"
+          v-if="memoOptions.length > 1 && !memoNamed"
           v-model="selected"
           :options="memoOptions"
           option-label="label"

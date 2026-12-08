@@ -11,6 +11,7 @@ import { useToast } from 'primevue/usetoast'
 import { ApiError, api } from '../../api'
 import { plural } from '../../format'
 import type { AnalysisMemoSummary, AuditDocument, RcmMatrix, RcmMatrixScope } from '../../types'
+import { useShellLayout } from '../../composables/useShellLayout'
 import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
 
 /**
@@ -43,6 +44,7 @@ const props = defineProps<{
 }>()
 const matrix = defineModel<string>({ required: true })
 const emit = defineEmits<{ changed: [] }>()
+const { binder } = useShellLayout()
 const toast = useToast()
 const confirm = useConfirm()
 
@@ -254,7 +256,10 @@ const menu = computed(() => [
 
 <template>
   <div v-if="matrices.length > 1" class="matrices">
-    <div class="aw-segmented" role="group" aria-label="Matrix">
+    <!-- In the binder layout the rail lists the matrices and opens each one,
+         so the page names the one on screen instead of switching between them. -->
+    <strong v-if="binder && current" class="aw-type-section">{{ current.title }}</strong>
+    <div v-else class="aw-segmented" role="group" aria-label="Matrix">
       <button
         v-for="entry in matrices"
         :key="entry.id"

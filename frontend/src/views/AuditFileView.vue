@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
-import { FILE_SECTIONS, sectionLabel, useWorkspaceNav } from '../composables/useWorkspaceNavigation'
+import { BINDER_SECTIONS, FILE_SECTIONS, sectionLabel, useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import { useTrail } from '../composables/useShell'
 import { workspaceContextKey } from '../composables/useWorkspaceContext'
+import { HEADING_COPY, isCreatableHeading } from '../components/shell/binderCreate'
 
 const ApmView = defineAsyncComponent(() => import('./ApmView.vue'))
 const PlanningTab = defineAsyncComponent(() => import('../components/PlanningTab.vue'))
@@ -17,6 +18,7 @@ const RegistersTab = defineAsyncComponent(() => import('../components/registers/
 const ReportView = defineAsyncComponent(() => import('./ReportView.vue'))
 const FilesView = defineAsyncComponent(() => import('../components/files/FilesView.vue'))
 const ReviewQueue = defineAsyncComponent(() => import('../components/review/ReviewQueue.vue'))
+const BinderStart = defineAsyncComponent(() => import('../components/shell/BinderStart.vue'))
 
 /**
  * One work product, opened from the engagement record.
@@ -34,6 +36,7 @@ const ReviewQueue = defineAsyncComponent(() => import('../components/review/Revi
  */
 
 const props = defineProps<{ id: string; section: string }>()
+const route = useRoute()
 const router = useRouter()
 const nav = useWorkspaceNav()
 const { workspace, reload, reloadStatus } = inject(workspaceContextKey)!
@@ -45,7 +48,7 @@ const { workspace, reload, reloadStatus } = inject(workspaceContextKey)!
  * rail here kept its own copy. `useWorkspaceNavigation` owns which surface each
  * section lives on; this owns which component answers for it.
  */
-const known: readonly string[] = FILE_SECTIONS
+const known: readonly string[] = [...FILE_SECTIONS, ...BINDER_SECTIONS]
 const section = computed(() => (known.includes(props.section) ? props.section : 'apm'))
 
 // A bookmarked or hand-edited section that no longer exists lands on the first
@@ -62,7 +65,12 @@ watch(() => props.section, value => {
  * one here and one in the workbench, and they had already drifted from the
  * pages they named.
  */
-const title = computed(() => sectionLabel('file', section.value))
+const title = computed(() => {
+  // An empty heading's page is named for the heading it starts.
+  const heading = String(route.query.heading ?? '')
+  if (section.value === 'start' && isCreatableHeading(heading)) return HEADING_COPY[heading].label
+  return sectionLabel('file', section.value)
+})
 
 useTrail(() => [{ label: title.value }])
 </script>
@@ -81,6 +89,7 @@ useTrail(() => [{ label: title.value }])
       <ReportView v-else-if="section === 'report'" :workspace="workspace" @changed="reloadStatus" />
       <FilesView v-else-if="section === 'files'" :workspace="workspace" @changed="reloadStatus" />
       <ReviewQueue v-else-if="section === 'review'" :workspace="workspace" @changed="reloadStatus" />
+      <BinderStart v-else-if="section === 'start'" :workspace="workspace" />
     </div>
   </div>
 </template>

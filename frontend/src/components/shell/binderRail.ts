@@ -78,8 +78,8 @@ export interface RailEntry {
   count?: number | null
   /** No file of this heading's kind yet: drawn muted, one row, with a `+`. */
   empty?: boolean
-  /** Where the row's `+` goes: today, the page where that thing is created. */
-  add?: RailLink | null
+  /** The heading whose additions the row's `+` offers (`binderCreate`). */
+  create?: Exclude<RailHeading, 'skills'>
   /** A heading that holds several files by name, so keeps its `+` once filled. */
   multi?: boolean
   /** A grouping row of headings (Criteria), drawn as a label rather than a page. */
@@ -120,7 +120,10 @@ function heading(
   link: RailLink,
   options: Partial<RailEntry> = {},
 ): RailEntry {
-  return { id, label, icon, link, ...options }
+  // An empty heading opens the page saying what it holds and how to add one,
+  // not the page of a work product that does not exist.
+  const opened = options.empty && options.create ? { destination: 'start' as const, state: { heading: options.create } } : link
+  return { id, label, icon, link: opened, ...options }
 }
 
 /** Everything a person filed under Files, as rail rows: folders, then files. */
@@ -141,6 +144,11 @@ function otherEntries(folder: FileFolder): RailEntry[] {
     awaiting: AWAITING.has(node.sign_off),
   }))
   return [...folders, ...files]
+}
+
+/** A matrix's own page: the matrix page with that matrix on screen. */
+function matrixLink(node: FileNode): RailLink {
+  return { destination: 'rcm', state: { matrix: node.id.slice('rcm.'.length) || 'default' } }
 }
 
 /**
@@ -199,12 +207,12 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
       heading('documents', 'Documents', 'aw-icon aw-icon-folder-open', { destination: 'documents' }, {
         count: documents,
         empty: documents === 0,
-        add: { destination: 'documents' },
+        create: 'documents',
       }),
       heading('data', 'Data', 'aw-icon aw-icon-database', { destination: 'data' }, {
         count: tables,
         empty: tables === 0,
-        add: { destination: 'data' },
+        create: 'data',
         // Until Phase 3 makes them one workspace, Tables and Query are two pages.
         children: tables ? [
           heading('data:tables', 'Tables', 'aw-icon aw-icon-table-2', { destination: 'data' }),
@@ -215,7 +223,8 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
   }
 
   const analysisChildren: RailEntry[] = [
-    ...memos.map(node => heading(node.id, node.title, 'aw-icon aw-icon-file-chart-column', linkFor(node, 'analysis'))),
+    ...memos.map(node => heading(node.id, node.title, 'aw-icon aw-icon-file-chart-column',
+      { destination: 'analysis', state: { memo: node.id.slice('analysis_summary.'.length) } })),
     ...(analyses ? [heading('analysis:saved', 'Saved analyses', 'aw-icon aw-icon-chart-column',
       { destination: 'analysis', state: { view: 'procedures' } }, { count: analyses })] : []),
   ]
@@ -227,12 +236,12 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
       heading('planning', 'Planning memorandum', 'aw-icon aw-icon-map',
         planning ? linkFor(planning, 'apm') : { destination: 'apm' }, {
           empty: !planning,
-          add: { destination: 'apm' },
+          create: 'planning',
         }),
       heading('analysis', 'Data analysis', 'aw-icon aw-icon-chart-column', { destination: 'analysis' }, {
         count: memos.length || null,
         empty: analysisChildren.length === 0,
-        add: { destination: 'analysis' },
+        create: 'analysis',
         multi: true,
         children: analysisChildren.length ? analysisChildren : undefined,
       }),
@@ -245,15 +254,15 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
         children: [
           heading('rcm', 'Risk & control matrix', 'aw-icon aw-icon-table', { destination: 'rcm' }, {
             empty: matrices.length === 0,
-            add: { destination: 'rcm' },
+            create: 'rcm',
             multi: true,
             // Until Phase 3 folds them into the matrix as tabs, the cycle and
             // the chain are pages of their own, reached from each matrix.
             children: matrices.length ? matrices.map(node => heading(node.id, node.title, 'aw-icon aw-icon-table',
-              linkFor(node, 'rcm'), {
+              matrixLink(node), {
                 count: node.member_count || null,
                 children: [
-                  heading(`${node.id}:matrix`, 'Matrix', 'aw-icon aw-icon-table', { destination: 'rcm' }),
+                  heading(`${node.id}:matrix`, 'Matrix', 'aw-icon aw-icon-table', matrixLink(node)),
                   heading(`${node.id}:cycle`, 'Cycle', 'aw-icon aw-icon-network', { destination: 'cycle' }),
                   heading(`${node.id}:chain`, 'Chain', 'aw-icon aw-icon-share-2', { destination: 'chain' }),
                 ],
@@ -261,7 +270,7 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
           }),
           heading('registers', 'Requirement registers', 'aw-icon aw-icon-list-checks', { destination: 'registers' }, {
             empty: registers.length === 0,
-            add: { destination: 'registers' },
+            create: 'registers',
             multi: true,
             children: registers.length ? registers.map(node => heading(node.id, node.title, 'aw-icon aw-icon-list-checks',
               // A register is one item file: its member count is not its
@@ -273,7 +282,7 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
       heading('testing', 'Testing', 'aw-icon aw-icon-shield', { destination: 'data-tests' }, {
         count: tests || null,
         empty: tests === 0,
-        add: { destination: 'data-tests' },
+        create: 'testing',
         children: tests ? [
           heading('testing:data', 'Data tests', 'aw-icon aw-icon-shield', { destination: 'data-tests' }, { count: dataTests }),
           heading('testing:documents', 'Document tests', 'aw-icon aw-icon-badge-check', { destination: 'doc-tests' }, { count: docTests }),
@@ -282,15 +291,15 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
       heading('findings', 'Findings', 'aw-icon aw-icon-flag', { destination: 'findings' }, {
         count: findings || null,
         empty: !findings,
-        add: { destination: 'findings' },
+        create: 'findings',
       }),
       heading('report', 'Draft report', 'aw-icon aw-icon-file-pen', report ? linkFor(report, 'report') : { destination: 'report' }, {
         empty: !report,
-        add: { destination: 'report' },
+        create: 'report',
       }),
       heading('other', 'Other', 'aw-icon aw-icon-folder-tree', { destination: 'files' }, {
         empty: otherFiles === 0 && !unplaced.length,
-        add: { destination: 'files' },
+        create: 'other',
         multi: true,
         // The default folders exist on every engagement; an Other holding no
         // file is one empty row, not two empty folders.

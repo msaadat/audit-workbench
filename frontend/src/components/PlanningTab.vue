@@ -211,7 +211,32 @@ async function loadMatrices() {
     matrices.value = []
   }
   if (!matrices.value.some(entry => entry.id === matrix.value)) matrix.value = 'default'
+  showRequestedMatrix()
 }
+
+/**
+ * `?matrix=` names the matrix on screen: the binder's rail opens each matrix
+ * so. A link that names none leaves the one on screen where it is, and a
+ * switch made on the page carries into a URL that named one.
+ */
+function showRequestedMatrix() {
+  const asked = String(route.query.matrix || '')
+  if (asked && asked !== matrix.value && matrices.value.some(entry => entry.id === asked)) matrix.value = asked
+}
+watch(() => route.query.matrix, showRequestedMatrix)
+watch(matrix, id => {
+  const named = String(route.query.matrix || '')
+  if (named && named !== id) void router.replace({ query: { ...route.query, matrix: id } })
+})
+// `?create=matrix` opens the dialog that makes another, once the switcher
+// that owns it is drawn; the key is dropped so a reload does not reopen it.
+watch([() => route.query.create, matricesPanel], ([create, panel]) => {
+  if (create !== 'matrix' || !panel) return
+  panel.openCreate()
+  const rest = { ...route.query }
+  delete rest.create
+  void router.replace({ query: rest })
+}, { immediate: true })
 async function onMatricesChanged() {
   await reload()
   emit('changed')

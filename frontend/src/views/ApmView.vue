@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 import Drawer from 'primevue/drawer'
@@ -176,7 +177,25 @@ async function takeMemo() {
   finally { takingMemo.value = false }
 }
 const exhibitSource = computed(() => ({ workspaceId: props.workspace.id, analyses: analyses.value }))
-onMounted(() => void reload().catch(error => fail('Could not load the memorandum', error)))
+/**
+ * `?create=1` opens the editor on a memorandum not yet written, the binder's
+ * "Write it by hand". Dropped once read, so a reload does not reopen it.
+ */
+const route = useRoute()
+const router = useRouter()
+onMounted(async () => {
+  try {
+    await reload()
+  } catch (error) {
+    fail('Could not load the memorandum', error)
+    return
+  }
+  if (route.query.create !== '1') return
+  if (!hasContent.value) startApm()
+  const rest = { ...route.query }
+  delete rest.create
+  void router.replace({ query: rest })
+})
 const unsubscribe = agent.onWorkspaceInvalidated(() => {
   void reload().catch(error => fail('Could not refresh the memorandum', error))
 })
