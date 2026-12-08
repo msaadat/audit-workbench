@@ -49,7 +49,7 @@ onMounted(async () => {
     error.value =
       caught instanceof ApiError
         ? caught.message
-        : 'This invitation could not be read. Ask for a new one.'
+        : 'Invalid or expired invitation.'
   }
 })
 
@@ -79,7 +79,7 @@ async function submit() {
     await router.replace(destination())
   } catch (caught) {
     error.value =
-      caught instanceof ApiError ? caught.message : 'Something went wrong. Try again.'
+      caught instanceof ApiError ? caught.message : 'Sign-in failed. Try again.'
     password.value = ''
     confirmation.value = ''
   } finally {
@@ -123,7 +123,7 @@ async function submit() {
         <span>Password</span>
         <Password
           v-model="password"
-          :feedback="isInvite"
+          :feedback="false"
           toggle-mask
           :input-props="{ autocomplete: isInvite ? 'new-password' : 'current-password' }"
           :disabled="busy || (isInvite && !inviteChecked)"
@@ -139,7 +139,7 @@ async function submit() {
           :input-props="{ autocomplete: 'new-password' }"
           :disabled="busy || !inviteChecked"
         />
-        <small v-if="mismatch" class="field-error">The passwords do not match.</small>
+        <small v-if="mismatch" class="field-error">Passwords don't match.</small>
         <small v-else-if="password && password.length < 8" class="field-error">
           Use at least 8 characters.
         </small>
@@ -147,7 +147,7 @@ async function submit() {
 
       <Button
         type="submit"
-        :label="isInvite ? 'Set password and continue' : 'Sign in'"
+        :label="isInvite ? 'Set password' : 'Sign in'"
         :loading="busy"
         :disabled="!canSubmit"
       />

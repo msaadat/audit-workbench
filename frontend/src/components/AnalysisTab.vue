@@ -493,15 +493,14 @@ function fail(summaryText: string, error: unknown) {
     <UiEmptyState
       v-else-if="loading"
       icon="aw-icon aw-icon-hourglass"
-      title="Loading analyses"
-      description="Reading the saved procedures and the outcomes they recorded."
+      title="Loading procedures…"
     />
 
     <UiEmptyState
       v-else
       icon="aw-icon aw-icon-chart-column"
-      title="Analyse this engagement's data"
-      description="A saved procedure is a rerunnable spec: pick a predefined audit test, write Polars yourself, or let the assistant propose procedures for the imported tables."
+      title="No analysis procedures yet"
+      description="Run a library test, write custom Polars code, or let the assistant propose procedures."
     >
       <Button label="Analyse with assistant" icon="aw-icon aw-icon-sparkles" :disabled="assistantUnavailable" @click="analyzeWithAssistant" />
       <Button label="Library test" icon="aw-icon aw-icon-book-open" outlined @click="startLibrary" />

@@ -88,8 +88,8 @@ async function sign(item: QueueItem) {
   <section class="review">
     <header class="page-head">
       <h1>Review</h1>
-      <span v-if="queue" class="aw-type-meta">
-        {{ queue.count ? `${plural(queue.count, 'item')} awaiting a person` : 'Nothing awaits a person' }}
+      <span v-if="queue?.count" class="aw-type-meta">
+        {{ plural(queue.count, 'item') }} pending
       </span>
       <span class="grow" />
       <Button
@@ -97,7 +97,7 @@ async function sign(item: QueueItem) {
         size="small"
         outlined
         severity="secondary"
-        aria-label="Refresh the review queue"
+        aria-label="Refresh review queue"
         :loading="loading"
         @click="load"
       />
@@ -119,12 +119,12 @@ async function sign(item: QueueItem) {
       </button>
     </nav>
 
-    <div v-if="loading && !queue" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading what awaits review…</div>
+    <div v-if="loading && !queue" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
     <UiEmptyState
       v-else-if="queue && !groups.length"
       icon="aw-icon aw-icon-clipboard-check"
-      title="Nothing awaits review"
-      description="Every finding, matrix, set of cycle rules, file and skill that a person signs is signed, and none has changed since."
+      title="Nothing to review"
+      description="All sign-offs are current."
     />
 
     <section v-for="group in groups" :key="group.kind" class="group">
@@ -136,11 +136,18 @@ async function sign(item: QueueItem) {
             <RouterLink :to="nav.to(pageFor(item).destination, pageFor(item).state)" class="item__title">
               {{ item.title }}
             </RouterLink>
-            <span class="aw-type-meta">
-              {{ standing(item).label }}<template v-if="item.kind === 'rcm_matrix' && item.detail?.rows"> · {{ plural(item.detail.rows, 'row') }}</template><template v-if="preparedWords(item)"> · {{ preparedWords(item) }}</template>
+            <span
+              v-if="item.state === 'changed_since' || (item.kind === 'rcm_matrix' && item.detail?.rows) || preparedWords(item)"
+              class="aw-type-meta"
+            >
+              {{ [
+                item.state === 'changed_since' ? standing(item).label : '',
+                item.kind === 'rcm_matrix' && item.detail?.rows ? plural(item.detail.rows, 'row') : '',
+                preparedWords(item),
+              ].filter(Boolean).join(' · ') }}
             </span>
             <span v-if="item.blocked?.length" class="blocked">
-              Cannot be confirmed yet: {{ item.blocked.join('; ') }}.
+              Blocked: {{ item.blocked.join(' · ') }}
             </span>
           </div>
           <Button

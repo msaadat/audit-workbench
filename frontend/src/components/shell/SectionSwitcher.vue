@@ -76,7 +76,7 @@ function entriesFor(sections: readonly string[], surface: 'file' | 'bench'): Ent
 const groups = computed(() => [
   { key: 'record', label: '', entries: [entry('record')] },
   { key: 'file', label: 'Work products', entries: entriesFor(FILE_SECTIONS, 'file') },
-  { key: 'bench', label: 'Sources and bench', entries: entriesFor(BENCH_SECTIONS, 'bench') },
+  { key: 'bench', label: 'Sources & tools', entries: entriesFor(BENCH_SECTIONS, 'bench') },
 ])
 
 /**

@@ -178,11 +178,11 @@ const contextRead = computed(() => {
     .filter((item): item is AssistantContextProjection => item.type === 'context')
   if (!items.length) return null
   const mine = items.filter(item => item.run_id === watched.value?.run_id).at(-1)
-  if (mine) return { context: mine.context, label: 'Read for this run' }
+  if (mine) return { context: mine.context, label: 'Sources read' }
   const latest = items.at(-1)!
   return {
     context: latest.context,
-    label: latest.context.stage_title ? `Read for ${latest.context.stage_title.toLowerCase()}` : 'Read earlier',
+    label: latest.context.stage_title ? `Sources · ${latest.context.stage_title}` : 'Sources read',
   }
 })
 </script>

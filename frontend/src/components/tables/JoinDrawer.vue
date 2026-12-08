@@ -114,7 +114,7 @@ async function save() {
     @update:visible="emit('update:visible', $event)"
   >
     <div class="field">
-      <label>Joined table name</label>
+      <label>Name</label>
       <InputText v-model="name" placeholder="e.g. transactions_with_customers" />
     </div>
 
@@ -140,8 +140,8 @@ async function save() {
       <Button label="Add key pair" icon="aw-icon aw-icon-plus" text size="small" @click="pairs.push({ left_on: null, right_on: null })" />
     </div>
 
-    <UiAdvancedSection title="Advanced join type" description="Left join keeps every row from the left table">
-      <div class="field advanced-field"><label>Join type</label><Select v-model="how" :options="howOptions" optionLabel="label" optionValue="value" /></div>
+    <UiAdvancedSection title="Join type" description="Defaults to left join">
+      <div class="field advanced-field"><Select v-model="how" :options="howOptions" optionLabel="label" optionValue="value" aria-label="Join type" /></div>
     </UiAdvancedSection>
 
     <div class="foot">

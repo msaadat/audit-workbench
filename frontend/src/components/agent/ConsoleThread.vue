@@ -9,6 +9,7 @@ import InputText from 'primevue/inputtext'
 import Tag from 'primevue/tag'
 
 import { api, ApiError } from '../../api'
+import { sentenceCase } from '../../format'
 import { useAgentRun } from '../../composables/useAgentRun'
 import { ChatNotSentError, useAssistantChat } from '../../composables/useAssistantChat'
 import type { AgentApproval, AgentDecision, AgentInteraction, AssistantChat, AssistantMention, AssistantMessageIntent, AssistantSuggestion, AssistantUiContext, AuditDocument, WorkspaceSummary } from '../../types'
@@ -285,7 +286,7 @@ async function saveRename() {
 function remove() {
   confirm.require({
     header: 'Delete chat',
-    message: 'Delete this chat and its local Q&A artifacts? Linked runs and workspace work products will remain.',
+    message: 'Delete this chat? Workspace work products and runs are kept.',
     icon: 'aw-icon aw-icon-trash-2',
     acceptProps: { label: 'Delete', severity: 'danger' },
     rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
@@ -329,7 +330,7 @@ defineExpose({ rename, remove })
            running, and `--aw-warn` on it says the connection dropped. -->
       <Tag
         v-if="status"
-        :value="status.replaceAll('_',' ')"
+        :value="sentenceCase(status)"
         :severity="status === 'failed' ? 'danger'
           : ['awaiting_approval','awaiting_input','interrupted'].includes(status) ? 'warn'
           : runActive && !agent.state.connected ? 'warn' : 'info'"

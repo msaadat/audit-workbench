@@ -197,13 +197,10 @@ const exportItems = computed(() => [
 const outstanding = computed(() => scoped.value.filter(item => item.state !== 'current').length)
 const staleSentence = computed(() => {
   if (memo.value?.stale) {
-    return 'The procedures have changed since this was written. Regenerate it to describe '
-      + 'the current results.'
+    return 'Procedures changed since this memo was written. Regenerate to update.'
   }
   if (!outstanding.value) return ''
-  return `${plural(outstanding.value, 'procedure')} `
-    + `${outstanding.value === 1 ? 'has' : 'have'} no current result. Run them, then `
-    + 'regenerate, or this describes results that no longer stand.'
+  return `${plural(outstanding.value, 'procedure')} ${outstanding.value === 1 ? 'needs' : 'need'} a run before regenerating.`
 })
 </script>
 
@@ -225,13 +222,12 @@ const staleSentence = computed(() => {
           Formatting issues remain in this draft.
         </span>
         <template v-if="uncitedFlagging.length">
-          <b>{{ plural(uncitedFlagging.length, 'procedure') }}</b> that found something
-          {{ uncitedFlagging.length === 1 ? 'is' : 'are' }} not cited.
+          <b>{{ plural(uncitedFlagging.length, 'procedure') }}</b> with findings not cited.
         </template>
         <template v-else-if="uncited.length">
-          {{ plural(uncited.length, 'procedure') }} not cited, none of which found anything.
+          {{ plural(uncited.length, 'clean procedure') }} not cited.
         </template>
-        <template v-else>Every procedure is cited.</template>
+        <template v-else>All procedures cited.</template>
       </template>
       <template #actions>
         <Select

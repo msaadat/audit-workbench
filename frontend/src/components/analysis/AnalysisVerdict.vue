@@ -71,15 +71,14 @@ const agentRunId = computed(() =>
   props.result && !isManualResult(props.result) ? props.result.run_id : null,
 )
 
-const STALE = 'The definition or its source data changed after this result was recorded, '
-  + 'so what it says is what the procedure found then, not what it would find now.'
+const STALE = 'Stale — definition or source data changed since the last run.'
 </script>
 
 <template>
   <UiVerdictBar :tone="tone" :stale="state === 'stale' ? STALE : ''">
     <template #found>
       <template v-if="!result">
-        <span>This procedure has not been run yet.</span>
+        <span>Not run yet.</span>
       </template>
       <template v-else-if="result.error">
         <span class="failed">Could not run</span>
@@ -103,25 +102,18 @@ const STALE = 'The definition or its source data changed after this result was r
 
     <template #recorded>
       <template v-if="!result">
-        Nothing is recorded against it, so it counts towards no coverage.
+        No recorded result.
       </template>
       <template v-else>
-        <!-- What is *recorded*, never a restatement of what was found: the
-             line above already says that, and a second telling of it is what
-             the four-times-over layouts this replaced were made of. -->
-        <template v-if="policy">
-          Returned rows are read as
-          <b>{{ policy === 'exception_rows' ? 'exceptions' : 'informational' }}</b>.
-        </template>
-        <template v-if="isManualResult(result)">Run from this page.</template>
+        <template v-if="isManualResult(result)">Run manually.</template>
         <template v-else>
-          Recorded by an unattended run.
+          Assistant run.
           <button v-if="agentRunId" type="button" class="run-link" @click="emit('openRun', agentRunId)">
-            View the run
+            View run
           </button>
         </template>
         <span v-if="notComparable" class="meta">
-          {{ notComparable }} rows could not be compared and no conclusion covers them.
+          {{ notComparable }} rows not comparable.
         </span>
       </template>
     </template>

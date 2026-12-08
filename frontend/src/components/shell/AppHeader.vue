@@ -98,7 +98,7 @@ const kebabItems = computed<MenuItem[]>(() => {
     // everything the classic one does (docs/ui-redesign.md §8), so which one
     // draws the engagement is the viewer's choice.
     items.push({
-      label: shellLayout.binder.value ? 'Back to the classic layout' : 'Try the new layout',
+      label: shellLayout.binder.value ? 'Classic layout' : 'Binder layout',
       icon: shellLayout.binder.value ? 'aw-icon aw-icon-panel-left-close' : 'aw-icon aw-icon-panel-left',
       command: () => shellLayout.setLayout(shellLayout.binder.value ? 'classic' : 'binder'),
     })
@@ -108,11 +108,11 @@ const kebabItems = computed<MenuItem[]>(() => {
       command: () => { void router.push(`/workspace/${current.id}/debug`) },
     })
   }
-  items.push({ label: 'About Audit Workbench', icon: 'aw-icon aw-icon-info', url: '/about.html' })
+  items.push({ label: 'About', icon: 'aw-icon aw-icon-info', url: '/about.html' })
   if (showAccount.value) {
     items.push(
       { separator: true },
-      { label: `Signed in as ${session.state.user?.email ?? ''}`, disabled: true },
+      { label: session.state.user?.email ?? '', disabled: true },
       { label: 'Sign out', icon: 'aw-icon aw-icon-log-out', command: () => { void signOut() } },
     )
   }

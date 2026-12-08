@@ -60,7 +60,7 @@ function fail(summary: string, error: unknown) {
   <article class="artifact-card">
     <header>
       <strong>{{ artifact.title }}</strong>
-      <Tag v-if="artifact.verdict" :value="artifact.verdict_text || artifact.verdict" :severity="severity[artifact.verdict]" />
+      <Tag v-if="artifact.verdict" :value="artifact.verdict" :severity="severity[artifact.verdict]" />
       <span class="grow" />
       <Button v-if="artifact.kind !== 'query'" icon="aw-icon aw-icon-save" text size="small" :loading="saving" v-tooltip.top="'Save to analyses'" @click="saveAnalysis" />
     </header>
@@ -68,7 +68,7 @@ function fail(summary: string, error: unknown) {
       <span v-for="stat in artifact.stats" :key="stat.label"><small>{{ stat.label }}</small><strong>{{ stat.value }}</strong></span>
     </div>
     <div v-if="artifact.code !== undefined" class="code">
-      <div><span><i class="aw-icon aw-icon-code" /> Editable Polars</span><Button label="Save & re-run" icon="aw-icon aw-icon-play" text size="small" :loading="rerunning" @click="rerun" /></div>
+      <div><span><i class="aw-icon aw-icon-code" /> Python</span><Button label="Run" icon="aw-icon aw-icon-play" text size="small" :loading="rerunning" @click="rerun" /></div>
       <CodeEditor v-model="code" />
       <pre v-if="artifact.stdout">{{ artifact.stdout }}</pre>
     </div>

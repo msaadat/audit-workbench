@@ -27,33 +27,33 @@ function artifactLink(ref: string): ArtifactLink | null {
   if (!kind) return null
 
   if (kind === 'planning' && (id === 'apm' || id === 'context')) {
-    return { label: 'View APM', icon: 'aw-icon aw-icon-map', destination: 'apm' }
+    return { label: 'APM', icon: 'aw-icon aw-icon-map', destination: 'apm' }
   }
   if (kind === 'rcm' || kind === 'observation') {
-    return { label: 'View RCM', icon: 'aw-icon aw-icon-table', destination: 'rcm' }
+    return { label: 'RCM', icon: 'aw-icon aw-icon-table', destination: 'rcm' }
   }
   // A generated working paper is read on the RCM row it was rendered from, so
   // the link carries that row and the matrix opens the paper itself.
   if (kind === 'working_paper' && id) {
-    return { label: 'View working paper', icon: 'aw-icon aw-icon-file', destination: 'rcm', state: { paper: id } }
+    return { label: 'Working paper', icon: 'aw-icon aw-icon-file', destination: 'rcm', state: { paper: id } }
   }
   if (kind === 'datatest') {
-    return { label: 'View data tests', icon: 'aw-icon aw-icon-chart-column', destination: 'data-tests' }
+    return { label: 'Data tests', icon: 'aw-icon aw-icon-chart-column', destination: 'data-tests' }
   }
   if (kind === 'doctest' || kind === 'document_test' || kind === 'doctest_item') {
-    return { label: 'View document tests', icon: 'aw-icon aw-icon-file-check', destination: 'doc-tests' }
+    return { label: 'Document tests', icon: 'aw-icon aw-icon-file-check', destination: 'doc-tests' }
   }
   if (kind === 'finding') {
-    return { label: 'View findings', icon: 'aw-icon aw-icon-flag', destination: 'findings' }
+    return { label: 'Findings', icon: 'aw-icon aw-icon-flag', destination: 'findings' }
   }
   if (kind === 'analysis') {
-    return { label: 'View analyses', icon: 'aw-icon aw-icon-chart-line', destination: 'analysis' }
+    return { label: 'Analyses', icon: 'aw-icon aw-icon-chart-line', destination: 'analysis' }
   }
   if (kind === 'document') {
-    return { label: 'View documents', icon: 'aw-icon aw-icon-file', destination: 'documents' }
+    return { label: 'Documents', icon: 'aw-icon aw-icon-file', destination: 'documents' }
   }
   if (kind === 'report') {
-    return { label: 'View report', icon: 'aw-icon aw-icon-file-pen', destination: 'report' }
+    return { label: 'Report', icon: 'aw-icon aw-icon-file-pen', destination: 'report' }
   }
   return null
 }
@@ -68,7 +68,7 @@ const links = computed(() => {
     .map(artifactLink)
     .filter((item): item is ArtifactLink => item !== null)
     .map(item => (manyPapers && item.state?.paper
-      ? { ...item, label: 'View working papers', state: undefined }
+      ? { ...item, label: 'Working papers', state: undefined }
       : item))
     .filter(item => !seen.has(item.destination) && seen.add(item.destination))
 })

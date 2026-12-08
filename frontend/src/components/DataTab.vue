@@ -349,9 +349,9 @@ const factLine = computed(() => {
   const parts: Array<{ text: string; tone?: 'warn' }> = [
     { text: plural(profile.value.rows, 'row') },
     { text: plural(profile.value.columns, 'column') },
-    profile.value.duplicate_rows
-      ? { text: plural(profile.value.duplicate_rows, 'duplicate row'), tone: 'warn' }
-      : { text: 'no duplicate rows' },
+    ...(profile.value.duplicate_rows
+      ? [{ text: plural(profile.value.duplicate_rows, 'duplicate row'), tone: 'warn' as const }]
+      : []),
   ]
   if (table.kind !== 'join' && coverage.value) {
     const tested = coverage.value.length - untested.value.length
@@ -409,7 +409,7 @@ function openTest(id: string) { void nav.push('data-tests', { test: id }) }
       </div>
       <label v-if="filterCounts.get('agent_built')" class="aw-filter-check">
         <input v-model="agentBuiltOnly" type="checkbox">
-        Only what the assistant built <span class="aw-figure">{{ filterCounts.get('agent_built') }}</span>
+        Assistant-built <span class="aw-figure">{{ filterCounts.get('agent_built') }}</span>
       </label>
     </div>
 
@@ -567,22 +567,21 @@ function openTest(id: string) { void nav.push('data-tests', { test: id }) }
                 </tbody>
               </table>
             </div>
-            <p class="note">
-              Statistics over
-              {{ profile.sampled ? `the first ${profile.sample_rows.toLocaleString()} rows` : `all ${profile.rows.toLocaleString()} rows` }}.
-              <template v-if="selectedTable.kind === 'join'">Coverage is measured on the files a join draws from.</template>
+            <p v-if="profile.sampled || selectedTable.kind === 'join'" class="note">
+              <template v-if="profile.sampled">Profiled on first {{ profile.sample_rows.toLocaleString() }} rows. </template>
+              <template v-if="selectedTable.kind === 'join'">Coverage is tracked on source tables.</template>
             </p>
           </template>
-          <p v-else class="note">This table has not been profiled.</p>
+          <p v-else class="note">Not profiled.</p>
         </template>
 
         <template v-else-if="tab === 'preview'">
           <p v-if="previewLoading" class="note"><i class="aw-icon aw-icon-loader-circle aw-icon-spin" /> Loading rows…</p>
           <template v-else-if="preview">
-            <p class="note">The first {{ Math.min(100, preview.total).toLocaleString() }} of {{ preview.total.toLocaleString() }} rows.</p>
+            <p v-if="preview.total > 100" class="note">Showing first 100 of {{ preview.total.toLocaleString() }} rows.</p>
             <FrameTable :frame="preview.frame" scrollHeight="28rem" />
           </template>
-          <p v-else class="note">No rows to show.</p>
+          <p v-else class="note">No rows.</p>
         </template>
 
         <TableValidation

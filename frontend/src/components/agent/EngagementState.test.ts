@@ -131,8 +131,8 @@ describe('EngagementState', () => {
     expect(wrapper.findAll('.phase').map(row => row.attributes('data-state')))
       .toEqual(['complete', 'complete', 'complete'])
     expect(wrapper.findAll('.disclosure').map(node => node.text())).toEqual([
-      '35 of 35 findings have no root cause or management response. Open',
-      '41 of 60 conclusions were set by the assistant and never read. Open',
+      '35 of 35 findings missing root cause or response. Open',
+      '41 of 60 AI conclusions unreviewed. Open',
     ])
   })
 

@@ -194,13 +194,13 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
     <!-- Optional, and skippable in one click: most retries have nothing to add,
          and the ones that do are the ones a person already knows the fix for. -->
     <form v-if="retryPromptOpen" class="retry-prompt" @submit.prevent="retryRun">
-      <label :for="`retry-${projection.run_id}`">Tell the agent what to change</label>
+      <label :for="`retry-${projection.run_id}`">Retry instruction (optional)</label>
       <input
         :id="`retry-${projection.run_id}`"
         v-model="retryInstruction"
         type="text"
         maxlength="2000"
-        placeholder="Optional — e.g. every template section must contain text"
+        placeholder="What to change on retry…"
         :disabled="busy"
       >
       <span class="retry-actions">
@@ -219,7 +219,7 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
     />
 
     <details v-if="!showAttention && projection.tool_trace?.length" class="run-trace">
-      <summary>{{ projection.tool_trace.length }} agent tool step{{ projection.tool_trace.length === 1 ? '' : 's' }}</summary>
+      <summary>{{ projection.tool_trace.length }} step{{ projection.tool_trace.length === 1 ? '' : 's' }}</summary>
       <div v-for="(step, index) in projection.tool_trace" :key="index" class="run-trace-row" :class="{ failed: !step.ok }">
         <i :class="step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
         <span>{{ step.label || step.tool }}</span>

@@ -141,7 +141,7 @@ describe('UiReviewBar chips', () => {
     expect(rows.some(text => text.includes('Agent'))).toBe(true)
     expect(wrapper.find('.menu .clear').exists()).toBe(false)
     expect(mountBar({ filter: ['passed'] }).find('.menu .clear').text())
-      .toContain('Show all all tests')
+      .toContain('Clear filter')
   })
 
   it('gives the page somewhere to put its settle action', () => {

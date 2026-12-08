@@ -178,7 +178,7 @@ const meters = computed(() => props.lanes.map(lane => ({
           </button>
         </section>
         <button v-if="filter.length" type="button" class="clear" @click="emit('filter', [])">
-          Show all {{ allLabel.toLowerCase() }}
+          Clear filter
         </button>
       </div>
     </Popover>

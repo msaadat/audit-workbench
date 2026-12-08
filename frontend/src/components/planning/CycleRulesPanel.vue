@@ -170,14 +170,11 @@ function isInTestScope(ruleId: string): boolean {
         <h2 class="rules-panel__title">Rules</h2>
         <span class="rules-panel__counts">{{ summaryCounts }}</span>
       </div>
-      <p class="rules-panel__hint">
-        Click a role pair or rule to draw it on the strip.
-      </p>
       <input
         v-model="query"
         type="search"
         class="rules-panel__search"
-        placeholder="Filter rules by role, field, or text…"
+        placeholder="Filter rules…"
         aria-label="Filter cycle rules"
       />
     </header>
@@ -230,7 +227,7 @@ function isInTestScope(ruleId: string): boolean {
 
       <section v-if="filteredStated.length" class="rule-group rule-group--static">
         <div class="rule-group__head rule-group__head--static">
-          <span class="rule-group__label">Required fields (stated)</span>
+          <span class="rule-group__label">Required fields</span>
           <span class="rule-group__count aw-figure">{{ filteredStated.length }}</span>
         </div>
         <ul class="rule-group__list">
@@ -241,7 +238,6 @@ function isInTestScope(ruleId: string): boolean {
           >
             <span class="rule-item__fields">
               <code>{{ item.node }}.{{ item.field }}</code>
-              <span class="rule-item__pill">Stated</span>
             </span>
           </li>
         </ul>

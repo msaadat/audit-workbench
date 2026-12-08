@@ -60,10 +60,9 @@ function when(value: string): string {
 
 function meta(chat: AssistantChatSummary): string {
   const parts: string[] = []
-  if (chat.last_run_status && RUNNING.has(chat.last_run_status)) parts.push('running')
   parts.push(when(chat.updated_at))
   parts.push(plural(chat.message_count, 'message'))
-  if (chat.failed_run_count) parts.push(`${plural(chat.failed_run_count, 'run')} with failures`)
+  if (chat.failed_run_count) parts.push(`${chat.failed_run_count} failed`)
   return parts.filter(Boolean).join(' · ')
 }
 </script>

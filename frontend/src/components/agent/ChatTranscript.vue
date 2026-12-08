@@ -211,16 +211,15 @@ function messageTime(value: string) {
          onboarding card, so the two surfaces agree on what step one is. -->
     <div v-if="empty && needsSources" class="empty-state">
       <span class="empty-icon"><i class="aw-icon aw-icon-folder-open" /></span>
-      <strong>Start with the audit folder</strong>
-      <p>Drop files anywhere, or pick files or a folder. The workbench stages and classifies supported data and documents before importing them.</p>
+      <strong>Import engagement files</strong>
+      <p>Drop files or choose a folder to import data tables and documents.</p>
       <Button label="Import files" icon="aw-icon aw-icon-upload" @click="emit('import')" />
-      <p class="empty-followup">Once the files are in, I can plan the engagement, build the RCM, and run the tests.</p>
     </div>
 
     <div v-else-if="empty" class="empty-state">
       <span class="empty-icon"><i class="aw-icon aw-icon-sparkles" /></span>
       <strong>What should we work on?</strong>
-      <p>Ask me anything about this engagement, or tell me what to do next.</p>
+      <p>Ask a question or pick a next step.</p>
       <section class="empty-section">
         <div v-if="chat.suggestions?.length" class="suggestions">
           <button v-for="item in chat.suggestions" :key="item.capability || item.label" class="suggestion" @click="emit('suggestion', item)">
@@ -268,14 +267,14 @@ function messageTime(value: string) {
         </div>
         <Button v-if="item.state === 'failed' && item.role === 'user'" label="Retry" icon="aw-icon aw-icon-refresh-cw" text size="small" @click="emit('retry', item)" />
         <details v-if="item.tool_trace?.length" class="trace">
-          <summary>{{ plural(item.tool_trace.length, 'local tool step') }}</summary>
+          <summary>{{ plural(item.tool_trace.length, 'step') }}</summary>
           <div v-for="(step,index) in item.tool_trace" :key="index" class="trace-row" :class="{ failed: !step.ok }">
             <i :class="step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
             <span class="trace-label">{{ step.label || step.tool }}</span>
             <small v-if="stepMeta(step)" class="trace-meta aw-figure">{{ stepMeta(step) }}</small>
           </div>
         </details>
-        <div v-if="item.document_manifest?.trimmed" class="warning"><i class="aw-icon aw-icon-triangle-alert" /> Some attached document text was trimmed to the safe context budget.</div>
+        <div v-if="item.document_manifest?.trimmed" class="warning"><i class="aw-icon aw-icon-triangle-alert" /> Attached document text was trimmed to fit.</div>
         <div v-if="item.citations?.length" class="citations">
           <Button v-for="citation in item.citations" :key="citation.id" :label="`${documentTitle(citation.source_id)} · p. ${citation.page}`" icon="aw-icon aw-icon-link" size="small" severity="secondary" outlined :disabled="citation.available === false || !documents.some(doc => doc.id === citation.source_id)" @click="openCitation(citation)" />
         </div>

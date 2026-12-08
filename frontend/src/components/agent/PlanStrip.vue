@@ -44,7 +44,7 @@ const position = computed(() => {
   if (!list.length) return ''
   const index = list.findIndex(stage => stage.status === 'running')
   const settled = list.filter(stage => ['succeeded', 'skipped', 'failed'].includes(stage.status)).length
-  return `stage ${Math.max(1, index >= 0 ? index + 1 : settled)} of ${list.length}`
+  return `${Math.max(1, index >= 0 ? index + 1 : settled)}/${list.length}`
 })
 const stage = computed(() => {
   const list = stages.value

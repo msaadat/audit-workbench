@@ -169,12 +169,12 @@ export function tablesSentence(tables: TableInfo[], facts: TablesFacts): string 
   const loaded = counts.tables - counts.broken
   const parts = [`${counts.files} ${counts.files === 1 ? 'file' : 'files'}`]
   if (counts.joins) parts.push(`${counts.joins} ${counts.joins === 1 ? 'join' : 'joins'}`)
-  if (counts.broken) parts.push(`${counts.broken} failed to load`)
-  parts.push(counts.profiled >= loaded ? 'all profiled' : `${counts.profiled} of ${loaded} profiled`)
+  if (counts.broken) parts.push(`${counts.broken} failed`)
+  if (counts.profiled < loaded) parts.push(`${counts.profiled}/${loaded} profiled`)
   if (counts.covered) {
-    if (!counts.testedColumnTotal) parts.push('no column is covered by a test yet')
-    else if (counts.fullyTested === counts.files) parts.push('every column is tested')
-    else parts.push(`${counts.tablesWithUntested} of ${counts.files} files have untested columns`)
+    if (!counts.testedColumnTotal) parts.push('no columns tested')
+    else if (counts.fullyTested === counts.files) parts.push('all columns tested')
+    else parts.push(`${counts.tablesWithUntested} with untested columns`)
   }
   return parts.join(' · ')
 }
@@ -282,7 +282,7 @@ export function columnNotes(
   // Unique is a fact; *key* is a reading of it, and in a 22-row staff table
   // every name and job title is unique. Only an identifier-shaped name earns it.
   if (rows > 1 && column.blank_count === 0 && column.distinct_count === rows) {
-    notes.push({ text: /(^|_)(id|no|num|number|ref|reference|code|key)$/i.test(column.name) ? 'Unique · a key' : 'Unique' })
+    notes.push({ text: /(^|_)(id|no|num|number|ref|reference|code|key)$/i.test(column.name) ? 'Key' : 'Unique' })
   }
   for (const join of tables) {
     const spec = join.join
@@ -292,7 +292,7 @@ export function columnNotes(
   }
   if (rows && column.blank_count === rows) notes.push({ text: 'Always blank', tone: 'warn' })
   else if (column.blank_pct >= 50) notes.push({ text: 'Mostly blank' })
-  else if (rows > 1 && column.distinct_count === 1) notes.push({ text: 'One value throughout' })
+  else if (rows > 1 && column.distinct_count === 1) notes.push({ text: 'Constant' })
   return [...new Map(notes.map(note => [note.text, note])).values()]
 }
 

@@ -65,10 +65,10 @@ function onNodeClick(node: LaidOutNode) {
 const KINDS: CycleEdgeKind[] = ['join', 'assert', 'anchor', 'table_join']
 
 const KIND_LABEL: Record<CycleEdgeKind, string> = {
-  join: 'links, identifier = identifier',
-  assert: 'must agree',
-  anchor: 'population row to its document',
-  table_join: 'table join',
+  join: 'Join key',
+  assert: 'Assertion',
+  anchor: 'Anchor',
+  table_join: 'Table join',
 }
 
 function path(points: Array<{ x: number; y: number }>): string {
@@ -216,7 +216,7 @@ function edgeTitle(edge: { kind: CycleEdgeKind; label: string }): string {
                 <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 10v10" />
               </svg>
               <span class="cycle-node__title">{{ node.title }}</span>
-              <em v-if="node.anchor" class="cycle-pill cycle-pill--teal">Population</em>
+              <em v-if="node.anchor" class="cycle-pill cycle-pill--teal">Anchor</em>
             </header>
             <p class="cycle-node__count">{{ node.countLabel }}</p>
             <!-- The field rows come next and nothing is drawn above them: an

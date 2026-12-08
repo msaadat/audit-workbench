@@ -161,8 +161,7 @@ watch(
 
     <p v-if="run.counts.errored" class="error-hint">
       <i class="aw-icon aw-icon-circle-alert" />
-      {{ plural(run.counts.errored, 'rule') }} could not run — usually a column that is
-      missing or renamed in this table. See the rows marked "error" below.
+      {{ plural(run.counts.errored, 'rule') }} errored — see below.
     </p>
 
     <div class="stat-cards" style="margin: 0.75rem 0 1rem">
@@ -247,7 +246,7 @@ watch(
         </div>
       </div>
       <p class="muted history-note">
-        Saved runs only — running unsaved edits doesn't record history.
+        Saved runs only.
       </p>
     </template>
   </div>

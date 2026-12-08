@@ -70,7 +70,7 @@ const resolvedSummary = computed(() => {
     if (item.decision && item.decision in counts) counts[item.decision as keyof typeof counts] += 1
   }
   const parts = Object.entries(counts).filter(([, value]) => value > 0).map(([key, value]) => `${value} ${key}`)
-  return parts.length ? `Decided: ${parts.join(', ')}` : 'Resolved'
+  return parts.length ? parts.join(', ') : 'Resolved'
 })
 
 function toggle(itemId: string) {
@@ -189,17 +189,12 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
       <ul class="decided">
         <li v-for="item in approval.items" :key="item.id">
           <i :class="item.decision === 'rejected' ? 'aw-icon aw-icon-x' : 'aw-icon aw-icon-check'" />
-          {{ item.title }}<small v-if="item.decision"> · {{ item.decision }}</small>
+          {{ item.title }}
         </li>
       </ul>
     </template>
 
     <template v-else>
-    <p class="hint">
-      Review each proposal — approve, reject, or edit its exact configuration.
-      Nothing is applied until you decide.
-    </p>
-
     <div
       v-for="item in approval.items"
       :key="item.id"
@@ -227,7 +222,7 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
           size="small"
           text
           severity="secondary"
-          v-tooltip.left="'Advanced specification'"
+          v-tooltip.left="'Edit JSON'"
           @click="items[item.id].editing = !items[item.id].editing"
         />
       </div>
@@ -252,13 +247,13 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
       <pre v-else-if="approval.kind === 'apm_revision' && item.spec.markdown" class="section-preview">{{ item.spec.markdown }}</pre>
       <pre v-else-if="codePreview(item.spec)" class="code-preview">{{ codePreview(item.spec) }}</pre>
       <small v-if="items[item.id].edited" class="edited">
-        <i class="aw-icon aw-icon-pencil" /> edited — the modified spec will be applied
+        <i class="aw-icon aw-icon-pencil" /> Edited
       </small>
       <div v-if="items[item.id].editing" class="editor">
         <Textarea v-model="items[item.id].draft" rows="6" autoResize spellcheck="false" />
         <small v-if="items[item.id].error" class="error">{{ items[item.id].error }}</small>
         <div class="editor-actions">
-          <Button label="Use edited spec" size="small" @click="commitEdit(item.id)" />
+          <Button label="Apply JSON" size="small" @click="commitEdit(item.id)" />
           <Button
             label="Discard"
             size="small"
@@ -275,7 +270,7 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
         v-model="feedbackNote"
         rows="2"
         autoResize
-        placeholder="Tell the agent what to adjust — this rejects the batch and sends your feedback…"
+        placeholder="What to change (rejects batch and sends feedback)…"
         :disabled="busy || submitting"
       />
       <div class="feedback-actions">

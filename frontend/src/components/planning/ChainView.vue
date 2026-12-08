@@ -253,7 +253,7 @@ function openAnchor(item: CriterionRef) {
               @click="nav.push('doc-tests', { test: test.id })"
             ><i class="aw-icon aw-icon-file-check" /><span>{{ test.title }}</span><small>{{ sentenceCase(test.status) }}</small></button>
             <p v-if="!linkedDataTests.length && !linkedDocTests.length" class="muted">
-              No test covers this row, so it cannot pass coverage.
+              No linked tests.
             </p>
           </div>
         </article>
@@ -266,13 +266,13 @@ function openAnchor(item: CriterionRef) {
             <p v-if="selectedLinks.exceptions" class="verdict bad">
               {{ plural(selectedLinks.exceptions, 'exception') }} across
               {{ plural(selectedLinks.tests, 'test') }}<template v-if="selectedLinks.conclusion">
-              — control concluded {{ selectedLinks.conclusion.replaceAll('_', ' ') }}</template>.
+              — {{ selectedLinks.conclusion.replaceAll('_', ' ') }}</template>.
             </p>
             <p v-else-if="selectedLinks.tests" class="verdict ok">
-              No exceptions recorded<template v-if="selectedLinks.conclusion">
-              — control concluded {{ selectedLinks.conclusion.replaceAll('_', ' ') }}</template>.
+              No exceptions<template v-if="selectedLinks.conclusion">
+              — {{ selectedLinks.conclusion.replaceAll('_', ' ') }}</template>.
             </p>
-            <p v-else class="muted">Nothing has run against this row yet.</p>
+            <p v-else class="muted">Not run.</p>
           </div>
         </article>
 
@@ -287,7 +287,7 @@ function openAnchor(item: CriterionRef) {
               class="linked"
               @click="nav.push('findings', { finding: item.id })"
             ><i class="aw-icon aw-icon-flag" /><span>{{ item.title }}</span><small>{{ item.severity }}</small></button>
-            <p v-if="!linkedFindings.length" class="muted">No finding has been drafted from this row.</p>
+            <p v-if="!linkedFindings.length" class="muted">No findings.</p>
           </div>
         </article>
         </div>
@@ -297,17 +297,17 @@ function openAnchor(item: CriterionRef) {
         v-else
         icon="aw-icon aw-icon-network"
         title="No risk selected"
-        description="Pick a row to follow it from its source through to its finding."
+        description="Select a risk to trace its source, tests, and findings."
       />
     </div>
 
     <UiEmptyState
       v-else
       icon="aw-icon aw-icon-network"
-      title="Nothing to follow yet"
-      description="The chain runs from a risk's cited source through the tests built from it to the finding they produced. It starts with the risk and control matrix."
+      title="No risks yet"
+      description="Add risks to the matrix to trace them from source to findings."
     >
-      <Button label="Open the matrix" icon="aw-icon aw-icon-map" @click="nav.push('rcm')" />
+      <Button label="Open matrix" icon="aw-icon aw-icon-map" @click="nav.push('rcm')" />
     </UiEmptyState>
 
     <EvidenceAnchorDialog v-model="anchorOpen" :anchor="anchor" :documents="documents" />

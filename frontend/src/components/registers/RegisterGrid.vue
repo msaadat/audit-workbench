@@ -128,9 +128,9 @@ function detailColumns(item: RegisterItem): RegisterColumn[] {
 }
 
 function resultTitle(item: RegisterItem): string {
-  if (isAnswered(item)) return 'Decided by the answers, the worst counting'
-  if (item.procedures?.length) return 'Nothing answered: the linked tests decide'
-  return 'Nothing answered, and no test linked'
+  if (isAnswered(item)) return 'Worst answer across result columns'
+  if (item.procedures?.length) return 'Derived from linked tests'
+  return 'Unanswered'
 }
 </script>
 
@@ -191,12 +191,12 @@ function resultTitle(item: RegisterItem): string {
               <i
                 v-if="cellAuthorship(item, column) === 'model'"
                 class="aw-icon aw-icon-sparkles rg-mark"
-                aria-label="Filled by the gap assessment"
+                aria-label="AI-assessed"
               />
               <i
                 v-else-if="cellAuthorship(item, column) === 'model_stale'"
                 class="aw-icon aw-icon-triangle-alert rg-mark rg-mark--stale"
-                aria-label="Out of date: the documents or wording changed since"
+                aria-label="AI-assessed (stale)"
               />
               <i v-if="item.cells?.[column.id]?.note" class="aw-icon aw-icon-message-square-text rg-mark" aria-label="Has a note" />
             </template>
@@ -251,9 +251,8 @@ function resultTitle(item: RegisterItem): string {
                 <span class="rg-quote__text">{{ citation.excerpt }}</span>
               </button>
             </div>
-            <div class="rg-procedures">
+            <div v-if="item.procedures?.length" class="rg-procedures">
               <span class="aw-label">Tests</span>
-              <span v-if="!item.procedures?.length" class="aw-type-meta">None linked.</span>
               <span v-for="procedure in item.procedures" :key="procedure.ref" class="rg-procedure">
                 {{ procedure.id }} — {{ procedure.title }} <em>{{ procedure.status }}</em>
               </span>
@@ -275,11 +274,9 @@ function resultTitle(item: RegisterItem): string {
                 >{{ valueLabel(register, column, item.cells[column.id].value) }}</span>
                 <span v-else class="aw-type-meta">Not answered</span>
                 <span class="grow" />
-                <span v-if="cellAuthorship(item, column) === 'model'" class="aw-type-meta">By the gap assessment</span>
-                <span v-else-if="cellAuthorship(item, column) === 'model_stale'" class="rg-stale">Out of date — documents or wording changed</span>
-                <span v-else-if="cellAuthorship(item, column) === 'auditor'" class="aw-type-meta">
-                  By the auditor<template v-if="item.cells[column.id].detail?.rationale">, over the assessment</template>
-                </span>
+                <span v-if="cellAuthorship(item, column) === 'model'" class="aw-type-meta">AI</span>
+                <span v-else-if="cellAuthorship(item, column) === 'model_stale'" class="rg-stale">Stale</span>
+                <span v-else-if="cellAuthorship(item, column) === 'auditor'" class="aw-type-meta">Auditor</span>
               </header>
               <p v-if="item.cells?.[column.id]?.detail?.rationale" class="rg-rationale">
                 {{ item.cells[column.id].detail?.rationale }}
@@ -298,7 +295,7 @@ function resultTitle(item: RegisterItem): string {
                   :value="noteDraft(item, column)"
                   rows="2"
                   :disabled="busy || !item.cells?.[column.id]?.value"
-                  :placeholder="item.cells?.[column.id]?.value ? 'What is missing, or what was seen' : 'Answer the cell first'"
+                  :placeholder="item.cells?.[column.id]?.value ? 'Add note…' : 'Answer first'"
                   @input="setNote(item, column, $event)"
                 />
               </label>

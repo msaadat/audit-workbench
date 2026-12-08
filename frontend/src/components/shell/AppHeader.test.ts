@@ -122,7 +122,7 @@ describe('AppHeader', () => {
     session.state.user = { email: 'auditor@example.com' }
     const shared = render()
     expect(kebabLabels(shared)).toContain('Sign out')
-    expect(kebabLabels(shared)).toContain('Signed in as auditor@example.com')
+    expect(kebabLabels(shared)).toContain('auditor@example.com')
   })
 
   it('names the theme it is on, because the row is the control', () => {

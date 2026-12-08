@@ -378,12 +378,12 @@ function fail(summary: string, error: unknown) {
   </div>
 
   <p v-if="dirty" class="muted dirty-hint">
-    <i class="aw-icon aw-icon-dot-fill" /> Unsaved changes — Run uses the current draft.
+    <i class="aw-icon aw-icon-dot-fill" /> Unsaved draft
   </p>
 
   <template v-if="view === 'rules'">
     <p v-if="!table" class="muted">
-      Upload data in the Data tab first, then bind this rule set to a table.
+      Import data first to bind this rule set.
     </p>
     <template v-else>
       <div class="suggest-bar">
@@ -395,12 +395,11 @@ function fail(summary: string, error: unknown) {
           size="small"
           :loading="suggesting"
           @click="suggest"
-          v-tooltip.bottom="'Propose checks the current data already satisfies'"
+          v-tooltip.bottom="'Propose checks from current table profile'"
         />
         <template v-if="suggestions.length">
           <span class="muted suggest-hint">
-            {{ suggestions.length }} suggestion{{ suggestions.length === 1 ? '' : 's' }} —
-            accept ✓ or dismiss ✕ each dashed chip.
+            {{ suggestions.length }} suggestion{{ suggestions.length === 1 ? '' : 's' }}
           </span>
           <Button label="Accept all" text size="small" @click="acceptAllSuggestions" />
           <Button label="Dismiss all" text size="small" severity="secondary" @click="suggestions = []" />
@@ -418,8 +417,7 @@ function fail(summary: string, error: unknown) {
         @dismiss="dismissSuggestion"
       />
       <p v-if="rules.length" class="muted grid-footer">
-        {{ rules.length }} rule{{ rules.length === 1 ? '' : 's' }}
-        ({{ enabledCount }} enabled) — click a chip to edit it.
+        {{ rules.length }} rule{{ rules.length === 1 ? '' : 's' }} ({{ enabledCount }} enabled)
       </p>
     </template>
   </template>

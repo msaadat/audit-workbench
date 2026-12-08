@@ -159,8 +159,7 @@ describe('AnalysisSummary', () => {
 
     // A clean procedure's absence changes nothing; one that found something
     // and is not cited is a gap in the account, and the band says which it is.
-    expect(wrapper.find('.verdict-bar').text()).toContain('1 procedure that found something')
-    expect(wrapper.find('.verdict-bar').text()).toContain('is not cited')
+    expect(wrapper.find('.verdict-bar').text()).toContain('1 procedure with findings not cited')
   })
 
   /**
@@ -173,7 +172,7 @@ describe('AnalysisSummary', () => {
     await flushPromises()
 
     expect(wrapper.find('.verdict-bar .stale').text())
-      .toContain('1 procedure has no current result')
+      .toContain('1 procedure needs a run before regenerating')
   })
 
   it('offers no picker with one memo', async () => {

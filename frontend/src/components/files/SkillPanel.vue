@@ -5,7 +5,6 @@ import Textarea from 'primevue/textarea'
 import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
-import { plural } from '../../format'
 import CodeEditor from '../CodeEditor.vue'
 
 /**
@@ -155,12 +154,11 @@ function when(value: string | null | undefined): string {
 
 <template>
   <div class="skill">
-    <div v-if="loading && !skill" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the skill…</div>
+    <div v-if="loading && !skill" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
     <template v-else-if="skill">
       <p class="aw-type-body lead">{{ skill.description }}</p>
       <p v-if="draft" class="note">
-        Drafted by the agent<template v-if="skill.meta.draft?.at"> on {{ when(skill.meta.draft.at) }}</template>.
-        It can be run to try it, but it is not accepted until you accept it — as it stands, or after changing it below.
+        AI-drafted<template v-if="skill.meta.draft?.at"> · {{ when(skill.meta.draft.at) }}</template> — review and accept before use.
       </p>
       <p v-else-if="skill.meta.accepted" class="aw-type-meta">
         Accepted {{ when(skill.meta.accepted.at) }}.
@@ -182,10 +180,10 @@ function when(value: string | null | undefined): string {
       <section class="part">
         <h3 class="aw-label">Outputs</h3>
         <p v-if="!skill.outputs.length" class="aw-type-meta">
-          It has not been run. Run it on a sample before accepting it, to see what it gives.
+          No runs yet.
         </p>
         <fieldset v-else class="outputs">
-          <legend class="aw-type-meta">Choose one to keep as its example when you accept it.</legend>
+          <legend class="aw-type-meta">Example output</legend>
           <label class="output">
             <input v-model="exampleFile" type="radio" :name="`example-${skill.name}`" value="" />
             <span class="output__title">No example</span>
@@ -195,7 +193,7 @@ function when(value: string | null | undefined): string {
             <span class="output__title">{{ output.title }}</span>
             <span class="aw-type-meta">
               {{ output.input_refs.join(', ') || 'no inputs' }} · {{ when(output.created) }}
-              <template v-if="!output.current"> · from an earlier version</template>
+              <template v-if="!output.current"> · older version</template>
             </span>
           </label>
         </fieldset>
@@ -203,8 +201,8 @@ function when(value: string | null | undefined): string {
 
       <section v-if="skill.example" class="part">
         <h3 class="aw-label">Example</h3>
-        <p class="aw-type-meta">
-          {{ plural(skill.example.inputs?.length ?? 0, 'input') }}<template v-if="skill.example.inputs?.length">: {{ skill.example.inputs.join(', ') }}</template>
+        <p v-if="skill.example.inputs?.length" class="aw-type-meta">
+          Inputs: {{ skill.example.inputs.join(', ') }}
         </p>
         <pre class="json">{{ example }}</pre>
       </section>
@@ -220,7 +218,7 @@ function when(value: string | null | undefined): string {
         />
         <Button
           v-else-if="draft || exampleFile"
-          :label="exampleFile ? (draft ? 'Accept with this example' : 'Keep as the example') : 'Accept'"
+          :label="exampleFile ? (draft ? 'Accept with example' : 'Save example') : 'Accept'"
           icon="aw-icon aw-icon-file-check"
           size="small"
           :disabled="busy"

@@ -4,6 +4,7 @@ import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 
 import { ApiError, api } from '../../api'
+import { sentenceCase } from '../../format'
 import type { AgentRun, AuditDocument } from '../../types'
 import { assessableTargets, likelyChecklistSource } from './registerStatus'
 
@@ -59,30 +60,29 @@ async function start() {
   <Dialog
     v-model:visible="visible"
     modal
-    header="Checklist from a document"
+    header="New checklist"
     :closable="!busy"
     :style="{ width: 'min(36rem, 96vw)' }"
   >
     <div class="checklist">
       <p class="aw-type-meta">
-        Lists every requirement the document states — who, what, when, and the evidence expected — with a Response
-        column for you to answer. A document not yet analysed is read first.
+        Extracts requirements from the selected document into a checklist with a Response column.
       </p>
       <label class="field">
         <span class="aw-label">Document</span>
         <select v-model="sourceId" class="checklist-select" aria-label="Document">
           <option v-for="document in sources" :key="document.id" :value="document.id">
-            {{ document.title || document.source }}<template v-if="document.category"> · {{ document.category }}</template>
+            {{ document.title || document.source }}<template v-if="document.category"> · {{ sentenceCase(document.category) }}</template>
           </option>
         </select>
       </label>
-      <span v-if="!sources.length" class="aw-type-meta">Import a policy, procedure or regulation first.</span>
+      <span v-if="!sources.length" class="aw-type-meta">Import a policy, procedure, or regulation first.</span>
       <p v-if="error" class="error">{{ error }}</p>
     </div>
     <template #footer>
       <Button label="Cancel" size="small" severity="secondary" text :disabled="busy" @click="visible = false" />
       <Button
-        label="Make checklist"
+        label="Create checklist"
         :icon="busy ? 'aw-icon aw-icon-spin aw-icon-loader-circle' : 'aw-icon aw-icon-list-checks'"
         size="small"
         :disabled="busy || !sourceId"

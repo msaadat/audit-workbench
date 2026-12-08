@@ -153,7 +153,6 @@ function openArtifact(item: ContextArtifact) {
         <span class="badge">{{ item.badge }}</span>
         <span class="identity">
           <b>{{ item.name }}</b>
-          <small><span class="tag">Work product</span></small>
         </span>
       </button>
     </div>

@@ -31,8 +31,8 @@ export const STATE_LABEL: Record<CriterionState, string> = {
   met: 'Met',
   partly_met: 'Partly met',
   not_met: 'Not met',
-  not_applicable: 'Not applicable',
-  no_conclusion: 'No conclusion',
+  not_applicable: 'N/A',
+  no_conclusion: 'Unanswered',
 }
 
 /** The tone a state is drawn in. */
@@ -111,9 +111,9 @@ export function cellAuthorship(item: RegisterItem, column: RegisterColumn): Cell
 
 export function cellTitle(cell: RegisterCell | undefined, authorship: CellAuthorship): string {
   if (!cell) return ''
-  if (authorship === 'model_stale') return 'Filled by the gap assessment against documents or wording that have since changed'
-  if (authorship === 'model') return 'Filled by the gap assessment'
-  return 'Answered by the auditor'
+  if (authorship === 'model_stale') return 'AI-assessed (stale)'
+  if (authorship === 'model') return 'AI-assessed'
+  return 'Auditor'
 }
 
 export function isAssessmentColumn(column: RegisterColumn): boolean {

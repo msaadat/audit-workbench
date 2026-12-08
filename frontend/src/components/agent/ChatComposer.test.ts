@@ -75,7 +75,7 @@ describe('ChatComposer argument-bearing slash commands', () => {
       global: { plugins: [PrimeVue] },
     })
 
-    expect(wrapper.find('.view-chip').text()).toContain('Viewing: RCM-4')
+    expect(wrapper.find('.view-chip').text()).toContain('RCM-4')
     expect(wrapper.find('[aria-label="Cancel reply"]').exists()).toBe(true)
 
     const textarea = wrapper.find('textarea')
@@ -105,7 +105,7 @@ describe('ChatList active status indicator', () => {
     })
 
     expect(wrapper.find('.dot').attributes('data-tone')).toBe('info')
-    expect(wrapper.find('.meta').text()).toContain('running')
+    expect(wrapper.find('.meta').attributes('data-tone')).toBe('info')
   })
 })
 

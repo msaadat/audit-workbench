@@ -475,7 +475,7 @@ function sourceTitle(entry: RegisterSummary): string {
         @click="openCreate"
       />
       <Button
-        label="Checklist from a document"
+        label="Checklist from document"
         icon="aw-icon aw-icon-list-checks"
         size="small"
         outlined
@@ -484,7 +484,7 @@ function sourceTitle(entry: RegisterSummary): string {
         @click="checklistOpen = true"
       />
       <Button
-        label="Assess a regulation"
+        label="Assess regulation"
         icon="aw-icon aw-icon-sparkles"
         size="small"
         :outlined="registers.length > 0"
@@ -500,7 +500,7 @@ function sourceTitle(entry: RegisterSummary): string {
       v-if="!loading && !registers.length"
       icon="aw-icon aw-icon-list-checks"
       title="No requirement registers"
-      description="A register lists requirements and the columns answering them. Import a checklist workbook, write one by hand, make a checklist from a policy's requirements, or have the model assess a regulation against your policies and procedures."
+      description="Import a workbook, create a checklist, or run a gap assessment."
     />
 
     <UiMasterDetail v-else-if="registers.length" rail-width="17rem" :empty="alone">
@@ -532,7 +532,7 @@ function sourceTitle(entry: RegisterSummary): string {
             <p class="aw-type-meta">
               {{ register.items }} requirements · {{ register.answered }} answered
               <template v-if="register.source?.kind === 'document' && register.source.complete === false">
-                · some requirements are still to be read from the regulation
+                · extraction in progress
               </template>
             </p>
           </div>
@@ -634,7 +634,7 @@ function sourceTitle(entry: RegisterSummary): string {
         <label class="field"><span class="aw-label">Title</span><InputText v-model="editTitle" autofocus /></label>
         <label class="field"><span class="aw-label">Description</span><Textarea v-model="editDescription" rows="3" auto-resize /></label>
         <p v-if="editMode === 'create'" class="aw-type-meta">
-          A new register starts with one Response column (yes, partly, no, n/a). Add your own columns beside it.
+          Starts with a Response column (Yes / Partly / No / N/A).
         </p>
       </div>
       <template #footer>
@@ -646,8 +646,7 @@ function sourceTitle(entry: RegisterSummary): string {
     <Dialog v-model:visible="columnsOpen" modal header="Columns" :style="{ width: 'min(36rem, 96vw)' }">
       <div class="form">
         <p class="aw-type-meta">
-          A result column answers on a scale and decides the requirement's result, the worst answer counting.
-          A text column holds what was seen or done. A column's type is fixed once it holds answers.
+          Result columns score requirements (worst answer wins). Text columns hold notes.
         </p>
         <ul class="columns">
           <li v-for="column in register?.content.columns ?? []" :key="column.id" class="columns__row">
@@ -697,7 +696,7 @@ function sourceTitle(entry: RegisterSummary): string {
       <div class="form">
         <label v-if="!itemEditing" class="field">
           <span class="aw-label">Ref (optional)</span>
-          <InputText v-model="itemDraft.id" placeholder="Numbered for you when left empty" />
+          <InputText v-model="itemDraft.id" placeholder="Auto-numbered if blank" />
         </label>
         <label v-for="[key, label] in ITEM_FIELDS" :key="key" class="field">
           <span class="aw-label">{{ label }}</span>

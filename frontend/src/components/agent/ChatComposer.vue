@@ -36,8 +36,8 @@ const modeMenu = ref()
 // Labels match the New engagement dialog's "How should the agent work?" — the
 // same choice named two ways in two places reads as two settings.
 const modeOptions = [
-  { label: 'Auto', value: 'auto', hint: 'Apply changes as the work goes, and still stop when something needs you' },
-  { label: 'Ask first', value: 'permission', hint: 'Stop for your approval before committing any change' },
+  { label: 'Auto', value: 'auto', hint: 'Apply changes automatically; pause only when input is needed' },
+  { label: 'Ask first', value: 'permission', hint: 'Require approval before committing changes' },
 ]
 const modeLabel = computed(() => modeOptions.find(option => option.value === props.mode)?.label ?? 'Auto')
 // The hint travels with the item so the menu can say what each mode does; a
@@ -56,18 +56,11 @@ const canSend = computed(() => {
   return Boolean(props.capabilities?.ask || props.capabilities?.act)
 })
 const placeholder = computed(() => {
-  // Capabilities are unknown while the chat is still loading; only a loaded
-  // "nothing configured" state should show the configuration hint.
-  if (props.capabilities && !props.capabilities.ask && !props.capabilities.act) return 'Configure an assistant or agent model first'
-  // Only the steering loop reads a message mid-run. A workflow run does not:
-  // a request sent during one waits until it ends, and behind a paused run it
-  // waits until that run is resumed. "Steer the run" promised otherwise, and
-  // the Treasury run's "carry on and draft the findings" sat behind a paused
-  // run while every signal said it was in progress.
+  if (props.capabilities && !props.capabilities.ask && !props.capabilities.act) return 'Configure a model first'
   if (props.runActive && props.runSteerable) return 'Send a message to steer the run…'
-  if (props.runActive && props.runPaused) return 'Ask a question — a request will wait until the paused run is resumed…'
-  if (props.runActive) return 'Ask a question, or queue a request for after this run…'
-  return 'Ask a question, type / for commands, or @ to reference an artifact…'
+  if (props.runActive && props.runPaused) return 'Ask a question, or resume the paused run…'
+  if (props.runActive) return 'Ask a question or queue a follow-up…'
+  return 'Ask or give a task (/ commands, @ artifacts)…'
 })
 
 // Slash-command autocomplete. Commands that take an instruction (such as
@@ -217,7 +210,7 @@ function label(id: string) { return props.documents.find(doc => doc.id === id)?.
       </ul>
       <div v-if="activeContext || selectedIds.length" class="chips">
         <span v-if="activeContext" class="view-chip" :title="activeContext.ref || activeContext.label">
-          <i class="aw-icon aw-icon-eye" />Viewing: {{ activeContext.label }}
+          <i class="aw-icon aw-icon-eye" />{{ activeContext.label }}
           <button type="button" aria-label="Dismiss active view context" @click="emit('dismissContext')"><i class="aw-icon aw-icon-x" /></button>
         </span>
         <span v-for="id in selectedIds" :key="id"><i class="aw-icon aw-icon-file" />{{ label(id) }}<button :aria-label="`Remove ${label(id)}`" @click="emit('removeDocument', id)"><i class="aw-icon aw-icon-x" /></button></span>

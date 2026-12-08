@@ -1,4 +1,4 @@
-import { plural, pluralWord, verb } from '../../format'
+import { plural, pluralWord } from '../../format'
 import type { EngagementPhase, EngagementSection, NavigationTarget } from '../../types'
 import { portion } from '../ui/statusLanes'
 import type { Tone } from '../ui/statusLanes'
@@ -116,7 +116,7 @@ function planningRow(phase: EngagementPhase, display: RowDisplay): PhaseRow {
     figure: '',
     caption: rows
       ? ''
-      : 'No risks or controls are recorded yet.',
+      : 'No risks or controls yet.',
     tail: joinTail([
       rows ? plural(rows, 'row') : '',
       tests ? plural(tests, 'test') : '',
@@ -198,7 +198,7 @@ function fieldworkRow(
     figure: linked ? `${concluded} / ${linked}` : '',
     // The RCM bar's denominator, so the rail and the page it links to never
     // disagree about how much fieldwork is left.
-    caption: linked ? 'tests concluded' : 'No tests have been planned yet.',
+    caption: linked ? 'tests concluded' : 'No tests planned.',
     tail: linked ? `${concluded} / ${linked} concluded` : '',
     segments: [
       { tone: 'ok', portion: portion(concluded, linked) },
@@ -221,7 +221,7 @@ function reportRow(phase: EngagementPhase, display: RowDisplay): PhaseRow {
     display,
     figure: '',
     caption: phase.state === 'not_started'
-      ? 'Not drafted. Opens when the fieldwork gates pass.'
+      ? 'Not drafted.'
       : '',
     tail: joinTail([
       findings ? plural(findings, 'finding') : '',
@@ -255,8 +255,7 @@ function disclosuresFor(phases: EngagementPhase[]): EngagementDisclosure[] {
     if (owed) {
       items.push({
         key: 'followup',
-        message: `${owed} of ${plural(findings, 'finding')} ${
-          verb(owed, 'has', 'have')} no root cause or management response.`,
+        message: `${owed} of ${plural(findings, 'finding')} missing root cause or response.`,
         target: { tab: 'findings', query: {} },
       })
     }
@@ -267,8 +266,7 @@ function disclosuresFor(phases: EngagementPhase[]): EngagementDisclosure[] {
     if (unread) {
       items.push({
         key: 'agent',
-        message: `${unread} of ${linked} ${pluralWord(linked, 'conclusion')} ${
-          verb(unread, 'was', 'were')} set by the assistant and never read.`,
+        message: `${unread} of ${linked} AI ${pluralWord(linked, 'conclusion')} unreviewed.`,
         target: { tab: 'rcm', query: {} },
       })
     }

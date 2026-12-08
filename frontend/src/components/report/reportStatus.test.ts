@@ -123,10 +123,10 @@ describe('the preliminary strip', () => {
       issue('stale_evidence', { refs: ['finding:F-1', 'EV-2'], severity: 'warning' }),
     ])))
 
-    expect(sentence).toContain('2 risks have no test run')
+    expect(sentence).toContain('2 untested risks')
     // Two issues, one finding: the sentence counts findings, not issues.
-    expect(sentence).toContain('1 finding has lost evidence')
-    expect(sentence).toContain('cannot carry an overall rating')
+    expect(sentence).toContain('1 finding with stale evidence')
+    expect(sentence).toContain('omit an overall rating')
   })
 
   it('says nothing when fieldwork is closed', () => {

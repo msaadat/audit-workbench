@@ -288,12 +288,12 @@ const menuItems = computed(() => [
 ])
 
 const REPORTED_STATISTICS: Array<{ key: string; label: string; tone?: 'warn' }> = [
-  { key: 'rcm_rows', label: 'Risks in the matrix' },
+  { key: 'rcm_rows', label: 'Risks' },
   { key: 'tests', label: 'Tests run' },
   { key: 'findings', label: 'Findings included' },
-  { key: 'draft_findings', label: 'Excluded until supported', tone: 'warn' },
-  { key: 'exceptions', label: 'Exceptions recorded', tone: 'warn' },
-  { key: 'manual_review', label: 'Items awaiting review', tone: 'warn' },
+  { key: 'draft_findings', label: 'Excluded findings', tone: 'warn' },
+  { key: 'exceptions', label: 'Exceptions', tone: 'warn' },
+  { key: 'manual_review', label: 'Awaiting review', tone: 'warn' },
 ]
 function statistic(key: string): number {
   const value = context.value?.statistics?.[key]
@@ -351,7 +351,7 @@ const cover = computed<DocumentCover>(() => {
 })
 const runningHead = computed<SheetLine>(() => [
   [entity.value, props.workspace.name].filter(Boolean).join(' · '),
-  context.value?.preliminary ? 'Internal audit report · preliminary draft' : 'Internal audit report',
+  'Internal audit report',
 ])
 const footer = computed<SheetLine>(() => [
   props.workspace.name,
@@ -482,10 +482,10 @@ function runStrip(issue: ReportQualityIssue) {
       v-if="!hasContent && !reconcile"
       icon="aw-icon aw-icon-file-pen"
       title="No report drafted yet"
-      description="The draft is written from the audit file: the confirmed findings, the tests behind them, and the scope limitations recorded during fieldwork. Every figure it states is checked against the register."
+      description="Generate a draft from confirmed findings and test results, or start blank."
     >
       <Button label="Generate report" icon="aw-icon aw-icon-sparkles" :loading="busy" @click="generate" />
-      <Button label="Write it myself" icon="aw-icon aw-icon-pencil" outlined @click="startReport" />
+      <Button label="Start blank" icon="aw-icon aw-icon-pencil" outlined @click="startReport" />
     </UiEmptyState>
 
     <template v-else>
@@ -505,7 +505,7 @@ function runStrip(issue: ReportQualityIssue) {
       <UiDocumentPage
         v-else
         :entries="outlineEntries"
-        outlineLabel="On this report"
+        outlineLabel="Contents"
         :marks="marks"
         :badges="badges"
         railWidth="20rem"
@@ -537,7 +537,6 @@ function runStrip(issue: ReportQualityIssue) {
               <div>
                 <p class="conclusion-label">Overall rating</p>
                 <p class="conclusion-value">{{ rating ? titled(rating) : 'Not assigned' }}</p>
-                <p v-if="!rating && context?.preliminary" class="conclusion-why">Fieldwork remains open</p>
                 <div
                   class="conclusion-scale"
                   role="img"
@@ -611,12 +610,7 @@ function runStrip(issue: ReportQualityIssue) {
             </template>
 
             <template v-if="blockedFindings.length">
-              <p class="group">Findings it cannot include · <b class="aw-figure">{{ blockedFindings.length }}</b></p>
-              <p class="group-note">
-                {{ blockedFindings.length === (findings.length || blockedFindings.length)
-                  ? 'Every finding in the register is unsupported.'
-                  : `${plural(blockedFindings.length, 'finding')} cannot be carried until fieldwork closes what each one owes.` }}
-              </p>
+              <p class="group">Excluded findings · <b class="aw-figure">{{ blockedFindings.length }}</b></p>
               <button
                 v-for="item in blockedFindings"
                 :key="item.id"
@@ -649,7 +643,7 @@ function runStrip(issue: ReportQualityIssue) {
                 <dd :data-tone="item.tone && statistic(item.key) ? item.tone : undefined">{{ statistic(item.key).toLocaleString() }}</dd>
               </div>
               <div>
-                <dt>Scope limitations recorded</dt>
+                <dt>Scope limitations</dt>
                 <dd>{{ (context?.scope_limitations ?? []).length }}</dd>
               </div>
             </dl>
@@ -667,7 +661,7 @@ function runStrip(issue: ReportQualityIssue) {
     </template>
 
     <Drawer v-model:visible="templateOpen" position="right" header="Report template" :style="{ width: 'min(45rem, 96vw)' }">
-      <p class="template-note">The template controls the generated deliverable structure. Section comments provide model instructions.</p>
+      <p class="template-note">Controls report structure and section instructions.</p>
       <Textarea v-if="template" v-model="template.markdown" rows="24" spellcheck="false" class="template-editor" />
       <div class="template-foot">
         <Button label="Restore default" severity="secondary" text size="small" @click="saveTemplate(true)" />

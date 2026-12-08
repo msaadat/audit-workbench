@@ -113,8 +113,8 @@ describe('ReportView', () => {
     // The whole-draft fact sits under the title; the rating under the conclusion.
     const title = wrapper.find('#internal-audit-report').element.parentElement
     expect(title?.querySelector('.issue-strip')?.textContent)
-      .toContain('not labelled as a preliminary draft')
-    expect(strips[1].text()).toContain('asserts a rating nothing supports')
+      .toContain('Missing preliminary label')
+    expect(strips[1].text()).toContain('Unsupported rating')
   })
 
   it('lists one row per finding, not one per issue', async () => {
@@ -135,9 +135,9 @@ describe('ReportView', () => {
     // The band across the top is gone; the counts are on the rail's own rows,
     // and the one fact nothing else states leads the column.
     expect(wrapper.find('.verdict-bar').exists()).toBe(false)
-    expect(wrapper.find('.preliminary').text()).toContain('2 risks have no test run')
+    expect(wrapper.find('.preliminary').text()).toContain('2 untested risks')
     expect(wrapper.text()).toContain('About the report · 2')
-    expect(wrapper.text()).toContain('Findings it cannot include · 2')
+    expect(wrapper.text()).toContain('Excluded findings · 2')
   })
 
   it('shows authorship on the cover without duplicating a Written rail card', async () => {

@@ -260,28 +260,28 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
   return [
     {
       key: 'source',
-      label: 'What it rests on',
+      label: 'Source',
       options: [
-        { key: 'no_source', label: 'No cited source', value: counts.noSource.length, tone: 'warn' },
-        { key: 'sourced', label: 'Cites a document', value: counts.sourced, tone: 'ok' },
+        { key: 'no_source', label: 'No source', value: counts.noSource.length, tone: 'warn' },
+        { key: 'sourced', label: 'Sourced', value: counts.sourced, tone: 'ok' },
       ],
     },
     {
       key: 'coverage',
-      label: 'What was done about it',
+      label: 'Testing',
       options: [
-        { key: 'no_test', label: 'No test covers it', value: counts.noTest.length, tone: 'bad' },
-        { key: 'exceptions', label: 'Found exceptions', value: counts.exceptions, tone: 'bad' },
-        { key: 'clean', label: 'Tested, no exception', value: counts.clean, tone: 'ok' },
+        { key: 'no_test', label: 'No test', value: counts.noTest.length, tone: 'bad' },
+        { key: 'exceptions', label: 'Exceptions', value: counts.exceptions, tone: 'bad' },
+        { key: 'clean', label: 'Clean', value: counts.clean, tone: 'ok' },
       ],
     },
     {
       key: 'writeup',
-      label: 'What it became',
+      label: 'Findings',
       options: [
-        { key: 'missing_finding', label: 'Exceptions with no finding', value: counts.owedFindings.length, tone: 'bad' },
-        { key: 'has_finding', label: 'Written up as a finding', value: counts.written, tone: 'neutral' },
-        { key: 'complete', label: 'Chain complete', value: counts.complete, tone: 'ok' },
+        { key: 'missing_finding', label: 'No finding', value: counts.owedFindings.length, tone: 'bad' },
+        { key: 'has_finding', label: 'Has finding', value: counts.written, tone: 'neutral' },
+        { key: 'complete', label: 'Complete', value: counts.complete, tone: 'ok' },
       ],
     },
   ]

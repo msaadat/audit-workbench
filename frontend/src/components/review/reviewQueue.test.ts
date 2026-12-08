@@ -31,8 +31,8 @@ describe('the review queue', () => {
   })
 
   it('names who prepared it', () => {
-    expect(preparedWords(item({ prepared_by: { by: 'agent', run_id: 'run_1' } }))).toBe('Prepared by the agent')
-    expect(preparedWords(item({ prepared_by: { by: 'person', name: 'Ayesha' } }))).toBe('Prepared by Ayesha')
+    expect(preparedWords(item({ prepared_by: { by: 'agent', run_id: 'run_1' } }))).toBe('AI drafted')
+    expect(preparedWords(item({ prepared_by: { by: 'person', name: 'Ayesha' } }))).toBe('By Ayesha')
     expect(preparedWords(item({}))).toBe('')
   })
 

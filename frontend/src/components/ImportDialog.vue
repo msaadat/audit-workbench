@@ -261,8 +261,8 @@ function reset() {
 
       <section v-if="phase === 'idle'" class="dropzone" :class="{ active: dragActive }">
         <i class="aw-icon aw-icon-cloud-upload" />
-        <strong>Drop files, a folder or a zip archive here</strong>
-        <span>They import as soon as they are chosen. Spreadsheets and CSVs become data tables; PDFs, Word files and images become documents; zip archives are unpacked first. Unchanged files are skipped.</span>
+        <strong>Drop files, a folder, or a zip archive</strong>
+        <span>CSV/Excel → tables · PDF/Word/images → documents · ZIPs auto-unpacked · unchanged files skipped.</span>
         <div class="picker-actions">
           <label class="picker-button" tabindex="0" @keydown="activatePicker">
             <i class="aw-icon aw-icon-file" />Choose files
@@ -305,7 +305,7 @@ function reset() {
         <div v-if="unreadable.length" class="unreadable">
           <i class="aw-icon aw-icon-triangle-alert" />
           <span>
-            <strong>{{ unreadable.length }} file{{ unreadable.length === 1 ? '' : 's' }} could not be read and {{ unreadable.length === 1 ? 'was' : 'were' }} left out</strong>
+            <strong>{{ unreadable.length }} unreadable {{ unreadable.length === 1 ? 'file' : 'files' }} skipped</strong>
             <small v-for="item in unreadable" :key="item.key">
               {{ fileName(item.path) }}<template v-if="item.reason"> — {{ item.reason }}</template>
             </small>
@@ -313,7 +313,7 @@ function reset() {
         </div>
         <div v-if="batch?.indexing_job?.document_ids.length" class="selection-summary">
           <i class="aw-icon aw-icon-spin aw-icon-loader-circle" />
-          <span><strong>Search indexing continues in the background</strong><small>{{ batch.indexing_job.document_ids.length }} imported document{{ batch.indexing_job.document_ids.length === 1 ? '' : 's' }} will become searchable automatically.</small></span>
+          <span><strong>Indexing {{ batch.indexing_job.document_ids.length }} {{ batch.indexing_job.document_ids.length === 1 ? 'document' : 'documents' }} in the background…</strong></span>
         </div>
         <PostImportPlanningOffer
           v-if="planningAction"

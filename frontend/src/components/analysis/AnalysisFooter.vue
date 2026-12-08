@@ -30,8 +30,8 @@ const owed = computed(() => holdsExceptions(props.analysis) && !disposition.valu
 </script>
 
 <template>
-  <div class="footer-row">
-    <p class="aw-label">Answered for</p>
+  <div v-if="disposition || owed" class="footer-row">
+    <p class="aw-label">Disposition</p>
 
     <template v-if="disposition?.state === 'promoted'">
       <button
@@ -52,25 +52,18 @@ const owed = computed(() => holdsExceptions(props.analysis) && !disposition.valu
         <i class="aw-icon aw-icon-map" aria-hidden="true" />
         <span class="id">{{ disposition.rcm_id }}</span>
       </button>
-      <span class="note">Carried into a data test, so what it found can carry a finding.</span>
+      <span class="note">Promoted to data test.</span>
     </template>
 
     <template v-else-if="disposition?.state === 'declined'">
       <span class="note">
-        Judged not a control test<template v-if="disposition.reason">: {{ disposition.reason }}</template>
+        Not promoted<template v-if="disposition.reason">: {{ disposition.reason }}</template>
       </span>
     </template>
 
     <template v-else-if="owed">
       <span class="note owed">
-        Nothing yet. Until this is carried into a test against an RCM row, what
-        it found supports no finding.
-      </span>
-    </template>
-
-    <template v-else>
-      <span class="note">
-        Nothing to answer for: this procedure flagged no rows.
+        Not yet promoted to a data test.
       </span>
     </template>
   </div>

@@ -65,25 +65,17 @@ const hidden = computed(() => Math.max(0, props.context.documents.length - SHOWN
 const withheld = computed(() => {
   const items = props.context.withheld ?? []
   if (!items.length) return ''
-  const reason = items[0].reason || "outside this step's scope"
+  const reason = items[0].reason || 'outside scope'
   return items.length === 1
-    ? `Held back: ${items[0].name} — ${reason}.`
-    : `Held back: ${plural(items.length, 'document')} — ${reason}.`
+    ? `Excluded: ${items[0].name} (${reason})`
+    : `Excluded: ${plural(items.length, 'document')} (${reason})`
 })
-
-function when(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.valueOf())
-    ? ''
-    : date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-}
 </script>
 
 <template>
   <section class="rail-card">
     <header>
       <h3 class="aw-label">{{ label }}</h3>
-      <span v-if="when(context.at)" class="count aw-figure">at {{ when(context.at) }}</span>
     </header>
 
     <p class="sentence aw-figure">{{ shape }}</p>

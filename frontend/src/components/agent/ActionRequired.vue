@@ -34,8 +34,8 @@ const blockers = computed(() => {
       ? `${item.count} error${item.count === 1 ? '' : 's'} during ${item.stage}`
       : `${item.count} item${item.count === 1 ? '' : 's'} waiting during ${item.stage}`,
     detail: item.failed
-      ? 'Review the Console transcript to retry or adjust the request.'
-      : 'The agent is waiting for the next step before it can continue.',
+      ? 'Check transcript to retry.'
+      : 'Waiting for input.',
   }))
 })
 const total = computed(() => approvals.value.length + interactions.value.length + blockers.value.length)
@@ -58,7 +58,7 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
     <div class="head">
       <div>
         <p class="rail-label">Action required</p>
-        <p class="summary">{{ total ? 'Review these run issues and continue where needed.' : 'Nothing is holding the current run.' }}</p>
+        <p v-if="!total" class="summary">No blockers.</p>
       </div>
       <Tag v-if="total" :value="String(total)" severity="warn" />
       <i v-else class="aw-icon aw-icon-circle-check" aria-hidden="true" />

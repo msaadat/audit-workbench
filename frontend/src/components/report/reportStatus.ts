@@ -20,24 +20,24 @@ import { plural } from '../../format'
  * not name the problem. Anything unmapped still degrades to the humanised code.
  */
 export const ISSUE_HEADINGS: Record<string, string> = {
-  broken_evidence: 'A finding cites evidence that cannot be resolved',
-  broken_rcm_ref: 'A finding references an RCM row that no longer exists',
-  broken_criteria_ref: 'A finding references a criterion that no longer exists',
-  broken_report_citation: 'The report cites a finding that no longer exists',
-  broken_test_ref: 'A finding references a test that no longer exists',
-  duplicate_finding: 'Two findings report nearly the same thing',
-  editorial_unavailable: 'Editorial review could not run',
-  finding_draft: 'A finding is still a draft',
-  finding_missing_from_report: 'A confirmed finding is not cited in the report',
-  missing_limitations: 'Recorded scope limitations are not disclosed',
-  preliminary_label_missing: 'The report is not labelled as a preliminary draft',
-  report_arithmetic: "The report's finding count does not match the register",
-  report_empty: 'The report has not been drafted yet',
-  report_rating_unsupported: 'The report asserts a rating nothing supports',
-  report_risk_arithmetic: "The report's risk counts disagree with the RCM",
-  stale_evidence: 'Evidence has changed since it was cited',
-  unresolved_exception: 'An exception has no recorded disposition',
-  unsupported_finding: 'A finding has no supporting test result',
+  broken_evidence: 'Unresolved evidence reference',
+  broken_rcm_ref: 'Missing RCM row reference',
+  broken_criteria_ref: 'Missing criterion reference',
+  broken_report_citation: 'Missing finding citation',
+  broken_test_ref: 'Missing test reference',
+  duplicate_finding: 'Possible duplicate finding',
+  editorial_unavailable: 'Editorial review unavailable',
+  finding_draft: 'Finding still in draft',
+  finding_missing_from_report: 'Uncited confirmed finding',
+  missing_limitations: 'Undisclosed scope limitations',
+  preliminary_label_missing: 'Missing preliminary label',
+  report_arithmetic: 'Finding count mismatch',
+  report_empty: 'Report not drafted',
+  report_rating_unsupported: 'Unsupported rating',
+  report_risk_arithmetic: 'Risk count mismatch',
+  stale_evidence: 'Stale evidence',
+  unresolved_exception: 'Unresolved exception',
+  unsupported_finding: 'Unsupported finding',
 }
 
 export function issueHeading(code: string): string {
@@ -171,15 +171,15 @@ export function staleSentence(
   const untested = (coverage.rows_without_tests as unknown[] | undefined)?.length ?? 0
   const stale = issues.all.filter(issue => issue.code === 'stale_evidence').length
   const clauses: string[] = []
-  if (untested) clauses.push(`${plural(untested, 'risk')} ${untested === 1 ? 'has' : 'have'} no test run`)
+  if (untested) clauses.push(`${plural(untested, 'untested risk')}`)
   if (stale) {
     const findings = new Set(
       issues.all.filter(issue => issue.code === 'stale_evidence').map(issueFinding),
     ).size
-    clauses.push(`${plural(findings, 'finding')} ${findings === 1 ? 'has' : 'have'} lost evidence since generation`)
+    clauses.push(`${plural(findings, 'finding')} with stale evidence`)
   }
-  const opening = clauses.length ? `Fieldwork is still open: ${clauses.join(' and ')}.` : 'Fieldwork is still open.'
-  return `${opening} The draft must be labelled preliminary and cannot carry an overall rating.`
+  const detail = clauses.length ? ` (${clauses.join(', ')})` : ''
+  return `Fieldwork open${detail}. Label as preliminary and omit an overall rating.`
 }
 
 /**

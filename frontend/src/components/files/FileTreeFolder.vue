@@ -43,12 +43,12 @@ const actions = computed(() => folderActions(props.folder))
 const openable = computed(() => !empty.value || typeof props.folder.path === 'string')
 
 const ACTION: Record<FolderAction, { icon: string; label: string }> = {
-  'new-file': { icon: 'aw-icon-file-plus', label: 'New Markdown file in' },
+  'new-file': { icon: 'aw-icon-file-plus', label: 'New file in' },
   upload: { icon: 'aw-icon-upload', label: 'Upload into' },
   'new-folder': { icon: 'aw-icon-folder-plus', label: 'New folder in' },
   rename: { icon: 'aw-icon-pencil', label: 'Rename' },
-  remove: { icon: 'aw-icon-trash-2', label: 'Remove the empty folder' },
-  import: { icon: 'aw-icon-cloud-upload', label: 'Import data or documents into' },
+  remove: { icon: 'aw-icon-trash-2', label: 'Remove folder' },
+  import: { icon: 'aw-icon-cloud-upload', label: 'Import into' },
 }
 
 /** Acting on a folder opens it, so what is made in it is seen there. */
@@ -114,8 +114,8 @@ function togglePack(node: FileNode) {
       >
         <i :class="['aw-icon', shown ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right']" aria-hidden="true" />
         <span class="folder__label">{{ folder.label }}</span>
-        <span class="folder__count">{{ empty ? 'empty' : all.length }}</span>
-        <span v-if="waiting" class="folder__waiting" :title="`${waiting} awaiting sign-off`">{{ waiting }} open</span>
+        <span v-if="!empty" class="folder__count">{{ all.length }}</span>
+        <span v-if="!shown && waiting" class="folder__waiting" :title="`${waiting} awaiting sign-off`">{{ waiting }} open</span>
       </button>
       <span v-if="actions.length" class="folder__actions">
         <button
@@ -145,7 +145,7 @@ function togglePack(node: FileNode) {
         @move="(id, path) => emit('move', id, path)"
       />
       <p v-if="empty && holdsFiles(folder)" class="folder__empty">
-        Nothing filed here. Drag a file onto the folder to move it here.
+        Empty
       </p>
       <template v-for="node in folder.items" :key="node.id">
         <div class="entry-row">

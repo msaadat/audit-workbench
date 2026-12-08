@@ -68,17 +68,15 @@ async function save(sources: string[]) {
   <p v-if="payload" class="sources aw-type-meta">
     <i class="aw-icon aw-icon-file-check" aria-hidden="true" />
     <span>
-      The report draws its criteria from <strong>{{ line }}</strong>
-      <template v-if="!payload.declared"> (every file holding requirements)</template>.
+      Report criteria: <strong>{{ line }}</strong>
     </span>
-    <Button label="Choose" size="small" text severity="secondary" @click="edit" />
+    <Button label="Change" size="small" text severity="secondary" @click="edit" />
   </p>
 
-  <Dialog v-model:visible="open" modal header="Criteria for the report" :closable="!busy" :style="{ width: 'min(32rem, 96vw)' }">
+  <Dialog v-model:visible="open" modal header="Report criteria" :closable="!busy" :style="{ width: 'min(32rem, 96vw)' }">
     <div class="choose">
       <p class="aw-type-meta">
-        Findings and the report are written against the files chosen. A file left out is kept, but not reported
-        against, and bringing the report up to date will not draft one of its kind.
+        Choose which matrices and registers findings and the report are written against.
       </p>
       <button
         v-for="file in payload?.files ?? []"
@@ -96,7 +94,7 @@ async function save(sources: string[]) {
       <p v-if="error" class="error">{{ error }}</p>
     </div>
     <template #footer>
-      <Button label="Use every file" size="small" severity="secondary" text :disabled="busy || !payload?.declared" @click="save([])" />
+      <Button label="Use all" size="small" severity="secondary" text :disabled="busy || !payload?.declared" @click="save([])" />
       <Button label="Save" size="small" :disabled="busy || !chosen.length" @click="save(chosen)" />
     </template>
   </Dialog>

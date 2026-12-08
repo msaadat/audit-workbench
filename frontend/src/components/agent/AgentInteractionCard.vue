@@ -26,9 +26,9 @@ onMounted(async () => {
 })
 
 const title = computed(() => ({
-  clarification: 'Information needed', target_choice: 'Choose a target',
-  confirmation: 'Destructive action', proposal_approval: 'Review proposal',
-  conflict_resolution: 'Resolve a conflict', stage_review: 'Next stage',
+  clarification: 'Input needed', target_choice: 'Choose target',
+  confirmation: 'Confirm removal', proposal_approval: 'Review proposal',
+  conflict_resolution: 'Resolve conflict', stage_review: 'Next stage',
 }[props.interaction.type]))
 
 
@@ -132,7 +132,7 @@ function readablePreview(value: unknown) {
     <strong>{{ title }}</strong>
     <p>{{ interaction.prompt }}</p>
     <small v-if="interaction.policy_reason">{{ interaction.policy_reason }}</small>
-    <details v-if="detail && !resolved" class="technical"><summary>Technical comparison</summary><pre>{{ JSON.stringify(detail, null, 2) }}</pre></details>
+    <details v-if="detail && !resolved" class="technical"><summary>Details</summary><pre>{{ JSON.stringify(detail, null, 2) }}</pre></details>
 
     <div v-if="resolved" class="resolution"><i class="aw-icon aw-icon-circle-check" /> {{ resolvedSummary }}</div>
 
@@ -189,12 +189,12 @@ function readablePreview(value: unknown) {
         </div>
       </div>
       <div v-else-if="interaction.payload.preview" class="proposal-preview">{{ readablePreview(interaction.payload.preview) }}</div>
-      <details class="technical"><summary>Advanced specification (JSON)</summary><Textarea v-model="editedArgs" rows="3" autoResize placeholder="Optional edited action arguments (JSON)" /></details>
+      <details class="technical"><summary>JSON arguments</summary><Textarea v-model="editedArgs" rows="3" autoResize placeholder="Optional edited JSON arguments" /></details>
       <form v-if="feedbackOpen" class="feedback-form" @submit.prevent="submitProposalFeedback">
-        <Textarea v-model="feedbackNote" rows="2" autoResize placeholder="Tell the agent what to adjust…" :disabled="busy" />
+        <Textarea v-model="feedbackNote" rows="2" autoResize placeholder="What to change…" :disabled="busy" />
         <div class="buttons">
           <Button label="Cancel" severity="secondary" outlined size="small" :disabled="busy" @click="feedbackOpen = false" />
-          <Button type="submit" label="Reject & send feedback" severity="secondary" outlined size="small" :loading="busy" :disabled="!feedbackNote.trim()" />
+          <Button type="submit" label="Send feedback" severity="secondary" outlined size="small" :loading="busy" :disabled="!feedbackNote.trim()" />
         </div>
       </form>
       <div class="buttons">
@@ -205,18 +205,18 @@ function readablePreview(value: unknown) {
     </template>
 
     <template v-else-if="interaction.type === 'confirmation'">
-      <details v-if="interaction.payload.preview" class="technical"><summary>Removal details</summary><pre>{{ JSON.stringify(interaction.payload.preview, null, 2) }}</pre></details>
+      <details v-if="interaction.payload.preview" class="technical"><summary>Details</summary><pre>{{ JSON.stringify(interaction.payload.preview, null, 2) }}</pre></details>
       <div class="buttons">
-        <Button label="Keep it" severity="secondary" outlined size="small" :disabled="busy" @click="emit('respond', { decision: 'reject' })" />
-        <Button label="Confirm removal" severity="danger" outlined size="small" :loading="busy" @click="emit('respond', { decision: 'approve' })" />
+        <Button label="Keep" severity="secondary" outlined size="small" :disabled="busy" @click="emit('respond', { decision: 'reject' })" />
+        <Button label="Remove" severity="danger" outlined size="small" :loading="busy" @click="emit('respond', { decision: 'approve' })" />
       </div>
     </template>
 
     <template v-else>
       <details v-if="interaction.payload" class="technical"><summary>Conflict details</summary><pre>{{ JSON.stringify(interaction.payload, null, 2) }}</pre></details>
       <div class="buttons">
-        <Button label="Keep current and skip" severity="secondary" outlined size="small" :disabled="busy" @click="emit('respond', { decision: 'skip' })" />
-        <Button label="Revalidate current version" size="small" :loading="busy" @click="emit('respond', { decision: 'retry' })" />
+        <Button label="Skip" severity="secondary" outlined size="small" :disabled="busy" @click="emit('respond', { decision: 'skip' })" />
+        <Button label="Revalidate" size="small" :loading="busy" @click="emit('respond', { decision: 'retry' })" />
       </div>
     </template>
   </div>

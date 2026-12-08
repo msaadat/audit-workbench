@@ -104,7 +104,7 @@ describe('ChainView finding links', () => {
       finding_rollups: { by_rcm: { 'RCM-F08A71': [FINDING] }, by_test: {}, by_procedure: {} },
     })
     expect(wrapper.find('.list .meta').text()).toContain('no finding')
-    expect(wrapper.text()).toContain('No finding has been drafted from this row.')
+    expect(wrapper.text()).toContain('No findings.')
   })
 
   /**
@@ -113,7 +113,7 @@ describe('ChainView finding links', () => {
    */
   it('points at the matrix when there is nothing to follow', async () => {
     const wrapper = await render({})
-    expect(wrapper.text()).toContain('Nothing to follow yet')
+    expect(wrapper.text()).toContain('No risks yet')
     expect(wrapper.find('.review-bar').exists()).toBe(false)
     expect(wrapper.find('.layout').exists()).toBe(false)
   })
@@ -123,6 +123,6 @@ describe('ChainView finding links', () => {
       rcm: [row('RCM-F08A71', 'Requisitions may be initiated without a valid business need.')],
     })
     expect(wrapper.find('.list .meta').text()).toContain('no finding')
-    expect(wrapper.text()).toContain('No finding has been drafted from this row.')
+    expect(wrapper.text()).toContain('No findings.')
   })
 })

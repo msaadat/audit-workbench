@@ -74,7 +74,7 @@ describe('LoginView', () => {
 
     await submitWith(wrapper, 'someone@example.com', 'whatever')
 
-    expect(wrapper.text()).toContain('Something went wrong')
+    expect(wrapper.text()).toContain('Sign-in failed. Try again.')
   })
 
   it('does not keep the password after a failed attempt', async () => {

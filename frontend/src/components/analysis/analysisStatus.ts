@@ -259,7 +259,7 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
   return [
     {
       key: 'outcome',
-      label: 'What it concluded',
+      label: 'Outcome',
       options: [
         { key: 'exception', label: 'Exceptions', value: counts.exception, tone: 'bad' },
         { key: 'unusual', label: 'Need review', value: counts.unusual, tone: 'warn' },
@@ -271,7 +271,7 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
     },
     {
       key: 'freshness',
-      label: 'Whether it still stands',
+      label: 'Freshness',
       options: [
         { key: 'stale', label: 'Rerun required', value: counts.stale.length, tone: 'warn' },
         { key: 'current', label: 'Current', value: counts.current, tone: 'ok' },
@@ -279,10 +279,10 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
     },
     {
       key: 'disposition',
-      label: 'What was done about it',
+      label: 'Disposition',
       options: [
         { key: 'unanswered', label: 'Not answered', value: counts.unanswered.length, tone: 'bad' },
-        { key: 'promoted', label: 'Carried into a test', value: counts.promoted, tone: 'ok' },
+        { key: 'promoted', label: 'Promoted', value: counts.promoted, tone: 'ok' },
         { key: 'declined', label: 'Declined', value: counts.declined, tone: 'neutral' },
       ],
     },

@@ -57,19 +57,19 @@ export interface ReviewQueue {
 
 /** Each act's heading, as the work a person has to do. */
 export const GROUP_TITLE: Record<QueueKind, string> = {
-  finding: 'Findings to confirm for reporting',
-  rcm_matrix: 'Matrices to review',
-  rcm: 'Matrix rows to review',
-  cycle_ruleset: 'Cycle rules to approve',
-  document_analysis: 'Document readings to review',
-  file: 'Files to sign off',
-  skill: 'Skills to accept',
+  finding: 'Findings',
+  rcm_matrix: 'Matrices',
+  rcm: 'Matrix rows',
+  cycle_ruleset: 'Cycle rules',
+  document_analysis: 'Document readings',
+  file: 'Files',
+  skill: 'Skills',
 }
 
 /** The button that performs the act: the kind's own verb. */
 export const ACT_BUTTON: Record<QueueKind, string> = {
   finding: 'Confirm',
-  rcm_matrix: 'Mark matrix reviewed',
+  rcm_matrix: 'Mark reviewed',
   rcm: 'Mark reviewed',
   cycle_ruleset: 'Approve',
   document_analysis: 'Mark reviewed',
@@ -118,8 +118,8 @@ export function standing(item: QueueItem): { state: UiState; label: string } {
 export function preparedWords(item: QueueItem): string {
   const prepared = item.prepared_by
   if (!prepared) return ''
-  if (prepared.by === 'agent') return 'Prepared by the agent'
-  return `Prepared by ${prepared.name || prepared.user_id || 'a person'}`
+  if (prepared.by === 'agent') return 'AI drafted'
+  return `By ${prepared.name || prepared.user_id || 'auditor'}`
 }
 
 /** The groups narrowed to one act, or all of them. */

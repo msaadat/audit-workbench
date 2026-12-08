@@ -62,9 +62,9 @@ describe('tables status', () => {
   })
 
   it('says the page state in one sentence', () => {
-    expect(tablesSentence(TABLES, FACTS)).toBe('3 files · 1 join · 1 failed to load · 2 of 3 profiled · 1 of 3 files have untested columns')
+    expect(tablesSentence(TABLES, FACTS)).toBe('3 files · 1 join · 1 failed · 2/3 profiled · 1 with untested columns')
     const untested = { ...FACTS, coverage: { invoice_data: [{ column: 'A', tests: [] }] } }
-    expect(tablesSentence(TABLES, untested)).toContain('no column is covered by a test yet')
+    expect(tablesSentence(TABLES, untested)).toContain('no columns tested')
   })
 })
 
@@ -125,7 +125,7 @@ describe('what a row says', () => {
     expect(columnNotes(column({}), 'invoice_data', tables).map(note => note.text))
       .toEqual(['Unique', 'Joins PO data'])
     expect(columnNotes(column({ name: 'PO_NUMBER' }), 'po_data', tables).map(note => note.text))
-      .toEqual(['Unique · a key', 'Joined from Invoice data'])
+      .toEqual(['Key', 'Joined from Invoice data'])
     expect(columnNotes(column({ name: 'X', blank_count: 7, blank_pct: 70, distinct_count: 2 }), 'invoice_data', tables))
       .toEqual([{ text: 'Mostly blank' }])
     expect(columnNotes(column({ name: 'X', blank_count: 10, blank_pct: 100, distinct_count: 0 }), 'invoice_data', tables))

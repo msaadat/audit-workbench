@@ -58,7 +58,7 @@ const emit = defineEmits<{ save: [run: boolean] }>()
         <span class="grow" />
         <Button label="Cancel" size="small" outlined severity="secondary" @click="visible = false" />
         <Button
-          label="Save only"
+          label="Save"
           size="small"
           outlined
           severity="secondary"

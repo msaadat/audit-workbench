@@ -4,6 +4,7 @@ import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 
 import { ApiError, api } from '../../api'
+import { sentenceCase } from '../../format'
 import type { AgentRun, AuditDocument, RegisterPayload } from '../../types'
 import { assessableTargets, likelyRegulation } from './registerStatus'
 
@@ -58,7 +59,7 @@ function toggle(id: string) {
 
 const title = computed(() => {
   if (props.force) return 'Assess again'
-  return props.register ? `Gap assessment of ${props.register.title}` : 'Gap assessment of a regulation'
+  return props.register ? `Assess ${props.register.title}` : 'Assess regulation'
 })
 
 async function start() {
@@ -91,8 +92,7 @@ async function start() {
   >
     <div class="assess">
       <p class="aw-type-meta">
-        The model judges each requirement against the clauses it finds in the documents you choose, at design level,
-        and fills a coverage column with its verdict and the passages it relied on. Your own answers are never overwritten.
+        Assesses each requirement against the selected documents and cites matching clauses. Existing auditor answers are kept.
       </p>
       <label v-if="!register" class="field">
         <span class="aw-label">Regulation</span>
@@ -116,7 +116,7 @@ async function start() {
           >
             <i :class="targets.includes(document.id) ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-plus'" aria-hidden="true" />
             <span>{{ document.title || document.source }}</span>
-            <span class="target__category">{{ document.category }}</span>
+            <span class="target__category">{{ sentenceCase(document.category) }}</span>
           </button>
           <span v-if="!candidates.length" class="aw-type-meta">Import a policy or procedure to assess against.</span>
         </div>

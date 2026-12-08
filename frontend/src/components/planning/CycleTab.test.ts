@@ -108,7 +108,7 @@ describe('CycleTab', () => {
       null,
     )
 
-    expect(wrapper.text()).toContain('No cycle has been designed')
+    expect(wrapper.text()).toContain('No cycle designed yet')
     expect(wrapper.find('[data-testid="cycle-strip"]').exists()).toBe(false)
   })
 

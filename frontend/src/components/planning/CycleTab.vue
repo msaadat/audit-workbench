@@ -223,10 +223,10 @@ const focusSummary = computed(() => {
 })
 
 const LEGEND = [
-  { kind: 'join', label: 'links, identifier = identifier' },
-  { kind: 'assert', label: 'must agree' },
-  { kind: 'anchor', label: 'population row to its document' },
-  { kind: 'table_join', label: 'table join' },
+  { kind: 'join', label: 'Join key' },
+  { kind: 'assert', label: 'Assertion' },
+  { kind: 'anchor', label: 'Anchor' },
+  { kind: 'table_join', label: 'Table join' },
 ] as const
 
 function onSelectNode(nodeId: string | null) {
@@ -401,10 +401,10 @@ onMounted(load)
     <UiEmptyState
       v-if="!loading && !hasCycle"
       icon="aw-icon aw-icon-network"
-      title="No cycle has been designed"
-      description="The cycle is read from the audit planning memorandum's process flow. Ask the agent to design it, or add the steps by hand."
+      title="No cycle designed yet"
+      description="Design the cycle from the planning memo, or add steps manually."
     >
-      <Button label="Add the steps" size="small" @click="editing = true" />
+      <Button label="Add steps" size="small" @click="editing = true" />
     </UiEmptyState>
 
     <div v-else-if="hasCycle" class="cycle-tab__body">
@@ -469,10 +469,8 @@ onMounted(load)
             :class="['cycle-legend', `cycle-legend--${entry.kind}`]"
           >{{ entry.label }}</span>
           <span class="cycle-tab__note">
-            <template v-if="showAllFields">Every induced field is shown.</template>
-            <template v-else>Only fields in visible relationships are shown.</template>
             <button type="button" class="cycle-tab__toggle" @click="showAllFields = !showAllFields">
-              {{ showAllFields ? 'Show rule fields only' : 'Show all fields' }}
+              {{ showAllFields ? 'Rule fields only' : 'All fields' }}
             </button>
           </span>
         </footer>

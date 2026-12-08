@@ -143,7 +143,7 @@ const membersWithheld = computed(() => Number(detail.value?.members_withheld ?? 
 const nativeSha = computed(() => String(detail.value?.sha1 ?? ''))
 /** A file of records counted by where each record's sign-off stands. */
 const COUNT_WORDS: Record<string, string> = {
-  signed: 'signed off', unverified: 'signed off before hashes were kept',
+  signed: 'signed off', unverified: 'unverified',
   changed_since: 'changed since sign-off', open: 'awaiting sign-off',
 }
 const counts = computed(() => {
@@ -416,7 +416,7 @@ function when(value: string | null | undefined): string {
         v-if="!selected"
         icon="aw-icon aw-icon-folder-open"
         title="Choose a file"
-        description="Every file of the engagement is in the folder its kind belongs to. A file a page shows opens on that page; one no page shows — a working file, a skill's output — opens here. Under Files, the folders are yours: make one, write or upload a file into it, or drag a file onto it."
+        description="Select a file to inspect it, or add working files under Files."
       />
 
       <div v-else class="detail">
@@ -444,7 +444,7 @@ function when(value: string | null | undefined): string {
           <span class="grow" />
           <Button
             v-if="canSign"
-            :label="selected.sign_off === 'open' ? 'Sign off' : 'Sign off as it reads now'"
+            :label="selected.sign_off === 'open' ? 'Sign off' : 'Re-sign'"
             icon="aw-icon aw-icon-file-check"
             size="small"
             :disabled="busy || detailLoading"
@@ -498,10 +498,10 @@ function when(value: string | null | undefined): string {
 
         <!-- The generic viewer: what the file holds, for a file no page shows. -->
         <template v-else-if="!viewer">
-          <div v-if="detailLoading" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the file…</div>
+          <div v-if="detailLoading" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
           <template v-else-if="detail">
             <p v-if="incomplete" class="note">
-              Written from part of what it names: the coverage below says what it was not given.
+              Partial coverage — see details below.
             </p>
             <template v-if="contentType === 'markdown' && editing">
               <MarkdownEditor v-model="draft" class="content" />
@@ -514,11 +514,11 @@ function when(value: string | null | undefined): string {
             <p v-else-if="contentType === 'markdown'" class="aw-type-meta">Nothing written yet.</p>
             <template v-else-if="frame">
               <FrameTable :frame="frame" scroll-height="28rem" />
-              <p v-if="rowsWithheld" class="aw-type-meta">{{ plural(rowsWithheld, 'row') }} not kept with the file.</p>
+              <p v-if="rowsWithheld" class="aw-type-meta">{{ plural(rowsWithheld, 'row') }} omitted.</p>
             </template>
             <pre v-else-if="json" class="json">{{ json }}</pre>
             <template v-else-if="members.length">
-              <h3 class="aw-label">What it holds</h3>
+              <h3 class="aw-label">Contents</h3>
               <ul class="members">
                 <li v-for="member in members" :key="member.ref">
                   <span class="members__title">{{ member.title }}</span>
@@ -543,9 +543,8 @@ function when(value: string | null | undefined): string {
       <form class="naming" @submit.prevent="submitName">
         <label class="aw-label" for="file-name">{{ naming?.action === 'new-file' ? 'Title' : 'Name' }}</label>
         <InputText id="file-name" v-model="name" autofocus :disabled="busy" />
-        <p class="aw-type-meta">
-          <template v-if="naming?.action === 'rename'">Everything in it moves with it.</template>
-          <template v-else-if="naming?.folder.path">In {{ naming.folder.path }}.</template>
+        <p v-if="naming?.action !== 'rename'" class="aw-type-meta">
+          <template v-if="naming?.folder.path">In {{ naming.folder.path }}.</template>
           <template v-else>Directly under Files.</template>
         </p>
         <div class="naming__actions">

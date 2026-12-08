@@ -7,7 +7,6 @@ import Column from 'primevue/column'
 import InputText from 'primevue/inputtext'
 import MultiSelect from 'primevue/multiselect'
 import Select from 'primevue/select'
-import Tag from 'primevue/tag'
 
 import { api, ApiError } from '../api'
 import type { AggSpec, ColumnSchema, FilterSpec, QueryResult, VizSpec, WorkspaceSummary } from '../types'
@@ -514,12 +513,6 @@ async function exportExcel() {
       <strong>{{ querySummary }}</strong>
     </div>
     <span class="grow" />
-    <Tag
-      v-if="result"
-      :value="`${result.filtered_rows.toLocaleString()} rows after filters`"
-      severity="secondary"
-    />
-    <Tag v-if="result && wasGrouped" :value="`${result.total_rows.toLocaleString()} groups`" severity="info" />
     <Button
       label="Export"
       icon="aw-icon aw-icon-file-spreadsheet"
@@ -543,7 +536,7 @@ async function exportExcel() {
       <div v-else-if="lastError" class="error"><i class="aw-icon aw-icon-circle-alert" /> {{ lastError }}</div>
       <template v-else-if="result">
         <div class="result-meta" v-if="showChartControls || wasGrouped">
-          <span v-if="wasGrouped" class="muted small"><i class="aw-icon aw-icon-info" /> Click a group row to drill down to its rows.</span>
+          <span v-if="wasGrouped" class="muted small"><i class="aw-icon aw-icon-info" /> Click a row to drill down.</span>
           <span v-if="showChartControls" class="viz-controls">
             <Select v-model="vizType" :options="['table', 'bar', 'line', 'pie']" class="viz-type" />
             <template v-if="vizType !== 'table'">
@@ -653,7 +646,7 @@ async function exportExcel() {
     </div>
 
     <aside class="query-panel">
-      <div class="builder-title"><div><p class="eyebrow">Query builder</p><strong>Shape the result</strong></div><span class="muted small">Drag or click fields</span></div>
+      <div class="builder-title"><div><p class="eyebrow">Query</p></div></div>
       <div class="panel-section">
         <div class="panel-head">
           <span>Fields</span>
@@ -711,7 +704,7 @@ async function exportExcel() {
         @drop="onDrop('filters')"
       >
         <div class="panel-head"><i class="aw-icon aw-icon-funnel" /> Filters</div>
-        <p v-if="filters.length === 0" class="muted empty">Drop a field here to filter</p>
+        <p v-if="filters.length === 0" class="muted empty">Drop a field</p>
         <div v-for="(filter, index) in filters" :key="index" class="zone-row">
           <span
             class="chip zone-chip"
@@ -741,7 +734,7 @@ async function exportExcel() {
         @drop="onDrop('group')"
       >
         <div class="panel-head"><i class="aw-icon aw-icon-move-vertical" /> Group by</div>
-        <p v-if="groupBy.length === 0" class="muted empty">Drop fields here — one row per group</p>
+        <p v-if="groupBy.length === 0" class="muted empty">Drop fields</p>
         <div v-for="(field, index) in groupBy" :key="field" class="zone-row">
           <span
             class="chip zone-chip"
@@ -761,8 +754,8 @@ async function exportExcel() {
         @dragleave="dragOver = null"
         @drop="onDrop('split')"
       >
-        <summary class="panel-head"><span><i class="aw-icon aw-icon-move-horizontal" /> Split by</span><small>Advanced</small><i class="aw-icon aw-icon-chevron-down" /></summary>
-        <p v-if="!splitField" class="muted empty">Drop one field here — its values become columns</p>
+        <summary class="panel-head"><span><i class="aw-icon aw-icon-move-horizontal" /> Split by</span><i class="aw-icon aw-icon-chevron-down" /></summary>
+        <p v-if="!splitField" class="muted empty">Drop a field</p>
         <div v-else class="zone-row">
           <span
             class="chip zone-chip"
@@ -782,10 +775,8 @@ async function exportExcel() {
         @dragleave="dragOver = null"
         @drop="onDrop('aggs')"
       >
-        <summary class="panel-head"><span><i class="aw-icon aw-icon-calculator" /> Aggregations</span><small>Advanced</small><i class="aw-icon aw-icon-chevron-down" /></summary>
-        <p v-if="aggs.length === 0" class="muted empty">
-          {{ groupBy.length || isPivot ? 'Drop fields here — default: count of rows' : 'Drop fields here to aggregate' }}
-        </p>
+        <summary class="panel-head"><span><i class="aw-icon aw-icon-calculator" /> Aggregations</span><i class="aw-icon aw-icon-chevron-down" /></summary>
+        <p v-if="aggs.length === 0" class="muted empty">Drop fields</p>
         <div v-for="(agg, index) in aggs" :key="index" class="zone-row">
           <span
             class="chip zone-chip"
@@ -815,8 +806,8 @@ async function exportExcel() {
         @dragleave="dragOver = null"
         @drop="onDrop('sort')"
       >
-        <summary class="panel-head"><span><i class="aw-icon aw-icon-arrow-up-down" /> Order by</span><small>Advanced</small><i class="aw-icon aw-icon-chevron-down" /></summary>
-        <p v-if="sortSpec.length === 0" class="muted empty">Drop fields here to sort</p>
+        <summary class="panel-head"><span><i class="aw-icon aw-icon-arrow-up-down" /> Order by</span><i class="aw-icon aw-icon-chevron-down" /></summary>
+        <p v-if="sortSpec.length === 0" class="muted empty">Drop fields</p>
         <div v-for="(sort, index) in sortSpec" :key="index" class="zone-row">
           <Select
             v-model="sort.column"

@@ -30,8 +30,8 @@ describe('UiDefinitionDrawer', () => {
   it('promises what the primary will do, which is all that differs between the two', () => {
     // `New test` was a 56rem modal and `Edit definition` a right drawer, for
     // the same fields.
-    expect(labels(mountDrawer())).toEqual(['Cancel', 'Save only', 'Create and run'])
-    expect(labels(mountDrawer({ editing: true }))).toEqual(['Cancel', 'Save only', 'Save and run'])
+    expect(labels(mountDrawer())).toEqual(['Cancel', 'Save', 'Create and run'])
+    expect(labels(mountDrawer({ editing: true }))).toEqual(['Cancel', 'Save', 'Save and run'])
   })
 
   it('says what an edit costs, and only where it costs it', () => {

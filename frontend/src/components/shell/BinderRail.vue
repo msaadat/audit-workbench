@@ -106,12 +106,12 @@ const iconRows = computed(() => sections.value.flatMap(section =>
   <nav class="rail" :class="{ 'rail--collapsed': railCollapsed }" aria-label="Engagement binder">
     <template v-if="!railCollapsed">
       <div class="rail__head">
-        <button type="button" class="rail__collapse" aria-label="Collapse the binder" title="Collapse the binder" @click="toggleRail">
+        <button type="button" class="rail__collapse" aria-label="Collapse sidebar" title="Collapse sidebar" @click="toggleRail">
           <i class="aw-icon aw-icon-panel-left-close" aria-hidden="true" />
         </button>
       </div>
       <div class="rail__body">
-        <p v-if="failed" class="rail__failed aw-type-meta">The engagement's files could not be listed.</p>
+        <p v-if="failed" class="rail__failed aw-type-meta">Couldn't load files.</p>
         <section v-for="section in sections" :key="section.id" class="rail__section" :class="`rail__section--${section.id}`">
           <h2 v-if="section.id !== 'pulse'" class="rail__section-label">{{ section.label }}</h2>
           <ul class="rail__list">
@@ -131,7 +131,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
     </template>
 
     <template v-else>
-      <button type="button" class="rail__collapse" aria-label="Open the binder" title="Open the binder" @click="toggleRail">
+      <button type="button" class="rail__collapse" aria-label="Expand sidebar" title="Expand sidebar" @click="toggleRail">
         <i class="aw-icon aw-icon-panel-left" aria-hidden="true" />
       </button>
       <RouterLink

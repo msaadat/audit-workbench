@@ -535,8 +535,7 @@ watch(table, () => {
   />
 
   <p v-if="analysis && dirty" class="dirty-note">
-    <i class="aw-icon aw-icon-pencil" /> Unsaved changes. Running saves them first, so the
-    recorded result always matches the definition that produced it.
+    <i class="aw-icon aw-icon-pencil" /> Unsaved changes — running saves first.
   </p>
 
   <!-- What this saved procedure found — leads above the folded definition so

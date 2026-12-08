@@ -135,7 +135,7 @@ describe('what each row draws', () => {
   it('says what fieldwork is waiting for when nothing has been planned', () => {
     const model = rows([phase('planning', 'complete'), phase('fieldwork', 'not_started')]).fieldwork
     expect(model.figure).toBe('')
-    expect(model.caption).toBe('No tests have been planned yet.')
+    expect(model.caption).toBe('No tests planned.')
   })
 
   it('keeps the report row on its counts', () => {
@@ -178,8 +178,8 @@ describe('disclosures', () => {
   it('names what the phase gates deliberately do not cover', () => {
     const model = engagementStatus(live())
     expect(model.disclosures.map(item => item.message)).toEqual([
-      '35 of 35 findings have no root cause or management response.',
-      '41 of 60 conclusions were set by the assistant and never read.',
+      '35 of 35 findings missing root cause or response.',
+      '41 of 60 AI conclusions unreviewed.',
     ])
     // A disclosure points at the page that can settle it.
     expect(model.disclosures.map(item => item.target.tab)).toEqual(['findings', 'rcm'])
@@ -189,7 +189,7 @@ describe('disclosures', () => {
     const model = engagementStatus([
       phase('report', 'complete', { findings: 1, quality_errors: 0, findings_awaiting_followup: 1 }),
     ])
-    expect(model.disclosures[0].message).toBe('1 of 1 finding has no root cause or management response.')
+    expect(model.disclosures[0].message).toBe('1 of 1 finding missing root cause or response.')
   })
 
   it('says nothing when there is nothing to qualify', () => {

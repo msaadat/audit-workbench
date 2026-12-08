@@ -72,7 +72,7 @@ watch(visible, async open => {
     // would be offering a choice the save is then refused for.
     documentTypes.value = [...types.types, ...(types.local_types ?? [])]
       .filter(type => type.id !== 'other')
-      .map(type => ({ id: type.id, label: `${type.label} · ${type.id}` }))
+      .map(type => ({ id: type.id, label: type.label }))
     tables.value = (workspace.tables ?? []).map(table => table.name)
   } catch (error) {
     emit('error', 'Could not load the cycle vocabulary', error)
@@ -200,15 +200,15 @@ function onSave() {
           </div>
 
           <div class="step__group">
-            <span class="field__label">Documents that record it</span>
+            <span class="field__label">Document roles</span>
             <div v-for="(role, roleIndex) in step.roles" :key="roleIndex" class="row">
-              <InputText v-model="role.name" placeholder="role name" class="row__id" />
+              <InputText v-model="role.name" placeholder="Role name" class="row__id" />
               <Select
                 v-model="role.document_type"
                 :options="documentTypes"
                 option-label="label"
                 option-value="id"
-                placeholder="document type"
+                placeholder="Document type"
                 filter
                 class="row__wide"
               />
@@ -217,7 +217,7 @@ function onSave() {
                 @click="removeRole(index, roleIndex)"
               />
             </div>
-            <Button label="Add a document role" text size="small" icon="aw-icon aw-icon-plus" @click="addRole(index)" />
+            <Button label="Add role" text size="small" icon="aw-icon aw-icon-plus" @click="addRole(index)" />
           </div>
 
           <div class="step__group">
@@ -228,7 +228,7 @@ function onSave() {
                 :options="tableOptions"
                 option-label="label"
                 option-value="id"
-                placeholder="table"
+                placeholder="Table"
                 class="row__wide"
               />
               <Button
@@ -236,12 +236,12 @@ function onSave() {
                 @click="removePopulation(index, popIndex)"
               />
             </div>
-            <Button label="Add a population" text size="small" icon="aw-icon aw-icon-plus" @click="addPopulation(index)" />
+            <Button label="Add population" text size="small" icon="aw-icon aw-icon-plus" @click="addPopulation(index)" />
           </div>
         </li>
       </ol>
 
-      <Button label="Add a step" size="small" outlined icon="aw-icon aw-icon-plus" @click="addStep" />
+      <Button label="Add step" size="small" outlined icon="aw-icon aw-icon-plus" @click="addStep" />
 
       <label class="field">
         <span class="field__label">Anchor population</span>
@@ -251,15 +251,14 @@ function onSave() {
           option-label="label"
           option-value="id"
         />
-        <small class="field__hint">Where a cycle test starts from. A cycle has at most one.</small>
+        <small class="field__hint">Starting population for cycle tests.</small>
       </label>
 
       <label class="field">
-        <span class="field__label">Cross-cutting bucket</span>
+        <span class="field__label">Cross-cutting area</span>
         <InputText v-model="crossCutting" placeholder="Procurement operations" />
         <small class="field__hint">
-          What runs across the cycle rather than within a step — override,
-          monitoring, segregation.
+          Controls that span steps (e.g., override, monitoring, segregation).
         </small>
       </label>
     </div>
