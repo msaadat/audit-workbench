@@ -1,8 +1,6 @@
 # Risk assessment and annual audit plan: design
 
 Status: draft for discussion, 8 December 2026. Storage decided (§10).
-Source material: `docs/Risk assessment/` (the FM Audit 2026 workbook and the
-Board Audit Committee deck).
 
 ## 1. What this is
 
@@ -21,8 +19,8 @@ Two rules shape the whole design:
    different factors, scales, weights, bands and cycles, sometimes a
    likelihood × impact matrix in place of a weighted sum. A firm states its
    methodology once, by typing it in or importing it. The app computes from
-   what it states. The FM methodology in the deck is the first worked
-   example (§3.6), and nothing in the code is specific to it.
+   what it states. A weighted-sum methodology is included as a worked
+   example (§3.7), and nothing in the code is specific to it.
 2. **A year is carried forward, not rebuilt.** Each year starts as a copy of
    the last. The auditor changes what moved, by hand or by telling the model
    what changed ("the branch network grew substantially"). The model
@@ -34,7 +32,7 @@ Two rules shape the whole design:
 
 | Concept | What it is |
 |---|---|
-| **Risk assessment workspace** | One audit function's universe, e.g. "FM Risk Assessment" or "IT Audit Risk Assessment". Long-lived. Holds its methodology, its documents and one assessment per year. A workspace of its own kind, never confused with an audit workspace (§10). |
+| **Risk assessment workspace** | One audit function's universe, e.g. "Financial Management Risk Assessment" or "IT Audit Risk Assessment". Long-lived. Holds its methodology, its documents and one assessment per year. A workspace of its own kind, never confused with an audit workspace (§10). |
 | **Methodology** | Factors, groups, scales, the score formula, the rating rule, override rules, and the coverage cycle. Versioned: each assessment records the version it was scored under. |
 | **Assessment** | One year of the workspace, e.g. 2026. Holds the unit list as it stood that year, the scores, overrides, top-down drivers and the plan. Made by carrying the previous year forward, or from an import. |
 | **Unit** | One auditable function, process or location: business group, name, description, materiality basis. |
@@ -50,8 +48,8 @@ and one section of the Methodology page.
 
 ### 3.1 Factor groups
 
-The headings factors are added up under. The FM method has two: inherent
-risk and control risk.
+The headings factors are added up under. A common two-group setup has
+inherent risk and control risk.
 
 | Field | Meaning |
 |---|---|
@@ -74,9 +72,10 @@ risk and control risk.
 
 One arithmetic expression over the group ids, e.g. `round(IR * 0.8 + CR * 0.2)`.
 Only `+ - * /`, brackets, numbers, group ids and the functions `round`,
-`min`, `max` and `abs` are allowed. The expression is parsed and checked when
-the methodology is saved; it is never evaluated as Python. A methodology
-with no total score (a pure matrix method) leaves it empty.
+`min`, `max` and `abs` are allowed. `round` uses half-away-from-zero rounding
+to match spreadsheet `ROUND(..., 0)` semantics. The expression is parsed and
+checked when the methodology is saved; it is never evaluated as Python. A
+methodology with no total score (a pure matrix method) leaves it empty.
 
 ### 3.4 Rating rule
 
@@ -91,8 +90,9 @@ The rating scale is an ordered list, highest first:
 
 The rating comes from one of two rule types:
 
-- **Bands** (the FM method): each rating has a lower bound on the score, so
-  H ≥ 58, M ≥ 34, L below that. Bounds must fall as ratings fall.
+- **Bands** (as in the worked example in §3.7): each rating has a lower bound
+  on the score, so H ≥ 58, M ≥ 34, L below that. Bounds must fall as ratings
+  fall.
 - **Matrix**: two groups (e.g. likelihood and impact) are each banded, and a
   grid maps each pair of bands to a rating. This is the common alternative
   shape, and supporting it now keeps the model honest about "different
@@ -119,22 +119,24 @@ counted and read: "8 of 14 High ratings are overrides".
 | `engagement_due` | `any_unit_due` (default) or `all_units_due`. |
 
 A unit is **due** when `plan_year − last_audit_year ≥ cycle_years` for its
-final rating. The coverage status is then:
+final rating (or when never audited and `never_audited` is `due`). The
+coverage status is then:
 
-- `planned`: due and selected;
-- `covered_last_year`: audited in the previous year;
-- `subsequent`: not due this year.
+- `planned`: due and selected (or scoped in by hand);
+- `covered_last_year`: not planned this year, and audited in `plan_year − 1`;
+- `subsequent`: not planned this year and not audited in `plan_year − 1`.
 
 The coverage rule proposes; the auditor decides. Any unit can be scoped in
 although it is not due, and a due unit can be deferred. Each needs a reason,
 the same way an override does (§4.5).
 
-The workbook keeps two cycle tables (the "123" and "135" sheets). Here they
-become **named coverage scenarios**: the same ratings with different cycles,
-one marked active, with the plan's size shown under each. That is phase 2,
-not phase 1.
+A firm often compares alternative cycle policies before settling the plan —
+for example, a 1/2/3-year cycle versus a 1/3/5-year cycle for H/M/L. Here
+these become **named coverage scenarios**: the same ratings evaluated under
+different cycles, one marked active, with the resulting plan's size shown
+under each. That is phase 2, not phase 1.
 
-### 3.7 The FM methodology, as data
+### 3.7 Worked example: weighted-sum methodology
 
 ```yaml
 groups:
@@ -149,12 +151,24 @@ score: round(IR * 0.8 + CR * 0.2)
 rating: {rule: bands, scale: [{H: 58}, {M: 34}, {L: 0}]}
 override: {allowed: true, justification_required: true, direction: any}
 coverage: {H: 1, M: 3, L: 5, never_audited: due}
+opinions: [Satisfactory, Fair, Marginal, Unsatisfactory]
+plan_line_types: [Risk-based, Regulatory, Special, Ad hoc, Management request]
 ```
 
 The Methodology page shows each group's **effective weight** beside its
-stated one. Here inherent risk can contribute up to 80 points and control
-risk up to 4. This changes nothing about the method; it is a fact the
-reviewer of the method should see.
+stated one. Here inherent risk can contribute up to 80 points (10 factors ×
+10 × 0.8) and control risk up to 4 (2 factors × 10 × 0.2). This changes
+nothing about the method; it is a fact the reviewer of the method should see.
+
+For `plan_year = 2026` under the 1/3/5 cycle above, four illustrative units
+compute as follows:
+
+| Unit | IR | CR | Score | Computed | Override | Final | Last audit | Years since | Due | Coverage |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Unit A | 31 | 9 | 27 | L | — | L | 2025 | 1 | No | `covered_last_year` |
+| Unit B | 55 | 10 | 46 | M | — | M | 2023 | 3 | Yes | `planned` |
+| Unit C | 62 | 12 | 52 | M | H | H | 2025 | 1 | Yes | `planned` |
+| Unit D | 40 | 8 | 34 | M | — | M | 2024 | 2 | No | `subsequent` |
 
 ### 3.8 Versions
 
@@ -185,8 +199,8 @@ For each unit:
 Group totals, the score, the computed rating, the final rating, last audit,
 years since and due are **computed, never stored as authority**. They are
 recomputed in Polars from the scores, the history and the methodology. So
-the stale copies and `#N/A` lookups in the current workbook cannot happen:
-there is one source, and every view and export reads it.
+the stale copies and broken `#N/A` lookups common in spreadsheet workbooks
+cannot happen: there is one source, and every view and export reads it.
 
 ### 4.3 Audit history
 
@@ -231,10 +245,10 @@ based**: monthly, quarterly, semi-annual, or a number of occurrences the
 firm states. A frequency-based line makes one **occurrence** per period,
 each labelled with its period ("Home Remittance Claims – Jan 2026", "A-Series
 Review – Q2 2026"), and optionally a due date, stated as days after the
-period ends (e.g. 30). The deck's "No of Entities" for such a line (12, 4, 2)
-is then the count of its occurrences, not a number typed in. Frequency is
-independent of origin and type: it is usually a regulatory line, but any
-line can repeat.
+period ends (e.g. 30). The entity or occurrence count for such a line (e.g.
+12 for monthly, 4 for quarterly, 2 for semi-annual) is then the count of its
+occurrences, not a number typed in. Frequency is independent of origin and
+type: it is usually a regulatory line, but any line can repeat.
 
 Each occurrence has its own status and its own audit (§4.7). Cancelling one
 occurrence (a month with no claims, say) needs a reason and leaves the rest
@@ -407,10 +421,10 @@ therefore be edited in Excel and imported back.
 | `Plan lines` | line added or deferred by hand | `Action` (Add or Defer), `Engagement`, `Type`, `Unit IDs` (semicolon-separated; empty for an engagement outside the universe), `Reason`, `Frequency` (one-off, monthly, quarterly, semi-annual, or a number), `Due days after period` (optional), `Entities` (one-off lines only), `Recurring` (carried into next year: yes or no), `Notes`. Lines due under the coverage rule are computed, not imported. |
 | `Plan line types` | type | `Type`. Part of the methodology. |
 
-The `Units` sheet is wide because the current workbook is wide. Converting
-the v1 file is then mostly pasting columns: S.R No becomes `Unit ID`, and
-columns G–P and R–S go under the ten inherent and two control factor ids.
-The year flags in columns AD–AK become rows of `Audit history`.
+The `Units` sheet is wide (one column per factor) because most existing
+spreadsheet risk assessments are laid out that way. Migrating an existing
+spreadsheet is then mostly pasting columns under their `Factor ID` headers
+and unpivoting year-by-year audit flags into `Audit history` rows.
 
 The import is **checked, shown, then committed**, never half-applied:
 
@@ -429,8 +443,9 @@ The home page has two lists, **Audits** and **Risk assessments**. A risk
 assessment workspace opens on its own shell; none of the engagement pages
 exist there.
 
-**There is one workspace per audit function, not one per year.** "FM Risk
-Assessment" holds 2026, 2027 and every later year. The shell's header has a
+**There is one workspace per audit function, not one per year.** "Financial
+Management Risk Assessment" holds 2026, 2027 and every later year. The shell's
+header has a
 **year switcher**: it lists the years held, opens on the latest, and offers
 **New year**, which carries the latest year forward (§5.1) or starts the
 year from an import. A year once approved by the Audit Committee can be
@@ -469,8 +484,8 @@ Inside the workspace:
       occurrences: a strip of periods (Jan … Dec) coloured by status, with
       overdue ones marked. Rows can be filtered by status, rating and
       business group.
-    - Coverage: units by coverage status (29 planned / 14 covered / 30
-      subsequent), and the heat list by business group.
+    - Coverage: units by coverage status (e.g. 29 planned / 14 covered last
+      year / 30 subsequent), and the heat list by business group.
     - Completed engagements' ratings beside the rating each unit was given,
       so a High-risk unit that came back Satisfactory, or a Low that came
       back Unsatisfactory, stands out for next year.
@@ -488,8 +503,10 @@ In the order agreed:
 1. **The mechanics.** The `risk_assessment` workspace kind, its home list,
    its shell and the kind checks (§10). The methodology model, its validation, versions, the
    expression checker, the Methodology page, and import and export of the
-   methodology sheets. Rating and coverage computation, tested on the FM
-   workbook's numbers: every score, rating and due flag must match.
+   methodology sheets. Rating and coverage computation, verified against a
+   self-contained test fixture covering the weighted-sum worked example
+   (§3.7), a matrix methodology, overrides, never-audited units, and boundary
+   scores: every score, rating, due flag and coverage status must match.
 2. **The data.** Assessments; units, scores, overrides and
    history; the grid; the plan view and its lines (due, scoped in, other,
    deferrals, amendments after approval); the full import and export; carry
@@ -512,8 +529,8 @@ In the order agreed:
 - Copying one audit workspace's set-up into another, for frequency-based
   occurrences (§4.7).
 - The execution schedule: assignments, timeline and status.
-- Mapping the organisation chart to the universe (the HR Units sheet), to
-  find units nobody covers.
+- Mapping the organisation chart (e.g. an HR org-unit roster) to the
+  universe, to find units nobody covers.
 - The annual "health check" of Medium and Low units not selected.
 - Sharing a risk assessment workspace across a team. Workspaces are single-owner today; the
   `workspace_members` table exists, but nothing writes it.
@@ -521,7 +538,8 @@ In the order agreed:
 ## 10. Storage: decided
 
 **Each universe is a workspace of its own kind**, titled for its audit
-function: "FM Risk Assessment", "IT Audit Risk Assessment". It reuses the
+function: "Financial Management Risk Assessment", "IT Audit Risk Assessment".
+It reuses the
 resolver, revisions, runs, budgets, telemetry, documents (the top-down
 sources) and the assistant drawer as they are. A separate store was
 rejected: it would need its own run store, telemetry, document handling and
