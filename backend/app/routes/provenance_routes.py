@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query
 
 from .. import provenance, workspaces
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["provenance"])
 
 

@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, File, UploadFile
+from fastapi import APIRouter, Body, File, Query, UploadFile
 
 from .. import uploads, workspaces
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api/workspaces", tags=["workspaces"])
 
 
+def _audit_ws(workspace_id: str):
+    return workspaces.load_workspace(
+        workspace_id, expected_kind=workspaces.DEFAULT_WORKSPACE_KIND
+    )
+
+
 @router.get("")
-def list_workspaces():
-    return workspaces.list_workspaces()
+def list_workspaces(kind: str | None = Query(default=None)):
+    return workspaces.list_workspaces(kind=kind)
 
 
 @router.post("")
@@ -19,6 +26,7 @@ def create_workspace(payload: dict = Body(...)):
     ws = workspaces.create_workspace(
         payload.get("name", ""),
         payload.get("description", ""),
+        kind=payload.get("kind") or workspaces.DEFAULT_WORKSPACE_KIND,
     )
     return ws.summary()
 
@@ -36,7 +44,7 @@ def delete_workspace(workspace_id: str):
 
 @router.post("/{workspace_id}/tables")
 async def upload_tables(workspace_id: str, files: list[UploadFile] = File(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _audit_ws(workspace_id)
     added = []
     for file in files:
         content = await uploads.read_upload(file)
@@ -49,7 +57,7 @@ async def upload_tables(workspace_id: str, files: list[UploadFile] = File(...)):
 async def replace_table(
     workspace_id: str, table_name: str, file: UploadFile = File(...)
 ):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _audit_ws(workspace_id)
     content = await uploads.read_upload(file)
     uploads.check_quota(ws.owner_id, len(content))
     result = ws.replace_table(table_name, file.filename or "upload.csv", content)
@@ -58,27 +66,27 @@ async def replace_table(
 
 @router.patch("/{workspace_id}/tables/{table_name}")
 def rename_table(workspace_id: str, table_name: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _audit_ws(workspace_id)
     result = ws.rename_table(table_name, payload.get("name", ""))
     return {"renamed": result, "workspace": ws.summary()}
 
 
 @router.delete("/{workspace_id}/tables/{table_name}")
 def delete_table(workspace_id: str, table_name: str):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _audit_ws(workspace_id)
     ws.remove_table(table_name)
     return ws.summary()
 
 
 @router.post("/{workspace_id}/joins")
 def add_join(workspace_id: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _audit_ws(workspace_id)
     ws.add_join(payload)
     return ws.summary()
 
 
 @router.delete("/{workspace_id}/joins/{join_name}")
 def delete_join(workspace_id: str, join_name: str):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _audit_ws(workspace_id)
     ws.remove_join(join_name)
     return ws.summary()

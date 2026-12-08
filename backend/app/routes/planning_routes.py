@@ -25,11 +25,12 @@ from .. import (
     working_papers,
 )
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["planning"])
 
 
 def _ws(workspace_id: str):
-    return workspaces.load_workspace(workspace_id)
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
 
 
 def _safe_filename(name: str) -> str:

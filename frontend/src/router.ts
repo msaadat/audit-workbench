@@ -9,6 +9,7 @@ const AuditFileView = () => import('./views/AuditFileView.vue')
 const RcmRowView = () => import('./views/RcmRowView.vue')
 const WorkbenchView = () => import('./views/WorkbenchView.vue')
 const DebugView = () => import('./views/DebugView.vue')
+const PlanWorkspaceView = () => import('./views/PlanWorkspaceView.vue')
 
 const router = createRouter({
   history: createWebHistory(),
@@ -23,6 +24,7 @@ const router = createRouter({
       meta: { anonymous: true },
     },
     { path: '/workspace/:id/debug', name: 'debug', component: DebugView, props: true },
+    { path: '/plan/:id', name: 'audit-plan', component: PlanWorkspaceView, props: true },
     {
       path: '/workspace/:id',
       component: WorkspaceView,

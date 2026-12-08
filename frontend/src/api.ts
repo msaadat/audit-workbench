@@ -24,7 +24,7 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
 }
 
 function workspaceId(url: string): string | null {
-  const match = url.match(/^\/api\/workspaces\/([^/]+)(?:\/|$)/)
+  const match = url.match(/^\/api\/(?:workspaces|plan)\/([^/]+)(?:\/|$)/)
   return match ? decodeURIComponent(match[1]) : null
 }
 

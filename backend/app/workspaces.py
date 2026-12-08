@@ -46,6 +46,9 @@ from .field_names import resolve_columns
 from .text import counted, plural_word
 
 SCHEMA_VERSION = 4
+DEFAULT_WORKSPACE_KIND = "audit"
+AUDIT_PLAN_WORKSPACE_KIND = "audit_plan"
+WORKSPACE_KINDS = (DEFAULT_WORKSPACE_KIND, AUDIT_PLAN_WORKSPACE_KIND)
 JOIN_TYPES = ("inner", "left", "full", "semi", "anti", "cross")
 
 # Polars renames a right-hand column that collides with a left-hand one by
@@ -500,8 +503,8 @@ _ARTIFACT_OBJECTS: dict[str, str] = {
 # collection's own ``*.json`` glob.
 _ANALYSIS_EVIDENCE_DIRNAME = "Analyses/.results"
 _MANIFEST_FIELDS = (
-    "schema_version", "revision", "id", "name", "description", "created",
-    "tables", "joins",
+    "schema_version", "revision", "id", "uid", "owner_id", "kind",
+    "name", "description", "created", "tables", "joins",
 )
 _PLANNING_DEFAULT = {
     "context": {
@@ -1519,6 +1522,7 @@ class Workspace:
         # every read; set at creation, and on first open for older workspaces
         # (`_adopt_status_store`).
         self.status_store: bool = bool(definition.get(stage_status.FLAG))
+        self.kind: str = str(definition.get("kind") or DEFAULT_WORKSPACE_KIND)
         self.name: str = definition.get("name") or self.dir_name
         self.description: str = definition.get("description") or ""
         self.created: str = definition.get("created") or ""
@@ -1548,7 +1552,7 @@ class Workspace:
         """The manifest fields as this instance holds them, copied."""
         return copy.deepcopy((
             self.name, self.description, self.created, self.owner_id,
-            self.legacy_slug, self.status_store, self.tables, self.joins,
+            self.legacy_slug, self.status_store, self.kind, self.tables, self.joins,
             self.criteria_sources, self.file_folders,
         ))
 
@@ -1646,14 +1650,34 @@ class Workspace:
         with workspace_write_lock(self.root):
             self._save_locked(expected_revision=expected_revision)
 
-    def _save_locked(self, *, expected_revision: int | None = None) -> None:
+    def _expected_revision(self, expected_revision: int | None) -> int:
         request_state = _request_revision.get()
         if request_state is not None:
-            expected = int(request_state["revision"])
-        elif expected_revision is not None:
-            expected = int(expected_revision)
-        else:
-            expected = self.revision
+            return int(request_state["revision"])
+        if expected_revision is not None:
+            return int(expected_revision)
+        return self.revision
+
+    def assert_current(self, *, expected_revision: int | None = None) -> None:
+        """Refuse now what :meth:`save` would refuse later.
+
+        For a writer that puts its own files down before saving the manifest:
+        called under the workspace write lock before the first write, a stale
+        writer is answered with a conflict and has written nothing.
+        """
+        expected = self._expected_revision(expected_revision)
+        current = 0
+        if workspace_manifest.exists(self.root):
+            try:
+                current = int(workspace_manifest.read(self.root).get("revision") or 0)
+            except (sqlite3.Error, TypeError, ValueError, AttributeError):
+                current = 0
+        if current != expected:
+            raise WorkspaceConflict(expected, current)
+
+    def _save_locked(self, *, expected_revision: int | None = None) -> None:
+        request_state = _request_revision.get()
+        expected = self._expected_revision(expected_revision)
         current = 0
         on_disk = None
         if workspace_manifest.exists(self.root):
@@ -1675,6 +1699,7 @@ class Workspace:
             "id": self.uid,
             "uid": self.uid,
             "owner_id": self.owner_id,
+            "kind": self.kind,
             **({"legacy_slug": self.legacy_slug} if self.legacy_slug else {}),
             **({stage_status.FLAG: True} if self.status_store else {}),
             "name": self.name,
@@ -3253,6 +3278,7 @@ class Workspace:
             tables.append(info)
         return {
             "id": self.id,
+            "kind": self.kind,
             "revision": self.revision,
             "name": self.name,
             "description": self.description,
@@ -3282,11 +3308,23 @@ def _actor(actor=None):
     return actor or current_principal()
 
 
-def open_workspace(actor, workspace_ref: str) -> Workspace:
+def normalize_workspace_kind(kind: str | None) -> str:
+    value = str(kind or DEFAULT_WORKSPACE_KIND).strip() or DEFAULT_WORKSPACE_KIND
+    if value not in WORKSPACE_KINDS:
+        raise WorkspaceError(
+            f"Unknown workspace kind '{value}'. Expected one of: {', '.join(WORKSPACE_KINDS)}."
+        )
+    return value
+
+
+def open_workspace(
+    actor, workspace_ref: str, *, expected_kind: str | None = None
+) -> Workspace:
     """Resolve a reference to a workspace this actor is allowed to open.
 
-    A reference the actor may not open is reported as missing rather than
-    forbidden, so identifiers are not enumerable across tenants.
+    A reference the actor may not open — or one whose ``kind`` does not match
+    ``expected_kind`` — is reported as missing rather than forbidden, so
+    identifiers are not enumerable across tenants or workspace kinds.
     """
     from .registry import accessible, resolve_ref, workspace_root
 
@@ -3299,8 +3337,15 @@ def open_workspace(actor, workspace_ref: str) -> Workspace:
     from .workspace_transactions import recover_linked_writes
 
     recover_linked_writes(root)
-    _adopt_status_store(root)
-    return Workspace(root)
+    ws = Workspace(root)
+    if expected_kind is not None and ws.kind != expected_kind:
+        raise WorkspaceError(f"Workspace '{workspace_ref}' not found.")
+    if ws.kind == DEFAULT_WORKSPACE_KIND and not ws.status_store and stage_status.ENABLED:
+        # The flag is adopted on disk after the kind is known; the instance
+        # handed back must carry it too, or the first open reads as unflagged.
+        _adopt_status_store(root)
+        ws = Workspace(root)
+    return ws
 
 
 def _adopt_status_store(root: Path) -> None:
@@ -3334,20 +3379,39 @@ def _adopt_status_store(root: Path) -> None:
             workspace_manifest.update(root, **{stage_status.FLAG: True})
 
 
-def list_workspaces(actor=None) -> list[dict]:
+def list_workspaces(actor=None, *, kind: str | None = None) -> list[dict]:
     from .registry import list_visible, workspace_root
 
+    kind_filter = normalize_workspace_kind(kind) if kind is not None else None
     items = []
-    for row in list_visible(_actor(actor).user_id):
+    for row in list_visible(_actor(actor).user_id, kind=kind_filter):
         try:
             ws = Workspace(workspace_root(row["owner_id"], row["dir_name"]))
         except Exception:
             # A registered folder that has gone missing or unreadable must not
             # take down the whole listing.
             continue
+        if kind_filter is not None and ws.kind != kind_filter:
+            continue
+        if ws.kind == AUDIT_PLAN_WORKSPACE_KIND:
+            items.append(
+                {
+                    "id": ws.id,
+                    "kind": ws.kind,
+                    "name": ws.name,
+                    "description": ws.description,
+                    "created": ws.created,
+                    "revision": ws.revision,
+                    "table_count": 0,
+                    "progress": None,
+                    "plan_summary": _listed_plan_summary(ws),
+                }
+            )
+            continue
         items.append(
             {
                 "id": ws.id,
+                "kind": ws.kind,
                 "name": ws.name,
                 "description": ws.description,
                 "created": ws.created,
@@ -3362,6 +3426,15 @@ def list_workspaces(actor=None) -> list[dict]:
     return items
 
 
+def _listed_plan_summary(workspace: "Workspace") -> dict | None:
+    try:
+        from .audit_plan import store as plan_store
+
+        return plan_store.workspace_card_summary(workspace)
+    except Exception:
+        return None
+
+
 def _listed_progress(workspace: "Workspace") -> dict | None:
     from . import engagement_progress
 
@@ -3371,8 +3444,10 @@ def _listed_progress(workspace: "Workspace") -> dict | None:
         return None
 
 
-def load_workspace(workspace_id: str, actor=None) -> Workspace:
-    return open_workspace(_actor(actor), workspace_id)
+def load_workspace(
+    workspace_id: str, actor=None, *, expected_kind: str | None = None
+) -> Workspace:
+    return open_workspace(_actor(actor), workspace_id, expected_kind=expected_kind)
 
 
 def workspace_root_of(workspace_id: str, actor=None) -> Path:
@@ -3411,10 +3486,17 @@ def read_revision(workspace_id: str, actor=None) -> int:
         raise WorkspaceError(f"Workspace '{workspace_id}' not found.") from error
 
 
-def create_workspace(name: str, description: str = "", actor=None) -> Workspace:
+def create_workspace(
+    name: str,
+    description: str = "",
+    actor=None,
+    *,
+    kind: str = DEFAULT_WORKSPACE_KIND,
+) -> Workspace:
     from .registry import new_workspace_uid, register, user_workspaces_dir, workspace_root
 
     principal = _actor(actor)
+    workspace_kind = normalize_workspace_kind(kind)
     name = str(name).strip()
     if not name:
         raise WorkspaceError("Workspace name is required.")
@@ -3431,7 +3513,10 @@ def create_workspace(name: str, description: str = "", actor=None) -> Workspace:
         telemetry_db.close_workspace(root)
         _remove_tree(root)
     uid = new_workspace_uid()
-    (root / "Data").mkdir(parents=True)
+    if workspace_kind == AUDIT_PLAN_WORKSPACE_KIND:
+        (root / "Plan").mkdir(parents=True)
+    else:
+        (root / "Data").mkdir(parents=True)
     workspace_manifest.create(
         root,
         {
@@ -3440,15 +3525,20 @@ def create_workspace(name: str, description: str = "", actor=None) -> Workspace:
             "id": uid,
             "uid": uid,
             "owner_id": principal.user_id,
+            "kind": workspace_kind,
             "name": name,
             "description": str(description).strip(),
             "created": date.today().isoformat(),
             "tables": [],
             "joins": [],
-            **({stage_status.FLAG: True} if stage_status.ENABLED else {}),
+            **(
+                {stage_status.FLAG: True}
+                if stage_status.ENABLED and workspace_kind == DEFAULT_WORKSPACE_KIND
+                else {}
+            ),
         },
     )
-    register(principal.user_id, uid, dir_name, name=name)
+    register(principal.user_id, uid, dir_name, name=name, kind=workspace_kind)
     return Workspace(root)
 
 

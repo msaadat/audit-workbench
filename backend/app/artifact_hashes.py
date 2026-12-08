@@ -386,6 +386,25 @@ def _file(workspace: Workspace, item_id: str, ref: str) -> object:
     )
 
 
+def _audit_plan(workspace: Workspace, item_id: str, ref: str) -> object:
+    plan_root = workspace.root / "Plan"
+    if item_id == "methodology":
+        path = plan_root / "methodology.json"
+    elif item_id.startswith("assessment."):
+        year = item_id.split(".", 1)[1]
+        if not year.isdigit():
+            raise _unsupported(ref)
+        path = plan_root / "assessments" / year / "assessment.json"
+    else:
+        raise _unsupported(ref)
+    if not path.is_file():
+        return None
+    try:
+        return material_projection(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 #: The material projection of every registered kind, keyed by the kind's
 #: registered name. A test holds the two tables equal: a kind cannot be
 #: declared without saying what it hashes to.
@@ -416,6 +435,7 @@ _PROJECTORS = {
     "knowledge_pack": _knowledge_pack,
     "skill": _skill,
     "file": _file,
+    "audit_plan": _audit_plan,
 }
 
 

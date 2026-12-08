@@ -121,6 +121,14 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX auth_events_at ON auth_events(at);
     """,
+    # -- 2 ---------------------------------------------------------------
+    """
+    -- Workspace kind separates audit engagements ('audit') from annual audit
+    -- plans ('audit_plan') in the registry so the home page can list by kind
+    -- without opening every workspace manifest.
+    ALTER TABLE workspaces ADD COLUMN kind TEXT NOT NULL DEFAULT 'audit';
+    CREATE INDEX workspaces_owner_kind ON workspaces(owner_id, kind);
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)

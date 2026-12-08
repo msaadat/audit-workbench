@@ -14,6 +14,7 @@ from fastapi import APIRouter, Body, Request
 
 from .. import assistant, auth, llm, workspaces
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api", tags=["assistant"])
 
 

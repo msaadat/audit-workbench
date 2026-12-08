@@ -9,18 +9,23 @@ from fastapi import APIRouter, Body, File, Form, UploadFile
 from .. import intake, uploads, workspaces
 from ..agent import runner
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api/workspaces", tags=["folder-intake"])
+
+
+def _ws(workspace_id: str):
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
 
 
 @router.get("/{workspace_id}/folder-sources")
 def list_folder_sources(workspace_id: str):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return {"sources": intake.list_sources(ws)}
 
 
 @router.post("/{workspace_id}/folder-sources")
 def create_folder_source(workspace_id: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return intake.create_source(
         ws, payload.get("label") or "", payload.get("root_name") or ""
     )
@@ -30,7 +35,7 @@ def create_folder_source(workspace_id: str, payload: dict = Body(...)):
 def compare_folder_import(
     workspace_id: str, source_id: str, payload: dict = Body(...)
 ):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return intake.compare_manifest(
         ws,
         source_id,
@@ -43,7 +48,7 @@ def compare_folder_import(
 @router.post("/{workspace_id}/folder-imports")
 def start_folder_import(workspace_id: str, payload: dict = Body(...)):
     """Start an import without exposing internal folder-source bookkeeping."""
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     manifest = payload.get("manifest") or []
     source = intake.resolve_source(ws, payload.get("root_name") or "", manifest)
     return intake.compare_manifest(
@@ -62,7 +67,7 @@ async def upload_folder_file(
     relative_path: str = Form(...),
     file: UploadFile = File(...),
 ):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     batch = intake.load_batch(ws, batch_id)
     if batch.get("status") != "uploading":
         raise workspaces.WorkspaceError("This import batch is no longer accepting uploads.")
@@ -94,7 +99,7 @@ async def upload_folder_file(
 
 @router.post("/{workspace_id}/folder-imports/{batch_id}/complete-upload")
 def complete_folder_upload(workspace_id: str, batch_id: str):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return intake.complete_upload(ws, batch_id)
 
 
@@ -104,10 +109,10 @@ def apply_folder_import(workspace_id: str, batch_id: str, payload: dict = Body(d
 
     This is the assistant-free path: no agent run or model call is involved.
     """
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     before = {str(item.get("id")) for item in ws.documents}
     result = intake.apply_batch(ws, batch_id, (payload or {}).get("decisions") or [])
-    current = workspaces.load_workspace(workspace_id)
+    current = _ws(workspace_id)
     added = [str(item.get("id")) for item in current.documents if str(item.get("id")) not in before]
     if added:
         runner.notify_evidence_available(current, document_ids=added, reason="folder_import_applied")
@@ -116,12 +121,12 @@ def apply_folder_import(workspace_id: str, batch_id: str, payload: dict = Body(d
 
 @router.get("/{workspace_id}/folder-imports/{batch_id}")
 def get_folder_import(workspace_id: str, batch_id: str):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return intake.load_batch(ws, batch_id)
 
 
 @router.delete("/{workspace_id}/folder-imports/{batch_id}")
 def cancel_folder_import(workspace_id: str, batch_id: str):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     intake.cancel_batch(ws, batch_id)
     return {"ok": True}

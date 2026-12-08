@@ -16,11 +16,16 @@ from fastapi.responses import StreamingResponse
 
 from .. import analytics, column_coverage, explore, profiler, projection_cache, workspaces
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api", tags=["analysis"])
 
 
+def _ws(workspace_id: str):
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
+
+
 def _frame(workspace_id: str, table_name: str) -> pl.DataFrame:
-    return workspaces.load_workspace(workspace_id).get_frame(table_name)
+    return _ws(workspace_id).get_frame(table_name)
 
 
 def excel_response(df: pl.DataFrame, filename: str) -> StreamingResponse:
@@ -56,7 +61,7 @@ def table_coverage(workspace_id: str, table_name: str):
     page asks for one table at a time, and reading each table's schema is the
     whole cost.
     """
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     everything = projection_cache.cached(
         ws.root, "table_coverage", lambda: column_coverage.coverage_by_table(ws)
     )
@@ -68,7 +73,7 @@ def table_coverage(workspace_id: str, table_name: str):
 
 @router.get("/workspaces/{workspace_id}/tables/{table_name}/profile")
 def table_profile(workspace_id: str, table_name: str):
-    return workspaces.load_workspace(workspace_id).get_profile(table_name)
+    return _ws(workspace_id).get_profile(table_name)
 
 
 # ------------------------------------------------------------------- explore
@@ -103,7 +108,7 @@ def analytics_registry():
 def run_analytics(
     workspace_id: str, table_name: str, test_id: str, params: dict = Body(default={})
 ):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     result = analytics.run_test(ws.get_frame(table_name), test_id, params, source=ws.frame_source())
     return result.payload()
 
@@ -112,7 +117,7 @@ def run_analytics(
 def export_analytics(
     workspace_id: str, table_name: str, test_id: str, params: dict = Body(default={})
 ):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     result = analytics.run_test(ws.get_frame(table_name), test_id, params, source=ws.frame_source())
     frame = result.export_frame()
     if frame is None:

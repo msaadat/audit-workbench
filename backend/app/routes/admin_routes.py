@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, Request
 
 from .. import accounts, auth, registry, sessions, usage
 
+WORKSPACE_KIND = "none"
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 

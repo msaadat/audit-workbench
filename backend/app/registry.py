@@ -96,21 +96,24 @@ def _project(row) -> dict:
         "owner_id": row["owner_id"],
         "dir_name": row["dir_name"],
         "name": row["name"],
+        "kind": row["kind"] or "audit",
         "legacy_slug": row["legacy_slug"],
         "created_at": row["created_at"],
     }
 
 
 def register(owner_id: str, uid: str, dir_name: str, name: str = "",
-             legacy_slug: str | None = None, created_at: str | None = None) -> dict:
+             legacy_slug: str | None = None, created_at: str | None = None,
+             kind: str = "audit") -> dict:
     db.execute(
-        "INSERT INTO workspaces (uid, owner_id, dir_name, name, legacy_slug, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?)"
+        "INSERT INTO workspaces (uid, owner_id, dir_name, name, kind, legacy_slug, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT(uid) DO UPDATE SET"
         "   owner_id=excluded.owner_id, dir_name=excluded.dir_name,"
-        "   name=excluded.name, legacy_slug=excluded.legacy_slug, deleted_at=NULL",
+        "   name=excluded.name, kind=excluded.kind,"
+        "   legacy_slug=excluded.legacy_slug, deleted_at=NULL",
         (str(uid), str(owner_id), str(dir_name), str(name or ""),
-         legacy_slug, created_at or utcnow()),
+         str(kind or "audit"), legacy_slug, created_at or utcnow()),
     )
     return require(uid)
 
@@ -137,7 +140,16 @@ def require(uid: str) -> dict:
     return row
 
 
-def list_for_owner(owner_id: str) -> list[dict]:
+def list_for_owner(owner_id: str, *, kind: str | None = None) -> list[dict]:
+    if kind is not None:
+        return [
+            _project(row)
+            for row in db.query(
+                "SELECT * FROM workspaces WHERE owner_id = ? AND kind = ? AND deleted_at IS NULL"
+                " ORDER BY created_at, dir_name",
+                (str(owner_id), str(kind)),
+            )
+        ]
     return [
         _project(row)
         for row in db.query(
@@ -148,13 +160,26 @@ def list_for_owner(owner_id: str) -> list[dict]:
     ]
 
 
-def list_visible(user_id: str) -> list[dict]:
+def list_visible(user_id: str, *, kind: str | None = None) -> list[dict]:
     """Everything this user may open: owned, plus anything shared with them.
 
     The membership join is empty today.  It is written now so that turning on
     sharing is an INSERT rather than a change to every listing and resolution
     path.
     """
+    if kind is not None:
+        return [
+            _project(row)
+            for row in db.query(
+                "SELECT w.* FROM workspaces w"
+                " LEFT JOIN workspace_members m"
+                "   ON m.workspace_uid = w.uid AND m.user_id = ?"
+                " WHERE w.deleted_at IS NULL AND w.kind = ?"
+                "   AND (w.owner_id = ? OR m.user_id IS NOT NULL)"
+                " ORDER BY w.created_at, w.dir_name",
+                (str(user_id), str(kind), str(user_id)),
+            )
+        ]
     return [
         _project(row)
         for row in db.query(
@@ -322,6 +347,7 @@ def reconcile() -> dict:
                     name=str(definition.get("name") or folder.name),
                     legacy_slug=definition.get("legacy_slug"),
                     created_at=str(definition.get("created") or "") or None,
+                    kind=str(definition.get("kind") or "audit"),
                 )
                 known.add(uid)
                 summary["registered"] += 1

@@ -279,6 +279,13 @@ KINDS: tuple[ArtifactKind, ...] = (
         indexed=False,
         note="Workspace-scoped methodology packs; reusable packs live in the owner's home.",
     ),
+    ArtifactKind(
+        "audit_plan", "Audit plan", "bundle", "work_product", "record",
+        storage=("Plan",),
+        bundle_label="Audit plan",
+        indexed=False,
+        note="Annual risk assessment methodology, yearly assessments, plan lines and change logs.",
+    ),
 )
 
 #: Workspace paths that hold no artifact: the engagement's machinery. Each is
@@ -391,6 +398,9 @@ FILE_MODES: dict[str, FileMode] = {
     ),
     "knowledge_pack": FileMode(
         "internal", note="Methodology the capabilities read, not engagement work."
+    ),
+    "audit_plan": FileMode(
+        "internal", note="Annual audit plan data; lives only in audit_plan workspaces."
     ),
 }
 

@@ -986,6 +986,20 @@ def resolve_route(workspace: Workspace, run: dict) -> str:
     router turn: every command is one of the four cases
     :func:`classify_command` decides, and a sentence is the loop's.
     """
+    if getattr(workspace, "kind", "audit") != "audit":
+        route = {
+            "route": ROUTE_UNSUPPORTED,
+            "engine": None,
+            "reason": "audit_workflows_not_available_on_audit_plan_workspace",
+            "clarification": (
+                "Audit engagement workflows are not available in an annual audit "
+                "plan workspace."
+            ),
+        }
+        run["route"] = route
+        run["engine"] = None
+        store.save_run(workspace, run)
+        return route["engine"]
 
     route = classify_command(run.get("command") or {})
     run["route"] = route

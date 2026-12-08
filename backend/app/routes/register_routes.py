@@ -14,13 +14,14 @@ from .. import criteria, requirement_registers, uploads, workspaces
 from ..agent import runner
 from ..text import counted
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api/workspaces/{workspace_id}/registers", tags=["registers"])
 
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _ws(workspace_id: str):
-    return workspaces.load_workspace(workspace_id)
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
 
 
 def _column_spec(spec: object) -> dict:

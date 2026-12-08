@@ -6,8 +6,20 @@ export interface WorkspaceProgress {
   report: EngagementPhase['state']
 }
 
+export interface AuditPlanCardSummary {
+  has_methodology: boolean
+  methodology_version: number | null
+  years: number[]
+  latest_year: number | null
+  rating_counts: Record<string, number>
+  planned_lines: number
+  in_scope_units?: number
+  locked: boolean
+}
+
 export interface WorkspaceListItem {
   id: string
+  kind?: 'audit' | 'audit_plan'
   revision: number
   name: string
   description: string
@@ -15,6 +27,8 @@ export interface WorkspaceListItem {
   table_count: number
   /** Absent where the engagement's status could not be derived. */
   progress?: WorkspaceProgress | null
+  /** Present on `audit_plan` workspaces. */
+  plan_summary?: AuditPlanCardSummary | null
 }
 
 export interface JoinSpec {

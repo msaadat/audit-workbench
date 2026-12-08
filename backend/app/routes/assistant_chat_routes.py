@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import assistant_chats, workspaces
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api", tags=["assistant-chats"])
 
 

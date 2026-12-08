@@ -30,6 +30,7 @@ from ..agent import runner, store
 from ..agent.capabilities import documents as document_capabilities
 from ..agent.workflows import documents as documents_workflow
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["documents"])
 
 

@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
 from .. import llm, workspaces
 from ..agent import actions, runner, store, suggest
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api", tags=["agent"])
 
 POLL_SECONDS = 0.5
@@ -51,7 +52,9 @@ def agent_status():
 
 @router.get("/workspaces/{workspace_id}/tables/{table}/suggest-rules")
 def suggest_rules(workspace_id: str, table: str):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = workspaces.load_workspace(
+        workspace_id, expected_kind=workspaces.DEFAULT_WORKSPACE_KIND
+    )
     if table not in ws.table_names():
         raise HTTPException(404, detail=f"No table named '{table}'.")
     return {"suggestions": suggest.suggest_rules(ws, table)}

@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from .. import validation, workspaces
 from .analysis_routes import excel_response
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api", tags=["validation"])
 
 # Failing-row sheets in the report workbook are capped; the per-rule export
@@ -27,8 +28,12 @@ router = APIRouter(prefix="/api", tags=["validation"])
 REPORT_SHEET_MAX_ROWS = 10_000
 
 
+def _ws(workspace_id: str):
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
+
+
 def _frame(workspace_id: str, table_name: str) -> pl.DataFrame:
-    return workspaces.load_workspace(workspace_id).get_frame(table_name)
+    return _ws(workspace_id).get_frame(table_name)
 
 
 @router.get("/validation/checks")
@@ -39,29 +44,29 @@ def checks_registry():
 # ---------------------------------------------------------------- rule sets
 @router.get("/workspaces/{workspace_id}/rulesets")
 def get_rulesets(workspace_id: str):
-    return {"rulesets": workspaces.load_workspace(workspace_id).rulesets}
+    return {"rulesets": _ws(workspace_id).rulesets}
 
 
 @router.post("/workspaces/{workspace_id}/rulesets")
 def add_ruleset(workspace_id: str, payload: dict = Body(...)):
-    return workspaces.load_workspace(workspace_id).add_ruleset(payload)
+    return _ws(workspace_id).add_ruleset(payload)
 
 
 @router.patch("/workspaces/{workspace_id}/rulesets/{ruleset_id}")
 def update_ruleset(workspace_id: str, ruleset_id: str, changes: dict = Body(...)):
-    return workspaces.load_workspace(workspace_id).update_ruleset(ruleset_id, changes)
+    return _ws(workspace_id).update_ruleset(ruleset_id, changes)
 
 
 @router.delete("/workspaces/{workspace_id}/rulesets/{ruleset_id}")
 def remove_ruleset(workspace_id: str, ruleset_id: str):
-    workspaces.load_workspace(workspace_id).remove_ruleset(ruleset_id)
+    _ws(workspace_id).remove_ruleset(ruleset_id)
     return {"ok": True}
 
 
 # --------------------------------------------------------------------- runs
 @router.post("/workspaces/{workspace_id}/rulesets/{ruleset_id}/run")
 def run_ruleset(workspace_id: str, ruleset_id: str, payload: dict = Body(default={})):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     ruleset = ws._ruleset(ruleset_id)
     table = payload.get("table") or ruleset["table"]
     run = validation.run_rules(ws.get_frame(table), ruleset["rules"], table, ws.get_frame)
@@ -73,21 +78,21 @@ def run_ruleset(workspace_id: str, ruleset_id: str, payload: dict = Body(default
 
 @router.post("/workspaces/{workspace_id}/tables/{table_name}/validate")
 def validate_table(workspace_id: str, table_name: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     df = ws.get_frame(table_name)
     return validation.run_rules(df, payload.get("rules") or [], table_name, ws.get_frame)
 
 
 @router.post("/workspaces/{workspace_id}/tables/{table_name}/validate/detail")
 def validation_detail(workspace_id: str, table_name: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     df = ws.get_frame(table_name)
     return validation.detail_payload(df, payload.get("rule") or {}, ws.get_frame)
 
 
 @router.post("/workspaces/{workspace_id}/tables/{table_name}/validate/export")
 def export_failures(workspace_id: str, table_name: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     rule = payload.get("rule") or {}
     failures = validation.rule_failures(ws.get_frame(table_name), rule, ws.get_frame)
     slug = workspaces.slugify(validation.rule_label(rule)).replace("-", "_")
@@ -105,7 +110,7 @@ def _sheet_name(index: int, base: str, used: set[str]) -> str:
 
 @router.post("/workspaces/{workspace_id}/tables/{table_name}/validate/report")
 def export_report(workspace_id: str, table_name: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     df = ws.get_frame(table_name)
     rules = payload.get("rules") or []
     run = validation.run_rules(df, rules, table_name, ws.get_frame)

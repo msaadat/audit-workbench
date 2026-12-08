@@ -8,11 +8,12 @@ from .. import engagement_files, free_files, sign_off, skills, uploads, workspac
 from ..agent import runner
 from ..agent.workflows import skills as skills_workflow
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["skills"])
 
 
 def _ws(workspace_id: str):
-    return workspaces.load_workspace(workspace_id)
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
 
 
 # ------------------------------------------------------------------ skills

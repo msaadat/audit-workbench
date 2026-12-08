@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 import Card from 'primevue/card'
+import Dialog from 'primevue/dialog'
+import InputText from 'primevue/inputtext'
 import Skeleton from 'primevue/skeleton'
+import Tag from 'primevue/tag'
+import Textarea from 'primevue/textarea'
 import type { MenuItem } from 'primevue/menuitem'
 
 import { api } from '../api'
-import type { WorkspaceListItem } from '../types'
+import type { WorkspaceListItem, WorkspaceSummary } from '../types'
 import NewEngagementDialog from '../components/NewEngagementDialog.vue'
 import WorkspaceProgress from '../components/WorkspaceProgress.vue'
 import UiOverflowMenu from '../components/ui/UiOverflowMenu.vue'
@@ -21,6 +25,14 @@ const toast = useToast()
 const workspaces = ref<WorkspaceListItem[]>([])
 const loading = ref(true)
 const showCreate = ref(false)
+
+const showCreatePlan = ref(false)
+const newPlanName = ref('')
+const newPlanDesc = ref('')
+const creatingPlan = ref(false)
+
+const engagements = computed(() => workspaces.value.filter(w => w.kind !== 'audit_plan'))
+const auditPlans = computed(() => workspaces.value.filter(w => w.kind === 'audit_plan'))
 
 async function load() {
   loading.value = true
@@ -39,9 +51,31 @@ async function onCreated({ id, withImport }: { id: string; withImport: boolean }
   await router.push({ path: `/workspace/${id}`, query: withImport ? { import: '1' } : {} })
 }
 
+async function createAuditPlan() {
+  const name = newPlanName.value.trim()
+  if (!name) return
+  creatingPlan.value = true
+  try {
+    const created = await api.post<WorkspaceSummary>('/api/workspaces', {
+      name,
+      description: newPlanDesc.value.trim(),
+      kind: 'audit_plan',
+    })
+    showCreatePlan.value = false
+    newPlanName.value = ''
+    newPlanDesc.value = ''
+    await router.push(`/plan/${created.id}`)
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Failed to create audit plan', detail: String(error), life: 5000 })
+  } finally {
+    creatingPlan.value = false
+  }
+}
+
 function remove(ws: WorkspaceListItem) {
+  const label = ws.kind === 'audit_plan' ? 'audit plan' : 'engagement'
   confirm.require({
-    header: 'Delete engagement',
+    header: `Delete ${label}`,
     message: `Delete "${ws.name}" and all its files? This cannot be undone.`,
     icon: 'aw-icon aw-icon-triangle-alert',
     acceptProps: { label: 'Delete', severity: 'danger' },
@@ -72,13 +106,13 @@ onMounted(load)
       </div>
       <!-- One primary action per screen. While the list is empty the empty
            state below owns it; a hero button here made two. -->
-      <Button v-if="workspaces.length" label="New engagement" icon="aw-icon aw-icon-plus" @click="showCreate = true" />
+      <Button v-if="engagements.length" label="New engagement" icon="aw-icon aw-icon-plus" @click="showCreate = true" />
     </div>
 
     <div v-if="loading" class="loading-grid">
       <Skeleton v-for="n in 3" :key="n" height="12rem" borderRadius="8px" />
     </div>
-    <div v-else-if="workspaces.length === 0" class="empty-state">
+    <div v-else-if="engagements.length === 0" class="empty-state">
       <div>
         <span class="empty-state-icon"><i class="aw-icon aw-icon-folder-open" /></span>
         <h3>Start your first engagement</h3>
@@ -88,8 +122,8 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="grid">
-      <Card v-for="ws in workspaces" :key="ws.id" class="ws-card" @click="router.push(`/workspace/${ws.id}`)">
+    <div v-if="!loading && engagements.length" class="grid">
+      <Card v-for="ws in engagements" :key="ws.id" class="ws-card" @click="router.push(`/workspace/${ws.id}`)">
         <template #title>
           <div class="card-title">
             <span class="workspace-icon"><i class="aw-icon aw-icon-briefcase" /></span>
@@ -106,10 +140,6 @@ onMounted(load)
         </template>
         <template #footer>
           <div class="card-actions">
-            <!-- Four states where a "Data ready" tag used to be. The tag
-                 answered the one question the listing already had data for;
-                 the strip answers the one a reader with several engagements
-                 actually asks, which is which of them wants attention. -->
             <WorkspaceProgress :tables="ws.table_count" :progress="ws.progress" />
             <span @click.stop><UiOverflowMenu :items="workspaceActions(ws)" :tooltip="`Actions for ${ws.name}`" /></span>
           </div>
@@ -117,7 +147,105 @@ onMounted(load)
       </Card>
     </div>
 
+    <div class="section-header">
+      <div>
+        <h2>Audit plans</h2>
+      </div>
+      <Button
+        label="New audit plan"
+        icon="aw-icon aw-icon-plus"
+        severity="secondary"
+        outlined
+        @click="showCreatePlan = true"
+      />
+    </div>
+
+    <div v-if="!loading && auditPlans.length === 0" class="plan-empty">
+      <span>No annual audit plans yet. Create one to configure a risk methodology, score your universe, and build the yearly plan.</span>
+    </div>
+
+    <div v-if="!loading && auditPlans.length" class="grid">
+      <Card v-for="ws in auditPlans" :key="ws.id" class="ws-card" @click="router.push(`/plan/${ws.id}`)">
+        <template #title>
+          <div class="card-title">
+            <span class="workspace-icon workspace-icon--plan"><i class="aw-icon aw-icon-clipboard-list" /></span>
+            <span class="workspace-name">{{ ws.name }}</span>
+            <i class="aw-icon aw-icon-arrow-up-right card-arrow" />
+          </div>
+        </template>
+        <template #content>
+          <p v-if="ws.description" class="desc">{{ ws.description }}</p>
+          <div class="workspace-meta">
+            <span v-if="ws.plan_summary?.latest_year">
+              <i class="aw-icon aw-icon-calendar" /> {{ ws.plan_summary.latest_year }}
+            </span>
+            <span v-else>
+              <i class="aw-icon aw-icon-calendar" /> No assessment yet
+            </span>
+            <span v-if="ws.plan_summary?.latest_year">
+              {{ ws.plan_summary.planned_lines }} planned line{{ ws.plan_summary.planned_lines === 1 ? '' : 's' }}
+            </span>
+          </div>
+        </template>
+        <template #footer>
+          <div class="card-actions">
+            <div class="plan-badges">
+              <template v-if="ws.plan_summary?.latest_year">
+                <Tag
+                  v-for="(count, ratingId) in ws.plan_summary.rating_counts"
+                  :key="ratingId"
+                  :value="`${ratingId}: ${count}`"
+                  severity="secondary"
+                />
+                <Tag v-if="ws.plan_summary.locked" value="Locked" severity="contrast" />
+              </template>
+              <Tag
+                v-else-if="ws.plan_summary?.has_methodology"
+                value="Methodology ready"
+                severity="info"
+              />
+              <Tag v-else value="Setup needed" severity="warn" />
+            </div>
+            <span @click.stop><UiOverflowMenu :items="workspaceActions(ws)" :tooltip="`Actions for ${ws.name}`" /></span>
+          </div>
+        </template>
+      </Card>
+    </div>
+
     <NewEngagementDialog v-model:visible="showCreate" @created="onCreated" />
+
+    <Dialog
+      v-model:visible="showCreatePlan"
+      header="New audit plan"
+      modal
+      :style="{ width: '28rem' }"
+    >
+      <div class="dialog-form">
+        <label class="field-label">
+          <span>Audit function / universe name</span>
+          <InputText
+            v-model="newPlanName"
+            placeholder="e.g. Financial Management Audit Plan"
+            autofocus
+            @keydown.enter="createAuditPlan"
+          />
+        </label>
+        <label class="field-label">
+          <span>Description (optional)</span>
+          <Textarea v-model="newPlanDesc" rows="2" placeholder="Scope of this audit universe" />
+        </label>
+      </div>
+      <template #footer>
+        <Button label="Cancel" severity="secondary" outlined @click="showCreatePlan = false" />
+        <Button
+          label="Create"
+          icon="aw-icon aw-icon-plus"
+          :loading="creatingPlan"
+          :disabled="!newPlanName.trim()"
+          @click="createAuditPlan"
+        />
+      </template>
+    </Dialog>
   </div>
 </template>
 
@@ -191,6 +319,54 @@ h1 {
 
 .empty {
   padding: 2rem 0;
+}
+
+.section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin: 2rem 0 0.85rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--aw-border);
+}
+
+.section-header h2 {
+  margin: 0;
+  font-size: var(--aw-text-xl);
+}
+
+.plan-empty {
+  padding: 1.1rem 1.25rem;
+  border: 1px dashed var(--aw-border);
+  border-radius: var(--aw-radius-surface);
+  color: var(--aw-muted);
+  font-size: var(--aw-text-sm);
+}
+
+.workspace-icon--plan {
+  background: var(--aw-panel-alt, var(--aw-teal-soft));
+}
+
+.plan-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: var(--aw-text-sm);
+  font-weight: 500;
 }
 
 

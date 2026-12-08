@@ -17,7 +17,12 @@ from .. import (
 )
 from ..agent import file_graph, runner
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api", tags=["engagement"])
+
+
+def _ws(workspace_id: str):
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
 
 
 @router.get("/engagement/plan")
@@ -43,7 +48,7 @@ def get_engagement_record(workspace_id: str):
     asks for it on open and after every commit, and drawing it is the most
     expensive read the workspace has.
     """
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return projection_cache.cached(
         ws.root, "engagement_record", lambda: engagement_record.record(ws)
     )
@@ -54,7 +59,7 @@ def get_engagement_overview(workspace_id: str):
     """Where the engagement stands, heading by heading, for the binder's
     Overview. Kept between requests while nothing under the workspace changes.
     """
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return projection_cache.cached(
         ws.root, "engagement_overview", lambda: engagement_overview.overview(ws)
     )
@@ -68,7 +73,7 @@ def get_engagement_status(workspace_id: str):
     `/dashboard/status` when the dashboard was removed: the status never
     described the dashboard, only the engagement behind it.
     """
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return projection_cache.cached(
         ws.root,
         "engagement_status",
@@ -83,7 +88,7 @@ def put_engagement_brief(workspace_id: str, brief: dict = Body(...)):
     The brief contains optional engagement details only. Planning derives its
     objective and scope from the engagement material.
     """
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return engagement.apply_brief(ws, brief)
 
 
@@ -97,7 +102,7 @@ def preview_current(
     """What bringing these files up to date would run, and what it would leave
     as it stands. Reads only."""
 
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     plan = file_graph.plan(ws, files)
     return file_graph.preview(ws, plan, mode=mode, force=force)
 
@@ -108,7 +113,7 @@ async def make_current(workspace_id: str, payload: dict = Body(...)):
     file backwards, which stops at whatever already meets a need, however it
     was made."""
 
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     plan = file_graph.plan(ws, list(payload.get("files") or []))
     if not plan.outcomes:
         raise workspaces.WorkspaceError(" ".join(plan.notes) or "Nothing brings these files up to date.")
@@ -130,7 +135,7 @@ def get_criteria_sources(workspace_id: str):
     """The files this engagement's criteria come from, and every file that
     could be one."""
 
-    return criteria.sources_payload(workspaces.load_workspace(workspace_id))
+    return criteria.sources_payload(_ws(workspace_id))
 
 
 @router.put("/workspaces/{workspace_id}/engagement/criteria-sources")
@@ -138,5 +143,5 @@ def put_criteria_sources(workspace_id: str, payload: dict = Body(...)):
     """Declare which files hold the criteria: the report reads only these, and
     bringing the report up to date never drafts a file of another kind."""
 
-    ws = workspaces.load_workspace(workspace_id)
+    ws = _ws(workspace_id)
     return criteria.set_sources(ws, list(payload.get("sources") or []))

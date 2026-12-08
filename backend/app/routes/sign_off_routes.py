@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body
 
 from .. import sign_off, workspaces
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api/workspaces/{workspace_id}/sign-off", tags=["sign-off"])
 
 

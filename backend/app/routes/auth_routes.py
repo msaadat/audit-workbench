@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, Request, Response
 
 from .. import accounts, auth, sessions
 
+WORKSPACE_KIND = "none"
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 

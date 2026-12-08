@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from .. import checkpoints, debug_service, debug_store, workspaces
 from ..agent import store as agent_store
 
+WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api/workspaces/{workspace_id}/debug", tags=["debug"])
 
 

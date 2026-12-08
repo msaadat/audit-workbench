@@ -24,11 +24,12 @@ from ..workspaces import WorkspaceError
 from ..agent import runner
 from ..agent.workflows import doc_tests as doc_tests_workflow
 
+WORKSPACE_KIND = workspaces.DEFAULT_WORKSPACE_KIND
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["document tests"])
 
 
 def _ws(workspace_id: str):
-    return workspaces.load_workspace(workspace_id)
+    return workspaces.load_workspace(workspace_id, expected_kind=WORKSPACE_KIND)
 
 
 def _reviewable(workspace, record: dict) -> dict:

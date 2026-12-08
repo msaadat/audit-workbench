@@ -34,6 +34,7 @@ from .routes.debug_routes import router as debug_router
 from .routes.document_routes import router as document_router
 from .routes.doc_test_routes import router as doc_test_router
 from .routes.intake_routes import router as intake_router
+from .routes.plan_routes import router as plan_router
 from .routes.planning_routes import router as planning_router
 from .routes.register_routes import router as register_router
 from .routes.sign_off_routes import router as sign_off_router
@@ -53,13 +54,13 @@ from .workspaces import (
 )
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-_WORKSPACE_PATH = re.compile(r"^/api/workspaces/([^/]+)(?:/|$)")
+_WORKSPACE_PATH = re.compile(r"^/api/(?:workspaces|plan)/([^/]+)(?:/|$)")
 # Workspace POST endpoints that compute/export/search without mutating any
 # engagement artifact or readiness state. Skipping ``stage_status.mark_dirty``
 # on these avoids scheduling a background readiness sweep and dropping
 # ``projection_cache`` entries on every query-builder click or search.
 _READONLY_WORKSPACE_POST = re.compile(
-    r"^/api/workspaces/[^/]+/(?:"
+    r"^/api/(?:workspaces|plan)/[^/]+/(?:"
     r"tables/[^/]+/(?:query(?:/export)?|analytics/[^/]+(?:/export)?|validate(?:/(?:detail|export|report))?)"
     r"|analyses/[^/]+/(?:preview|export)"
     r"|documents/search"
@@ -69,6 +70,9 @@ _READONLY_WORKSPACE_POST = re.compile(
     r"|report/quality"
     r"|assistant"
     r"|run-python"
+    r"|methodology/(?:validate|preview|import/preview)"
+    r"|import/preview"
+    r"|assessments/[^/]+/methodology-upgrade/preview"
     r")/?$"
 )
 
@@ -188,7 +192,7 @@ def create_app() -> FastAPI:
         finally:
             if token is not None:
                 reset_request_revision(token)
-            if is_mutating:
+            if is_mutating and request.url.path.startswith("/api/workspaces/"):
                 # Whatever the route wrote, and however it wrote it, the stored
                 # stage status no longer answers for it.
                 try:
@@ -312,6 +316,7 @@ def create_app() -> FastAPI:
     app.include_router(skill_router)
     app.include_router(agent_router)
     app.include_router(intake_router)
+    app.include_router(plan_router)
     app.include_router(planning_router)
     app.include_router(register_router)
     app.include_router(sign_off_router)
