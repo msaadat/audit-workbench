@@ -4,6 +4,7 @@ import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 import Checkbox from 'primevue/checkbox'
 import Dialog from 'primevue/dialog'
+import Drawer from 'primevue/drawer'
 import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
@@ -11,7 +12,9 @@ import Tag from 'primevue/tag'
 import Textarea from 'primevue/textarea'
 
 import { api } from '../../api'
-import type { PlanAssessment, PlanComputedUnit } from '../../planTypes'
+import type { PlanAssessment, PlanComputedUnit, PlanFactor } from '../../planTypes'
+import PlanUniverseGlance from './PlanUniverseGlance.vue'
+import { ratingTones, toneStyle } from './planTones'
 
 const props = defineProps<{
   workspaceId: string
@@ -24,12 +27,37 @@ const emit = defineEmits<{
 
 const toast = useToast()
 
+// View mode: editable table vs executive BOD-style Universe at a Glance
+const viewMode = ref<'table' | 'glance'>('table')
+
+// Filters (table view)
 const search = ref('')
 const ratingFilter = ref<string>('ALL')
 const coverageFilter = ref<string>('ALL')
 const changedOnly = ref(false)
+const overriddenOnly = ref(false)
 
-// Add/Edit unit dialog
+// Factor-column grouping: grouped by default to eliminate horizontal clutter
+const expandedGroups = ref<Record<string, boolean>>({})
+const collapsedRowGroups = ref<Record<string, boolean>>({})
+
+// Quick-edit Unit Drawer (works from both Table and At-a-Glance views)
+const showDrawer = ref(false)
+const drawerUnitId = ref<string | null>(null)
+const drawerFactors = ref<Record<string, number | null>>({})
+const drawerRationale = ref('')
+const drawerOverride = ref<string | null>(null)
+const drawerOverrideJust = ref('')
+const drawerReason = ref('')
+const savingDrawer = ref(false)
+
+// History quick-add inside drawer
+const histYear = ref<number>(props.assessment.year - 1)
+const histOpinion = ref('')
+const histEngagement = ref('')
+const savingHistory = ref(false)
+
+// Add/Edit unit metadata dialog
 const showUnitDialog = ref(false)
 const editingUnitId = ref<string | null>(null)
 const unitForm = ref({
@@ -43,38 +71,96 @@ const unitForm = ref({
 })
 const savingUnit = ref(false)
 
-// Override & rationale dialog
-const showOverrideDialog = ref(false)
-const overrideTarget = ref<PlanComputedUnit | null>(null)
-const overrideValue = ref<string | null>(null)
-const overrideJustification = ref('')
-const rationaleValue = ref('')
-const savingOverride = ref(false)
-
-// Audit history dialog
-const showHistoryDialog = ref(false)
-const historyTarget = ref<PlanComputedUnit | null>(null)
-const histYear = ref<number>(props.assessment.year - 1)
-const histOpinion = ref('')
-const histEngagement = ref('')
-const savingHistory = ref(false)
-
 const factors = computed(() => props.assessment.methodology.factors || [])
 const groups = computed(() => props.assessment.methodology.groups || [])
 const ratings = computed(() => props.assessment.methodology.ratings || [])
+
+const factorsByGroup = computed(() => {
+  const map: Record<string, PlanFactor[]> = {}
+  for (const g of groups.value) map[g.id] = []
+  for (const f of factors.value) {
+    if (!map[f.group]) map[f.group] = []
+    map[f.group].push(f)
+  }
+  return map
+})
+
+const anyGroupExpanded = computed(() =>
+  groups.value.some(g => Boolean(expandedGroups.value[g.id])),
+)
+
+const allGroupsExpanded = computed(() =>
+  groups.value.length > 0 && groups.value.every(g => Boolean(expandedGroups.value[g.id])),
+)
+
+function isGroupExpanded(groupId: string): boolean {
+  return Boolean(expandedGroups.value[groupId])
+}
+
+function toggleColumnGroup(groupId: string) {
+  expandedGroups.value = {
+    ...expandedGroups.value,
+    [groupId]: !expandedGroups.value[groupId],
+  }
+}
+
+function toggleAllColumnGroups() {
+  const expand = !allGroupsExpanded.value
+  const next: Record<string, boolean> = {}
+  for (const g of groups.value) next[g.id] = expand
+  expandedGroups.value = next
+}
+
+const totalDynamicCols = computed(() => {
+  let count = 0
+  for (const g of groups.value) {
+    const gFactors = factorsByGroup.value[g.id] || []
+    count += isGroupExpanded(g.id) ? gFactors.length + 1 : 1
+  }
+  return count
+})
 
 const ratingOptions = computed(() => [
   { label: 'All ratings', value: 'ALL' },
   ...ratings.value.map(r => ({ label: `${r.id} – ${r.label}`, value: r.id })),
 ])
 
-const coverageOptions = [
+const coverageOptions = computed(() => [
   { label: 'All coverage', value: 'ALL' },
-  { label: 'Planned', value: 'planned' },
-  { label: 'Covered last year', value: 'covered_last_year' },
-  { label: 'Subsequent', value: 'subsequent' },
+  { label: `Planned ${props.assessment.year}`, value: 'planned' },
+  { label: `Covered ${props.assessment.year - 1}`, value: 'covered_last_year' },
+  { label: 'Later years', value: 'subsequent' },
   { label: 'Out of scope', value: 'out_of_scope' },
-]
+])
+
+// The summary chips are filters over the table: one click narrows it, a second clears.
+const coverageChips = computed(() => {
+  const counts = props.assessment.summary.coverage_counts
+  return [
+    { value: 'planned', label: `Planned ${props.assessment.year}`, count: counts.planned ?? 0 },
+    { value: 'covered_last_year', label: `Covered ${props.assessment.year - 1}`, count: counts.covered_last_year ?? 0 },
+    { value: 'subsequent', label: 'Later years', count: counts.subsequent ?? 0 },
+  ]
+})
+
+const overrideTotal = computed(() =>
+  Object.values(props.assessment.summary.override_counts || {}).reduce((sum, n) => sum + (n || 0), 0),
+)
+
+function toggleRatingChip(id: string) {
+  ratingFilter.value = ratingFilter.value === id ? 'ALL' : id
+  viewMode.value = 'table'
+}
+
+function toggleCoverageChip(value: string) {
+  coverageFilter.value = coverageFilter.value === value ? 'ALL' : value
+  viewMode.value = 'table'
+}
+
+function toggleOverridden() {
+  overriddenOnly.value = !overriddenOnly.value
+  viewMode.value = 'table'
+}
 
 const filteredUnits = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -83,6 +169,7 @@ const filteredUnits = computed(() => {
       if (ratingFilter.value !== 'ALL' && u.final_rating !== ratingFilter.value) return false
       if (coverageFilter.value !== 'ALL' && u.coverage !== coverageFilter.value) return false
       if (changedOnly.value && !(props.assessment.changed_cells[u.id]?.length)) return false
+      if (overriddenOnly.value && !u.override) return false
       if (!q) return true
       return (
         u.name.toLowerCase().includes(q)
@@ -96,22 +183,171 @@ const filteredUnits = computed(() => {
     )
 })
 
-const targetHistoryEntries = computed(() => {
-  if (!historyTarget.value) return []
+const groupedRows = computed(() => {
+  const buckets = new Map<string, PlanComputedUnit[]>()
+  for (const u of filteredUnits.value) {
+    const bg = u.business_group || 'Unassigned'
+    const list = buckets.get(bg) || []
+    list.push(u)
+    buckets.set(bg, list)
+  }
+  return [...buckets.entries()].map(([businessGroup, units]) => ({
+    businessGroup,
+    units,
+    ratingCounts: ratings.value.map(r => ({
+      id: r.id,
+      count: units.filter(u => u.final_rating === r.id).length,
+    })).filter(x => x.count > 0),
+  }))
+})
+
+const drawerUnit = computed<PlanComputedUnit | null>(() =>
+  drawerUnitId.value
+    ? props.assessment.units.find(u => u.id === drawerUnitId.value) || null
+    : null,
+)
+
+const drawerHistoryEntries = computed(() => {
+  if (!drawerUnit.value) return []
   return props.assessment.history
-    .filter(h => h.unit_id === historyTarget.value!.id)
+    .filter(h => h.unit_id === drawerUnit.value!.id)
     .sort((a, b) => b.year - a.year)
 })
 
-function ratingColour(ratingId: string | null): string | undefined {
-  if (!ratingId) return undefined
-  return ratings.value.find(r => r.id === ratingId)?.colour || undefined
+const ratingPalette = computed(() => ratingTones(ratings.value))
+
+function ratingPillStyle(ratingId: string | null) {
+  if (!ratingId) return {}
+  const pal = ratingPalette.value[ratingId]
+  return pal ? toneStyle(pal) : {}
+}
+
+function coverageLabel(cov: string): string {
+  if (cov === 'planned') return `Planned ${props.assessment.year}`
+  if (cov === 'covered_last_year') return `Covered ${props.assessment.year - 1}`
+  if (cov === 'out_of_scope') return 'Out of scope'
+  return 'Later years'
 }
 
 function isCellChanged(unitId: string, field: string): boolean {
   return (props.assessment.changed_cells[unitId] || []).includes(field)
 }
 
+function hasAnyChange(unitId: string): boolean {
+  return Boolean(props.assessment.changed_cells[unitId]?.length)
+}
+
+function toggleRowGroup(bg: string) {
+  collapsedRowGroups.value = {
+    ...collapsedRowGroups.value,
+    [bg]: !collapsedRowGroups.value[bg],
+  }
+}
+
+// --- Quick-edit Unit Drawer ---
+function openUnitDrawer(unit: PlanComputedUnit) {
+  drawerUnitId.value = unit.id
+  const fCopy: Record<string, number | null> = {}
+  for (const f of factors.value) {
+    fCopy[f.id] = unit.factors[f.id] ?? null
+  }
+  drawerFactors.value = fCopy
+  drawerRationale.value = unit.rationale || ''
+  drawerOverride.value = unit.override
+  drawerOverrideJust.value = unit.override_justification || ''
+  drawerReason.value = ''
+  histYear.value = props.assessment.year - 1
+  histOpinion.value = props.assessment.methodology.opinions[0] || ''
+  histEngagement.value = unit.engagement
+  showDrawer.value = true
+}
+
+async function saveDrawerScores() {
+  if (!drawerUnit.value || props.assessment.locked) return
+  savingDrawer.value = true
+  try {
+    const updated = await api.patch<PlanAssessment>(
+      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/scores`,
+      {
+        updates: [{
+          unit_id: drawerUnit.value.id,
+          factors: drawerFactors.value,
+          rationale: drawerRationale.value,
+          override: drawerOverride.value,
+          override_justification: drawerOverrideJust.value,
+          reason: drawerReason.value.trim() || undefined,
+        }],
+      },
+    )
+    emit('updated', updated)
+    toast.add({ severity: 'success', summary: `Saved ${drawerUnit.value.name}`, life: 2200 })
+    drawerReason.value = ''
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Save failed', detail: String(error), life: 5000 })
+  } finally {
+    savingDrawer.value = false
+  }
+}
+
+async function addHistory() {
+  if (!drawerUnit.value) return
+  savingHistory.value = true
+  try {
+    const updated = await api.post<PlanAssessment>(
+      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/history`,
+      {
+        unit_id: drawerUnit.value.id,
+        year: histYear.value,
+        opinion: histOpinion.value,
+        engagement: histEngagement.value,
+      },
+    )
+    emit('updated', updated)
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not save history', detail: String(error), life: 5000 })
+  } finally {
+    savingHistory.value = false
+  }
+}
+
+async function removeHistory(entryId: string) {
+  try {
+    const updated = await api.del<PlanAssessment>(
+      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/history/${entryId}`,
+    )
+    emit('updated', updated)
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not delete history', detail: String(error), life: 5000 })
+  }
+}
+
+// --- Inline cell editing (when a group is expanded) ---
+async function onScoreInput(unit: PlanComputedUnit, factorId: string, event: Event) {
+  if (props.assessment.locked) return
+  const input = event.target as HTMLInputElement
+  const raw = input.value.trim()
+  const nextVal = raw === '' ? null : Number(raw)
+  if (raw !== '' && Number.isNaN(nextVal)) {
+    input.value = unit.factors[factorId] != null ? String(unit.factors[factorId]) : ''
+    return
+  }
+  const prevVal = unit.factors[factorId] ?? null
+  if (prevVal === nextVal) return
+  try {
+    const updated = await api.patch<PlanAssessment>(
+      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/scores`,
+      {
+        updates: [{ unit_id: unit.id, factors: { [factorId]: nextVal } }],
+      },
+    )
+    emit('updated', updated)
+  } catch (error) {
+    input.value = prevVal != null ? String(prevVal) : ''
+    toast.add({ severity: 'error', summary: 'Invalid score', detail: String(error), life: 5000 })
+  }
+}
+
+// --- Add / Edit / Delete unit metadata ---
 function openAddUnit() {
   editingUnitId.value = null
   unitForm.value = {
@@ -167,275 +403,540 @@ async function deleteUnit(unit: PlanComputedUnit) {
     const updated = await api.del<PlanAssessment>(
       `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/units/${unit.id}`,
     )
+    if (drawerUnitId.value === unit.id) {
+      showDrawer.value = false
+      drawerUnitId.value = null
+    }
     emit('updated', updated)
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Delete failed', detail: String(error), life: 5000 })
-  }
-}
-
-async function onScoreInput(unit: PlanComputedUnit, factorId: string, event: Event) {
-  if (props.assessment.locked) return
-  const input = event.target as HTMLInputElement
-  const raw = input.value.trim()
-  const nextVal = raw === '' ? null : Number(raw)
-  if (raw !== '' && Number.isNaN(nextVal)) {
-    input.value = unit.factors[factorId] != null ? String(unit.factors[factorId]) : ''
-    return
-  }
-  const prevVal = unit.factors[factorId] ?? null
-  if (prevVal === nextVal) return
-  try {
-    const updated = await api.patch<PlanAssessment>(
-      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/scores`,
-      {
-        updates: [{ unit_id: unit.id, factors: { [factorId]: nextVal } }],
-      },
-    )
-    emit('updated', updated)
-  } catch (error) {
-    input.value = prevVal != null ? String(prevVal) : ''
-    toast.add({ severity: 'error', summary: 'Invalid score', detail: String(error), life: 5000 })
-  }
-}
-
-function openOverrideDialog(unit: PlanComputedUnit) {
-  overrideTarget.value = unit
-  overrideValue.value = unit.override
-  overrideJustification.value = unit.override_justification || ''
-  rationaleValue.value = unit.rationale || ''
-  showOverrideDialog.value = true
-}
-
-async function saveOverride() {
-  if (!overrideTarget.value) return
-  savingOverride.value = true
-  try {
-    const updated = await api.patch<PlanAssessment>(
-      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/scores`,
-      {
-        updates: [{
-          unit_id: overrideTarget.value.id,
-          rationale: rationaleValue.value,
-          override: overrideValue.value,
-          override_justification: overrideJustification.value,
-        }],
-      },
-    )
-    showOverrideDialog.value = false
-    emit('updated', updated)
-  } catch (error) {
-    toast.add({ severity: 'error', summary: 'Save failed', detail: String(error), life: 5000 })
-  } finally {
-    savingOverride.value = false
-  }
-}
-
-function openHistoryDialog(unit: PlanComputedUnit) {
-  historyTarget.value = unit
-  histYear.value = props.assessment.year - 1
-  histOpinion.value = props.assessment.methodology.opinions[0] || ''
-  histEngagement.value = unit.engagement
-  showHistoryDialog.value = true
-}
-
-async function addHistory() {
-  if (!historyTarget.value) return
-  savingHistory.value = true
-  try {
-    const updated = await api.post<PlanAssessment>(
-      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/history`,
-      {
-        unit_id: historyTarget.value.id,
-        year: histYear.value,
-        opinion: histOpinion.value,
-        engagement: histEngagement.value,
-      },
-    )
-    emit('updated', updated)
-  } catch (error) {
-    toast.add({ severity: 'error', summary: 'Could not save history', detail: String(error), life: 5000 })
-  } finally {
-    savingHistory.value = false
-  }
-}
-
-async function removeHistory(entryId: string) {
-  try {
-    const updated = await api.del<PlanAssessment>(
-      `/api/plan/${props.workspaceId}/assessments/${props.assessment.year}/history/${entryId}`,
-    )
-    emit('updated', updated)
-  } catch (error) {
-    toast.add({ severity: 'error', summary: 'Could not delete history', detail: String(error), life: 5000 })
   }
 }
 </script>
 
 <template>
   <div class="grid-panel">
-    <!-- Summary KPI strip -->
-    <div class="kpi-strip">
-      <div class="kpi-card">
-        <span class="kpi-label">In-scope units</span>
-        <strong>{{ assessment.summary.in_scope_units }}</strong>
-      </div>
-      <div v-for="r in ratings" :key="r.id" class="kpi-card">
-        <span class="kpi-label">{{ r.label }} ({{ r.id }})</span>
-        <strong>
-          {{ assessment.summary.rating_counts[r.id] ?? 0 }}
-          <small v-if="assessment.summary.override_counts[r.id]" class="kpi-note">
-            ({{ assessment.summary.override_counts[r.id] }} ov)
-          </small>
-        </strong>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Planned / Last yr / Later</span>
-        <strong>
-          {{ assessment.summary.coverage_counts.planned ?? 0 }} /
-          {{ assessment.summary.coverage_counts.covered_last_year ?? 0 }} /
-          {{ assessment.summary.coverage_counts.subsequent ?? 0 }}
-        </strong>
-      </div>
-    </div>
-
-    <!-- Filter & action bar -->
-    <div class="grid-controls">
-      <InputText v-model="search" placeholder="Filter units, group, engagement…" class="search-box" />
-      <Select v-model="ratingFilter" :options="ratingOptions" option-label="label" option-value="value" />
-      <Select v-model="coverageFilter" :options="coverageOptions" option-label="label" option-value="value" />
-      <label class="check-row">
-        <Checkbox v-model="changedOnly" binary />
-        <span>Changed</span>
-      </label>
-      <div class="spacer" />
-      <Button
-        label="Add unit"
-        icon="aw-icon aw-icon-plus"
-        size="small"
-        :disabled="assessment.locked"
-        @click="openAddUnit"
-      />
-    </div>
-
-    <!-- Main editable grid -->
-    <div class="grid-scroll">
-      <table class="risk-grid">
-        <thead>
-          <tr>
-            <th class="sticky-col">Unit / Group</th>
-            <th v-for="f in factors" :key="f.id" :title="`${f.name} (${f.scale_min}–${f.scale_max})`">
-              {{ f.id }}
-            </th>
-            <th v-for="g in groups" :key="g.id" class="computed-hdr">{{ g.id }}</th>
-            <th v-if="assessment.methodology.score_formula" class="computed-hdr">Score</th>
-            <th class="computed-hdr">Rating</th>
-            <th class="computed-hdr">Override</th>
-            <th class="computed-hdr">Final</th>
-            <th class="computed-hdr">Last audit</th>
-            <th class="computed-hdr">Due</th>
-            <th class="computed-hdr">Coverage</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!filteredUnits.length">
-            <td :colspan="factors.length + groups.length + 9" class="empty-row">
-              No units match. Click <strong>Add unit</strong> or import an Excel workbook.
-            </td>
-          </tr>
-          <tr
-            v-for="unit in filteredUnits"
-            :key="unit.id"
-            :class="{ 'row--out': !unit.in_scope }"
+    <!-- Top bar: KPI summary + Table / At-a-Glance switcher -->
+    <div class="grid-top-bar">
+      <div class="kpi-strip">
+        <span class="kpi-total">
+          <strong class="mono">{{ assessment.summary.in_scope_units }}</strong> units in scope
+        </span>
+        <div class="kpi-group" role="group" aria-label="Filter by rating">
+          <button
+            v-for="r in ratings"
+            :key="r.id"
+            type="button"
+            class="kpi-pill kpi-pill--rating"
+            :class="{ 'kpi-pill--on': ratingFilter === r.id }"
+            :style="ratingPillStyle(r.id)"
+            :aria-pressed="ratingFilter === r.id"
+            @click="toggleRatingChip(r.id)"
           >
-            <td class="sticky-col unit-cell">
-              <div class="unit-name">{{ unit.name }}</div>
-              <div class="unit-meta">
-                {{ unit.business_group || 'Unassigned' }}
-                <span v-if="unit.engagement && unit.engagement !== unit.name"> · {{ unit.engagement }}</span>
-              </div>
-            </td>
-            <td
-              v-for="f in factors"
-              :key="f.id"
-              :class="{ 'cell--changed': isCellChanged(unit.id, `factor.${f.id}`) }"
+            <span>{{ r.label }}</span>
+            <strong>{{ assessment.summary.rating_counts[r.id] ?? 0 }}</strong>
+          </button>
+        </div>
+        <button
+          v-if="overrideTotal"
+          type="button"
+          class="kpi-pill"
+          :class="{ 'kpi-pill--on': overriddenOnly }"
+          :aria-pressed="overriddenOnly"
+          title="Units whose rating was overridden by hand"
+          @click="toggleOverridden"
+        >
+          <i class="aw-icon aw-icon-pencil" aria-hidden="true" />
+          <strong>{{ overrideTotal }}</strong>
+          <span>overridden</span>
+        </button>
+        <div class="kpi-group" role="group" aria-label="Filter by coverage">
+          <button
+            v-for="c in coverageChips"
+            :key="c.value"
+            type="button"
+            class="kpi-pill"
+            :class="{ 'kpi-pill--on': coverageFilter === c.value }"
+            :aria-pressed="coverageFilter === c.value"
+            @click="toggleCoverageChip(c.value)"
+          >
+            <span class="kpi-dot" :class="`kpi-dot--${c.value}`" aria-hidden="true" />
+            <span>{{ c.label }}</span>
+            <strong>{{ c.count }}</strong>
+          </button>
+        </div>
+      </div>
+
+      <div class="grid-top-actions">
+        <div class="view-switch" role="tablist" aria-label="Assessment view">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="viewMode === 'table'"
+            class="view-switch__btn"
+            :class="{ 'view-switch__btn--active': viewMode === 'table' }"
+            @click="viewMode = 'table'"
+          >
+            <i class="aw-icon aw-icon-table-2" />
+            <span>Table</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="viewMode === 'glance'"
+            class="view-switch__btn"
+            :class="{ 'view-switch__btn--active': viewMode === 'glance' }"
+            @click="viewMode = 'glance'"
+          >
+            <i class="aw-icon aw-icon-layout-grid" />
+            <span>At a glance</span>
+          </button>
+        </div>
+
+        <Button
+          label="Add unit"
+          icon="aw-icon aw-icon-plus"
+          size="small"
+          outlined
+          severity="secondary"
+          :disabled="assessment.locked"
+          @click="openAddUnit"
+        />
+      </div>
+    </div>
+
+    <!-- Executive BOD-style Universe at a Glance -->
+    <PlanUniverseGlance
+      v-if="viewMode === 'glance'"
+      :assessment="assessment"
+      @select-unit="openUnitDrawer"
+    />
+
+    <!-- Editable Assessment Table (with collapsible grouped factor columns) -->
+    <template v-else>
+      <div class="grid-controls">
+        <InputText v-model="search" placeholder="Filter units, group, engagement…" size="small" class="search-box" />
+        <Select v-model="ratingFilter" :options="ratingOptions" option-label="label" option-value="value" size="small" />
+        <Select v-model="coverageFilter" :options="coverageOptions" option-label="label" option-value="value" size="small" />
+        <label class="check-row">
+          <Checkbox v-model="changedOnly" binary />
+          <span>Changed only</span>
+        </label>
+        <label class="check-row">
+          <Checkbox v-model="overriddenOnly" binary />
+          <span>Overridden only</span>
+        </label>
+        <div class="spacer" />
+        <Button
+          :label="allGroupsExpanded ? 'Group columns' : 'Expand all factors'"
+          :icon="allGroupsExpanded ? 'aw-icon aw-icon-minimize-2' : 'aw-icon aw-icon-columns-3'"
+          size="small"
+          severity="secondary"
+          outlined
+          @click="toggleAllColumnGroups"
+        />
+      </div>
+
+      <div class="grid-scroll">
+        <table class="risk-grid">
+          <thead>
+            <!-- Tier 1: Group super-header when any factor group is expanded -->
+            <tr v-if="anyGroupExpanded" class="super-header">
+              <th class="sticky-col" />
+              <template v-for="g in groups" :key="`super-${g.id}`">
+                <th
+                  v-if="isGroupExpanded(g.id)"
+                  :colspan="(factorsByGroup[g.id]?.length || 0) + 1"
+                  class="group-band-hdr"
+                >
+                  <button type="button" class="hdr-group-btn" @click="toggleColumnGroup(g.id)">
+                    <span>{{ g.name }} ({{ g.id }})</span>
+                    <i class="aw-icon aw-icon-chevron-left" />
+                  </button>
+                </th>
+                <th v-else class="group-band-hdr group-band-hdr--collapsed" />
+              </template>
+              <th :colspan="(assessment.methodology.score_formula ? 1 : 0) + 6" />
+            </tr>
+
+            <!-- Tier 2: Column headers -->
+            <tr>
+              <th class="sticky-col">Unit / Engagement</th>
+              <template v-for="g in groups" :key="`hdr-${g.id}`">
+                <template v-if="isGroupExpanded(g.id)">
+                  <th
+                    v-for="f in factorsByGroup[g.id] || []"
+                    :key="f.id"
+                    class="factor-hdr"
+                    :title="`${f.name} (${f.scale_min}–${f.scale_max})${f.guidance ? '\n' + f.guidance : ''}`"
+                  >
+                    {{ f.name }}
+                  </th>
+                  <th class="computed-hdr group-total-hdr" :title="`${g.name} total`">
+                    {{ g.id }}
+                  </th>
+                </template>
+                <th v-else class="computed-hdr group-collapsed-hdr">
+                  <button
+                    type="button"
+                    class="hdr-group-btn"
+                    :title="`Expand ${g.name} (${(factorsByGroup[g.id] || []).length} factors)`"
+                    @click="toggleColumnGroup(g.id)"
+                  >
+                    <span>{{ g.id }}</span>
+                    <small class="hdr-count">{{ (factorsByGroup[g.id] || []).length }}</small>
+                    <i class="aw-icon aw-icon-chevron-right" />
+                  </button>
+                </th>
+              </template>
+              <th v-if="assessment.methodology.score_formula" class="computed-hdr">Score</th>
+              <th class="computed-hdr">Final</th>
+              <th class="computed-hdr">Override</th>
+              <th class="computed-hdr">Last audit</th>
+              <th class="computed-hdr">Coverage</th>
+              <th />
+            </tr>
+          </thead>
+
+          <tbody>
+            <tr v-if="!filteredUnits.length">
+              <td
+                :colspan="totalDynamicCols + (assessment.methodology.score_formula ? 1 : 0) + 6"
+                class="empty-row"
+              >
+                No units match. Click <strong>Add unit</strong> or import an Excel workbook.
+              </td>
+            </tr>
+
+            <template v-for="bucket in groupedRows" :key="bucket.businessGroup">
+              <!-- Collapsible Business Group Divider Row -->
+              <tr class="group-divider-row" @click="toggleRowGroup(bucket.businessGroup)">
+                <td :colspan="totalDynamicCols + (assessment.methodology.score_formula ? 1 : 0) + 6">
+                  <div class="group-divider">
+                    <i
+                      class="aw-icon"
+                      :class="collapsedRowGroups[bucket.businessGroup] ? 'aw-icon-chevron-right' : 'aw-icon-chevron-down'"
+                    />
+                    <strong>{{ bucket.businessGroup }}</strong>
+                    <span class="group-divider__count">{{ bucket.units.length }} unit{{ bucket.units.length === 1 ? '' : 's' }}</span>
+                    <span class="group-divider__pills">
+                      <span
+                        v-for="rc in bucket.ratingCounts"
+                        :key="rc.id"
+                        class="mini-rating"
+                        :style="ratingPillStyle(rc.id)"
+                      >
+                        {{ rc.id }}: {{ rc.count }}
+                      </span>
+                    </span>
+                  </div>
+                </td>
+              </tr>
+
+              <template v-if="!collapsedRowGroups[bucket.businessGroup]">
+                <tr
+                  v-for="unit in bucket.units"
+                  :key="unit.id"
+                  :class="{ 'row--out': !unit.in_scope }"
+                >
+                  <td class="sticky-col unit-cell">
+                    <button
+                      type="button"
+                      class="unit-link"
+                      :title="unit.rationale || unit.description || 'Click to view and edit factor scores'"
+                      @click="openUnitDrawer(unit)"
+                    >
+                      <span class="unit-name">
+                        {{ unit.name }}
+                        <span v-if="hasAnyChange(unit.id)" class="changed-dot" title="Changed since last year" />
+                      </span>
+                      <span v-if="unit.engagement && unit.engagement !== unit.name" class="unit-meta">
+                        {{ unit.engagement }}
+                      </span>
+                    </button>
+                  </td>
+
+                  <template v-for="g in groups" :key="`cell-${unit.id}-${g.id}`">
+                    <template v-if="isGroupExpanded(g.id)">
+                      <td
+                        v-for="f in factorsByGroup[g.id] || []"
+                        :key="f.id"
+                        class="factor-cell"
+                        :class="{ 'cell--changed': isCellChanged(unit.id, `factor.${f.id}`) }"
+                      >
+                        <input
+                          type="number"
+                          class="score-input"
+                          :min="f.scale_min"
+                          :max="f.scale_max"
+                          :value="unit.factors[f.id] ?? ''"
+                          :disabled="assessment.locked"
+                          @change="onScoreInput(unit, f.id, $event)"
+                        />
+                      </td>
+                      <td class="num-cell group-total-cell">
+                        {{ unit.group_totals[g.id] ?? '—' }}
+                      </td>
+                    </template>
+                    <td v-else class="num-cell group-collapsed-cell">
+                      <button
+                        type="button"
+                        class="inline-num-btn"
+                        :title="`Click to edit ${g.name} scores for ${unit.name}`"
+                        @click="openUnitDrawer(unit)"
+                      >
+                        {{ unit.group_totals[g.id] ?? '—' }}
+                      </button>
+                    </td>
+                  </template>
+
+                  <td v-if="assessment.methodology.score_formula" class="num-cell strong-cell">
+                    {{ unit.score ?? '—' }}
+                  </td>
+
+                  <td class="center-cell">
+                    <span
+                      v-if="unit.final_rating"
+                      class="rating-pill"
+                      :style="ratingPillStyle(unit.final_rating)"
+                      :title="unit.override ? `Computed ${unit.computed_rating}, overridden to ${unit.override}` : `Computed ${unit.computed_rating}`"
+                    >
+                      {{ unit.final_rating }}
+                    </span>
+                    <span v-else class="muted">—</span>
+                  </td>
+
+                  <td class="center-cell">
+                    <button
+                      type="button"
+                      class="inline-btn"
+                      :title="unit.override_justification || 'Edit override / rationale'"
+                      @click="openUnitDrawer(unit)"
+                    >
+                      {{ unit.override || '—' }}
+                    </button>
+                  </td>
+
+                  <td class="center-cell">
+                    <button type="button" class="inline-btn mono" @click="openUnitDrawer(unit)">
+                      {{ unit.last_audit_year ?? 'Never' }}
+                      <small v-if="unit.years_since != null" class="muted">({{ unit.years_since }}y)</small>
+                    </button>
+                  </td>
+
+                  <td class="center-cell">
+                    <span class="cov-badge" :class="`cov-badge--${unit.coverage}`">
+                      {{ coverageLabel(unit.coverage) }}
+                    </span>
+                  </td>
+
+                  <td class="actions-cell">
+                    <Button
+                      icon="aw-icon aw-icon-sliders-horizontal"
+                      size="small"
+                      text
+                      severity="secondary"
+                      title="Edit scores, rationale & history"
+                      @click="openUnitDrawer(unit)"
+                    />
+                    <Button
+                      icon="aw-icon aw-icon-pencil"
+                      size="small"
+                      text
+                      severity="secondary"
+                      title="Edit unit metadata"
+                      :disabled="assessment.locked"
+                      @click="openEditUnit(unit)"
+                    />
+                  </td>
+                </tr>
+              </template>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <!-- Quick-edit Unit Score & History Drawer -->
+    <Drawer
+      v-model:visible="showDrawer"
+      position="right"
+      :header="drawerUnit ? drawerUnit.name : 'Unit details'"
+      :style="{ width: '32rem', maxWidth: '95vw' }"
+    >
+      <div v-if="drawerUnit" class="unit-drawer">
+        <!-- Unit summary strip -->
+        <div class="drawer-meta">
+          <div class="drawer-meta__row">
+            <span class="muted">{{ drawerUnit.business_group || 'Unassigned' }}</span>
+            <span v-if="drawerUnit.engagement" class="muted">· {{ drawerUnit.engagement }}</span>
+            <span class="spacer" />
+            <Button
+              label="Edit unit"
+              icon="aw-icon aw-icon-pencil"
+              size="small"
+              text
+              severity="secondary"
+              :disabled="assessment.locked"
+              @click="openEditUnit(drawerUnit)"
+            />
+          </div>
+          <p v-if="drawerUnit.description" class="drawer-desc">{{ drawerUnit.description }}</p>
+          <p v-if="drawerUnit.materiality_basis" class="drawer-basis">
+            <strong>Materiality basis:</strong> {{ drawerUnit.materiality_basis }}
+          </p>
+          <div class="drawer-badges">
+            <span
+              v-if="drawerUnit.final_rating"
+              class="rating-pill"
+              :style="ratingPillStyle(drawerUnit.final_rating)"
             >
-              <input
-                type="number"
-                class="score-input"
+              Final: {{ drawerUnit.final_rating }}
+            </span>
+            <Tag v-if="drawerUnit.score != null" :value="`Score: ${drawerUnit.score}`" severity="secondary" />
+            <span class="cov-badge" :class="`cov-badge--${drawerUnit.coverage}`">
+              {{ coverageLabel(drawerUnit.coverage) }}
+            </span>
+          </div>
+        </div>
+
+        <!-- Factor scores by group (with methodology guidance) -->
+        <div class="drawer-section">
+          <h4>Factor scores</h4>
+          <div v-for="g in groups" :key="g.id" class="drawer-group">
+            <div class="drawer-group__head">
+              <strong>{{ g.name }} ({{ g.id }})</strong>
+              <span class="mono">Total: {{ drawerUnit.group_totals[g.id] ?? '—' }}</span>
+            </div>
+            <div v-for="f in factorsByGroup[g.id] || []" :key="f.id" class="drawer-factor">
+              <div class="drawer-factor__info">
+                <label :for="`df-${f.id}`">{{ f.name }}</label>
+                <small class="muted">Scale {{ f.scale_min }}–{{ f.scale_max }}{{ f.guidance ? ` · ${f.guidance}` : '' }}</small>
+              </div>
+              <InputNumber
+                :input-id="`df-${f.id}`"
+                v-model="drawerFactors[f.id]"
                 :min="f.scale_min"
                 :max="f.scale_max"
-                :value="unit.factors[f.id] ?? ''"
+                :step="1"
                 :disabled="assessment.locked"
-                @change="onScoreInput(unit, f.id, $event)"
+                class="drawer-num"
               />
-            </td>
-            <td v-for="g in groups" :key="g.id" class="num-cell">
-              {{ unit.group_totals[g.id] ?? '—' }}
-            </td>
-            <td v-if="assessment.methodology.score_formula" class="num-cell strong-cell">
-              {{ unit.score ?? '—' }}
-            </td>
-            <td class="center-cell">{{ unit.computed_rating ?? '—' }}</td>
-            <td class="center-cell">
-              <button
-                type="button"
-                class="inline-btn"
-                :title="unit.override_justification || 'Edit override / rationale'"
-                @click="openOverrideDialog(unit)"
-              >
-                {{ unit.override || '—' }}
-              </button>
-            </td>
-            <td class="center-cell">
-              <span
-                v-if="unit.final_rating"
-                class="rating-pill"
-                :style="{ backgroundColor: ratingColour(unit.final_rating) || '#475569' }"
-              >
-                {{ unit.final_rating }}
-              </span>
-              <span v-else>—</span>
-            </td>
-            <td class="center-cell">
-              <button type="button" class="inline-btn" @click="openHistoryDialog(unit)">
-                {{ unit.last_audit_year ?? 'Never' }}
-                <small v-if="unit.years_since != null">({{ unit.years_since }}y)</small>
-              </button>
-            </td>
-            <td class="center-cell">
-              <Tag :value="unit.due ? 'Yes' : 'No'" :severity="unit.due ? 'warn' : 'secondary'" />
-            </td>
-            <td class="center-cell">
-              <Tag
-                :value="unit.coverage.replace(/_/g, ' ')"
-                :severity="unit.coverage === 'planned' ? 'info' : 'secondary'"
-              />
-            </td>
-            <td class="actions-cell">
-              <Button
-                icon="aw-icon aw-icon-pencil"
-                size="small"
-                text
-                severity="secondary"
-                :disabled="assessment.locked"
-                @click="openEditUnit(unit)"
-              />
-              <Button
-                icon="aw-icon aw-icon-trash-2"
-                size="small"
-                text
-                severity="danger"
-                :disabled="assessment.locked"
-                @click="deleteUnit(unit)"
-              />
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+            </div>
+          </div>
+        </div>
 
-    <!-- Add/Edit Unit Dialog -->
+        <!-- Rationale & Override -->
+        <div class="drawer-section">
+          <h4>Rationale &amp; override</h4>
+          <label class="field-label">
+            <span>Scoring rationale</span>
+            <Textarea
+              v-model="drawerRationale"
+              rows="3"
+              :disabled="assessment.locked"
+              placeholder="Why does this unit score as it does?"
+            />
+          </label>
+          <div v-if="assessment.methodology.override.allowed" class="override-grid">
+            <label class="field-label">
+              <span>Rating override</span>
+              <Select
+                v-model="drawerOverride"
+                :options="[{ label: 'None (use computed)', value: null }, ...ratings.map(r => ({ label: `${r.id} – ${r.label}`, value: r.id }))]"
+                option-label="label"
+                option-value="value"
+                :disabled="assessment.locked"
+              />
+            </label>
+            <label v-if="drawerOverride" class="field-label">
+              <span>Override justification</span>
+              <InputText v-model="drawerOverrideJust" :disabled="assessment.locked" placeholder="Required reason" />
+            </label>
+          </div>
+          <label v-if="!assessment.locked" class="field-label">
+            <span>Change note (optional, logged to change log)</span>
+            <InputText v-model="drawerReason" placeholder="e.g. Updated after Q4 branch expansion" />
+          </label>
+          <div v-if="!assessment.locked" class="drawer-save-row">
+            <Button
+              label="Save scores"
+              icon="aw-icon aw-icon-check"
+              size="small"
+              :loading="savingDrawer"
+              @click="saveDrawerScores"
+            />
+          </div>
+        </div>
+
+        <!-- Audit history -->
+        <div class="drawer-section">
+          <h4>Audit history</h4>
+          <table v-if="drawerHistoryEntries.length" class="mini-table">
+            <thead>
+              <tr>
+                <th>Year</th>
+                <th>Opinion</th>
+                <th>Engagement</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="h in drawerHistoryEntries" :key="h.id">
+                <td class="mono">{{ h.year }}</td>
+                <td>{{ h.opinion }}</td>
+                <td>{{ h.engagement || '—' }}</td>
+                <td>
+                  <Button
+                    icon="aw-icon aw-icon-trash-2"
+                    size="small"
+                    text
+                    severity="danger"
+                    :disabled="assessment.locked"
+                    @click="removeHistory(h.id)"
+                  />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="muted-sm">No prior audits recorded.</p>
+
+          <div v-if="!assessment.locked" class="hist-add-row">
+            <InputNumber v-model="histYear" :use-grouping="false" :min="1990" :max="2200" placeholder="Year" class="hist-year" />
+            <Select
+              v-if="assessment.methodology.opinions.length"
+              v-model="histOpinion"
+              :options="assessment.methodology.opinions"
+              placeholder="Opinion"
+              class="hist-op"
+            />
+            <InputText v-else v-model="histOpinion" placeholder="Opinion" class="hist-op" />
+            <Button
+              label="Add"
+              icon="aw-icon aw-icon-plus"
+              size="small"
+              severity="secondary"
+              outlined
+              :loading="savingHistory"
+              @click="addHistory"
+            />
+          </div>
+        </div>
+
+        <div v-if="!assessment.locked" class="drawer-danger">
+          <Button
+            label="Remove unit from year"
+            icon="aw-icon aw-icon-trash-2"
+            size="small"
+            text
+            severity="danger"
+            @click="deleteUnit(drawerUnit)"
+          />
+        </div>
+      </div>
+    </Drawer>
+
+    <!-- Add/Edit Unit Metadata Dialog -->
     <Dialog
       v-model:visible="showUnitDialog"
       :header="editingUnitId ? 'Edit unit' : 'Add auditable unit'"
@@ -448,15 +949,15 @@ async function removeHistory(entryId: string) {
           <InputText v-model="unitForm.id" placeholder="e.g. reg_reporting" />
         </label>
         <label class="field-label">
-          <span>Business group</span>
-          <InputText v-model="unitForm.business_group" placeholder="e.g. Finance Group" />
-        </label>
-        <label class="field-label">
           <span>Unit name</span>
           <InputText v-model="unitForm.name" placeholder="e.g. Regulatory Reporting" autofocus />
         </label>
         <label class="field-label">
-          <span>Engagement grouping (units sharing a name club together when due)</span>
+          <span>Business group</span>
+          <InputText v-model="unitForm.business_group" placeholder="e.g. Finance Group" />
+        </label>
+        <label class="field-label">
+          <span>Engagement (units sharing a name are clubbed into one audit when due)</span>
           <InputText v-model="unitForm.engagement" placeholder="e.g. Finance Audit" />
         </label>
         <label class="field-label">
@@ -465,7 +966,7 @@ async function removeHistory(entryId: string) {
         </label>
         <label class="field-label">
           <span>Materiality basis</span>
-          <InputText v-model="unitForm.materiality_basis" placeholder="Volumes, staff strength, portfolio…" />
+          <InputText v-model="unitForm.materiality_basis" placeholder="e.g. Staff count, portfolio size" />
         </label>
         <label class="check-row">
           <Checkbox v-model="unitForm.in_scope" binary />
@@ -474,95 +975,8 @@ async function removeHistory(entryId: string) {
       </div>
       <template #footer>
         <Button label="Cancel" severity="secondary" outlined @click="showUnitDialog = false" />
-        <Button label="Save" :loading="savingUnit" :disabled="!unitForm.name.trim()" @click="saveUnit" />
+        <Button label="Save" icon="aw-icon aw-icon-check" :loading="savingUnit" @click="saveUnit" />
       </template>
-    </Dialog>
-
-    <!-- Override & Rationale Dialog -->
-    <Dialog
-      v-model:visible="showOverrideDialog"
-      :header="`Override & Rationale — ${overrideTarget?.name || ''}`"
-      modal
-      :style="{ width: '30rem' }"
-    >
-      <div class="dialog-form">
-        <label class="field-label">
-          <span>Scoring rationale / comments</span>
-          <Textarea v-model="rationaleValue" rows="3" :disabled="assessment.locked" />
-        </label>
-        <label class="field-label">
-          <span>Rating override (computed: {{ overrideTarget?.computed_rating ?? '—' }})</span>
-          <Select
-            v-model="overrideValue"
-            :options="[{ label: 'No override', value: null }, ...ratings.map(r => ({ label: `${r.id} – ${r.label}`, value: r.id }))]"
-            option-label="label"
-            option-value="value"
-            :disabled="assessment.locked || !assessment.methodology.override.allowed"
-          />
-        </label>
-        <label v-if="overrideValue" class="field-label">
-          <span>Override justification</span>
-          <Textarea v-model="overrideJustification" rows="2" :disabled="assessment.locked" />
-        </label>
-      </div>
-      <template #footer>
-        <Button label="Close" severity="secondary" outlined @click="showOverrideDialog = false" />
-        <Button v-if="!assessment.locked" label="Save" :loading="savingOverride" @click="saveOverride" />
-      </template>
-    </Dialog>
-
-    <!-- Audit History Dialog -->
-    <Dialog
-      v-model:visible="showHistoryDialog"
-      :header="`Audit history — ${historyTarget?.name || ''}`"
-      modal
-      :style="{ width: '32rem' }"
-    >
-      <div class="dialog-form">
-        <table v-if="targetHistoryEntries.length" class="mini-table">
-          <thead>
-            <tr>
-              <th>Year</th>
-              <th>Opinion</th>
-              <th>Engagement</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="h in targetHistoryEntries" :key="h.id">
-              <td><strong>{{ h.year }}</strong></td>
-              <td>{{ h.opinion || '—' }}</td>
-              <td>{{ h.engagement || '—' }}</td>
-              <td>
-                <Button
-                  v-if="!assessment.locked"
-                  icon="aw-icon aw-icon-trash-2"
-                  severity="danger"
-                  text
-                  size="small"
-                  @click="removeHistory(h.id)"
-                />
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="muted">No prior audits recorded for this unit.</p>
-
-        <div v-if="!assessment.locked" class="hist-add">
-          <h4>Record prior audit</h4>
-          <div class="hist-row">
-            <InputNumber v-model="histYear" :use-grouping="false" :min="1900" :max="2200" class="w-sm" />
-            <Select
-              v-if="assessment.methodology.opinions.length"
-              v-model="histOpinion"
-              :options="[...assessment.methodology.opinions, 'N/A']"
-              placeholder="Opinion"
-            />
-            <InputText v-else v-model="histOpinion" placeholder="Opinion" />
-            <Button label="Add" size="small" :loading="savingHistory" @click="addHistory" />
-          </div>
-        </div>
-      </div>
     </Dialog>
   </div>
 </template>
@@ -574,35 +988,118 @@ async function removeHistory(entryId: string) {
   gap: 0.85rem;
 }
 
+.grid-top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
 .kpi-strip {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+}
+
+.kpi-total {
+  color: var(--aw-ink-soft);
+  font-size: var(--aw-text-sm);
+}
+
+.kpi-total strong {
+  color: var(--aw-ink-strong);
+  font-size: var(--aw-text-base);
+}
+
+.kpi-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.kpi-pill {
+  background: var(--aw-panel);
+  border: 1px solid var(--aw-border);
+  border-radius: 999px;
+  padding: 0.2rem 0.65rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--aw-ink-soft);
+  font: inherit;
+  font-size: var(--aw-text-sm);
+  cursor: pointer;
+}
+
+.kpi-pill:hover {
+  border-color: var(--aw-border-strong);
+}
+
+.kpi-pill--on {
+  box-shadow: 0 0 0 2px var(--aw-teal-line);
+  border-color: var(--aw-teal);
+}
+
+.kpi-pill--rating span {
+  color: inherit;
+}
+
+.kpi-pill strong {
+  font-family: var(--aw-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+}
+
+.kpi-pill .aw-icon {
+  font-size: 0.85em;
+  color: var(--aw-muted);
+}
+
+.kpi-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 2px;
+}
+
+.kpi-dot--planned { background: var(--aw-info); }
+.kpi-dot--covered_last_year { background: var(--aw-ok); }
+.kpi-dot--subsequent { background: var(--aw-border-strong); }
+
+.grid-top-actions {
+  display: flex;
+  align-items: center;
   gap: 0.6rem;
 }
 
-.kpi-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 8.5rem;
-  padding: 0.55rem 0.85rem;
+.view-switch {
+  display: inline-flex;
+  background: var(--aw-raised);
   border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-control);
-  background: var(--aw-panel);
+  border-radius: 6px;
+  padding: 2px;
 }
 
-.kpi-label {
-  font-size: var(--aw-text-xs);
+.view-switch__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: none;
+  background: transparent;
   color: var(--aw-muted);
-}
-
-.kpi-card strong {
-  font-size: var(--aw-text-lg);
-}
-
-.kpi-note {
-  font-size: var(--aw-text-xs);
+  font: inherit;
+  font-size: 0.78rem;
   font-weight: 500;
-  color: var(--aw-muted);
+  padding: 0.3rem 0.65rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.view-switch__btn--active {
+  background: var(--aw-panel);
+  color: var(--aw-ink-strong);
+  box-shadow: var(--aw-shadow-sm);
 }
 
 .grid-controls {
@@ -616,126 +1113,307 @@ async function removeHistory(entryId: string) {
   min-width: 15rem;
 }
 
-.spacer {
-  flex: 1;
-}
-
 .check-row {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: var(--aw-text-sm);
+  font-size: 0.82rem;
+  color: var(--aw-ink);
+  cursor: pointer;
+}
+
+.spacer {
+  flex: 1;
 }
 
 .grid-scroll {
   overflow-x: auto;
   border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-surface);
+  border-radius: 8px;
   background: var(--aw-panel);
 }
 
 .risk-grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--aw-text-xs);
+  font-size: 0.82rem;
 }
 
 .risk-grid th,
 .risk-grid td {
-  padding: 0.35rem 0.45rem;
+  padding: 0.42rem 0.55rem;
   border-bottom: 1px solid var(--aw-border);
   white-space: nowrap;
 }
 
 .risk-grid thead th {
-  background: var(--aw-panel-alt, #f6f8fb);
+  background: var(--aw-raised);
+  font-size: 0.73rem;
   font-weight: 600;
-  text-align: center;
+  color: var(--aw-muted);
+  text-align: left;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.super-header th {
+  border-bottom: 1px solid var(--aw-border);
+  padding: 0.25rem 0.5rem;
+}
+
+.group-band-hdr {
+  background: var(--aw-raised) !important;
+  text-align: center !important;
+  border-left: 1px solid var(--aw-border);
+  border-right: 1px solid var(--aw-border);
+}
+
+.group-band-hdr--collapsed {
+  background: var(--aw-raised) !important;
+  border-left: none;
+  border-right: none;
+}
+
+.hdr-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border: 1px solid var(--aw-border);
+  background: var(--aw-panel);
+  color: var(--aw-ink-strong);
+  font: inherit;
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 0.16rem 0.45rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.hdr-group-btn:hover {
+  border-color: var(--aw-teal-600);
+}
+
+.hdr-count {
+  font-family: var(--aw-font-mono);
+  font-size: 0.68rem;
   color: var(--aw-muted);
 }
 
-.risk-grid thead th.sticky-col {
-  text-align: left;
+.factor-hdr {
+  text-align: center !important;
+  font-weight: 500 !important;
+  max-width: 7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.computed-hdr {
+  text-align: center !important;
 }
 
 .sticky-col {
   position: sticky;
   left: 0;
-  z-index: 1;
   background: var(--aw-panel);
-  border-right: 1px solid var(--aw-border);
+  z-index: 1;
+  min-width: 15rem;
+  max-width: 22rem;
+  white-space: normal !important;
+}
+
+thead .sticky-col {
+  z-index: 3;
+  background: var(--aw-raised);
+}
+
+.group-divider-row {
+  cursor: pointer;
+}
+
+.group-divider-row td {
+  background: var(--aw-raised);
+  padding: 0.34rem 0.65rem;
+  border-bottom: 1px solid var(--aw-border);
+}
+
+.group-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--aw-ink-strong);
+}
+
+.group-divider__count {
+  color: var(--aw-muted);
+  font-size: 0.73rem;
+}
+
+.group-divider__pills {
+  display: inline-flex;
+  gap: 0.3rem;
+  margin-left: 0.35rem;
+}
+
+.mini-rating {
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.05rem 0.38rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: var(--aw-font-mono);
 }
 
 .unit-cell {
-  min-width: 13rem;
-  max-width: 18rem;
-  white-space: normal;
+  padding-top: 0.36rem;
+  padding-bottom: 0.36rem;
+}
+
+.unit-link {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  width: 100%;
+}
+
+.unit-link:hover .unit-name {
+  color: var(--aw-teal);
 }
 
 .unit-name {
-  font-weight: 600;
-  color: var(--aw-ink);
+  font-weight: 500;
+  color: var(--aw-ink-strong);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.changed-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--aw-warn);
+  display: inline-block;
 }
 
 .unit-meta {
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   color: var(--aw-muted);
 }
 
-.score-input {
-  width: 3rem;
-  padding: 0.2rem 0.25rem;
-  border: 1px solid var(--aw-border);
-  border-radius: 4px;
+.factor-cell {
   text-align: center;
-  font: inherit;
-  background: transparent;
-  color: inherit;
+  padding: 0.25rem 0.35rem !important;
 }
 
 .cell--changed {
-  background: rgba(13, 148, 136, 0.1);
+  background: var(--aw-warn-soft);
+}
+
+.score-input {
+  width: 3.1rem;
+  padding: 0.2rem 0.3rem;
+  border: 1px solid var(--aw-border);
+  border-radius: 4px;
+  text-align: center;
+  font-family: var(--aw-font-mono);
+  font-size: 0.8rem;
+  background: var(--aw-panel);
+  color: var(--aw-ink);
+}
+
+.score-input:focus {
+  outline: 2px solid var(--aw-teal-600);
+  border-color: transparent;
 }
 
 .num-cell {
-  text-align: right;
+  text-align: center;
+  font-family: var(--aw-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.group-total-cell {
+  font-weight: 600;
+  background: var(--aw-panel-wash);
+  border-right: 1px solid var(--aw-border);
 }
 
 .strong-cell {
   font-weight: 700;
+  color: var(--aw-ink-strong);
 }
 
 .center-cell {
   text-align: center;
 }
 
-.computed-hdr {
+.inline-num-btn,
+.inline-btn {
+  border: none;
+  background: transparent;
+  font: inherit;
   color: var(--aw-ink);
+  cursor: pointer;
+  padding: 0.14rem 0.35rem;
+  border-radius: 4px;
+}
+
+.inline-num-btn:hover,
+.inline-btn:hover {
+  background: var(--aw-raised);
+}
+
+.mono {
+  font-family: var(--aw-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .rating-pill {
   display: inline-block;
-  min-width: 1.7rem;
-  padding: 0.12rem 0.45rem;
-  border-radius: 999px;
-  color: #fff;
+  font-size: 0.74rem;
   font-weight: 700;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  min-width: 1.75rem;
   text-align: center;
 }
 
-.inline-btn {
-  padding: 0.15rem 0.4rem;
-  border: 1px dashed var(--aw-border);
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
+.cov-badge {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
 }
 
-.inline-btn:hover {
-  border-color: var(--aw-teal);
+.cov-badge--planned {
+  background: var(--aw-info-soft);
+  color: var(--aw-info);
+}
+
+.cov-badge--covered_last_year {
+  background: var(--aw-ok-soft);
+  color: var(--aw-ok);
+}
+
+.cov-badge--subsequent {
+  background: var(--aw-raised);
+  color: var(--aw-ink-soft);
+}
+
+.cov-badge--out_of_scope {
+  background: transparent;
+  color: var(--aw-muted);
+  border: 1px dashed var(--aw-border-strong);
 }
 
 .row--out {
@@ -743,60 +1421,180 @@ async function removeHistory(entryId: string) {
 }
 
 .actions-cell {
-  display: flex;
-  gap: 0.1rem;
+  text-align: right;
 }
 
 .empty-row {
-  padding: 1.5rem;
   text-align: center;
+  padding: 2rem 1rem !important;
   color: var(--aw-muted);
+}
+
+.muted {
+  color: var(--aw-muted);
+}
+
+.muted-sm {
+  color: var(--aw-muted);
+  font-size: 0.8rem;
+  margin: 0.2rem 0;
+}
+
+/* Unit quick-edit drawer */
+.unit-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.drawer-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-bottom: 0.8rem;
+  border-bottom: 1px solid var(--aw-border);
+}
+
+.drawer-meta__row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+}
+
+.drawer-desc,
+.drawer-basis {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--aw-ink);
+}
+
+.drawer-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.2rem;
+}
+
+.drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.drawer-section h4 {
+  margin: 0;
+  font-size: 0.84rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--aw-muted);
+}
+
+.drawer-group {
+  border: 1px solid var(--aw-border);
+  border-radius: 6px;
+  padding: 0.6rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.drawer-group__head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--aw-border);
+}
+
+.drawer-factor {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.drawer-factor__info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  font-size: 0.82rem;
+}
+
+.drawer-factor__info small {
+  font-size: 0.73rem;
+  line-height: 1.3;
+}
+
+.drawer-num {
+  width: 5.2rem;
+  flex: none;
+}
+
+.drawer-num :deep(input) {
+  width: 100%;
+  text-align: center;
+}
+
+.override-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.6rem;
+}
+
+.drawer-save-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.mini-table th,
+.mini-table td {
+  padding: 0.3rem 0.4rem;
+  border-bottom: 1px solid var(--aw-border);
+  text-align: left;
+}
+
+.hist-add-row {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.hist-year {
+  width: 5.5rem;
+}
+
+.hist-year :deep(input) {
+  width: 100%;
+}
+
+.hist-op {
+  flex: 1;
+}
+
+.drawer-danger {
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--aw-border);
 }
 
 .dialog-form {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.7rem;
 }
 
 .field-label {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  font-size: var(--aw-text-sm);
-  font-weight: 500;
+  font-size: 0.82rem;
 }
-
-.mini-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--aw-text-xs);
-}
-
-.mini-table th,
-.mini-table td {
-  padding: 0.35rem 0.45rem;
-  border-bottom: 1px solid var(--aw-border);
-  text-align: left;
-}
-
-.hist-add {
-  padding-top: 0.6rem;
-  border-top: 1px solid var(--aw-border);
-}
-
-.hist-add h4 {
-  margin: 0 0 0.5rem;
-  font-size: var(--aw-text-sm);
-}
-
-.hist-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-}
-
-.w-sm { width: 6rem; }
-.muted { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-sm); }
 </style>

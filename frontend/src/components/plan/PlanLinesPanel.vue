@@ -8,9 +8,10 @@ import Dialog from 'primevue/dialog'
 import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import MultiSelect from 'primevue/multiselect'
+import Drawer from 'primevue/drawer'
 import Select from 'primevue/select'
-import Tag from 'primevue/tag'
 import Textarea from 'primevue/textarea'
+import type { MenuItem } from 'primevue/menuitem'
 
 import { api } from '../../api'
 import type {
@@ -22,6 +23,17 @@ import type {
   PlanExecutionStatus,
   PlanScenarioComparison,
 } from '../../planTypes'
+import { plural, sentenceCase } from '../../format'
+import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
+import { ratingTones, toneStyle } from './planTones'
+import {
+  DEFAULT_DUE_REASON,
+  OVERDUE_META,
+  STATUS_META,
+  isActive,
+  isCompleted,
+  planDate,
+} from './planFormat'
 
 const props = defineProps<{
   workspaceId: string
@@ -51,19 +63,8 @@ const FREQ_OPTIONS = [
   { label: 'Custom count', value: 'custom' },
 ]
 
-const STATUS_LABELS: Record<PlanExecutionStatus, string> = {
-  not_started: 'Not started',
-  planning: 'Planning',
-  fieldwork: 'Fieldwork',
-  reporting: 'Reporting',
-  completed: 'Completed',
-  completed_outside: 'Completed outside',
-  deferred: 'Deferred',
-  cancelled: 'Cancelled',
-  inaccessible: 'No access',
-}
-
 // Filters
+const searchQuery = ref('')
 const statusFilter = ref<string>('all')
 const ratingFilter = ref<string>('all')
 const groupFilter = ref<string>('all')
@@ -148,20 +149,10 @@ const dashboardLines = computed<PlanDashboardLine[]>(() => {
   }))
 })
 
-const statusFilterOptions = computed(() => [
-  { label: 'All statuses', value: 'all' },
-  { label: 'Not started', value: 'not_started' },
-  { label: 'Planning', value: 'planning' },
-  { label: 'Fieldwork', value: 'fieldwork' },
-  { label: 'Reporting', value: 'reporting' },
-  { label: 'Completed', value: 'completed_any' },
-  { label: 'Cancelled', value: 'cancelled' },
-])
-
 const ratingFilterOptions = computed(() => [
   { label: 'All ratings', value: 'all' },
   ...props.assessment.methodology.ratings.map(r => ({ label: `${r.id} — ${r.label}`, value: r.id })),
-  { label: 'Unrated', value: 'unrated' },
+  { label: 'Not risk-rated', value: 'unrated' },
 ])
 
 const groupFilterOptions = computed(() => {
@@ -175,10 +166,15 @@ const groupFilterOptions = computed(() => {
   ]
 })
 
-const filteredLines = computed(() =>
-  dashboardLines.value.filter(line => {
+const filteredLines = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  return dashboardLines.value.filter(line => {
     if (statusFilter.value === 'completed_any') {
-      if (line.execution_status !== 'completed' && line.execution_status !== 'completed_outside') return false
+      if (!isCompleted(line.execution_status)) return false
+    } else if (statusFilter.value === 'active') {
+      if (!isActive(line.execution_status)) return false
+    } else if (statusFilter.value === 'overdue') {
+      if (!lineOverdue(line)) return false
     } else if (statusFilter.value !== 'all' && line.execution_status !== statusFilter.value) {
       return false
     }
@@ -190,9 +186,13 @@ const filteredLines = computed(() =>
     if (groupFilter.value !== 'all' && !line.business_groups.includes(groupFilter.value)) {
       return false
     }
+    if (q) {
+      const hay = `${line.title} ${line.type} ${line.unit_names.join(' ')} ${line.business_groups.join(' ')} ${line.linked_workspace_name || ''}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
     return true
-  }),
-)
+  })
+})
 
 const unitOptions = computed(() =>
   props.assessment.units
@@ -450,112 +450,297 @@ async function submitCompleteOutside() {
   }
 }
 
+function lineOverdue(line: PlanDashboardLine): boolean {
+  return line.overdue || line.occurrences_overdue > 0
+}
+
+// --- Ratings ---
+const ratings = computed(() => props.assessment.methodology.ratings)
+const ratingPalette = computed(() => ratingTones(ratings.value))
+
+function ratingPillStyle(id: string | null | undefined) {
+  return toneStyle(id ? ratingPalette.value[id] : null)
+}
+
+function ratingName(id: string | null | undefined): string {
+  if (!id) return 'Not risk-rated'
+  return ratings.value.find(r => r.id === id)?.label ?? id
+}
+
+// --- Status bar: one segment per state, each a filter over the lines below ---
+const statusSegments = computed(() => {
+  const lines = dashboardLines.value
+  const count = (test: (line: PlanDashboardLine) => boolean) => lines.filter(test).length
+  const segments = [
+    { value: 'not_started', count: count(l => l.execution_status === 'not_started'), ...STATUS_META.not_started },
+    { value: 'planning', count: count(l => l.execution_status === 'planning'), ...STATUS_META.planning },
+    { value: 'fieldwork', count: count(l => l.execution_status === 'fieldwork'), ...STATUS_META.fieldwork },
+    { value: 'reporting', count: count(l => l.execution_status === 'reporting'), ...STATUS_META.reporting },
+    { value: 'completed_any', count: count(l => isCompleted(l.execution_status)), ...STATUS_META.completed },
+    { value: 'inaccessible', count: count(l => l.execution_status === 'inaccessible'), ...STATUS_META.inaccessible },
+    { value: 'cancelled', count: count(l => l.execution_status === 'cancelled'), ...STATUS_META.cancelled },
+    { value: 'overdue', count: count(lineOverdue), ...OVERDUE_META },
+  ]
+  // The four working states are always shown, so a zero reads as a fact; the
+  // exceptions appear only when there is one.
+  const always = new Set(['not_started', 'planning', 'fieldwork', 'reporting', 'completed_any'])
+  return segments.filter(s => always.has(s.value) || s.count > 0)
+})
+
+const progress = computed(() => {
+  const live = dashboardLines.value.filter(l => l.execution_status !== 'cancelled')
+  const done = live.filter(l => isCompleted(l.execution_status)).length
+  return { done, total: live.length, pct: live.length ? Math.round((done / live.length) * 100) : 0 }
+})
+
+const deferredCount = computed(() => props.assessment.deferrals.length)
+const deferralsSection = ref<HTMLElement | null>(null)
+
+function showDeferrals() {
+  deferralsSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function setStatusFilter(value: string) {
+  statusFilter.value = statusFilter.value === value ? 'all' : value
+}
+
+// --- Slim summary ---
+const ratingSummary = computed(() =>
+  (props.dashboard?.by_rating ?? []).map(row => ({
+    key: row.rating ?? 'unrated',
+    rating: row.rating,
+    name: row.rating ? row.label : 'Not risk-rated',
+    completed: row.completed,
+    total: row.total,
+    pct: row.total ? (row.completed / row.total) * 100 : 0,
+  })),
+)
+
+function setRatingFilter(key: string) {
+  ratingFilter.value = ratingFilter.value === key ? 'all' : key
+}
+
+const typeMix = computed(() => (props.dashboard?.by_type ?? []).filter(t => t.total > 0))
+const scopedInCount = computed(
+  () => props.dashboard?.by_origin.find(o => o.origin === 'scoped_in')?.total ?? 0,
+)
+
+const filtersActive = computed(
+  () => statusFilter.value !== 'all' || ratingFilter.value !== 'all' || groupFilter.value !== 'all' || !!searchQuery.value.trim(),
+)
+
+function clearFilters() {
+  statusFilter.value = 'all'
+  ratingFilter.value = 'all'
+  groupFilter.value = 'all'
+  searchQuery.value = ''
+}
+
+// --- Rows ---
+function unitList(line: PlanDashboardLine): string {
+  const names = line.unit_names
+  // A due line is usually named after its one unit; saying it twice adds nothing.
+  if (names.length === 1 && names[0].trim().toLowerCase() === line.title.trim().toLowerCase()) return ''
+  if (names.length <= 3) return names.join(', ')
+  return `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`
+}
+
+function lineReason(line: PlanDashboardLine): string {
+  return line.reason && line.reason !== DEFAULT_DUE_REASON ? line.reason : ''
+}
+
+function statusOf(status: PlanExecutionStatus) {
+  return STATUS_META[status] ?? { label: sentenceCase(status), icon: 'aw-icon-circle', tone: 'idle' as const }
+}
+
+const expanded = ref(new Set<string>())
+
+function toggleExpanded(lineId: string) {
+  const next = new Set(expanded.value)
+  if (next.has(lineId)) next.delete(lineId)
+  else next.add(lineId)
+  expanded.value = next
+}
+
+function nextOccurrence(line: PlanDashboardLine): PlanDashboardOccurrence | null {
+  return (
+    line.occurrences.find(o => o.execution_status !== 'cancelled' && !isCompleted(o.execution_status)) ?? null
+  )
+}
+
+/** `Mar 2026` from `Home Remittance Subsidy Claims – Mar 2026`: the row already names the line. */
+function periodLabel(line: PlanDashboardLine, occ: PlanDashboardOccurrence): string {
+  const title = line.title.trim()
+  if (occ.label.startsWith(title)) {
+    const rest = occ.label.slice(title.length).replace(/^[\s–—:-]+/, '').trim()
+    if (rest) return rest
+  }
+  return occ.label
+}
+
+function occurrenceSummary(line: PlanDashboardLine): string {
+  const live = line.occurrences.filter(o => o.execution_status !== 'cancelled').length
+  const parts = [`${line.occurrences_completed} of ${live} done`]
+  const next = nextOccurrence(line)
+  if (next) parts.push(`next ${periodLabel(line, next)}${next.due_date ? `, due ${planDate(next.due_date)}` : ''}`)
+  if (line.occurrences_overdue) parts.push(`${line.occurrences_overdue} overdue`)
+  return parts.join(' · ')
+}
+
+function lineMenu(line: PlanDashboardLine): MenuItem[] {
+  const items: MenuItem[] = [
+    { label: 'Details', icon: 'aw-icon aw-icon-panel-right-open', command: () => openDetail(line) },
+  ]
+  const live = line.execution_status !== 'cancelled'
+  if (live && line.frequency === 'one_off') {
+    if (line.linked_workspace_id) {
+      items.push({ label: 'Unlink audit', icon: 'aw-icon aw-icon-unlink', command: () => void unlinkEngagement(line) })
+    } else if (line.execution_status !== 'completed_outside') {
+      items.push(
+        { label: 'Link an existing audit…', icon: 'aw-icon aw-icon-link', command: () => void openLinkEngagement(line) },
+        { label: 'Mark completed outside the app…', icon: 'aw-icon aw-icon-check', command: () => openCompleteOutside(line) },
+      )
+    }
+  }
+  if (live) {
+    items.push({ separator: true })
+    if (line.origin === 'due') {
+      items.push({ label: 'Defer to a later year…', icon: 'aw-icon aw-icon-calendar-clock', command: () => deferDueLine(line) })
+    } else {
+      items.push({ label: 'Cancel line…', icon: 'aw-icon aw-icon-circle-x', command: () => cancelLine(line) })
+    }
+  }
+  return items
+}
+
+function occurrenceMenu(line: PlanDashboardLine, occ: PlanDashboardOccurrence): MenuItem[] {
+  if (occ.execution_status === 'cancelled') return []
+  const items: MenuItem[] = []
+  if (occ.linked_workspace_id) {
+    items.push({ label: 'Unlink audit', icon: 'aw-icon aw-icon-unlink', command: () => void unlinkEngagement(line, occ) })
+  } else if (occ.execution_status !== 'completed_outside') {
+    items.push(
+      { label: 'Link an existing audit…', icon: 'aw-icon aw-icon-link', command: () => void openLinkEngagement(line, occ) },
+      { label: 'Mark completed outside the app…', icon: 'aw-icon aw-icon-check', command: () => openCompleteOutside(line, occ) },
+    )
+  }
+  if (items.length) items.push({ separator: true })
+  items.push({ label: 'Cancel this period…', icon: 'aw-icon aw-icon-circle-x', command: () => cancelOccurrence(line, occ) })
+  return items
+}
+
+// --- Line detail drawer ---
+const detailLineId = ref<string | null>(null)
+const detailLine = computed(() => dashboardLines.value.find(l => l.id === detailLineId.value) ?? null)
+const detailVisible = computed({
+  get: () => detailLine.value !== null,
+  set: value => {
+    if (!value) detailLineId.value = null
+  },
+})
+const detailUnits = computed(() => {
+  const line = detailLine.value
+  if (!line) return []
+  const ids = new Set(line.unit_ids)
+  return props.assessment.units.filter(u => ids.has(u.id))
+})
+
+const FREQUENCY_LABELS: Record<string, string> = {
+  one_off: 'Once',
+  monthly: 'Monthly',
+  quarterly: 'Quarterly',
+  semi_annual: 'Twice a year',
+  custom: 'Custom periods',
+}
+
+function frequencyLabel(value: string): string {
+  return FREQUENCY_LABELS[value] ?? sentenceCase(value)
+}
+
+function openDetail(line: PlanDashboardLine) {
+  detailLineId.value = line.id
+}
+
 function openAuditWorkspace(workspaceId: string) {
   void router.push(`/workspace/${workspaceId}`)
-}
-
-function originSeverity(origin: string): 'info' | 'warn' | 'secondary' {
-  if (origin === 'due') return 'info'
-  if (origin === 'scoped_in') return 'warn'
-  return 'secondary'
-}
-
-function statusSeverity(status: PlanExecutionStatus): 'success' | 'info' | 'warn' | 'danger' | 'secondary' {
-  if (status === 'completed' || status === 'completed_outside') return 'success'
-  if (status === 'reporting' || status === 'fieldwork') return 'info'
-  if (status === 'planning' || status === 'deferred') return 'warn'
-  if (status === 'cancelled' || status === 'inaccessible') return 'danger'
-  return 'secondary'
-}
-
-function statusLabel(status: PlanExecutionStatus): string {
-  return STATUS_LABELS[status] || status
 }
 </script>
 
 <template>
   <div class="plan-lines-panel">
-    <!-- Headline dashboard strip -->
-    <div class="summary-strip">
-      <div class="stat-box">
-        <span>Planned</span>
-        <strong>{{ dashboard ? dashboard.headline.planned_lines : assessment.summary.planned_lines }}</strong>
-      </div>
-      <div class="stat-box">
-        <span>Not started</span>
-        <strong>{{ dashboard ? dashboard.headline.not_started : assessment.summary.planned_lines }}</strong>
-      </div>
-      <div class="stat-box">
-        <span>Planning</span>
-        <strong>{{ dashboard?.headline.planning ?? 0 }}</strong>
-      </div>
-      <div class="stat-box">
-        <span>Fieldwork</span>
-        <strong>{{ dashboard?.headline.fieldwork ?? 0 }}</strong>
-      </div>
-      <div class="stat-box">
-        <span>Reporting</span>
-        <strong>{{ dashboard?.headline.reporting ?? 0 }}</strong>
-      </div>
-      <div class="stat-box stat-box--done">
-        <span>Completed</span>
-        <strong>{{ dashboard?.headline.completed_total ?? 0 }}</strong>
-      </div>
-      <div class="stat-box">
-        <span>Deferred</span>
-        <strong>{{ dashboard ? dashboard.headline.deferred : assessment.summary.deferred_count }}</strong>
-      </div>
-      <div class="stat-box">
-        <span>Cancelled</span>
-        <strong>{{ dashboard ? dashboard.headline.cancelled : assessment.summary.cancelled_lines }}</strong>
-      </div>
-      <div v-if="(dashboard?.headline.overdue_occurrences ?? 0) > 0" class="stat-box stat-box--overdue">
-        <span>Overdue</span>
-        <strong>{{ dashboard?.headline.overdue_occurrences }}</strong>
-      </div>
-      <div v-if="assessment.approved_plan_snapshot" class="stat-box stat-box--approved">
-        <span>Approved baseline</span>
-        <strong>{{ assessment.approved_plan_snapshot.summary.planned_lines }} lines</strong>
-      </div>
-      <div class="spacer" />
-      <Button label="Add to plan" icon="aw-icon aw-icon-plus" size="small" @click="openAddLine" />
-    </div>
-
-    <!-- Rating & Origin / Type breakdown -->
-    <div v-if="dashboard" class="breakdown-grid">
-      <section class="plan-card">
-        <h3>Progress by risk rating</h3>
-        <div class="split-list">
-          <div v-for="row in dashboard.by_rating" :key="row.label" class="split-row">
-            <strong>{{ row.rating ? `${row.rating} (${row.label})` : row.label }}</strong>
-            <span>{{ row.completed }} / {{ row.total }} completed</span>
-            <span class="muted">
-              {{ row.in_progress }} active · {{ row.not_started }} not started
-            </span>
-          </div>
-          <p v-if="dashboard.by_rating.length === 0" class="empty">No planned lines yet.</p>
+    <!-- Status bar: where the year stands, each state a filter over the lines -->
+    <section class="status-bar" aria-label="Plan progress">
+      <div class="status-bar__progress">
+        <div class="status-bar__headline">
+          <strong class="mono">{{ progress.done }}</strong>
+          <span>of {{ plural(progress.total, 'engagement') }} completed</span>
         </div>
-      </section>
-
-      <section class="plan-card">
-        <h3>Mix by origin &amp; type</h3>
-        <div class="split-list">
-          <div v-for="o in dashboard.by_origin" :key="o.origin" class="split-row">
-            <strong>{{ o.label }}</strong>
-            <span>{{ o.total }} ({{ Math.round(o.share * 100) }}%)</span>
-            <span class="muted">{{ o.completed }} completed</span>
-          </div>
-          <div v-if="dashboard.by_type.length" class="type-chips">
-            <Tag
-              v-for="t in dashboard.by_type"
-              :key="t.type"
-              :value="`${t.type}: ${t.total} (${Math.round(t.share * 100)}%)`"
-              severity="secondary"
-            />
-          </div>
+        <div class="meter" role="img" :aria-label="`${progress.pct}% completed`">
+          <div class="meter__fill" :style="{ width: `${progress.pct}%` }" />
         </div>
-      </section>
-    </div>
+        <div class="status-bar__notes">
+          <button v-if="deferredCount" type="button" class="link-btn" @click="showDeferrals">
+            {{ deferredCount }} deferred
+          </button>
+          <span v-if="assessment.approved_plan_snapshot" class="muted">
+            Approved baseline: {{ plural(assessment.approved_plan_snapshot.summary.planned_lines, 'line') }}
+          </span>
+        </div>
+      </div>
+      <div class="aw-segmented status-bar__segments" role="group" aria-label="Filter by status">
+        <button type="button" :class="{ on: statusFilter === 'all' }" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">
+          All <span class="aw-figure">{{ dashboardLines.length }}</span>
+        </button>
+        <button
+          v-for="seg in statusSegments"
+          :key="seg.value"
+          type="button"
+          :class="[`status-seg--${seg.tone}`, { on: statusFilter === seg.value, 'status-seg--zero': !seg.count }]"
+          :aria-pressed="statusFilter === seg.value"
+          @click="setStatusFilter(seg.value)"
+        >
+          <i class="aw-icon status-seg__icon" :class="seg.icon" aria-hidden="true" />
+          {{ seg.label }}
+          <span class="aw-figure">{{ seg.count }}</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Slim summary: progress per rating, and what kind of work the year holds -->
+    <section v-if="dashboard && (ratingSummary.length || typeMix.length)" class="summary-row">
+      <div v-if="ratingSummary.length" class="summary-row__group">
+        <span class="aw-label">Progress by risk rating</span>
+        <div class="rating-meters">
+          <button
+            v-for="row in ratingSummary"
+            :key="row.key"
+            type="button"
+            class="rating-meter"
+            :class="{ 'rating-meter--on': ratingFilter === row.key }"
+            :title="`${row.name}: ${row.completed} of ${row.total} completed`"
+            :aria-pressed="ratingFilter === row.key"
+            @click="setRatingFilter(row.key)"
+          >
+            <span v-if="row.rating" class="rating-pill" :style="ratingPillStyle(row.rating)">{{ row.rating }}</span>
+            <span v-else class="rating-pill rating-pill--none">Not risk-rated</span>
+            <span class="mono">{{ row.completed }}/{{ row.total }}</span>
+            <span class="mini-meter"><span class="mini-meter__fill" :style="{ width: `${row.pct}%` }" /></span>
+          </button>
+        </div>
+      </div>
+      <div v-if="typeMix.length" class="summary-row__group">
+        <span class="aw-label">Mix</span>
+        <p class="type-mix">
+          <span v-for="(t, idx) in typeMix" :key="t.type">
+            <template v-if="idx">·</template>
+            <span class="mono">{{ t.total }}</span> {{ t.type }}
+          </span>
+          <span v-if="scopedInCount" class="muted">
+            · <span class="mono">{{ scopedInCount }}</span> scoped in from the universe
+          </span>
+        </p>
+      </div>
+    </section>
 
     <!-- Coverage scenarios comparison -->
     <section v-if="scenarios.length > 1" class="plan-card">
@@ -568,272 +753,243 @@ function statusLabel(status: PlanExecutionStatus): string {
           class="scenario-chip"
           :class="{ 'scenario-chip--active': sc.active }"
           :disabled="assessment.locked"
+          :aria-pressed="sc.active"
           @click="activateScenario(sc.id)"
         >
           <div class="scenario-chip__head">
             <strong>{{ sc.name }}</strong>
-            <Tag v-if="sc.active" value="Active" severity="info" />
+            <span v-if="sc.active" class="scenario-chip__active">
+              <i class="aw-icon aw-icon-circle-check" aria-hidden="true" /> Active
+            </span>
           </div>
           <div class="scenario-chip__meta">
-            {{ sc.planned_lines }} planned lines · {{ sc.due_units }} due units
+            {{ plural(sc.planned_lines, 'planned line') }} · {{ plural(sc.due_units, 'due unit') }}
           </div>
         </button>
       </div>
     </section>
 
-    <!-- Plan lines table with filters & engagement actions -->
-    <section class="plan-card">
+    <!-- Plan lines -->
+    <section class="plan-card plan-card--flush">
       <div class="card-head">
-        <h3>Audit plan lines ({{ filteredLines.length }} of {{ dashboardLines.length }})</h3>
+        <h3>
+          Engagements
+          <span class="muted count-note">
+            {{ filtersActive ? `${filteredLines.length} of ${dashboardLines.length}` : dashboardLines.length }}
+          </span>
+        </h3>
         <div class="filter-bar">
-          <Select v-model="statusFilter" :options="statusFilterOptions" option-label="label" option-value="value" size="small" />
+          <InputText v-model="searchQuery" placeholder="Search engagements or units" size="small" class="line-search" />
           <Select v-model="ratingFilter" :options="ratingFilterOptions" option-label="label" option-value="value" size="small" />
           <Select
-            v-if="groupFilterOptions.length > 1"
+            v-if="groupFilterOptions.length > 2"
             v-model="groupFilter"
             :options="groupFilterOptions"
             option-label="label"
             option-value="value"
             size="small"
           />
+          <Button v-if="filtersActive" label="Clear filters" size="small" text severity="secondary" @click="clearFilters" />
+          <Button label="Add to plan" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openAddLine" />
         </div>
       </div>
 
-      <table v-if="filteredLines.length" class="plan-table">
+      <table v-if="filteredLines.length" class="plan-table lines-table">
         <thead>
           <tr>
             <th>Engagement</th>
-            <th>Origin / Type</th>
-            <th>Rating</th>
-            <th>Units</th>
-            <th>Last audit</th>
+            <th class="col-rating">Rating</th>
+            <th>Type</th>
+            <th class="col-year">Last audit</th>
             <th>Status</th>
-            <th>Linked audit</th>
-            <th class="actions-col">Actions</th>
+            <th class="actions-col"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
           <template v-for="line in filteredLines" :key="line.id">
-            <tr :class="{ 'row--cancelled': line.execution_status === 'cancelled' }">
+            <tr :class="{ 'row--gone': line.execution_status === 'cancelled' }">
               <td>
-                <strong>{{ line.title }}</strong>
-                <div v-if="line.reason" class="sub-note">{{ line.reason }}</div>
+                <button type="button" class="line-title" @click="openDetail(line)">{{ line.title }}</button>
+                <div v-if="line.unit_names.length && unitList(line)" class="sub-note">{{ unitList(line) }}</div>
+                <div v-else-if="!line.unit_names.length" class="sub-note">
+                  Outside the universe · {{ plural(line.entities ?? 1, 'entity', 'entities') }}
+                </div>
+                <div v-if="lineReason(line)" class="sub-note sub-note--reason">{{ lineReason(line) }}</div>
                 <div v-if="line.deleted_note" class="sub-note sub-note--warn">{{ line.deleted_note }}</div>
-                <div v-if="line.outside_reason" class="sub-note">
-                  Completed outside: {{ line.outside_opinion }} — {{ line.outside_reason }}
-                </div>
               </td>
-              <td>
-                <div class="origin-stack">
-                  <Tag :value="line.origin.replace('_', ' ')" :severity="originSeverity(line.origin)" />
-                  <span class="sub-note">{{ line.type }}</span>
-                </div>
+              <td class="col-rating">
+                <span
+                  v-if="line.rating"
+                  class="rating-pill"
+                  :style="ratingPillStyle(line.rating)"
+                  :title="ratingName(line.rating)"
+                >{{ line.rating }}</span>
+                <span v-else class="muted" title="Not risk-rated">—</span>
               </td>
-              <td>
-                <Tag v-if="line.rating" :value="line.rating" severity="secondary" />
-                <span v-else class="muted">—</span>
+              <td class="nowrap">
+                {{ line.type }}
+                <div v-if="line.origin === 'scoped_in'" class="sub-note">Scoped in</div>
               </td>
+              <td class="col-year mono">{{ line.last_audit_year ?? '—' }}</td>
               <td>
-                <span v-if="line.unit_names.length" :title="line.unit_names.join(', ')">
-                  {{ line.unit_names.length }} unit{{ line.unit_names.length === 1 ? '' : 's' }}
-                </span>
-                <span v-else class="muted">Outside universe ({{ line.entities }})</span>
-              </td>
-              <td>{{ line.last_audit_year ?? '—' }}</td>
-              <td>
-                <div class="status-cell">
-                  <Tag
-                    :value="statusLabel(line.execution_status)"
-                    :severity="statusSeverity(line.execution_status)"
-                  />
-                  <span v-if="line.audit_rating" class="rating-pill">{{ line.audit_rating }}</span>
-                  <span v-if="line.progress_summary" class="sub-note">{{ line.progress_summary }}</span>
-                  <span v-if="line.execution_status === 'inaccessible' && line.status_note" class="sub-note sub-note--warn">
-                    {{ line.status_note }}
+                <template v-if="line.frequency === 'one_off' || !line.occurrences.length">
+                  <span class="status" :class="`status--${statusOf(line.execution_status).tone}`">
+                    <i class="aw-icon" :class="statusOf(line.execution_status).icon" aria-hidden="true" />
+                    {{ statusOf(line.execution_status).label }}
                   </span>
-                </div>
+                  <span v-if="line.overdue" class="status status--warn status--inline">
+                    <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" /> Overdue
+                  </span>
+                  <div v-if="line.linked_workspace_name" class="sub-note">{{ line.linked_workspace_name }}</div>
+                  <div v-if="line.audit_rating || line.outside_opinion" class="sub-note">
+                    Opinion: {{ line.audit_rating || line.outside_opinion }}
+                  </div>
+                  <div v-if="line.progress_summary" class="sub-note">{{ line.progress_summary }}</div>
+                  <div v-if="line.execution_status === 'inaccessible' && line.status_note" class="sub-note sub-note--warn">
+                    {{ line.status_note }}
+                  </div>
+                </template>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="occ-toggle"
+                    :aria-expanded="expanded.has(line.id)"
+                    @click="toggleExpanded(line.id)"
+                  >
+                    <i
+                      class="aw-icon"
+                      :class="expanded.has(line.id) ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'"
+                      aria-hidden="true"
+                    />
+                    {{ frequencyLabel(line.frequency) }}
+                  </button>
+                  <div class="sub-note" :class="{ 'sub-note--warn': line.occurrences_overdue }">
+                    {{ occurrenceSummary(line) }}
+                  </div>
+                </template>
               </td>
-              <td>
-                <template v-if="line.frequency === 'one_off'">
+              <td class="actions-cell">
+                <template v-if="line.frequency === 'one_off' && line.execution_status !== 'cancelled'">
                   <Button
                     v-if="line.linked_workspace_id"
-                    :label="line.linked_workspace_name || 'Open engagement'"
+                    label="Open"
                     icon="aw-icon aw-icon-arrow-up-right"
                     size="small"
                     text
                     @click="openAuditWorkspace(line.linked_workspace_id)"
                   />
-                  <span v-else class="muted">—</span>
-                </template>
-                <span v-else class="muted">Per occurrence below</span>
-              </td>
-              <td class="actions-cell">
-                <template v-if="line.frequency === 'one_off' && line.execution_status !== 'cancelled'">
                   <Button
-                    v-if="!line.linked_workspace_id && line.execution_status !== 'completed_outside'"
+                    v-else-if="line.execution_status !== 'completed_outside'"
                     label="Start"
                     icon="aw-icon aw-icon-play"
                     size="small"
-                    outlined
+                    text
                     severity="secondary"
                     @click="openStartEngagement(line)"
                   />
-                  <Button
-                    v-if="!line.linked_workspace_id && line.execution_status !== 'completed_outside'"
-                    icon="aw-icon aw-icon-link"
-                    size="small"
-                    text
-                    severity="secondary"
-                    title="Link existing audit workspace"
-                    @click="openLinkEngagement(line)"
-                  />
-                  <Button
-                    v-if="!line.linked_workspace_id && line.execution_status !== 'completed_outside'"
-                    icon="aw-icon aw-icon-check"
-                    size="small"
-                    text
-                    severity="secondary"
-                    title="Mark completed outside the app"
-                    @click="openCompleteOutside(line)"
-                  />
-                  <Button
-                    v-if="line.linked_workspace_id"
-                    icon="aw-icon aw-icon-unlink"
-                    size="small"
-                    text
-                    severity="secondary"
-                    title="Unlink engagement"
-                    @click="unlinkEngagement(line)"
-                  />
                 </template>
-                <Button
-                  v-if="line.origin === 'due' && line.execution_status !== 'cancelled'"
-                  label="Defer"
-                  size="small"
-                  text
-                  severity="secondary"
-                  @click="deferDueLine(line)"
-                />
-                <Button
-                  v-else-if="line.origin !== 'due' && line.execution_status !== 'cancelled'"
-                  label="Cancel"
-                  size="small"
-                  text
-                  severity="danger"
-                  @click="cancelLine(line)"
-                />
+                <UiOverflowMenu :items="lineMenu(line)" :tooltip="`Actions for ${line.title}`" />
               </td>
             </tr>
 
-            <!-- Occurrence period strip for frequency-based lines -->
-            <tr v-if="line.occurrences.length" class="occ-row">
-              <td colspan="8">
-                <div class="occ-strip">
-                  <div
-                    v-for="occ in line.occurrences"
-                    :key="occ.id"
-                    class="occ-chip"
-                    :class="[
-                      `occ-chip--${occ.execution_status}`,
-                      { 'occ-chip--overdue': occ.overdue },
-                    ]"
-                  >
-                    <div class="occ-chip__top">
-                      <strong>{{ occ.label }}</strong>
-                      <Tag
-                        :value="occ.overdue ? 'Overdue' : statusLabel(occ.execution_status)"
-                        :severity="occ.overdue ? 'danger' : statusSeverity(occ.execution_status)"
-                      />
-                    </div>
-                    <div v-if="occ.due_date || occ.audit_rating" class="occ-chip__meta">
-                      <span v-if="occ.due_date">Due {{ occ.due_date }}</span>
-                      <span v-if="occ.audit_rating">· {{ occ.audit_rating }}</span>
-                    </div>
-                    <div v-if="occ.deleted_note" class="sub-note sub-note--warn">{{ occ.deleted_note }}</div>
-                    <div v-if="occ.execution_status !== 'cancelled'" class="occ-chip__actions">
-                      <Button
-                        v-if="occ.linked_workspace_id"
-                        label="Open"
-                        icon="aw-icon aw-icon-arrow-up-right"
-                        size="small"
-                        text
-                        @click="openAuditWorkspace(occ.linked_workspace_id)"
-                      />
-                      <Button
-                        v-else-if="occ.execution_status !== 'completed_outside'"
-                        label="Start"
-                        icon="aw-icon aw-icon-play"
-                        size="small"
-                        text
-                        severity="secondary"
-                        @click="openStartEngagement(line, occ)"
-                      />
-                      <Button
-                        v-if="!occ.linked_workspace_id && occ.execution_status !== 'completed_outside'"
-                        icon="aw-icon aw-icon-link"
-                        size="small"
-                        text
-                        severity="secondary"
-                        title="Link existing audit"
-                        @click="openLinkEngagement(line, occ)"
-                      />
-                      <Button
-                        v-if="!occ.linked_workspace_id && occ.execution_status !== 'completed_outside'"
-                        icon="aw-icon aw-icon-check"
-                        size="small"
-                        text
-                        severity="secondary"
-                        title="Mark completed outside the app"
-                        @click="openCompleteOutside(line, occ)"
-                      />
-                      <Button
-                        icon="aw-icon aw-icon-x"
-                        size="small"
-                        text
-                        severity="danger"
-                        title="Cancel occurrence"
-                        @click="cancelOccurrence(line, occ)"
-                      />
-                    </div>
-                  </div>
-                </div>
+            <!-- Periods of a recurring line, folded until asked for -->
+            <tr v-if="line.occurrences.length && expanded.has(line.id)" class="occ-row">
+              <td colspan="6">
+                <table class="occ-table">
+                  <tbody>
+                    <tr
+                      v-for="occ in line.occurrences"
+                      :key="occ.id"
+                      :class="{ 'row--gone': occ.execution_status === 'cancelled' }"
+                    >
+                      <td class="occ-label" :title="occ.label">{{ periodLabel(line, occ) }}</td>
+                      <td class="muted">{{ occ.due_date ? `Due ${planDate(occ.due_date)}` : '' }}</td>
+                      <td>
+                        <span v-if="occ.overdue" class="status status--warn">
+                          <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" /> Overdue
+                        </span>
+                        <span v-else class="status" :class="`status--${statusOf(occ.execution_status).tone}`">
+                          <i class="aw-icon" :class="statusOf(occ.execution_status).icon" aria-hidden="true" />
+                          {{ statusOf(occ.execution_status).label }}
+                        </span>
+                        <span v-if="occ.audit_rating || occ.outside_opinion" class="muted">
+                          · {{ occ.audit_rating || occ.outside_opinion }}
+                        </span>
+                        <div v-if="occ.deleted_note" class="sub-note sub-note--warn">{{ occ.deleted_note }}</div>
+                      </td>
+                      <td class="actions-cell">
+                        <template v-if="occ.execution_status !== 'cancelled'">
+                          <Button
+                            v-if="occ.linked_workspace_id"
+                            label="Open"
+                            icon="aw-icon aw-icon-arrow-up-right"
+                            size="small"
+                            text
+                            @click="openAuditWorkspace(occ.linked_workspace_id)"
+                          />
+                          <Button
+                            v-else-if="occ.execution_status !== 'completed_outside'"
+                            label="Start"
+                            icon="aw-icon aw-icon-play"
+                            size="small"
+                            text
+                            severity="secondary"
+                            @click="openStartEngagement(line, occ)"
+                          />
+                          <UiOverflowMenu :items="occurrenceMenu(line, occ)" :tooltip="`Actions for ${occ.label}`" />
+                        </template>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </td>
             </tr>
           </template>
         </tbody>
       </table>
-      <p v-else class="empty">No plan lines match the current filter.</p>
+      <p v-else-if="dashboardLines.length" class="empty">
+        No engagements match these filters.
+        <button type="button" class="link-btn" @click="clearFilters">Clear filters</button>
+      </p>
+      <p v-else class="empty">
+        Nothing is planned yet. Units fall due from the risk assessment; add regulatory or special work with Add to plan.
+      </p>
     </section>
 
     <!-- Coverage & Heat list by business group -->
     <section v-if="dashboard && dashboard.heat_list.length" class="plan-card">
       <div class="card-head">
         <h3>Universe coverage &amp; heat list</h3>
-        <div class="cov-pills">
-          <Tag :value="`Planned: ${dashboard.coverage.planned ?? 0}`" severity="info" />
-          <Tag :value="`Covered last year: ${dashboard.coverage.covered_last_year ?? 0}`" severity="secondary" />
-          <Tag :value="`Subsequent: ${dashboard.coverage.subsequent ?? 0}`" severity="secondary" />
+        <div class="cov-legend">
+          <span><span class="cov-dot cov-dot--planned" /> Planned {{ assessment.year }} <span class="mono">{{ dashboard.coverage.planned ?? 0 }}</span></span>
+          <span><span class="cov-dot cov-dot--covered" /> Covered {{ assessment.year - 1 }} <span class="mono">{{ dashboard.coverage.covered_last_year ?? 0 }}</span></span>
+          <span><span class="cov-dot cov-dot--later" /> Later years <span class="mono">{{ dashboard.coverage.subsequent ?? 0 }}</span></span>
         </div>
       </div>
       <table class="plan-table">
         <thead>
           <tr>
             <th>Business group</th>
-            <th>Units</th>
-            <th v-for="r in assessment.methodology.ratings" :key="r.id">{{ r.id }}</th>
-            <th>Planned</th>
-            <th>Completed</th>
+            <th class="num">Units</th>
+            <th v-for="r in ratings" :key="r.id" class="num" :title="r.label">{{ r.id }}</th>
+            <th class="num">Planned</th>
+            <th class="num">Completed</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="row in dashboard.heat_list" :key="row.business_group">
             <td><strong>{{ row.business_group }}</strong></td>
-            <td>{{ row.total }}</td>
-            <td v-for="r in assessment.methodology.ratings" :key="r.id">
-              {{ row.rating_counts[r.id] ?? 0 }}
+            <td class="num mono">{{ row.total }}</td>
+            <td v-for="r in ratings" :key="r.id" class="num">
+              <span
+                v-if="row.rating_counts[r.id]"
+                class="rating-pill rating-pill--count mono"
+                :style="ratingPillStyle(r.id)"
+              >{{ row.rating_counts[r.id] }}</span>
+              <span v-else class="muted mono">0</span>
             </td>
-            <td>{{ row.planned }}</td>
-            <td>{{ row.completed_units }}</td>
+            <td class="num mono">{{ row.planned }}</td>
+            <td class="num mono">{{ row.completed_units }}</td>
           </tr>
         </tbody>
       </table>
@@ -841,14 +997,14 @@ function statusLabel(status: PlanExecutionStatus): string {
 
     <!-- Completed ratings beside risk ratings -->
     <section v-if="dashboard && dashboard.completed_vs_risk.length" class="plan-card">
-      <h3>Completed engagement ratings vs risk rating</h3>
+      <h3>Audit opinions beside risk ratings</h3>
       <table class="plan-table">
         <thead>
           <tr>
             <th>Unit</th>
             <th>Business group</th>
             <th>Engagement</th>
-            <th>Risk rating</th>
+            <th class="col-rating">Risk rating</th>
             <th>Audit opinion</th>
             <th>Note</th>
           </tr>
@@ -858,19 +1014,18 @@ function statusLabel(status: PlanExecutionStatus): string {
             <td><strong>{{ row.unit_name }}</strong></td>
             <td>{{ row.business_group }}</td>
             <td>{{ row.engagement }}</td>
-            <td><Tag :value="row.risk_rating || '—'" severity="secondary" /></td>
-            <td><Tag :value="row.audit_opinion" severity="success" /></td>
+            <td class="col-rating">
+              <span v-if="row.risk_rating" class="rating-pill" :style="ratingPillStyle(row.risk_rating)">{{ row.risk_rating }}</span>
+              <span v-else class="muted">—</span>
+            </td>
+            <td>{{ row.audit_opinion }}</td>
             <td>
-              <Tag
-                v-if="row.contrast === 'high_risk_satisfactory'"
-                value="High risk → Satisfactory"
-                severity="info"
-              />
-              <Tag
-                v-else-if="row.contrast === 'low_risk_unsatisfactory'"
-                value="Low risk → Unsatisfactory"
-                severity="danger"
-              />
+              <span v-if="row.contrast === 'high_risk_satisfactory'" class="status status--active">
+                <i class="aw-icon aw-icon-info" aria-hidden="true" /> High risk, satisfactory opinion
+              </span>
+              <span v-else-if="row.contrast === 'low_risk_unsatisfactory'" class="status status--warn">
+                <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" /> Low risk, unsatisfactory opinion
+              </span>
               <span v-else class="muted">—</span>
             </td>
           </tr>
@@ -879,26 +1034,29 @@ function statusLabel(status: PlanExecutionStatus): string {
     </section>
 
     <!-- Deferred due lines -->
-    <section v-if="assessment.deferrals.length" class="plan-card">
-      <h3>Deferred due lines ({{ assessment.deferrals.length }})</h3>
+    <section v-if="assessment.deferrals.length" ref="deferralsSection" class="plan-card">
+      <h3>Deferred to a later year <span class="muted count-note">{{ assessment.deferrals.length }}</span></h3>
       <table class="plan-table">
         <thead>
           <tr>
-            <th>Engagement / Unit</th>
-            <th>Rating</th>
+            <th>Engagement or unit</th>
+            <th class="col-rating">Rating</th>
             <th>Reason</th>
             <th>By</th>
-            <th class="actions-col">Actions</th>
+            <th class="actions-col"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="def in assessment.deferrals" :key="def.id">
             <td><strong>{{ def.engagement || def.unit_names.join(', ') || def.unit_id }}</strong></td>
-            <td><Tag v-if="def.rating" :value="def.rating" severity="secondary" /><span v-else>—</span></td>
+            <td class="col-rating">
+              <span v-if="def.rating" class="rating-pill" :style="ratingPillStyle(def.rating)">{{ def.rating }}</span>
+              <span v-else class="muted">—</span>
+            </td>
             <td>{{ def.reason }}</td>
             <td>{{ def.created_by || '—' }}</td>
             <td class="actions-cell">
-              <Button label="Restore" size="small" text severity="secondary" @click="removeDeferral(def.id)" />
+              <Button label="Restore" icon="aw-icon aw-icon-undo-2" size="small" text severity="secondary" @click="removeDeferral(def.id)" />
             </td>
           </tr>
         </tbody>
@@ -907,21 +1065,21 @@ function statusLabel(status: PlanExecutionStatus): string {
 
     <!-- Post-approval amendments -->
     <section v-if="assessment.amendments.length" class="plan-card">
-      <h3>Post-approval amendments ({{ assessment.amendments.length }})</h3>
+      <h3>Changes since approval <span class="muted count-note">{{ assessment.amendments.length }}</span></h3>
       <table class="plan-table">
         <thead>
           <tr>
-            <th>When</th>
-            <th>Action</th>
-            <th>Target</th>
+            <th>Date</th>
+            <th>Change</th>
+            <th>Engagement</th>
             <th>Reason</th>
             <th>By</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="am in assessment.amendments" :key="am.id">
-            <td>{{ am.at }}</td>
-            <td><Tag :value="am.action" severity="warn" /></td>
+            <td class="nowrap">{{ planDate(am.at) }}</td>
+            <td>{{ sentenceCase(am.action) }}</td>
             <td>{{ am.target_title || am.target_id }}</td>
             <td>{{ am.reason }}</td>
             <td>{{ am.actor }}</td>
@@ -929,6 +1087,94 @@ function statusLabel(status: PlanExecutionStatus): string {
         </tbody>
       </table>
     </section>
+
+    <!-- Line detail -->
+    <Drawer
+      v-model:visible="detailVisible"
+      position="right"
+      :header="detailLine?.title || 'Engagement'"
+      :style="{ width: 'min(36rem, 96vw)' }"
+    >
+      <div v-if="detailLine" class="detail">
+        <dl class="detail-facts">
+          <dt>Status</dt>
+          <dd>
+            <span class="status" :class="`status--${statusOf(detailLine.execution_status).tone}`">
+              <i class="aw-icon" :class="statusOf(detailLine.execution_status).icon" aria-hidden="true" />
+              {{ statusOf(detailLine.execution_status).label }}
+            </span>
+            <span v-if="lineOverdue(detailLine)" class="status status--warn status--inline">
+              <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" /> Overdue
+            </span>
+          </dd>
+          <dt>Rating</dt>
+          <dd>
+            <span v-if="detailLine.rating" class="rating-pill" :style="ratingPillStyle(detailLine.rating)">{{ detailLine.rating }}</span>
+            {{ ratingName(detailLine.rating) }}
+          </dd>
+          <dt>Type</dt>
+          <dd>{{ detailLine.type }}<template v-if="detailLine.origin === 'scoped_in'"> · scoped in</template></dd>
+          <dt>Frequency</dt>
+          <dd>
+            {{ frequencyLabel(detailLine.frequency) }}
+            <template v-if="detailLine.occurrences.length"> · {{ occurrenceSummary(detailLine) }}</template>
+          </dd>
+          <dt>Last audit</dt>
+          <dd class="mono">{{ detailLine.last_audit_year ?? '—' }}</dd>
+          <template v-if="detailLine.reason">
+            <dt>Reason</dt>
+            <dd>{{ detailLine.reason }}</dd>
+          </template>
+          <template v-if="detailLine.notes">
+            <dt>Notes</dt>
+            <dd>{{ detailLine.notes }}</dd>
+          </template>
+          <template v-if="detailLine.linked_workspace_id">
+            <dt>Audit</dt>
+            <dd>
+              <button type="button" class="link-btn" @click="openAuditWorkspace(detailLine.linked_workspace_id)">
+                {{ detailLine.linked_workspace_name || 'Open audit workspace' }}
+              </button>
+              <template v-if="detailLine.audit_rating"> · {{ detailLine.audit_rating }}</template>
+            </dd>
+          </template>
+          <template v-if="detailLine.outside_reason">
+            <dt>Completed outside</dt>
+            <dd>{{ detailLine.outside_opinion }} — {{ detailLine.outside_reason }}</dd>
+          </template>
+          <template v-if="detailLine.status_note">
+            <dt>Note</dt>
+            <dd>{{ detailLine.status_note }}</dd>
+          </template>
+        </dl>
+
+        <h4 class="detail-head">
+          {{ detailUnits.length ? `Covered units (${detailUnits.length})` : 'Covered units' }}
+        </h4>
+        <p v-if="!detailUnits.length" class="muted">
+          No units from the universe. This engagement covers {{ plural(detailLine.entities ?? 1, 'entity', 'entities') }} outside it.
+        </p>
+        <ul v-else class="detail-units">
+          <li v-for="u in detailUnits" :key="u.id">
+            <div class="detail-unit__head">
+              <span
+                v-if="u.final_rating"
+                class="rating-pill"
+                :style="ratingPillStyle(u.final_rating)"
+              >{{ u.final_rating }}</span>
+              <strong>{{ u.name }}</strong>
+              <span class="muted">{{ u.business_group || 'Unassigned' }}</span>
+              <span v-if="u.score !== null" class="mono muted detail-unit__score">{{ Number.isInteger(u.score) ? u.score : u.score.toFixed(2) }}</span>
+            </div>
+            <div class="sub-note">
+              Last audited {{ u.last_audit_year ?? 'never' }}<template v-if="u.last_audit_opinion"> · {{ u.last_audit_opinion }}</template>
+              <template v-if="u.override"> · rating overridden</template>
+            </div>
+            <p v-if="u.rationale" class="detail-unit__rationale">{{ u.rationale }}</p>
+          </li>
+        </ul>
+      </div>
+    </Drawer>
 
     <!-- Add plan line dialog -->
     <Dialog v-model:visible="showAddLine" header="Add to plan" modal :style="{ width: '32rem' }">
@@ -1105,228 +1351,476 @@ function statusLabel(status: PlanExecutionStatus): string {
   </div>
 </template>
 
+
 <style scoped>
 .plan-lines-panel {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: var(--aw-space-4);
 }
-.summary-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.65rem;
-}
-.stat-box {
-  background: var(--aw-surface-raised, #fff);
-  border: 1px solid var(--aw-border);
-  border-radius: 6px;
-  padding: 0.45rem 0.75rem;
-  display: flex;
-  flex-direction: column;
-  min-width: 5.5rem;
-}
-.stat-box span {
-  font-size: 0.72rem;
-  color: var(--aw-text-muted);
-}
-.stat-box strong {
-  font-size: 1.05rem;
-}
-.stat-box--done {
-  border-color: var(--p-green-300, #86efac);
-}
-.stat-box--overdue {
-  border-color: var(--p-red-300, #fca5a5);
-}
-.stat-box--approved {
-  border-color: var(--p-primary-300);
-}
-.spacer {
-  flex: 1;
-}
-.breakdown-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-  gap: 0.85rem;
-}
-.plan-card {
-  background: var(--aw-surface-raised, #fff);
-  border: 1px solid var(--aw-border);
-  border-radius: 8px;
-  padding: 0.9rem 1rem;
+.plan-card,
+.status-bar,
+.summary-row {
+  background: var(--aw-panel);
+  border-radius: var(--aw-radius-surface);
+  padding: var(--aw-space-3) var(--aw-space-4);
 }
 .plan-card h3 {
-  margin: 0 0 0.65rem;
-  font-size: 0.95rem;
+  margin: 0 0 var(--aw-space-3);
+  font-size: var(--aw-text-base);
+  font-weight: 650;
+  color: var(--aw-ink-strong);
+}
+.count-note {
+  font-weight: 500;
+  margin-left: 0.25rem;
 }
 .card-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem;
-  margin-bottom: 0.65rem;
+  gap: var(--aw-space-3);
+  margin-bottom: var(--aw-space-3);
 }
 .card-head h3 {
   margin: 0;
 }
-.filter-bar,
-.cov-pills {
+.filter-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
+  align-items: center;
+  gap: var(--aw-space-2);
 }
-.split-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
+.line-search {
+  min-width: 14rem;
 }
-.split-row {
+
+/* Status bar */
+.status-bar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 0.85rem;
-  padding-bottom: 0.35rem;
-  border-bottom: 1px solid var(--aw-border);
+  gap: var(--aw-space-3) var(--aw-space-5);
 }
-.split-row:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
+.status-bar__progress {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 15rem;
 }
-.type-chips {
+.status-bar__headline {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  color: var(--aw-ink-soft);
+  font-size: var(--aw-text-sm);
+}
+.status-bar__headline strong {
+  font-size: var(--aw-text-xl);
+  color: var(--aw-ink-strong);
+}
+.status-bar__notes {
+  display: flex;
+  gap: var(--aw-space-3);
+  font-size: var(--aw-text-xs);
+}
+.meter {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--aw-raised);
+  overflow: hidden;
+}
+.meter__fill {
+  height: 100%;
+  background: var(--aw-ok);
+  transition: width 0.2s ease;
+}
+.status-seg__icon {
+  font-size: 0.85em;
+}
+.status-seg--done .status-seg__icon { color: var(--aw-ok); }
+.status-seg--active .status-seg__icon { color: var(--aw-teal); }
+.status-seg--warn .status-seg__icon { color: var(--aw-warn); }
+.status-seg--idle .status-seg__icon,
+.status-seg--gone .status-seg__icon { color: var(--aw-muted); }
+.status-seg--zero:not(.on) {
+  color: var(--aw-muted);
+}
+
+/* Slim summary */
+.summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--aw-space-3) var(--aw-space-5);
+  align-items: flex-start;
+}
+.summary-row__group {
+  display: grid;
+  gap: 0.35rem;
+}
+.rating-meters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--aw-space-2);
+}
+.rating-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.45rem 0.2rem 0.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--aw-radius-control);
+  background: transparent;
+  color: var(--aw-ink-soft);
+  font: inherit;
+  font-size: var(--aw-text-sm);
+  cursor: pointer;
+}
+.rating-meter:hover {
+  background: var(--aw-raised);
+}
+.rating-meter--on {
+  border-color: var(--aw-teal-line);
+  background: var(--aw-teal-soft);
+}
+.mini-meter {
+  width: 2.5rem;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--aw-raised);
+  overflow: hidden;
+}
+.mini-meter__fill {
+  display: block;
+  height: 100%;
+  background: var(--aw-ok);
+}
+.type-mix {
+  margin: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
-  padding-top: 0.25rem;
+  font-size: var(--aw-text-sm);
+  color: var(--aw-ink-soft);
 }
+.type-mix > span {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+/* Rating pills */
+.rating-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6rem;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: var(--aw-text-xs);
+  font-weight: 650;
+  line-height: 1.4;
+}
+.rating-pill--none {
+  border-color: var(--aw-border);
+  background: var(--aw-raised);
+  color: var(--aw-ink-soft);
+  font-weight: 500;
+}
+.rating-pill--count {
+  min-width: 1.75rem;
+}
+
+/* Scenarios */
 .scenario-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.65rem;
+  gap: var(--aw-space-3);
 }
 .scenario-chip {
   text-align: left;
-  background: var(--aw-surface, #f8fafc);
+  background: var(--aw-raised);
   border: 1px solid var(--aw-border);
-  border-radius: 6px;
+  border-radius: var(--aw-radius-control);
   padding: 0.55rem 0.75rem;
+  color: var(--aw-ink);
+  font: inherit;
   cursor: pointer;
 }
+.scenario-chip:disabled {
+  cursor: default;
+}
 .scenario-chip--active {
-  border-color: var(--p-primary-500);
+  border-color: var(--aw-teal-line);
+  background: var(--aw-teal-soft);
 }
 .scenario-chip__head {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
+.scenario-chip__active {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--aw-teal);
+  font-size: var(--aw-text-xs);
+  font-weight: 600;
+}
 .scenario-chip__meta {
-  font-size: 0.78rem;
-  color: var(--aw-text-muted);
+  font-size: var(--aw-text-xs);
+  color: var(--aw-muted);
   margin-top: 0.2rem;
 }
+
+/* Tables */
 .plan-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: var(--aw-text-sm);
 }
 .plan-table th,
 .plan-table td {
   text-align: left;
-  padding: 0.45rem 0.55rem;
+  padding: 0.5rem 0.55rem;
   border-bottom: 1px solid var(--aw-border);
   vertical-align: top;
 }
 .plan-table th {
-  font-size: 0.76rem;
-  color: var(--aw-text-muted);
+  font-size: var(--aw-text-xs);
+  color: var(--aw-muted);
   font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
 }
-.row--cancelled {
+.plan-table tbody tr:last-child > td {
+  border-bottom: none;
+}
+.lines-table > tbody > tr:not(.occ-row):hover > td {
+  background: var(--aw-raised);
+}
+.num {
+  text-align: right !important;
+}
+.col-rating {
+  width: 4.5rem;
+}
+.col-year {
+  width: 6rem;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.row--gone {
   opacity: 0.55;
 }
-.origin-stack,
-.status-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.2rem;
-}
-.rating-pill {
-  font-size: 0.76rem;
+.line-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aw-ink-strong);
+  font: inherit;
   font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.line-title:hover {
+  color: var(--aw-teal);
+  text-decoration: underline;
 }
 .sub-note {
-  font-size: 0.76rem;
-  color: var(--aw-text-muted);
+  margin-top: 0.15rem;
+  font-size: var(--aw-text-xs);
+  color: var(--aw-muted);
+}
+.sub-note--reason {
+  color: var(--aw-ink-soft);
 }
 .sub-note--warn {
-  color: var(--p-orange-700, #c2410c);
+  color: var(--aw-warn-ink);
 }
-.muted {
-  color: var(--aw-text-muted);
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 500;
+  color: var(--aw-ink);
 }
+.status .aw-icon {
+  font-size: 0.9em;
+}
+.status--inline {
+  margin-left: 0.6rem;
+}
+.status--done .aw-icon { color: var(--aw-ok); }
+.status--active .aw-icon { color: var(--aw-teal); }
+.status--warn { color: var(--aw-warn-ink); }
+.status--warn .aw-icon { color: var(--aw-warn); }
+.status--idle,
+.status--gone { color: var(--aw-ink-soft); }
+.status--idle .aw-icon,
+.status--gone .aw-icon { color: var(--aw-muted); }
 .actions-col,
 .actions-cell {
   white-space: nowrap;
-  text-align: right;
+  text-align: right !important;
+  width: 1%;
 }
-.occ-row td {
-  background: var(--aw-surface, #f8fafc);
-  padding: 0.55rem 0.75rem;
+.actions-cell {
+  padding-top: 0.3rem !important;
+  padding-bottom: 0.3rem !important;
 }
-.occ-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
-  gap: 0.5rem;
-}
-.occ-chip {
-  background: var(--aw-surface-raised, #fff);
-  border: 1px solid var(--aw-border);
-  border-radius: 6px;
-  padding: 0.45rem 0.6rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  font-size: 0.78rem;
-}
-.occ-chip--completed,
-.occ-chip--completed_outside {
-  border-left: 3px solid var(--p-green-500, #22c55e);
-}
-.occ-chip--planning,
-.occ-chip--fieldwork,
-.occ-chip--reporting {
-  border-left: 3px solid var(--p-blue-500, #3b82f6);
-}
-.occ-chip--overdue {
-  border-left: 3px solid var(--p-red-500, #ef4444);
-}
-.occ-chip--cancelled {
-  opacity: 0.55;
-}
-.occ-chip__top {
-  display: flex;
+.occ-toggle {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 0.3rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aw-ink);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.occ-toggle:hover {
+  color: var(--aw-teal);
+}
+.occ-row > td {
+  padding: 0 0 0.5rem 1.5rem !important;
+}
+.occ-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-left: 2px solid var(--aw-border);
+}
+.occ-table td {
+  padding: 0.25rem 0.55rem;
+  font-size: var(--aw-text-sm);
+  border-bottom: 1px solid var(--aw-border);
+  vertical-align: middle;
+}
+.occ-table tr:last-child td {
+  border-bottom: none;
+}
+.occ-label {
+  font-weight: 500;
+  width: 10rem;
+}
+
+/* Coverage legend */
+.cov-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--aw-space-4);
+  font-size: var(--aw-text-sm);
+  color: var(--aw-ink-soft);
+}
+.cov-legend > span {
+  display: inline-flex;
+  align-items: center;
   gap: 0.35rem;
 }
-.occ-chip__meta {
-  color: var(--aw-text-muted);
-  font-size: 0.73rem;
+.cov-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 2px;
+  display: inline-block;
 }
-.occ-chip__actions {
+.cov-dot--planned { background: var(--aw-info); }
+.cov-dot--covered { background: var(--aw-ok); }
+.cov-dot--later { background: var(--aw-border-strong); }
+
+/* Drawer */
+.detail {
+  display: grid;
+  gap: var(--aw-space-4);
+}
+.detail-facts {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  gap: 0.5rem var(--aw-space-3);
+  margin: 0;
+  font-size: var(--aw-text-sm);
+}
+.detail-facts dt {
+  color: var(--aw-muted);
+  font-weight: 600;
+}
+.detail-facts dd {
+  margin: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.2rem;
-  margin-top: 0.15rem;
+  gap: 0.35rem;
+}
+.detail-head {
+  margin: 0;
+  font-size: var(--aw-text-base);
+  font-weight: 650;
+}
+.detail-units {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0;
+}
+.detail-units li {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--aw-border);
+}
+.detail-units li:last-child {
+  border-bottom: none;
+}
+.detail-unit__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--aw-text-sm);
+}
+.detail-unit__score {
+  margin-left: auto;
+}
+.detail-unit__rationale {
+  margin: 0.3rem 0 0;
+  font-size: var(--aw-text-sm);
+  color: var(--aw-ink-soft);
+  max-width: var(--aw-measure);
+}
+
+/* Shared bits */
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aw-teal);
+  font: inherit;
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.muted {
+  color: var(--aw-muted);
+}
+.mono {
+  font-family: var(--aw-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .empty {
-  color: var(--aw-text-muted);
-  font-size: 0.85rem;
-  margin: 0.3rem 0;
+  color: var(--aw-muted);
+  font-size: var(--aw-text-sm);
+  margin: var(--aw-space-2) 0;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 .dialog-form {
   display: flex;
@@ -1335,14 +1829,14 @@ function statusLabel(status: PlanExecutionStatus): string {
 }
 .dialog-hint {
   margin: 0;
-  font-size: 0.82rem;
-  color: var(--aw-text-muted);
+  font-size: var(--aw-text-sm);
+  color: var(--aw-muted);
 }
 .field-label {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  font-size: 0.82rem;
+  font-size: var(--aw-text-sm);
 }
 .form-row {
   display: grid;
@@ -1353,6 +1847,6 @@ function statusLabel(status: PlanExecutionStatus): string {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  font-size: 0.84rem;
+  font-size: var(--aw-text-sm);
 }
 </style>

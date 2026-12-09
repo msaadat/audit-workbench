@@ -158,13 +158,16 @@ async function deleteDriver(drv: PlanDriver) {
         label="Add driver"
         icon="aw-icon aw-icon-plus"
         size="small"
+        outlined
+        severity="secondary"
         :disabled="assessment.locked"
         @click="openAdd"
       />
     </div>
 
     <div v-if="!assessment.drivers.length" class="empty-box">
-      No top-down drivers recorded yet. Add one manually or describe what changed this year in the instruction box.
+      No top-down drivers recorded for {{ assessment.year }} yet. Describe what changed this year in the box above
+      and the proposal can add drivers alongside score changes, or add one by hand with Add driver.
     </div>
 
     <div v-else class="drivers-list">

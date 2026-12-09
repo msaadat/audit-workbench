@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 import Checkbox from 'primevue/checkbox'
@@ -7,7 +7,6 @@ import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import Tag from 'primevue/tag'
 
 import { api } from '../../api'
 import type {
@@ -15,6 +14,10 @@ import type {
   PlanMethodology,
   PlanMethodologyPayload,
 } from '../../planTypes'
+import { sentenceCase } from '../../format'
+import PlanChipList from './PlanChipList.vue'
+import { planDate } from './planFormat'
+import { ratingTones, toneStyle } from './planTones'
 
 const props = defineProps<{
   workspaceId: string
@@ -27,11 +30,37 @@ const emit = defineEmits<{
 
 const toast = useToast()
 
-const AGG_OPTIONS = ['sum', 'mean', 'max', 'weighted_sum', 'weighted_mean']
-const RULE_OPTIONS = ['bands', 'matrix']
-const DIRECTION_OPTIONS = ['any', 'up_only']
-const NEVER_AUDITED_OPTIONS = ['due', 'not_due']
-const ENGAGEMENT_DUE_OPTIONS = ['any_unit_due', 'all_units_due']
+// Stored values are identifiers; a reader is shown what each one does.
+const AGG_OPTIONS = [
+  { value: 'sum', label: 'Sum' },
+  { value: 'mean', label: 'Average' },
+  { value: 'max', label: 'Highest' },
+  { value: 'weighted_sum', label: 'Weighted sum' },
+  { value: 'weighted_mean', label: 'Weighted average' },
+]
+const RULE_OPTIONS = [
+  { value: 'bands', label: 'Score bands' },
+  { value: 'matrix', label: 'Matrix' },
+]
+const DIRECTION_OPTIONS = [
+  { value: 'any', label: 'Up or down' },
+  { value: 'up_only', label: 'Up only' },
+]
+const NEVER_AUDITED_OPTIONS = [
+  { value: 'due', label: 'Treat as due' },
+  { value: 'not_due', label: 'Treat as not due' },
+]
+const ENGAGEMENT_DUE_OPTIONS = [
+  { value: 'any_unit_due', label: 'Due when any unit is due' },
+  { value: 'all_units_due', label: 'Due when every unit is due' },
+]
+const ENGAGEMENT_RATING_LABELS: Record<string, string> = {
+  highest: 'its highest unit rating',
+}
+
+function optionLabel(options: Array<{ value: string; label: string }>, value: string | null | undefined): string {
+  return options.find(o => o.value === value)?.label ?? sentenceCase(value)
+}
 
 function blankMethodology(): PlanMethodology {
   return {
@@ -105,42 +134,53 @@ function weightedSumStarter(): PlanMethodology {
 }
 
 const draft = ref<PlanMethodology>(blankMethodology())
-const opinionsText = ref('')
-const lineTypesText = ref('')
 const weights = ref<PlanEffectiveWeight[]>([])
 const validationErrors = ref<Array<{ field: string; message: string }>>([])
 const validationOk = ref<boolean | null>(null)
 const saving = ref(false)
 const validating = ref(false)
+const editing = ref(false)
+
+const saved = computed(() => props.payload.methodology)
+const nextVersion = computed(() => (saved.value?.version ?? 0) + 1)
 
 function syncFromProps() {
   const src = props.payload.methodology
     ? JSON.parse(JSON.stringify(props.payload.methodology)) as PlanMethodology
     : blankMethodology()
   draft.value = src
-  opinionsText.value = (src.opinions || []).join(', ')
-  lineTypesText.value = (src.plan_line_types || []).join(', ')
   weights.value = props.payload.effective_weights || []
   validationErrors.value = []
   validationOk.value = null
 }
 
-watch(() => props.payload, syncFromProps, { immediate: true })
+watch(
+  () => props.payload,
+  () => {
+    syncFromProps()
+    // With nothing saved there is nothing to read: the editor is the page.
+    editing.value = !props.payload.methodology
+  },
+  { immediate: true },
+)
+
+function startEdit() {
+  syncFromProps()
+  editing.value = true
+}
+
+function cancelEdit() {
+  syncFromProps()
+  editing.value = false
+}
 
 function loadStarter() {
-  const s = weightedSumStarter()
-  draft.value = s
-  opinionsText.value = s.opinions.join(', ')
-  lineTypesText.value = s.plan_line_types.join(', ')
+  draft.value = weightedSumStarter()
   void runValidate()
 }
 
 function buildPayload(): PlanMethodology {
-  return {
-    ...draft.value,
-    opinions: opinionsText.value.split(',').map(s => s.trim()).filter(Boolean),
-    plan_line_types: lineTypesText.value.split(',').map(s => s.trim()).filter(Boolean),
-  }
+  return { ...draft.value }
 }
 
 async function runValidate() {
@@ -173,9 +213,10 @@ async function saveMethodology() {
     validationOk.value = true
     toast.add({
       severity: 'success',
-      summary: `Saved methodology v${res.methodology?.version ?? 1}`,
+      summary: `Saved methodology version ${res.methodology?.version ?? 1}`,
       life: 3000,
     })
+    editing.value = false
     emit('saved')
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Could not save methodology', detail: String(error), life: 5000 })
@@ -211,7 +252,7 @@ function addRating() {
     label: 'Level',
     min_score: 0,
     cycle_years: 3,
-    colour: '#64748B',
+    colour: '',
   })
 }
 function removeRating(idx: number) {
@@ -230,289 +271,530 @@ function addScenario() {
 function removeScenario(idx: number) {
   draft.value.coverage_scenarios.splice(idx, 1)
 }
+
+// --- Read view ---
+const savedWeights = computed(() => props.payload.effective_weights || [])
+const ratingPalette = computed(() => ratingTones(saved.value?.ratings ?? []))
+
+function ratingStyle(id: string) {
+  return toneStyle(ratingPalette.value[id])
+}
+
+function weightFor(groupId: string) {
+  return savedWeights.value.find(w => w.group_id === groupId) ?? null
+}
+
+const factorsByGroup = computed(() => {
+  const m = saved.value
+  if (!m) return []
+  return m.groups.map(g => ({ group: g, factors: m.factors.filter(f => f.group === g.id) }))
+})
+
+const anyWeights = computed(() => (saved.value?.factors ?? []).some(f => f.weight !== null && f.weight !== undefined))
+
+const matrixGrid = computed(() => {
+  const m = saved.value
+  if (!m || m.rating_rule !== 'matrix' || !m.matrix_bands || !m.rating_matrix) return null
+  const cell = (row: string, col: string) =>
+    m.rating_matrix!.find(c => c.row_band === row && c.column_band === col)?.rating ?? ''
+  return {
+    rowGroup: m.matrix_row_group ?? '',
+    columnGroup: m.matrix_column_group ?? '',
+    rows: m.matrix_bands.row.map(r => r.band),
+    columns: m.matrix_bands.column.map(c => c.band),
+    cell,
+  }
+})
+
+const overrideSentence = computed(() => {
+  const o = saved.value?.override
+  if (!o) return ''
+  if (!o.allowed) return 'Not allowed: every unit keeps its computed rating.'
+  const direction = o.direction === 'up_only' ? 'Allowed upward only' : 'Allowed up or down'
+  return `${direction}${o.justification_required ? ', with a written justification' : ''}.`
+})
+
+const engagementSentence = computed(() => {
+  const c = saved.value?.coverage
+  if (!c) return ''
+  const due = optionLabel(ENGAGEMENT_DUE_OPTIONS, c.engagement_due)
+  const rating = ENGAGEMENT_RATING_LABELS[c.engagement_rating] ?? sentenceCase(c.engagement_rating).toLowerCase()
+  return `${due}, and rated at ${rating}.`
+})
 </script>
 
 <template>
   <div class="meth-panel">
-    <div class="meth-toolbar">
-      <div class="meth-toolbar__left">
-        <h2>Methodology</h2>
-        <Tag
-          v-if="payload.methodology?.version"
-          :value="`Version ${payload.methodology.version}`"
-          severity="info"
-        />
-        <Tag v-else value="Unsaved" severity="warn" />
-      </div>
-      <div class="meth-toolbar__actions">
-        <Button
-          label="Load weighted-sum starter"
-          size="small"
-          severity="secondary"
-          outlined
-          @click="loadStarter"
-        />
-        <Button
-          label="Validate"
-          size="small"
-          severity="secondary"
-          outlined
-          :loading="validating"
-          @click="runValidate"
-        />
-        <Button
-          label="Save version"
-          icon="aw-icon aw-icon-check"
-          size="small"
-          :loading="saving"
-          @click="saveMethodology"
-        />
-      </div>
-    </div>
-
-    <Message v-if="validationErrors.length" severity="error">
-      <ul class="err-list">
-        <li v-for="(err, idx) in validationErrors" :key="idx">
-          <strong>{{ err.field }}:</strong> {{ err.message }}
-        </li>
-      </ul>
-    </Message>
-    <Message v-else-if="validationOk === true" severity="success">
-      Methodology is valid.
-    </Message>
-
-    <!-- Core settings -->
-    <section class="meth-section">
-      <h3>General &amp; Scoring Rules</h3>
-      <div class="form-grid">
-        <label class="field">
-          <span>Name</span>
-          <InputText v-model="draft.name" />
-        </label>
-        <label class="field">
-          <span>Rating rule</span>
-          <Select v-model="draft.rating_rule" :options="RULE_OPTIONS" />
-        </label>
-        <label class="field field--wide">
-          <span>Score formula (uses group IDs, +, -, *, /, round, min, max, abs)</span>
-          <InputText v-model="draft.score_formula" placeholder="round(IR * 0.8 + CR * 0.2)" />
-        </label>
-        <label class="field">
-          <span>Never-audited units</span>
-          <Select v-model="draft.coverage.never_audited" :options="NEVER_AUDITED_OPTIONS" />
-        </label>
-        <label class="field">
-          <span>Engagement due rule</span>
-          <Select v-model="draft.coverage.engagement_due" :options="ENGAGEMENT_DUE_OPTIONS" />
-        </label>
-        <label class="field">
-          <span>Override direction</span>
-          <Select v-model="draft.override.direction" :options="DIRECTION_OPTIONS" />
-        </label>
-        <div class="field-checks">
-          <label class="check-row">
-            <Checkbox v-model="draft.override.allowed" binary />
-            <span>Allow overrides</span>
-          </label>
-          <label class="check-row">
-            <Checkbox v-model="draft.override.justification_required" binary />
-            <span>Require override justification</span>
-          </label>
+    <!-- Read view: the methodology in force, said plainly -->
+    <template v-if="!editing && saved">
+      <div class="meth-toolbar">
+        <div>
+          <h2>{{ saved.name }}</h2>
+          <p class="meth-sub">
+            Version {{ saved.version }}
+            <template v-if="saved.updated_at"> · saved {{ planDate(saved.updated_at) }}</template>
+            <template v-if="saved.updated_by"> by {{ saved.updated_by }}</template>
+          </p>
         </div>
-        <label class="field">
-          <span>Audit opinions (comma-separated, best first; N/A is always available)</span>
-          <InputText v-model="opinionsText" />
-        </label>
-        <label class="field">
-          <span>Plan line types (comma-separated)</span>
-          <InputText v-model="lineTypesText" />
-        </label>
+        <Button
+          label="Edit as new version"
+          icon="aw-icon aw-icon-pencil"
+          size="small"
+          severity="secondary"
+          outlined
+          @click="startEdit"
+        />
       </div>
-    </section>
 
-    <!-- Factor groups + Effective weights -->
-    <section class="meth-section">
-      <div class="section-top">
-        <h3>Factor Groups</h3>
-        <Button label="Add group" icon="aw-icon aw-icon-plus" size="small" text @click="addGroup" />
-      </div>
-      <table class="edit-table">
-        <thead>
-          <tr>
-            <th>Group ID</th>
-            <th>Name</th>
-            <th>Aggregation</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(g, idx) in draft.groups" :key="idx">
-            <td><InputText v-model="g.id" class="w-sm" /></td>
-            <td><InputText v-model="g.name" class="w-full" /></td>
-            <td><Select v-model="g.aggregation" :options="AGG_OPTIONS" /></td>
-            <td>
-              <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" @click="removeGroup(idx)" />
-            </td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div v-if="weights.length" class="effective-weights">
-        <h4>Effective group weights</h4>
-        <table class="edit-table">
+      <section class="meth-section">
+        <h3>Scoring</h3>
+        <dl class="facts">
+          <dt>Score</dt>
+          <dd><code class="formula">{{ saved.score_formula }}</code></dd>
+          <dt>Rating rule</dt>
+          <dd>{{ optionLabel(RULE_OPTIONS, saved.rating_rule) }}</dd>
+        </dl>
+        <table class="edit-table read-table">
           <thead>
             <tr>
               <th>Group</th>
-              <th>Factors</th>
-              <th>Min → Max</th>
-              <th>Max score contribution</th>
-              <th>Effective share</th>
+              <th>Combined as</th>
+              <th class="num">Factors</th>
+              <th class="num">Range</th>
+              <th class="num">Share of score</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="w in weights" :key="w.group_id">
-              <td><strong>{{ w.group_id }}</strong> ({{ w.name }})</td>
-              <td>{{ w.factor_count }}</td>
-              <td>{{ w.min_group_value }} → {{ w.max_group_value }}</td>
-              <td>{{ w.max_contribution ?? '—' }}</td>
-              <td>{{ w.effective_share !== null ? `${(w.effective_share * 100).toFixed(1)}%` : '—' }}</td>
+            <tr v-for="g in saved.groups" :key="g.id">
+              <td><span class="mono">{{ g.id }}</span> {{ g.name }}</td>
+              <td>{{ optionLabel(AGG_OPTIONS, g.aggregation) }}</td>
+              <td class="num mono">{{ weightFor(g.id)?.factor_count ?? '—' }}</td>
+              <td class="num mono">
+                <template v-if="weightFor(g.id)">{{ weightFor(g.id)!.min_group_value }}–{{ weightFor(g.id)!.max_group_value }}</template>
+                <template v-else>—</template>
+              </td>
+              <td class="num mono">
+                {{ weightFor(g.id)?.effective_share != null ? `${(weightFor(g.id)!.effective_share! * 100).toFixed(1)}%` : '—' }}
+              </td>
             </tr>
           </tbody>
         </table>
-      </div>
-    </section>
+      </section>
 
-    <!-- Factors -->
-    <section class="meth-section">
-      <div class="section-top">
-        <h3>Factors ({{ draft.factors.length }})</h3>
-        <Button label="Add factor" icon="aw-icon aw-icon-plus" size="small" text @click="addFactor" />
+      <section class="meth-section">
+        <h3>Factors <span class="count-note">{{ saved.factors.length }}</span></h3>
+        <table class="edit-table read-table">
+          <thead>
+            <tr>
+              <th>Factor</th>
+              <th class="num">Scale</th>
+              <th v-if="anyWeights" class="num">Weight</th>
+              <th>Guidance</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="block in factorsByGroup" :key="block.group.id">
+              <tr class="group-row">
+                <td :colspan="anyWeights ? 4 : 3">{{ block.group.name }}</td>
+              </tr>
+              <tr v-for="f in block.factors" :key="f.id">
+                <td>{{ f.name }}</td>
+                <td class="num mono">{{ f.scale_min }}–{{ f.scale_max }}</td>
+                <td v-if="anyWeights" class="num mono">{{ f.weight ?? '—' }}</td>
+                <td class="muted-cell">{{ f.guidance || '—' }}</td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="meth-section">
+        <h3>Rating scale</h3>
+        <table class="edit-table read-table">
+          <thead>
+            <tr>
+              <th>Rating</th>
+              <th v-if="saved.rating_rule === 'bands'" class="num">From score</th>
+              <th>Audit cycle</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in saved.ratings" :key="r.id">
+              <td><span class="rating-pill" :style="ratingStyle(r.id)">{{ r.id }}</span> {{ r.label }}</td>
+              <td v-if="saved.rating_rule === 'bands'" class="num mono">{{ r.min_score ?? '—' }}</td>
+              <td>{{ r.cycle_years === 1 ? 'Every year' : `Every ${r.cycle_years} years` }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="matrixGrid" class="matrix">
+          <h4>Rating matrix: {{ matrixGrid.rowGroup }} by {{ matrixGrid.columnGroup }}</h4>
+          <table class="edit-table matrix-table">
+            <thead>
+              <tr>
+                <th />
+                <th v-for="c in matrixGrid.columns" :key="c">{{ c }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in matrixGrid.rows" :key="row">
+                <th>{{ row }}</th>
+                <td v-for="c in matrixGrid.columns" :key="c">
+                  <span v-if="matrixGrid.cell(row, c)" class="rating-pill" :style="ratingStyle(matrixGrid.cell(row, c))">
+                    {{ matrixGrid.cell(row, c) }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="meth-section">
+        <h3>Coverage and overrides</h3>
+        <dl class="facts">
+          <dt>Never-audited units</dt>
+          <dd>{{ optionLabel(NEVER_AUDITED_OPTIONS, saved.coverage.never_audited) }}</dd>
+          <dt>Multi-unit engagements</dt>
+          <dd>{{ engagementSentence }}</dd>
+          <dt>Rating overrides</dt>
+          <dd>{{ overrideSentence }}</dd>
+        </dl>
+        <template v-if="saved.coverage_scenarios.length">
+          <h4>Coverage scenarios</h4>
+          <table class="edit-table read-table">
+            <thead>
+              <tr>
+                <th>Scenario</th>
+                <th v-for="r in saved.ratings" :key="r.id" class="num">{{ r.label }}</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="sc in saved.coverage_scenarios" :key="sc.id">
+                <td>{{ sc.name }}</td>
+                <td v-for="r in saved.ratings" :key="r.id" class="num mono">{{ sc.cycle_years[r.id] ?? '—' }}</td>
+                <td><span v-if="sc.active" class="active-note">Default</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="hint">Cycle lengths in years. The plan can switch between scenarios to compare coverage.</p>
+        </template>
+      </section>
+
+      <section class="meth-section">
+        <h3>Vocabulary</h3>
+        <dl class="facts">
+          <dt>Audit opinions</dt>
+          <dd class="chips">
+            <span v-for="o in saved.opinions" :key="o" class="chip">{{ o }}</span>
+            <span class="chip chip--quiet" title="Always offered, for engagements that issue no rating">N/A</span>
+          </dd>
+          <dt>Plan line types</dt>
+          <dd class="chips">
+            <span v-for="t in saved.plan_line_types" :key="t" class="chip">{{ t }}</span>
+          </dd>
+        </dl>
+      </section>
+    </template>
+
+    <!-- Editor: changes are saved as a new version, never over the one in force -->
+    <template v-else>
+      <div class="meth-toolbar">
+        <div>
+          <h2>{{ saved ? `Editing version ${nextVersion}` : 'Set up the methodology' }}</h2>
+          <p class="meth-sub">
+            {{ saved
+              ? `Saving keeps version ${saved.version} in the history; assessments already scored stay on the version they used.`
+              : 'Define how units are scored and rated. Nothing is scored until a version is saved.' }}
+          </p>
+        </div>
+        <div class="meth-toolbar__actions">
+          <Button v-if="saved" label="Cancel" size="small" severity="secondary" text @click="cancelEdit" />
+          <Button
+            label="Check"
+            icon="aw-icon aw-icon-list-checks"
+            size="small"
+            severity="secondary"
+            outlined
+            :loading="validating"
+            @click="runValidate"
+          />
+          <Button
+            :label="`Save as version ${nextVersion}`"
+            icon="aw-icon aw-icon-check"
+            size="small"
+            :loading="saving"
+            @click="saveMethodology"
+          />
+        </div>
       </div>
-      <div class="table-wrap">
+
+      <div v-if="!saved" class="starter-box">
+        <div>
+          <strong>Start from a template</strong>
+          <p>
+            The form below holds a minimal two-group methodology. The weighted-sum starter fills in ten inherent-risk
+            and two control-risk factors, a High/Medium/Low scale and two coverage scenarios, ready to adjust.
+          </p>
+        </div>
+        <Button label="Use the weighted-sum starter" size="small" severity="secondary" outlined @click="loadStarter" />
+      </div>
+
+      <Message v-if="validationErrors.length" severity="error">
+        <ul class="err-list">
+          <li v-for="(err, idx) in validationErrors" :key="idx">
+            <strong>{{ err.field }}:</strong> {{ err.message }}
+          </li>
+        </ul>
+      </Message>
+      <Message v-else-if="validationOk === true" severity="success">
+        The methodology is valid.
+      </Message>
+
+      <section class="meth-section">
+        <h3>General and scoring rules</h3>
+        <div class="form-grid">
+          <label class="field">
+            <span>Name</span>
+            <InputText v-model="draft.name" />
+          </label>
+          <label class="field">
+            <span>Rating rule</span>
+            <Select v-model="draft.rating_rule" :options="RULE_OPTIONS" option-label="label" option-value="value" />
+          </label>
+          <label class="field field--wide">
+            <span>Score formula (group IDs with + − × ÷, round, min, max, abs)</span>
+            <InputText v-model="draft.score_formula" class="mono" placeholder="round(IR * 0.8 + CR * 0.2)" />
+          </label>
+          <label class="field">
+            <span>Never-audited units</span>
+            <Select
+              v-model="draft.coverage.never_audited"
+              :options="NEVER_AUDITED_OPTIONS"
+              option-label="label"
+              option-value="value"
+            />
+          </label>
+          <label class="field">
+            <span>Multi-unit engagements</span>
+            <Select
+              v-model="draft.coverage.engagement_due"
+              :options="ENGAGEMENT_DUE_OPTIONS"
+              option-label="label"
+              option-value="value"
+            />
+          </label>
+          <label class="field">
+            <span>Overrides may move a rating</span>
+            <Select
+              v-model="draft.override.direction"
+              :options="DIRECTION_OPTIONS"
+              option-label="label"
+              option-value="value"
+              :disabled="!draft.override.allowed"
+            />
+          </label>
+          <div class="field-checks">
+            <label class="check-row">
+              <Checkbox v-model="draft.override.allowed" binary />
+              <span>Allow rating overrides</span>
+            </label>
+            <label class="check-row">
+              <Checkbox v-model="draft.override.justification_required" binary :disabled="!draft.override.allowed" />
+              <span>Require a justification</span>
+            </label>
+          </div>
+          <div class="field field--wide">
+            <span>Audit opinions, best first (N/A is always offered)</span>
+            <PlanChipList v-model="draft.opinions" label="Audit opinions" placeholder="Add an opinion" />
+          </div>
+          <div class="field field--wide">
+            <span>Plan line types</span>
+            <PlanChipList v-model="draft.plan_line_types" label="Plan line types" placeholder="Add a type" />
+          </div>
+        </div>
+      </section>
+
+      <section class="meth-section">
+        <div class="section-top">
+          <h3>Factor groups</h3>
+          <Button label="Add group" icon="aw-icon aw-icon-plus" size="small" text severity="secondary" @click="addGroup" />
+        </div>
         <table class="edit-table">
           <thead>
             <tr>
-              <th>Factor ID</th>
-              <th>Group</th>
+              <th>Group ID</th>
               <th>Name</th>
-              <th>Min</th>
-              <th>Max</th>
-              <th>Weight</th>
-              <th>Guidance</th>
+              <th>Combined as</th>
               <th />
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(f, idx) in draft.factors" :key="idx">
-              <td><InputText v-model="f.id" class="w-md" /></td>
+            <tr v-for="(g, idx) in draft.groups" :key="idx">
+              <td><InputText v-model="g.id" class="w-sm" /></td>
+              <td><InputText v-model="g.name" class="w-full" /></td>
+              <td><Select v-model="g.aggregation" :options="AGG_OPTIONS" option-label="label" option-value="value" /></td>
               <td>
-                <Select
-                  v-model="f.group"
-                  :options="draft.groups.map(g => g.id)"
-                  class="w-sm"
-                />
-              </td>
-              <td><InputText v-model="f.name" class="w-lg" /></td>
-              <td><InputNumber v-model="f.scale_min" class="w-xs" :use-grouping="false" /></td>
-              <td><InputNumber v-model="f.scale_max" class="w-xs" :use-grouping="false" /></td>
-              <td><InputNumber v-model="f.weight" class="w-xs" :min-fraction-digits="0" :max-fraction-digits="2" /></td>
-              <td><InputText v-model="f.guidance" class="w-lg" /></td>
-              <td>
-                <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" @click="removeFactor(idx)" />
+                <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" :aria-label="`Remove ${g.name}`" @click="removeGroup(idx)" />
               </td>
             </tr>
           </tbody>
         </table>
-      </div>
-    </section>
 
-    <!-- Ratings -->
-    <section class="meth-section">
-      <div class="section-top">
-        <h3>Rating Scale (highest risk first)</h3>
-        <Button label="Add rating" icon="aw-icon aw-icon-plus" size="small" text @click="addRating" />
-      </div>
-      <table class="edit-table">
-        <thead>
-          <tr>
-            <th>Rating ID</th>
-            <th>Label</th>
-            <th v-if="draft.rating_rule === 'bands'">Min score</th>
-            <th>Cycle years</th>
-            <th>Colour</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(r, idx) in draft.ratings" :key="idx">
-            <td><InputText v-model="r.id" class="w-xs" /></td>
-            <td><InputText v-model="r.label" class="w-md" /></td>
-            <td v-if="draft.rating_rule === 'bands'">
-              <InputNumber v-model="r.min_score" class="w-xs" :use-grouping="false" />
-            </td>
-            <td><InputNumber v-model="r.cycle_years" class="w-xs" :min="1" :use-grouping="false" /></td>
-            <td><InputText v-model="r.colour" class="w-sm" placeholder="#DC2626" /></td>
-            <td>
-              <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" @click="removeRating(idx)" />
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+        <div v-if="weights.length" class="effective-weights">
+          <h4>Effective group weights</h4>
+          <table class="edit-table">
+            <thead>
+              <tr>
+                <th>Group</th>
+                <th class="num">Factors</th>
+                <th class="num">Range</th>
+                <th class="num">Most it adds</th>
+                <th class="num">Share of score</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="w in weights" :key="w.group_id">
+                <td><span class="mono">{{ w.group_id }}</span> {{ w.name }}</td>
+                <td class="num mono">{{ w.factor_count }}</td>
+                <td class="num mono">{{ w.min_group_value }}–{{ w.max_group_value }}</td>
+                <td class="num mono">{{ w.max_contribution ?? '—' }}</td>
+                <td class="num mono">{{ w.effective_share !== null ? `${(w.effective_share * 100).toFixed(1)}%` : '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-    <!-- Coverage scenarios -->
-    <section class="meth-section">
-      <div class="section-top">
-        <h3>Named Coverage Scenarios</h3>
-        <Button label="Add scenario" icon="aw-icon aw-icon-plus" size="small" text @click="addScenario" />
-      </div>
-      <table v-if="draft.coverage_scenarios.length" class="edit-table">
-        <thead>
-          <tr>
-            <th>Scenario ID</th>
-            <th>Name</th>
-            <th v-for="r in draft.ratings" :key="r.id">{{ r.id }} cycle</th>
-            <th>Default active</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(sc, idx) in draft.coverage_scenarios" :key="idx">
-            <td><InputText v-model="sc.id" class="w-md" /></td>
-            <td><InputText v-model="sc.name" class="w-md" /></td>
-            <td v-for="r in draft.ratings" :key="r.id">
-              <InputNumber v-model="sc.cycle_years[r.id]" class="w-xs" :min="1" :use-grouping="false" />
-            </td>
-            <td><Checkbox v-model="sc.active" binary /></td>
-            <td>
-              <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" @click="removeScenario(idx)" />
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted">No alternative cycle scenarios configured (e.g. 1/2/3 vs 1/3/5).</p>
-    </section>
+      <section class="meth-section">
+        <div class="section-top">
+          <h3>Factors <span class="count-note">{{ draft.factors.length }}</span></h3>
+          <Button label="Add factor" icon="aw-icon aw-icon-plus" size="small" text severity="secondary" @click="addFactor" />
+        </div>
+        <div class="table-wrap">
+          <table class="edit-table">
+            <thead>
+              <tr>
+                <th>Factor ID</th>
+                <th>Group</th>
+                <th>Name</th>
+                <th>Min</th>
+                <th>Max</th>
+                <th>Weight</th>
+                <th>Guidance</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(f, idx) in draft.factors" :key="idx">
+                <td><InputText v-model="f.id" class="w-md" /></td>
+                <td>
+                  <Select
+                    v-model="f.group"
+                    :options="draft.groups.map(g => g.id)"
+                    class="w-sm"
+                  />
+                </td>
+                <td><InputText v-model="f.name" class="w-lg" /></td>
+                <td><InputNumber v-model="f.scale_min" class="w-xs" :use-grouping="false" /></td>
+                <td><InputNumber v-model="f.scale_max" class="w-xs" :use-grouping="false" /></td>
+                <td><InputNumber v-model="f.weight" class="w-xs" :min-fraction-digits="0" :max-fraction-digits="2" /></td>
+                <td><InputText v-model="f.guidance" class="w-lg" /></td>
+                <td>
+                  <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" :aria-label="`Remove ${f.name}`" @click="removeFactor(idx)" />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="meth-section">
+        <div class="section-top">
+          <h3>Rating scale, highest risk first</h3>
+          <Button label="Add rating" icon="aw-icon aw-icon-plus" size="small" text severity="secondary" @click="addRating" />
+        </div>
+        <table class="edit-table">
+          <thead>
+            <tr>
+              <th>Rating ID</th>
+              <th>Label</th>
+              <th v-if="draft.rating_rule === 'bands'">From score</th>
+              <th>Audit every (years)</th>
+              <th>Colour in Excel export</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, idx) in draft.ratings" :key="idx">
+              <td><InputText v-model="r.id" class="w-xs" /></td>
+              <td><InputText v-model="r.label" class="w-md" /></td>
+              <td v-if="draft.rating_rule === 'bands'">
+                <InputNumber v-model="r.min_score" class="w-xs" :use-grouping="false" />
+              </td>
+              <td><InputNumber v-model="r.cycle_years" class="w-xs" :min="1" :use-grouping="false" /></td>
+              <td><InputText v-model="r.colour" class="w-sm mono" placeholder="Optional hex" /></td>
+              <td>
+                <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" :aria-label="`Remove ${r.label}`" @click="removeRating(idx)" />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="meth-section">
+        <div class="section-top">
+          <h3>Coverage scenarios</h3>
+          <Button label="Add scenario" icon="aw-icon aw-icon-plus" size="small" text severity="secondary" @click="addScenario" />
+        </div>
+        <table v-if="draft.coverage_scenarios.length" class="edit-table">
+          <thead>
+            <tr>
+              <th>Scenario ID</th>
+              <th>Name</th>
+              <th v-for="r in draft.ratings" :key="r.id">{{ r.label }} (years)</th>
+              <th>Default</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(sc, idx) in draft.coverage_scenarios" :key="idx">
+              <td><InputText v-model="sc.id" class="w-md" /></td>
+              <td><InputText v-model="sc.name" class="w-md" /></td>
+              <td v-for="r in draft.ratings" :key="r.id">
+                <InputNumber v-model="sc.cycle_years[r.id]" class="w-xs" :min="1" :use-grouping="false" />
+              </td>
+              <td><Checkbox v-model="sc.active" binary /></td>
+              <td>
+                <Button icon="aw-icon aw-icon-trash-2" severity="danger" text size="small" :aria-label="`Remove ${sc.name}`" @click="removeScenario(idx)" />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="hint">No alternative cycles yet, such as 1/2/3 years beside 1/3/5.</p>
+      </section>
+    </template>
 
     <!-- Version history -->
     <section v-if="payload.versions.length" class="meth-section">
-      <h3>Version History</h3>
-      <table class="edit-table">
+      <h3>Version history</h3>
+      <table class="edit-table read-table">
         <thead>
           <tr>
             <th>Version</th>
             <th>Name</th>
-            <th>Rule</th>
-            <th>Factors</th>
+            <th>Rating rule</th>
+            <th class="num">Factors</th>
             <th>Saved</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="v in payload.versions" :key="v.version">
-            <td><strong>v{{ v.version }}</strong></td>
+            <td class="mono">{{ v.version }}</td>
             <td>{{ v.name }}</td>
-            <td>{{ v.rating_rule }}</td>
-            <td>{{ v.factor_count }}</td>
-            <td>{{ v.updated_at || '—' }}</td>
+            <td>{{ optionLabel(RULE_OPTIONS, v.rating_rule) }}</td>
+            <td class="num mono">{{ v.factor_count }}</td>
+            <td>{{ planDate(v.updated_at) }}<template v-if="v.updated_by"> · {{ v.updated_by }}</template></td>
           </tr>
         </tbody>
       </table>
@@ -524,62 +806,182 @@ function removeScenario(idx: number) {
 .meth-panel {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: var(--aw-space-4);
 }
 
 .meth-toolbar {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-.meth-toolbar__left,
-.meth-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  gap: var(--aw-space-3);
 }
 
 .meth-toolbar h2 {
   margin: 0;
   font-size: var(--aw-text-lg);
+  color: var(--aw-ink-strong);
+}
+
+.meth-sub {
+  margin: 0.2rem 0 0;
+  color: var(--aw-muted);
+  font-size: var(--aw-text-sm);
+  max-width: var(--aw-measure);
+}
+
+.meth-toolbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--aw-space-2);
 }
 
 .meth-section {
-  padding: 1rem 1.1rem;
-  border: 1px solid var(--aw-border);
+  padding: var(--aw-space-4);
   border-radius: var(--aw-radius-surface);
   background: var(--aw-panel);
 }
 
 .meth-section h3 {
-  margin: 0 0 0.75rem;
-  font-size: var(--aw-text-md);
+  margin: 0 0 var(--aw-space-3);
+  font-size: var(--aw-text-base);
+  font-weight: 650;
+  color: var(--aw-ink-strong);
 }
 
 .meth-section h4 {
-  margin: 0.9rem 0 0.45rem;
+  margin: var(--aw-space-4) 0 var(--aw-space-2);
   font-size: var(--aw-text-sm);
+  font-weight: 600;
+  color: var(--aw-ink-soft);
+}
+
+.count-note {
+  margin-left: 0.25rem;
   color: var(--aw-muted);
+  font-weight: 500;
 }
 
 .section-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 0.5rem;
+  margin-bottom: var(--aw-space-2);
 }
 
 .section-top h3 {
   margin: 0;
 }
 
+.facts {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: 0.55rem var(--aw-space-4);
+  margin: 0 0 var(--aw-space-3);
+  font-size: var(--aw-text-sm);
+}
+
+.facts:last-child {
+  margin-bottom: 0;
+}
+
+.facts dt {
+  color: var(--aw-muted);
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 0;
+  color: var(--aw-ink);
+}
+
+.formula {
+  font-family: var(--aw-font-mono);
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  background: var(--aw-raised);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.chip {
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  background: var(--aw-raised);
+  font-size: var(--aw-text-sm);
+}
+
+.chip--quiet {
+  color: var(--aw-muted);
+  border: 1px dashed var(--aw-border-strong);
+  background: transparent;
+}
+
+.rating-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6rem;
+  margin-right: 0.35rem;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: var(--aw-text-xs);
+  font-weight: 650;
+}
+
+.active-note {
+  color: var(--aw-teal);
+  font-size: var(--aw-text-xs);
+  font-weight: 600;
+}
+
+.group-row td {
+  padding-top: var(--aw-space-3);
+  color: var(--aw-ink-soft);
+  font-weight: 600;
+  font-size: var(--aw-text-xs);
+}
+
+.muted-cell {
+  color: var(--aw-ink-soft);
+}
+
+.matrix-table {
+  width: auto;
+}
+
+.matrix-table th,
+.matrix-table td {
+  text-align: center;
+}
+
+.starter-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--aw-space-3);
+  padding: var(--aw-space-3) var(--aw-space-4);
+  border: 1px dashed var(--aw-border-strong);
+  border-radius: var(--aw-radius-surface);
+  font-size: var(--aw-text-sm);
+}
+
+.starter-box p {
+  margin: 0.2rem 0 0;
+  color: var(--aw-ink-soft);
+  max-width: var(--aw-measure);
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 0.75rem;
+  gap: var(--aw-space-3);
 }
 
 .field {
@@ -588,6 +990,7 @@ function removeScenario(idx: number) {
   gap: 0.25rem;
   font-size: var(--aw-text-xs);
   color: var(--aw-muted);
+  font-weight: 600;
 }
 
 .field--wide {
@@ -626,10 +1029,30 @@ function removeScenario(idx: number) {
   vertical-align: middle;
 }
 
+.read-table td {
+  padding: 0.5rem 0.5rem;
+  vertical-align: top;
+}
+
 .edit-table th {
   font-size: var(--aw-text-xs);
   color: var(--aw-muted);
   font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.edit-table tbody tr:last-child > td {
+  border-bottom: none;
+}
+
+.num {
+  text-align: right !important;
+}
+
+.mono {
+  font-family: var(--aw-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .w-xs { width: 4.5rem; }
@@ -644,8 +1067,8 @@ function removeScenario(idx: number) {
   font-size: var(--aw-text-sm);
 }
 
-.muted {
-  margin: 0;
+.hint {
+  margin: var(--aw-space-2) 0 0;
   color: var(--aw-muted);
   font-size: var(--aw-text-sm);
 }

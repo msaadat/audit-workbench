@@ -8,9 +8,11 @@ import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import Tag from 'primevue/tag'
+import type { MenuItem } from 'primevue/menuitem'
 
 import { api } from '../api'
+import UiOverflowMenu from '../components/ui/UiOverflowMenu.vue'
+import { planDate } from '../components/plan/planFormat'
 import type { WorkspaceSummary } from '../types'
 import type {
   PlanAssessment,
@@ -57,6 +59,18 @@ const newAsOf = ref('')
 const carryFromYear = ref<number | null>(null)
 const creatingYear = ref(false)
 
+// Approve (lock) confirmation
+const showApprove = ref(false)
+const approving = ref(false)
+
+// The year is approved by locking it: scores freeze and the plan as it stands
+// becomes the baseline later amendments are measured against. It is the page's
+// one next step, so it is the one filled button, and it is not offered while
+// the methodology is open, where saving a version is the step.
+const canApprove = computed(
+  () => Boolean(assessment.value && !assessment.value.locked && activeTab.value !== 'methodology'),
+)
+
 // Unlock dialog
 const showUnlock = ref(false)
 const unlockReason = ref('')
@@ -97,6 +111,48 @@ const carryOptions = computed(() => [
   ...assessments.value.map(a => ({ label: `Carry forward from ${a.year}`, value: a.year })),
 ])
 
+function defaultTabForStage(
+  meth: PlanMethodologyPayload['methodology'],
+  assess: PlanAssessment | null,
+): PlanTab {
+  if (!meth) return 'methodology'
+  if (!assess || assess.units.length === 0) return 'grid'
+  const hasScoredUnit = assess.units.some(u => u.in_scope && u.final_rating !== null)
+  if (!hasScoredUnit) return 'grid'
+  return 'plan'
+}
+
+const topbarMenuItems = computed<MenuItem[]>(() => {
+  const items: MenuItem[] = []
+  if (methPayload.value.methodology) {
+    items.push({
+      label: 'New assessment year',
+      icon: 'aw-icon aw-icon-plus',
+      command: () => openNewYearDialog(),
+    })
+  }
+  items.push({
+    label: 'Download blank template (.xlsx)',
+    icon: 'aw-icon aw-icon-file-spreadsheet',
+    command: () => downloadTemplate(),
+  })
+  if (methPayload.value.methodology) {
+    items.push({
+      label: assessment.value ? `Export ${assessment.value.year} (.xlsx)` : 'Export methodology (.xlsx)',
+      icon: 'aw-icon aw-icon-download',
+      command: () => exportWorkbook(),
+    })
+  }
+  if (assessment.value && assessment.value.locked) {
+    items.push({
+      label: `Unlock ${assessment.value.year} assessment`,
+      icon: 'aw-icon aw-icon-lock-open',
+      command: () => { showUnlock.value = true },
+    })
+  }
+  return items
+})
+
 async function loadWorkspace() {
   loading.value = true
   try {
@@ -117,18 +173,22 @@ async function loadWorkspace() {
     assessments.value = list.assessments
 
     if (!meth.methodology) {
-      activeTab.value = 'methodology'
       selectedYear.value = null
       assessment.value = null
+      dashboard.value = null
+      activeTab.value = 'methodology'
     } else if (list.assessments.length > 0) {
       const keep = selectedYear.value && list.assessments.some(a => a.year === selectedYear.value)
         ? selectedYear.value
         : list.assessments[0].year
       selectedYear.value = keep
       await loadAssessment(keep)
+      activeTab.value = defaultTabForStage(meth.methodology, assessment.value)
     } else {
       selectedYear.value = null
       assessment.value = null
+      dashboard.value = null
+      activeTab.value = 'grid'
     }
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Failed to load audit plan', detail: String(error), life: 5000 })
@@ -229,12 +289,16 @@ async function createYear() {
 
 async function lockYear() {
   if (!selectedYear.value) return
+  approving.value = true
   try {
     const updated = await api.post<PlanAssessment>(`/api/plan/${props.id}/assessments/${selectedYear.value}/lock`, {})
     onAssessmentUpdated(updated)
-    toast.add({ severity: 'success', summary: `${selectedYear.value} locked`, life: 3000 })
+    showApprove.value = false
+    toast.add({ severity: 'success', summary: `${selectedYear.value} plan approved and locked`, life: 3000 })
   } catch (error) {
-    toast.add({ severity: 'error', summary: 'Lock failed', detail: String(error), life: 5000 })
+    toast.add({ severity: 'error', summary: 'Could not approve the plan', detail: String(error), life: 5000 })
+  } finally {
+    approving.value = false
   }
 }
 
@@ -391,7 +455,14 @@ onMounted(loadWorkspace)
         <div>
           <div class="plan-title-row">
             <h1>{{ workspace?.name || 'Audit plan' }}</h1>
-            <Tag v-if="assessment?.locked" value="Locked" severity="contrast" />
+            <span
+              v-if="assessment?.locked"
+              class="approved-state"
+              :title="assessment.locked_by ? `Locked by ${assessment.locked_by}` : undefined"
+            >
+              <i class="aw-icon aw-icon-lock" aria-hidden="true" />
+              Approved{{ assessment.locked_at ? ` ${planDate(assessment.locked_at)}` : '' }}
+            </span>
           </div>
           <p v-if="workspace?.description" class="plan-sub">{{ workspace.description }}</p>
         </div>
@@ -405,32 +476,15 @@ onMounted(loadWorkspace)
           option-label="label"
           option-value="value"
           placeholder="Select year"
+          size="small"
           class="year-select"
         />
         <Button
+          v-if="methPayload.methodology && !yearOptions.length"
           label="New year"
           icon="aw-icon aw-icon-plus"
           size="small"
-          :disabled="!methPayload.methodology"
           @click="openNewYearDialog"
-        />
-        <Button
-          v-if="assessment && !assessment.locked"
-          label="Lock year"
-          icon="aw-icon aw-icon-lock"
-          size="small"
-          severity="secondary"
-          outlined
-          @click="lockYear"
-        />
-        <Button
-          v-if="assessment && assessment.locked"
-          label="Unlock"
-          icon="aw-icon aw-icon-lock-open"
-          size="small"
-          severity="secondary"
-          outlined
-          @click="showUnlock = true"
         />
         <Button
           label="Import .xlsx"
@@ -440,14 +494,13 @@ onMounted(loadWorkspace)
           outlined
           @click="openImportDialog"
         />
+        <UiOverflowMenu :items="topbarMenuItems" tooltip="More plan actions" />
         <Button
-          label="Export .xlsx"
-          icon="aw-icon aw-icon-download"
+          v-if="canApprove"
+          :label="`Approve ${assessment!.year} plan`"
+          icon="aw-icon aw-icon-lock"
           size="small"
-          severity="secondary"
-          outlined
-          :disabled="!methPayload.methodology"
-          @click="exportWorkbook"
+          @click="showApprove = true"
         />
       </div>
     </div>
@@ -477,14 +530,30 @@ onMounted(loadWorkspace)
     <div class="plan-tabs">
       <button
         type="button"
+        data-tab="plan"
+        class="plan-tab"
+        :class="{ 'plan-tab--active': activeTab === 'plan' }"
+        @click="activeTab = 'plan'"
+      >
+        Plan
+        <span v-if="dashboard" class="tab-count">
+          {{ dashboard.headline.completed_total }}/{{ dashboard.headline.planned_lines }}
+        </span>
+        <span v-else-if="assessment" class="tab-count">{{ assessment.summary.planned_lines }}</span>
+      </button>
+      <button
+        type="button"
+        data-tab="grid"
         class="plan-tab"
         :class="{ 'plan-tab--active': activeTab === 'grid' }"
         @click="activeTab = 'grid'"
       >
-        Assessment grid
+        Assessment
+        <span v-if="assessment?.summary.in_scope_units" class="tab-count">{{ assessment.summary.in_scope_units }}</span>
       </button>
       <button
         type="button"
+        data-tab="drivers"
         class="plan-tab"
         :class="{ 'plan-tab--active': activeTab === 'drivers' }"
         @click="activeTab = 'drivers'"
@@ -494,15 +563,7 @@ onMounted(loadWorkspace)
       </button>
       <button
         type="button"
-        class="plan-tab"
-        :class="{ 'plan-tab--active': activeTab === 'plan' }"
-        @click="activeTab = 'plan'"
-      >
-        Plan
-        <span v-if="assessment" class="tab-count">{{ assessment.summary.planned_lines }}</span>
-      </button>
-      <button
-        type="button"
+        data-tab="methodology"
         class="plan-tab"
         :class="{ 'plan-tab--active': activeTab === 'methodology' }"
         @click="activeTab = 'methodology'"
@@ -512,6 +573,7 @@ onMounted(loadWorkspace)
       </button>
       <button
         type="button"
+        data-tab="changes"
         class="plan-tab"
         :class="{ 'plan-tab--active': activeTab === 'changes' }"
         @click="activeTab = 'changes'"
@@ -570,13 +632,21 @@ onMounted(loadWorkspace)
         />
       </div>
 
-      <PlanDriversPanel
-        v-else-if="activeTab === 'drivers'"
-        :workspace-id="id"
-        :assessment="assessment"
-        :documents="workspaceDocs"
-        @updated="onAssessmentUpdated"
-      />
+      <div v-else-if="activeTab === 'drivers'" class="grid-stack">
+        <PlanRevisionBox
+          :workspace-id="id"
+          :year="assessment.year"
+          :locked="assessment.locked"
+          :documents="workspaceDocs"
+          @committed="refreshAll"
+        />
+        <PlanDriversPanel
+          :workspace-id="id"
+          :assessment="assessment"
+          :documents="workspaceDocs"
+          @updated="onAssessmentUpdated"
+        />
+      </div>
 
       <PlanLinesPanel
         v-else-if="activeTab === 'plan'"
@@ -591,6 +661,8 @@ onMounted(loadWorkspace)
       <PlanChangesPanel
         v-else-if="activeTab === 'changes'"
         :changes="changes"
+        :assessment="assessment"
+        :dashboard="dashboard"
       />
     </div>
 
@@ -618,6 +690,27 @@ onMounted(loadWorkspace)
       <template #footer>
         <Button label="Cancel" severity="secondary" outlined @click="showNewYear = false" />
         <Button label="Create year" :loading="creatingYear" @click="createYear" />
+      </template>
+    </Dialog>
+
+    <!-- Approve (lock) dialog -->
+    <Dialog
+      v-model:visible="showApprove"
+      :header="`Approve the ${assessment?.year ?? ''} plan`"
+      modal
+      :style="{ width: '28rem' }"
+    >
+      <div class="dialog-form">
+        <p class="dialog-hint">
+          Approving locks the {{ assessment?.year }} assessment. Scores and ratings freeze, and the plan as it stands
+          ({{ assessment?.summary.planned_lines ?? 0 }} lines) becomes the approved baseline. Later changes to the plan
+          are recorded as amendments against it.
+        </p>
+        <p class="dialog-hint">You can unlock the year again, with a reason that is kept in the change log.</p>
+      </div>
+      <template #footer>
+        <Button label="Cancel" severity="secondary" outlined @click="showApprove = false" />
+        <Button label="Approve and lock" icon="aw-icon aw-icon-lock" :loading="approving" @click="lockYear" />
       </template>
     </Dialog>
 
@@ -822,6 +915,19 @@ onMounted(loadWorkspace)
   font-size: var(--aw-text-xl);
 }
 
+.approved-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--aw-ink-soft);
+  font-size: var(--aw-text-sm);
+  font-weight: 500;
+}
+
+.approved-state .aw-icon {
+  color: var(--aw-muted);
+}
+
 .plan-sub {
   margin: 0.15rem 0 0;
   color: var(--aw-muted);
@@ -885,7 +991,7 @@ onMounted(loadWorkspace)
 .tab-count {
   padding: 0.05rem 0.4rem;
   border-radius: 999px;
-  background: var(--aw-panel-alt, var(--aw-teal-soft));
+  background: var(--aw-raised);
   font-size: var(--aw-text-xs);
 }
 
@@ -977,7 +1083,7 @@ onMounted(loadWorkspace)
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--aw-border);
   border-radius: var(--aw-radius-control);
-  background: var(--aw-panel-alt, #f6f8fb);
+  background: var(--aw-raised);
   font-size: var(--aw-text-xs);
   color: var(--aw-muted);
 }

@@ -26,6 +26,7 @@ const toast = useToast()
 
 const instruction = ref('')
 const selectedDocs = ref<string[]>([])
+const expanded = ref(false)
 const submitting = ref(false)
 const deciding = ref(false)
 const activeRun = ref<PlanRevisionRun | null>(null)
@@ -46,6 +47,14 @@ const docOptions = computed(() =>
 
 const isRunning = computed(() =>
   activeRun.value !== null && inFlight(activeRun.value.status),
+)
+
+const isOpen = computed(() =>
+  expanded.value
+  || isRunning.value
+  || Boolean(activeRun.value)
+  || Boolean(instruction.value.trim())
+  || selectedDocs.value.length > 0,
 )
 
 const pendingItems = computed<PlanApprovalItem[]>(() =>
@@ -195,38 +204,69 @@ onUnmounted(stopPolling)
 </script>
 
 <template>
-  <div class="revision-box">
-    <div class="revision-input-row">
-      <div class="revision-prompt">
-        <label class="prompt-label">What changed this year?</label>
-        <Textarea
-          v-model="instruction"
-          rows="2"
-          :disabled="locked || submitting || isRunning"
-          placeholder="e.g. Branch network grew by 20% (1,482 to 1,818) and headcount rose from 19.8k to 23.8k. Or: Rescore Basel Unit; key staff have left."
-        />
+  <div class="revision-box" :class="{ 'revision-box--compact': !isOpen }">
+    <button
+      v-if="!isOpen"
+      type="button"
+      class="revision-compact-bar"
+      :disabled="locked"
+      @click="expanded = true"
+    >
+      <span class="compact-icon" aria-hidden="true"><i class="aw-icon aw-icon-sparkles" /></span>
+      <span class="compact-text">
+        <span class="compact-title">What changed this year?</span>
+        <span class="compact-hint">
+          {{ locked
+            ? 'The year is locked. Unlock it to propose score revisions.'
+            : 'Describe a change, or attach a strategy or regulatory document, and the assistant proposes score and driver updates for you to review.' }}
+        </span>
+      </span>
+      <span v-if="!locked" class="compact-cta">Describe a change</span>
+    </button>
+
+    <template v-else>
+      <div class="revision-input-row">
+        <div class="revision-prompt">
+          <div class="prompt-head">
+            <label class="prompt-label">What changed this year?</label>
+            <Button
+              v-if="!isRunning && activeRun?.status !== 'awaiting_approval'"
+              icon="aw-icon aw-icon-chevron-up"
+              size="small"
+              text
+              severity="secondary"
+              aria-label="Collapse"
+              @click="expanded = false; instruction = ''; selectedDocs = []"
+            />
+          </div>
+          <Textarea
+            v-model="instruction"
+            rows="2"
+            :disabled="locked || submitting || isRunning"
+            placeholder="e.g. Branch network grew by 20% (1,482 to 1,818) and headcount rose from 19.8k to 23.8k. Or: Rescore Basel Unit; key staff have left."
+          />
+        </div>
+        <div class="revision-controls">
+          <MultiSelect
+            v-if="docOptions.length"
+            v-model="selectedDocs"
+            :options="docOptions"
+            option-label="label"
+            option-value="value"
+            placeholder="Attach documents"
+            :disabled="locked || submitting || isRunning"
+            class="doc-picker"
+          />
+          <Button
+            label="Propose changes"
+            icon="aw-icon aw-icon-sparkles"
+            size="small"
+            :loading="submitting || isRunning"
+            :disabled="locked || !instruction.trim() || isRunning"
+            @click="startRevision"
+          />
+        </div>
       </div>
-      <div class="revision-controls">
-        <MultiSelect
-          v-if="docOptions.length"
-          v-model="selectedDocs"
-          :options="docOptions"
-          option-label="label"
-          option-value="value"
-          placeholder="Attach documents"
-          :disabled="locked || submitting || isRunning"
-          class="doc-picker"
-        />
-        <Button
-          label="Propose changes"
-          icon="aw-icon aw-icon-sparkles"
-          size="small"
-          :loading="submitting || isRunning"
-          :disabled="locked || !instruction.trim() || isRunning"
-          @click="startRevision"
-        />
-      </div>
-    </div>
 
     <!-- Running indicator -->
     <Message v-if="isRunning" severity="info">
@@ -347,6 +387,7 @@ onUnmounted(stopPolling)
       {{ activeRun.committed.units_updated?.length ?? 0 }} unit(s)).
       <Button label="Dismiss" size="small" text @click="dismissCompleted" />
     </Message>
+    </template>
   </div>
 </template>
 
@@ -446,7 +487,7 @@ onUnmounted(stopPolling)
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--aw-border);
   border-radius: var(--aw-radius-control);
-  background: var(--aw-panel-alt, #f6f8fb);
+  background: var(--aw-raised);
 }
 
 .proposal-item__body {
@@ -486,5 +527,92 @@ onUnmounted(stopPolling)
 .muted {
   color: var(--aw-muted);
   font-size: var(--aw-text-xs);
+}
+
+.revision-box--compact {
+  padding: 0;
+  border-color: var(--aw-teal-line);
+  background: var(--aw-teal-soft);
+}
+
+.revision-compact-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  width: 100%;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  padding: 0.85rem 1rem;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  color: var(--aw-ink);
+}
+
+.revision-compact-bar:disabled {
+  cursor: default;
+}
+
+.revision-box--compact:has(.revision-compact-bar:disabled) {
+  border-color: var(--aw-border);
+  background: var(--aw-panel);
+}
+
+.compact-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 999px;
+  background: var(--aw-panel);
+  color: var(--aw-teal);
+  font-size: 1.05rem;
+}
+
+.revision-compact-bar:disabled .compact-icon {
+  background: var(--aw-raised);
+  color: var(--aw-muted);
+}
+
+.compact-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 0.15rem;
+}
+
+.compact-title {
+  font-weight: 650;
+  font-size: var(--aw-text-base);
+  color: var(--aw-ink-strong);
+}
+
+.compact-hint {
+  font-size: var(--aw-text-sm);
+  color: var(--aw-ink-soft);
+}
+
+.compact-cta {
+  flex: none;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid var(--aw-teal-line);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-panel);
+  color: var(--aw-teal);
+  font-size: var(--aw-text-sm);
+  font-weight: 600;
+}
+
+.revision-compact-bar:hover:not(:disabled) .compact-cta {
+  border-color: var(--aw-teal);
+}
+
+.prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 </style>

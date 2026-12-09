@@ -147,7 +147,7 @@ describe('PlanWorkspaceView', () => {
     })
   })
 
-  it('loads assessment grid, switches to Plan and Methodology tabs', async () => {
+  it('lands on Plan dashboard when setup is complete, supports grouped columns and At a glance view', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url === '/api/workspaces/ws_plan1') {
         return { id: 'ws_plan1', revision: 1, name: 'FM Audit Plan', description: 'Annual universe', created: '2026-01-01', tables: [] }
@@ -230,23 +230,95 @@ describe('PlanWorkspaceView', () => {
     })
     await flushPromises()
 
+    // Stage 3 (methodology + scored universe): lands directly on Plan dashboard
     expect(wrapper.text()).toContain('FM Audit Plan')
-    expect(wrapper.text()).toContain('Regulatory Reporting')
-    expect(wrapper.text()).toContain('What changed this year?')
-
-    // Switch to Top-down tab
-    const tabs = wrapper.findAll('button.plan-tab')
-    await tabs[1].trigger('click')
-    expect(wrapper.text()).toContain('Top-down risk drivers')
-
-    // Switch to Plan dashboard tab
-    await tabs[2].trigger('click')
     expect(wrapper.text()).toContain('Finance Audit')
     expect(wrapper.text()).toContain('Progress by risk rating')
     expect(wrapper.text()).toContain('Universe coverage & heat list')
 
-    // Switch to Methodology tab
-    await tabs[3].trigger('click')
+    // Switch to Assessment tab
+    await wrapper.find('button[data-tab="grid"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Regulatory Reporting')
+    expect(wrapper.text()).toContain('What changed this year?')
+
+    // Columns are grouped by default (individual factor headers hidden)
+    expect(wrapper.findAll('th.factor-hdr').length).toBe(0)
+    // Expand all factors reveals Materiality & Control Env
+    const expandBtn = wrapper.findAll('button').find(b => b.text().includes('Expand all factors'))
+    expect(expandBtn).toBeDefined()
+    await expandBtn!.trigger('click')
+    expect(wrapper.findAll('th.factor-hdr').length).toBe(2)
+
+    // Switch to At a glance BOD universe view
+    const glanceBtn = wrapper.findAll('button.view-switch__btn').find(b => b.text().includes('At a glance'))
+    expect(glanceBtn).toBeDefined()
+    await glanceBtn!.trigger('click')
+    expect(wrapper.text()).toContain('Planned for 2026')
+    expect(wrapper.text()).toContain('Covered in 2025')
+    expect(wrapper.text()).toContain('Planned for subsequent years')
+    expect(wrapper.text()).toContain('Regulatory Reporting')
+
+    // Switch to Top-down & Methodology tabs
+    await wrapper.find('button[data-tab="drivers"]').trigger('click')
+    expect(wrapper.text()).toContain('Top-down risk drivers')
+    await wrapper.find('button[data-tab="methodology"]').trigger('click')
+    // The methodology opens as a read view in plain words...
+    expect(wrapper.text()).toContain('Share of score')
+    expect(wrapper.text()).toContain('Score bands')
+    expect(wrapper.text()).not.toContain('Effective group weights')
+    // ...and editing starts a new version rather than changing the one in force.
+    const editBtn = wrapper.findAll('button').find(b => b.text().includes('Edit as new version'))
+    expect(editBtn).toBeDefined()
+    await editBtn!.trigger('click')
     expect(wrapper.text()).toContain('Effective group weights')
+    expect(wrapper.text()).toContain('Save as version 2')
+  })
+
+  it('lands on Methodology when no methodology exists', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/workspaces/ws_empty') {
+        return { id: 'ws_empty', revision: 0, name: 'Empty Plan', description: '', created: '2026-01-01', tables: [] }
+      }
+      if (url === '/api/workspaces/ws_empty/documents') return { items: [] }
+      if (url === '/api/plan/ws_empty/methodology') return { methodology: null, effective_weights: [], versions: [] }
+      if (url === '/api/plan/ws_empty/assessments') return { assessments: [] }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    const w1 = mount(PlanWorkspaceView, {
+      props: { id: 'ws_empty' },
+      global: { plugins: [PrimeVue, ToastService] },
+    })
+    await flushPromises()
+    expect(w1.find('button[data-tab="methodology"]').classes()).toContain('plan-tab--active')
+  })
+
+  it('lands on Assessment grid when methodology exists but universe is empty', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/workspaces/ws_nounits') {
+        return { id: 'ws_nounits', revision: 1, name: 'No Units Plan', description: '', created: '2026-01-01', tables: [] }
+      }
+      if (url === '/api/workspaces/ws_nounits/documents') return { items: [] }
+      if (url === '/api/plan/ws_nounits/methodology') return SAMPLE_METH
+      if (url === '/api/plan/ws_nounits/assessments') {
+        return {
+          assessments: [
+            { year: 2026, as_of: '2025-12-15', methodology_version: 1, carried_from_year: null, locked: false, locked_at: null, summary: { ...SAMPLE_ASSESSMENT.summary, total_units: 0, in_scope_units: 0 } },
+          ],
+        }
+      }
+      if (url === '/api/plan/ws_nounits/assessments/2026') return { ...SAMPLE_ASSESSMENT, units: [], plan_lines: [] }
+      if (url === '/api/plan/ws_nounits/assessments/2026/dashboard') return null
+      if (url === '/api/plan/ws_nounits/assessments/2026/scenarios') return { scenarios: [] }
+      if (url === '/api/plan/ws_nounits/assessments/2026/changes') return { changes: [] }
+      if (url === '/api/plan/ws_nounits/assessments/2026/revisions') return { revisions: [] }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    const w2 = mount(PlanWorkspaceView, {
+      props: { id: 'ws_nounits' },
+      global: { plugins: [PrimeVue, ToastService] },
+    })
+    await flushPromises()
+    expect(w2.find('button[data-tab="grid"]').classes()).toContain('plan-tab--active')
   })
 })
