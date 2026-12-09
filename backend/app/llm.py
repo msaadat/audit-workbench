@@ -634,6 +634,17 @@ def _vision_status_fields() -> dict:
         }
 
 
+def _web_research_status_fields() -> dict:
+    from . import web_research
+
+    info = web_research.status()
+    return {
+        "web_research_enabled": info["enabled"],
+        "web_research_active": info["active"],
+        "web_research_provider": info["provider"],
+    }
+
+
 def status() -> dict:
     """What the frontend needs to decide whether to offer the assistant."""
     try:
@@ -648,6 +659,7 @@ def status() -> dict:
             "providers": assistant_settings.provider_options(),
             "error": str(error),
             **_vision_status_fields(),
+            **_web_research_status_fields(),
         }
     return {
         "configured": bool(settings.api_key),
@@ -658,6 +670,7 @@ def status() -> dict:
         "base_url": settings.base_url,
         "providers": assistant_settings.provider_options(),
         **_vision_status_fields(),
+        **_web_research_status_fields(),
     }
 
 

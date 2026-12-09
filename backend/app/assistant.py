@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 import polars as pl
 
-from . import analysis_results, analytics, apm_analytics, debug_store, document_context as document_context_module, document_search, documents, explore, llm, model_context, sandbox, tooling
+from . import analysis_results, analytics, apm_analytics, debug_store, document_context as document_context_module, document_search, documents, explore, llm, model_context, sandbox, tooling, web_research
 from .audit_plan import assistant_read as plan_read
 from .workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, WorkspaceError
 
@@ -445,6 +445,7 @@ _TOOL_SCHEMAS = [
             },
         },
     },
+    *web_research.WEB_TOOL_SCHEMAS,
 ]
 
 
@@ -472,6 +473,8 @@ _TOOL_HANDLERS = {
     "query_table": "query_table",
     "run_analytics": "run_analytics",
     "run_python": "run_python",
+    "web_search": "web_search",
+    "fetch_webpage": "fetch_webpage",
 }
 
 READ_TOOLS = tuple(
@@ -627,6 +630,8 @@ class _Session:
         self.steps: list[dict] = []
         self.step_details: list[dict] = []
         self._handoff_entries: list[dict] = []
+        self._web_searches: int = 0
+        self._web_fetches: int = 0
         # The action planner's artifact reads, minus the operations block: this
         # session answers questions and hands work over as a brief, so the
         # action vocabulary is one it cannot spend. The empty catalog is what
@@ -1374,11 +1379,23 @@ class _Session:
         self.handed_off = True
         return dict(self.started_run), None
 
+    def web_search(self, args: dict):
+        if self._web_searches >= 8:
+            raise WorkspaceError("Web search limit (8) reached for this turn. Synthesize what you have gathered.")
+        self._web_searches += 1
+        return web_research.dispatch_web_tool("web_search", args), None
+
+    def fetch_webpage(self, args: dict):
+        if self._web_fetches >= 8:
+            raise WorkspaceError("Webpage fetch limit (8) reached for this turn. Synthesize what you have gathered.")
+        self._web_fetches += 1
+        return web_research.dispatch_web_tool("fetch_webpage", args), None
+
     def dispatch(self, name: str, args: dict):
         if getattr(self.workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND:
             if name in plan_read.PLAN_READ_TOOL_NAMES:
                 return plan_read.dispatch_plan_read(self.workspace, name, args), None
-            if name in {"search_documents", "read_document", "get_latest_run"}:
+            if name in {"search_documents", "read_document", "get_latest_run", *web_research.WEB_TOOL_NAMES}:
                 definition = READ_TOOL_REGISTRY.get(name)
                 if definition is not None:
                     return getattr(self, definition.handler)(args)
@@ -1474,6 +1491,10 @@ Rules:
 - Use list_plan_units to search or filter the universe (by business group, rating, coverage, due/changed flags) and get_unit_details for one unit's complete factor scores, rationale, override, history, drivers, and change log.
 - Use list_top_down_drivers and list_plan_changes for top-down risk context and audit trails.
 - Use search_documents / read_document for uploaded strategy papers, regulatory circulars, or policies.
+- When web_search and fetch_webpage are available, use them to research external macroeconomic, central-bank, regulatory, or industry developments — never include confidential client names, internal figures, or private workspace data in search queries. Always cite retrieved dates and source URLs.
+- IMPORTANT routing rule when the auditor asks to change the workspace:
+  - If the request requires external web research (e.g. macroeconomic analysis, monetary policy, FX, regulatory changes) and adding/updating top-down drivers or rescoring units, ALWAYS call take_action (the steering agent, which has web_search, fetch_webpage, save_research_note, and direct plan actions) rather than start_command('revise_risk') directly (the one-shot revision workflow has no web search tools).
+  - Reserve start_command('revise_risk') for requests that already supply all facts in the auditor's message or uploaded workspace documents.
 - Give concise, grounded answers with exact figures and unit/engagement names from the tools. Never claim to have changed the plan unless a mutating tool reports that it did.
 
 Workspace manifest:
@@ -1575,12 +1596,13 @@ _TOOL_DISPLAY_LABELS = {
     "start_command": "Starting workflow",
     "take_action": "Handing off to agent",
     **plan_read.PLAN_TOOL_LABELS,
+    **web_research.WEB_TOOL_LABELS,
 }
 
 
 def _describe_tool_step(name: str, args: dict) -> str:
     base = _TOOL_DISPLAY_LABELS.get(name, name.replace("_", " ").capitalize())
-    for key in ("ref", "table", "area", "document_type", "command_id", "query", "pattern"):
+    for key in ("ref", "table", "area", "document_type", "command_id", "query", "url", "pattern"):
         value = str(args.get(key) or "").strip()
         if value:
             clipped = value if len(value) <= 48 else value[:47] + "…"
@@ -1682,14 +1704,23 @@ def ask(
     session = _Session(workspace, chat_id=chat_id, commander=commander)
     command_schemas = _command_schemas(commander)
     is_plan_ws = getattr(workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND
+    web_on = web_research.is_enabled()
     if is_plan_ws:
+        allowed_shared = {"search_documents", "read_document", "get_latest_run"}
+        if web_on:
+            allowed_shared |= set(web_research.WEB_TOOL_NAMES)
         shared_doc_tools = [
             t for t in TOOLS
-            if t.get("function", {}).get("name") in {"search_documents", "read_document", "get_latest_run"}
+            if t.get("function", {}).get("name") in allowed_shared
         ]
         tools = plan_read.PLAN_READ_TOOL_SCHEMAS + shared_doc_tools + command_schemas
     else:
-        tools = TOOLS + command_schemas
+        base_tools = (
+            TOOLS
+            if web_on
+            else [t for t in TOOLS if t.get("function", {}).get("name") not in web_research.WEB_TOOL_NAMES]
+        )
+        tools = base_tools + command_schemas
     manifest_text = json.dumps(workspace_manifest(workspace), separators=(",", ":"))
     system_prompt = (PLAN_SYSTEM_PROMPT if is_plan_ws else SYSTEM_PROMPT) % manifest_text
     if command_schemas:

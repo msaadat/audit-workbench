@@ -149,7 +149,7 @@ class AgentLoop(BaseRunner):
         # workspace read, so it does not trip the read-only nudge; the loop's
         # turn and tool-call budgets still cap it.
         self._read_only_turn_names = (
-            self._read_names - {"run_python"}
+            self._read_names - {"run_python", "web_search", "fetch_webpage"}
         ) | {"describe_action"}
         self._finish: dict | None = None
         # Consecutive turns whose every tool call was a read. Reading is the

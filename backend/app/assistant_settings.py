@@ -174,6 +174,35 @@ def load_temperature() -> float | None:
     return _clean_temperature(_stored_document().get("temperature"))
 
 
+def _clean_bool(value: object, *, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    raise SettingsError("web_research_enabled must be a boolean.")
+
+
+def load_web_research_enabled() -> bool:
+    """Whether external web research (``ddgs``) is enabled. Defaults to ``True``."""
+    override = (os.environ.get("WEB_RESEARCH_ENABLED") or "").strip()
+    if override:
+        # Read on every assistant request: an unreadable value turns research
+        # off rather than failing the request.
+        try:
+            return _clean_bool(override, default=True)
+        except SettingsError:
+            return False
+    stored = _stored_document()
+    if "web_research_enabled" in stored:
+        return _clean_bool(stored.get("web_research_enabled"), default=True)
+    return True
+
+
 def _default_model(provider: str) -> str:
     return str(PROVIDERS[provider]["default_model"])
 
@@ -280,6 +309,10 @@ def save(changes: dict) -> dict:
             stored.pop("temperature", None)
         else:
             stored["temperature"] = temperature
+    if "web_research_enabled" in changes:
+        stored["web_research_enabled"] = _clean_bool(
+            changes.get("web_research_enabled"), default=True
+        )
     if "vision_profile" in changes or "agent_vision" in changes:
         profile = changes.get("vision_profile", changes.get("agent_vision"))
         if profile is None:

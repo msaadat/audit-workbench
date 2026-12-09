@@ -313,13 +313,28 @@ function deleteDriver(drv: PlanDriver) {
           </ul>
         </div>
 
-        <div v-if="drv.sources?.length" class="driver-sources">
+        <div v-if="drv.sources?.length || drv.external_sources?.length" class="driver-sources">
           <Tag
             v-for="docId in drv.sources"
             :key="docId"
             :value="docTitleById[docId] || docId"
             severity="secondary"
           />
+          <a
+            v-for="(ext, idx) in drv.external_sources || []"
+            :key="`ext-${idx}`"
+            :href="ext.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="ext-source-link"
+            :title="ext.retrieved_at ? `Retrieved ${ext.retrieved_at}` : ext.url"
+          >
+            <i class="aw-icon aw-icon-external-link" aria-hidden="true" />
+            <span>{{ ext.title || ext.url }}</span>
+            <span v-if="ext.publisher || ext.published_date" class="ext-source-meta">
+              ({{ [ext.publisher, ext.published_date].filter(Boolean).join(' · ') }})
+            </span>
+          </a>
         </div>
       </article>
     </div>
@@ -590,7 +605,33 @@ function deleteDriver(drv: PlanDriver) {
 .driver-sources {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.ext-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--aw-border);
+  border-radius: 999px;
+  background: var(--aw-canvas);
+  color: var(--aw-teal);
+  font-size: var(--aw-text-xs);
+  font-weight: 500;
+  text-decoration: none;
+  max-width: 100%;
+}
+
+.ext-source-link:hover {
+  border-color: var(--aw-teal);
+  text-decoration: underline;
+}
+
+.ext-source-meta {
+  color: var(--aw-muted);
+  font-weight: 400;
 }
 
 /* --- Editor: two columns that scroll on their own, so a long list of

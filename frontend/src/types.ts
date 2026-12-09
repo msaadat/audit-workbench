@@ -2861,6 +2861,9 @@ export interface AssistantStatus {
   visual_page_limit?: number
   text_profile?: ModelProfileStatus
   vision_profile?: ModelProfileStatus
+  web_research_enabled?: boolean
+  web_research_active?: boolean
+  web_research_provider?: string
   error?: string
 }
 

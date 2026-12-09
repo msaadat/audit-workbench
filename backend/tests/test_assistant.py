@@ -113,6 +113,8 @@ def test_read_tools_are_registered_once_with_matching_handlers():
         "query_table",
         "run_analytics",
         "run_python",
+        "web_search",
+        "fetch_webpage",
     } == set(names)
     assert [schema["function"]["name"] for schema in assistant.TOOLS] == names
     assert tooling.TABLE_SCHEMAS_TOOL in assistant.TOOLS

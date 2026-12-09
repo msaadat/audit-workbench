@@ -223,6 +223,14 @@ export interface PlanDriverImpact {
   impact: string
 }
 
+export interface PlanExternalSource {
+  title: string
+  url: string
+  publisher?: string
+  published_date?: string
+  retrieved_at?: string
+}
+
 export interface PlanDriver {
   id: string
   area: string
@@ -231,6 +239,7 @@ export interface PlanDriver {
   indicators: PlanDriverIndicator[]
   impacted_units: PlanDriverImpact[]
   sources: string[]
+  external_sources?: PlanExternalSource[]
   linked_changes?: string[]
   created_at?: string
   updated_at?: string

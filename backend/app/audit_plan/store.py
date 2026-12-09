@@ -1780,6 +1780,46 @@ def _normalize_sources(raw_sources: Any, workspace: Workspace) -> list[str]:
     return out
 
 
+def _normalize_external_sources(raw_items: Any) -> list[dict]:
+    if not raw_items:
+        return []
+    if not isinstance(raw_items, list):
+        raise WorkspaceError("Driver external_sources must be a list.")
+    out: list[dict] = []
+    seen_urls: set[str] = set()
+    for item in raw_items:
+        if isinstance(item, str):
+            url = item.strip()
+            if not url.startswith(("http://", "https://")) or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            out.append({
+                "title": url,
+                "url": url,
+                "publisher": "",
+                "published_date": "",
+                "retrieved_at": _utcnow(),
+            })
+            continue
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        out.append({
+            "title": title or url,
+            "url": url,
+            "publisher": str(item.get("publisher") or item.get("source") or "").strip(),
+            "published_date": str(item.get("published_date") or item.get("date") or "").strip(),
+            "retrieved_at": str(item.get("retrieved_at") or "").strip() or _utcnow(),
+        })
+    return out
+
+
 def add_driver(
     workspace: Workspace,
     year: int,
@@ -1807,6 +1847,7 @@ def add_driver(
             "indicators": _normalize_indicators(payload.get("indicators")),
             "impacted_units": _normalize_impacted_units(payload.get("impacted_units"), unit_ids),
             "sources": _normalize_sources(payload.get("sources"), workspace),
+            "external_sources": _normalize_external_sources(payload.get("external_sources")),
             "linked_changes": list(payload.get("linked_changes") or []),
             "created_at": _utcnow(),
             "updated_at": _utcnow(),
@@ -1916,6 +1957,21 @@ def update_driver(
                     reason=reason,
                 ))
                 driver["sources"] = new_src
+
+        if "external_sources" in payload:
+            new_ext = _normalize_external_sources(payload.get("external_sources"))
+            if driver.get("external_sources") != new_ext:
+                changes.append(_make_change(
+                    actor=actor,
+                    source=source,
+                    entity_type="driver",
+                    entity_id=driver_id,
+                    field="external_sources",
+                    from_value=driver.get("external_sources") or [],
+                    to_value=new_ext,
+                    reason=reason,
+                ))
+                driver["external_sources"] = new_ext
 
         if changes:
             driver["updated_at"] = _utcnow()

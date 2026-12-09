@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import web_research
 from .audit_plan import assistant_read as plan_read
 from .workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace
 
@@ -80,6 +81,7 @@ TOOL_LABELS = {
     "list_artifacts": "Listing current artifacts",
     "get_artifact": "Reading an artifact",
     **plan_read.PLAN_TOOL_LABELS,
+    **web_research.WEB_TOOL_LABELS,
 }
 
 
@@ -96,11 +98,13 @@ def loop_tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
     # ``action_tools`` comes second so its wording wins for the two names both
     # registries define: the loop is the caller those descriptions were written
     # for.
-    wanted = (
+    wanted = list(
         PLAN_LOOP_READ_TOOL_NAMES
         if workspace_kind == AUDIT_PLAN_WORKSPACE_KIND
         else LOOP_READ_TOOL_NAMES
     )
+    if web_research.is_enabled():
+        wanted.extend(web_research.WEB_TOOL_NAMES)
     missing = [name for name in wanted if name not in available]
     if missing:
         raise RuntimeError(
@@ -124,10 +128,15 @@ class ReadToolSession:
         from .agent import action_tools
 
         self.workspace = workspace
-        default_names = (
+        base_names = (
             PLAN_LOOP_READ_TOOL_NAMES
             if getattr(workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND
             else LOOP_READ_TOOL_NAMES
+        )
+        default_names = (
+            (*base_names, *web_research.WEB_TOOL_NAMES)
+            if web_research.is_enabled()
+            else base_names
         )
         self.names = tuple(names if names is not None else default_names)
         self._assistant = assistant._Session(

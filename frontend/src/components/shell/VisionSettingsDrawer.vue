@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
+import Checkbox from 'primevue/checkbox'
 import Drawer from 'primevue/drawer'
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
@@ -17,6 +18,8 @@ const loading = ref(false)
 const busy = ref(false)
 const provider = ref('')
 const model = ref('')
+const webResearchEnabled = ref(true)
+const savingWebResearch = ref(false)
 
 const providerOptions = computed(() => settingsStatus.value?.providers || [])
 const selectedProvider = computed<AssistantProvider | undefined>(() =>
@@ -42,6 +45,7 @@ async function loadStatus() {
     provider.value = current?.provider || status.provider || status.backend || ''
     const matched = (status.providers || []).find(item => item.id === provider.value)
     model.value = current?.model || matched?.vision_model || matched?.default_model || ''
+    webResearchEnabled.value = status.web_research_enabled !== false
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Could not load vision settings', detail: String(error), life: 5000 })
   } finally {
@@ -84,6 +88,28 @@ async function save() {
     toast.add({ severity: 'error', summary: 'Vision profile not saved', detail: String(error), life: 5000 })
   } finally {
     busy.value = false
+  }
+}
+
+async function toggleWebResearch(enabled: boolean) {
+  savingWebResearch.value = true
+  try {
+    const updated = await api.patch<AssistantStatus>('/api/assistant/settings', {
+      web_research_enabled: enabled,
+    })
+    settingsStatus.value = updated
+    webResearchEnabled.value = updated.web_research_enabled !== false
+    emit('saved', updated)
+    toast.add({
+      severity: 'success',
+      summary: webResearchEnabled.value ? 'Web research enabled' : 'Web research disabled',
+      life: 2500,
+    })
+  } catch (error) {
+    webResearchEnabled.value = !enabled
+    toast.add({ severity: 'error', summary: 'Could not update web research setting', detail: String(error), life: 5000 })
+  } finally {
+    savingWebResearch.value = false
   }
 }
 
@@ -180,6 +206,27 @@ async function resetToDefault() {
           @click="save"
         />
       </div>
+
+      <div class="web-research-section">
+        <div class="web-research-section__head">
+          <strong>External web research</strong>
+          <span class="vision-summary__state" :data-configured="settingsStatus?.web_research_active ? 'yes' : 'no'">
+            {{ settingsStatus?.web_research_active ? 'Active (ddgs)' : 'Off' }}
+          </span>
+        </div>
+        <p class="web-research-section__hint">
+          Lets the assistant search the public web and read official sources (central banks, regulators, macroeconomic releases) in both audit plan and engagement workspaces. Turn off for air-gapped use.
+        </p>
+        <label class="web-research-toggle">
+          <Checkbox
+            :modelValue="webResearchEnabled"
+            binary
+            :disabled="loading || savingWebResearch"
+            @update:modelValue="val => toggleWebResearch(Boolean(val))"
+          />
+          <span>Allow external web search and webpage reading</span>
+        </label>
+      </div>
     </div>
   </Drawer>
 </template>
@@ -236,4 +283,30 @@ async function resetToDefault() {
   border-top: 1px solid var(--aw-border);
 }
 .drawer-foot__spacer { flex: 1; }
+.web-research-section {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--aw-border);
+}
+.web-research-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.web-research-section__hint {
+  margin: 0;
+  color: var(--aw-muted);
+  font-size: var(--aw-text-xs);
+  line-height: 1.45;
+}
+.web-research-toggle {
+  display: flex !important;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 500 !important;
+  cursor: pointer;
+}
 </style>

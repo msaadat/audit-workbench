@@ -1442,6 +1442,18 @@ def _suggestions(value: object) -> list[dict]:
 def describe_tool_call(name: str, args: dict) -> str:
     """A short, safe activity label for one tool call."""
 
+    if name == "web_search":
+        q = str(args.get("query") or "").strip()
+        if q:
+            clipped = q if len(q) <= 52 else q[:51] + "…"
+            return f"Searching the web: {clipped}"
+        return "Searching the web"
+    if name == "fetch_webpage":
+        u = str(args.get("url") or "").strip()
+        if u:
+            clipped = u if len(u) <= 56 else u[:55] + "…"
+            return f"Reading webpage: {clipped}"
+        return "Reading webpage"
     if name == "run_action":
         action_type = str(args.get("action_type") or "").strip()
         if action_type:

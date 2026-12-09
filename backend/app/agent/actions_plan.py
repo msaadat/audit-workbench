@@ -361,6 +361,26 @@ def _exec_delete_audit_history(workspace: Workspace, action: dict, _run: dict) -
     )
 
 
+def _normalize_driver_indicators(raw_items: Any) -> list[dict]:
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    for item in raw_items:
+        if isinstance(item, dict):
+            metric = str(item.get("metric") or item.get("name") or "").strip()
+            if not metric:
+                continue
+            out.append({
+                "metric": metric,
+                "prior": str(item.get("prior") or "").strip(),
+                "current": str(item.get("current") or "").strip(),
+                "note": str(item.get("note") or "").strip(),
+            })
+        elif str(item or "").strip():
+            out.append({"metric": str(item).strip(), "prior": "", "current": "", "note": ""})
+    return out
+
+
 def _normalize_driver_impacted(workspace: Workspace, year: int, raw_items: Any) -> list[dict]:
     if not isinstance(raw_items, list):
         return []
@@ -382,6 +402,8 @@ def _exec_add_top_down_driver(workspace: Workspace, action: dict, _run: dict) ->
     year = _resolve_year(workspace, args.get("year"))
     before_ids = {str(d.get("id")) for d in (plan_store._load_raw(workspace, year).get("drivers") or [])}
     payload = dict(args)
+    if "indicators" in payload and isinstance(payload["indicators"], list):
+        payload["indicators"] = _normalize_driver_indicators(payload["indicators"])
     if "impacted_units" in payload and isinstance(payload["impacted_units"], list):
         payload["impacted_units"] = _normalize_driver_impacted(workspace, year, payload["impacted_units"])
     assess = plan_store.add_driver(workspace, year, payload, actor="agent", source="model")
@@ -396,7 +418,9 @@ def _exec_add_top_down_driver(workspace: Workspace, action: dict, _run: dict) ->
             "year": year,
             "driver_id": (created or {}).get("id"),
             "area": (created or {}).get("area"),
+            "indicators_count": len((created or {}).get("indicators") or []),
             "impacted_units": (created or {}).get("impacted_units") or [],
+            "external_sources_count": len((created or {}).get("external_sources") or []),
         },
     )
 
@@ -407,6 +431,8 @@ def _exec_update_top_down_driver(workspace: Workspace, action: dict, _run: dict)
     year = _resolve_year(workspace, args.get("year"))
     driver_id = str(args.get("driver_id") or "").strip()
     payload = dict(args)
+    if "indicators" in payload and isinstance(payload["indicators"], list):
+        payload["indicators"] = _normalize_driver_indicators(payload["indicators"])
     if "impacted_units" in payload and isinstance(payload["impacted_units"], list):
         payload["impacted_units"] = _normalize_driver_impacted(workspace, year, payload["impacted_units"])
     assess = plan_store.update_driver(workspace, year, driver_id, payload, actor="agent", source="model")
@@ -418,7 +444,55 @@ def _exec_update_top_down_driver(workspace: Workspace, action: dict, _run: dict)
             "year": year,
             "driver_id": driver_id,
             "area": driver.get("area"),
+            "indicators_count": len(driver.get("indicators") or []),
             "impacted_units": driver.get("impacted_units") or [],
+            "external_sources_count": len(driver.get("external_sources") or []),
+        },
+    )
+
+
+def _exec_save_research_note(workspace: Workspace, action: dict, _run: dict) -> dict:
+    from .. import document_search, documents
+    from ..workspaces import slugify
+
+    _require_plan_ws(workspace)
+    args = dict(action.get("args") or {})
+    title = str(args.get("title") or "").strip()
+    content = str(args.get("content") or args.get("markdown") or "").strip()
+    if not title:
+        raise WorkspaceError("Research note title is required.")
+    if not content:
+        raise WorkspaceError("Research note content is required.")
+    raw_name = str(args.get("filename") or "").strip()
+    if raw_name:
+        filename = raw_name if raw_name.lower().endswith(".md") else f"{raw_name}.md"
+    else:
+        filename = f"{slugify(title)[:64] or 'research-note'}.md"
+    body = content if content.lstrip().startswith("#") else f"# {title}\n\n{content}\n"
+    doc = documents.add_document(
+        workspace,
+        filename,
+        body.encode("utf-8"),
+        category="",
+        note="External research brief saved by assistant",
+        replace=True,
+    )
+    try:
+        document_search.enqueue_indexing(workspace, [doc["id"]], reason="research_note")
+    except Exception:
+        pass
+    return _plan_receipt(
+        action,
+        refs=[f"document:{doc['id']}"],
+        result={
+            "document_id": doc["id"],
+            "title": doc.get("title") or title,
+            "source": doc.get("source") or filename,
+            "note": (
+                f"Saved as workspace document '{doc['id']}'. You can cite it in "
+                "add_top_down_driver(sources=[...]) or pass document:"
+                f"{doc['id']} to risk.revised."
+            ),
         },
     )
 
@@ -865,7 +939,7 @@ def register_all(registry: ActionRegistry) -> None:
     )
     _add(
         "add_top_down_driver",
-        "Add a top-down risk driver (area, risk_factors, assessment, indicators, impacted_units, source document IDs).",
+        "Add a top-down risk driver (area, risk_factors, assessment, indicators as [{metric, prior, current, note}], impacted_units as [{unit_id, impact}], workspace document sources, and external_sources as [{title, url, publisher?, published_date?, retrieved_at?}]).",
         "create",
         _exec_add_top_down_driver,
         required=("area",),
@@ -874,15 +948,16 @@ def register_all(registry: ActionRegistry) -> None:
             "area": STR,
             "risk_factors": STR,
             "assessment": STR,
-            "indicators": ARR_STR,
+            "indicators": ARR,
             "impacted_units": ARR,
             "sources": ARR_STR,
+            "external_sources": ARR,
             "reason": STR,
         },
     )
     _add(
         "update_top_down_driver",
-        "Update an existing top-down risk driver.",
+        "Update an existing top-down risk driver (area, risk_factors, assessment, indicators, impacted_units, workspace document sources, or external_sources).",
         "reversible_mutation",
         _exec_update_top_down_driver,
         required=("driver_id",),
@@ -892,10 +967,23 @@ def register_all(registry: ActionRegistry) -> None:
             "area": STR,
             "risk_factors": STR,
             "assessment": STR,
-            "indicators": ARR_STR,
+            "indicators": ARR,
             "impacted_units": ARR,
             "sources": ARR_STR,
+            "external_sources": ARR,
             "reason": STR,
+        },
+    )
+    _add(
+        "save_research_note",
+        "Save a dated Markdown external-research brief (macroeconomic, regulatory, or industry findings with source URLs and metrics) into workspace Documents so it is preserved as durable evidence and can be cited by top-down drivers or risk.revised.",
+        "create",
+        _exec_save_research_note,
+        required=("title", "content"),
+        properties={
+            "title": STR,
+            "content": STR,
+            "filename": STR,
         },
     )
     _add(
