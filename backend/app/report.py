@@ -208,6 +208,42 @@ _RATING_CLAIM = re.compile(
 )
 
 
+#: A conclusion saying the engagement issues no rating. Read only by
+#: ``stated_rating`` (the annual plan's view of a linked audit); the report's
+#: own checks keep ``_RATING_CLAIM``, whose four opinions they reconcile.
+_NOT_RATED_CLAIM = re.compile(
+    r"\brating\b[^A-Za-z0-9]{0,12}(?:n/a|not\s+rated|not\s+applicable)(?![A-Za-z0-9])"
+    r"|\*\*\s*(?:not\s+rated|rating\s*:?\s*n/a)\s*[.:;,!]?\s*\*\*",
+    re.IGNORECASE,
+)
+
+
+def stated_rating(workspace: Workspace) -> str | None:
+    """Return the overall engagement rating stated in the audit report, if any.
+
+    Reads the ``Audit Conclusion`` section first so incidental prose elsewhere
+    cannot shadow the conclusion, falling back to the full report text.
+    """
+    text = str(hydrate(workspace).get("markdown") or "")
+    if not text.strip():
+        return None
+    # Search inside the Audit Conclusion section first if present
+    conclusion_match = re.search(
+        r"^#{1,6}\s+Audit\s+Conclusion\s*$(.*?)(?=^#{1,6}\s+|\Z)",
+        text,
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+    target = conclusion_match.group(1) if conclusion_match else text
+    claim = _RATING_CLAIM.search(target) or (_RATING_CLAIM.search(text) if conclusion_match else None)
+    if not claim:
+        not_rated = _NOT_RATED_CLAIM.search(target) or (
+            _NOT_RATED_CLAIM.search(text) if conclusion_match else None
+        )
+        return "N/A" if not_rated else None
+    found = next((value for value in claim.groups() if value is not None), "")
+    return found.strip().title() if found else None
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 

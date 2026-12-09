@@ -211,6 +211,117 @@ export interface PlanAssessmentSummary {
   deferred_count: number
 }
 
+export interface PlanDriverIndicator {
+  metric: string
+  prior: string
+  current: string
+  note: string
+}
+
+export interface PlanDriverImpact {
+  unit_id: string
+  impact: string
+}
+
+export interface PlanDriver {
+  id: string
+  area: string
+  risk_factors: string
+  assessment: string
+  indicators: PlanDriverIndicator[]
+  impacted_units: PlanDriverImpact[]
+  sources: string[]
+  linked_changes?: string[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface PlanRevisionFactorChange {
+  factor: string
+  from: number | null
+  to: number
+  reason: string
+}
+
+export interface PlanRevisionUnitPreview {
+  unit_id: string
+  name: string
+  business_group: string
+  engagement: string
+  driver_ref?: string | null
+  factor_changes: PlanRevisionFactorChange[]
+  rationale?: string | null
+  rationale_before?: string
+  override?: string | null
+  override_justification?: string
+  before: {
+    group_totals: Record<string, number | null>
+    score: number | null
+    computed_rating: string | null
+    final_rating: string | null
+    due: boolean
+    coverage: string
+  }
+  after: {
+    group_totals: Record<string, number | null>
+    score: number | null
+    computed_rating: string | null
+    final_rating: string | null
+    due: boolean
+    coverage: string
+  }
+  coverage_movement: string | null
+}
+
+export interface PlanRevisionPreview {
+  summary: string
+  drivers: Array<Partial<PlanDriver> & { ref?: string; action?: string }>
+  unit_changes: PlanRevisionUnitPreview[]
+  units_not_seen: Array<{ unit_id: string; name: string; business_group: string }>
+  before_summary?: PlanAssessmentSummary
+  after_summary?: PlanAssessmentSummary
+}
+
+export interface PlanApprovalItem {
+  id: string
+  title: string
+  description: string
+  spec: {
+    kind: 'driver' | 'unit_change'
+    index?: number
+    unit_id?: string
+    driver?: Partial<PlanDriver> & { ref?: string; action?: string }
+    unit_change?: PlanRevisionUnitPreview
+  }
+  metadata?: Record<string, unknown>
+}
+
+export interface PlanRevisionRun {
+  run_id: string
+  status: string
+  mode: string
+  year: number
+  instruction: string
+  document_ids: string[]
+  created_at?: string | null
+  finished_at?: string | null
+  error?: string | null
+  warnings: string[]
+  summary_markdown: string
+  preview: PlanRevisionPreview | null
+  committed?: {
+    drivers_applied?: string[]
+    units_updated?: string[]
+    change_count?: number
+  } | null
+  pending_approval: {
+    id: string
+    kind: string
+    status: string
+    items: PlanApprovalItem[]
+  } | null
+}
+
 export interface PlanAssessment {
   year: number
   as_of: string
@@ -224,7 +335,7 @@ export interface PlanAssessment {
   methodology: PlanMethodology
   units: PlanComputedUnit[]
   history: PlanHistoryEntry[]
-  drivers: unknown[]
+  drivers: PlanDriver[]
   plan_lines: PlanLine[]
   deferrals: PlanDeferral[]
   approved_plan_snapshot: {
@@ -317,4 +428,183 @@ export interface PlanImportPreview {
     }>
     summary: PlanAssessmentSummary
   } | null
+}
+
+// ------------------------------------------------ Phase 5: Engagements & Plan Dashboard
+export type PlanExecutionStatus =
+  | 'not_started'
+  | 'planning'
+  | 'fieldwork'
+  | 'reporting'
+  | 'completed'
+  | 'completed_outside'
+  | 'deferred'
+  | 'cancelled'
+  | 'inaccessible'
+
+export interface PlanDashboardOccurrence extends PlanOccurrence {
+  execution_status: PlanExecutionStatus
+  linked_workspace_id: string | null
+  linked_workspace_name: string | null
+  audit_rating: string | null
+  overdue: boolean
+  status_note: string | null
+  outside_opinion: string | null
+  outside_reason: string | null
+  deleted_note: string | null
+}
+
+export interface PlanDashboardLine extends Omit<PlanLine, 'occurrences'> {
+  business_groups: string[]
+  execution_status: PlanExecutionStatus
+  progress_summary: string | null
+  occurrences: PlanDashboardOccurrence[]
+  occurrences_total: number
+  occurrences_completed: number
+  occurrences_overdue: number
+  linked_workspace_id: string | null
+  linked_workspace_name: string | null
+  audit_rating: string | null
+  overdue: boolean
+  status_note: string | null
+  outside_opinion: string | null
+  outside_reason: string | null
+  deleted_note: string | null
+}
+
+export interface PlanDashboardHeadline {
+  planned_lines: number
+  completed_total: number
+  overdue_occurrences: number
+  not_started: number
+  planning: number
+  fieldwork: number
+  reporting: number
+  completed: number
+  completed_outside: number
+  deferred: number
+  cancelled: number
+  inaccessible: number
+}
+
+export interface PlanRatingSplit {
+  rating: string | null
+  label: string
+  total: number
+  completed: number
+  in_progress: number
+  not_started: number
+  status_counts: Record<string, number>
+}
+
+export interface PlanOriginSplit {
+  origin: 'due' | 'scoped_in' | 'other'
+  label: string
+  total: number
+  completed: number
+  share: number
+}
+
+export interface PlanTypeSplit {
+  type: string
+  total: number
+  completed: number
+  share: number
+}
+
+export interface PlanHeatRow {
+  business_group: string
+  total: number
+  rating_counts: Record<string, number>
+  planned: number
+  covered_last_year: number
+  subsequent: number
+  due: number
+  completed_units: number
+}
+
+export interface PlanCompletedComparison {
+  unit_id: string
+  unit_name: string
+  business_group: string
+  engagement: string
+  line_id: string
+  linked_workspace_id: string | null
+  risk_rating: string | null
+  audit_opinion: string
+  completed_mode: PlanExecutionStatus
+  contrast: 'high_risk_satisfactory' | 'low_risk_unsatisfactory' | null
+}
+
+export interface PlanDashboard {
+  year: number
+  locked: boolean
+  history_synced: boolean
+  headline: PlanDashboardHeadline
+  by_rating: PlanRatingSplit[]
+  by_origin: PlanOriginSplit[]
+  by_type: PlanTypeSplit[]
+  approved_baseline: PlanAssessment['approved_plan_snapshot']
+  amendments: PlanAmendment[]
+  coverage: Record<string, number>
+  heat_list: PlanHeatRow[]
+  completed_vs_risk: PlanCompletedComparison[]
+  plan_lines: PlanDashboardLine[]
+  deferrals: PlanDeferral[]
+}
+
+export interface AvailableEngagement {
+  id: string
+  name: string
+  description: string
+  created: string
+}
+
+export interface RiskExtract {
+  schema_version: number
+  source: {
+    plan_workspace_id: string
+    plan_workspace_name: string
+    year: number
+    line_id: string
+    occurrence_id: string | null
+    engagement_title: string
+    line_type: string
+    line_origin: string
+    line_reason: string
+  }
+  snapshot_at: string
+  basis_sha1: string
+  methodology_version: number | null
+  units: Array<{
+    id: string
+    name: string
+    business_group: string
+    engagement: string
+    description: string
+    materiality_basis: string
+    factors: Record<string, number | null>
+    score: number | null
+    final_rating: string | null
+    override: string | null
+    override_justification: string
+    rationale: string
+    last_audit_year: number | null
+    last_audit_opinion: string | null
+  }>
+  drivers: Array<{
+    id: string
+    area: string
+    risk_factors: string
+    assessment: string
+    impacted_units: Array<{ unit_id: string; impact: string }>
+  }>
+}
+
+export interface RiskExtractStatus {
+  has_extract: boolean
+  extract: RiskExtract | null
+  stale: boolean
+  source_available: boolean
+  source_error?: string | null
 }

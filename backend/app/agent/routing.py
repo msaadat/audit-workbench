@@ -45,6 +45,7 @@ from .workflows import analysis as analysis_workflow
 from .workflows import audit as audit_workflow
 from .workflows import doc_tests as doc_tests_workflow
 from .workflows import documents as documents_workflow
+from .workflows import risk_assessment as risk_workflow
 from .workflows import skills as skills_workflow
 
 
@@ -54,6 +55,7 @@ WORKFLOW_MODULES = {
     documents_workflow.WORKFLOW_ID: documents_workflow,
     doc_tests_workflow.WORKFLOW_ID: doc_tests_workflow,
     skills_workflow.WORKFLOW_ID: skills_workflow,
+    risk_workflow.WORKFLOW_ID: risk_workflow,
 }
 
 # The five normalized routing results. ``workflow``, ``action`` and ``agent``
@@ -161,11 +163,14 @@ GOAL_TEMPLATES: dict[str, dict] = {
         "objective": "Draft the executable tests the RCM rows still need.",
     },
     "document_test_execution": {"objective": "Execute the Document Tests in scope."},
+    "risk_revision": {
+        "objective": "Propose top-down risk drivers and unit score revisions from what changed this year.",
+    },
 }
 
 #: Templates whose outcome is a requested revision, so the message that
 #: started them is what the revision is asked to do.
-REVISION_TEMPLATES = frozenset({"apm_revision", "rcm_revision"})
+REVISION_TEMPLATES = frozenset({"apm_revision", "rcm_revision", "risk_revision"})
 
 # Run-context keys a template may carry from a caller. Anything else is
 # rejected: run context is scope, never a routing override.
@@ -190,6 +195,7 @@ TEMPLATE_RUN_CONTEXT_KEYS: dict[str, frozenset[str]] = {
     "data_analysis": frozenset({"tables"}),
     "table_relationships": frozenset({"tables"}),
     "analysis_execution": frozenset({"analysis_ids", "tables"}),
+    "risk_revision": frozenset({"year", "document_ids", "instruction"}),
 }
 
 
@@ -202,6 +208,7 @@ def template_outcomes(template: str) -> list[str] | None:
         or audit_capabilities.document_outcomes_for_template(template)
         or audit_capabilities.doc_test_outcomes_for_template(template)
         or audit_capabilities.skill_outcomes_for_template(template)
+        or audit_capabilities.risk_outcomes_for_template(template)
     )
 
 
@@ -986,7 +993,13 @@ def resolve_route(workspace: Workspace, run: dict) -> str:
     router turn: every command is one of the four cases
     :func:`classify_command` decides, and a sentence is the loop's.
     """
-    if getattr(workspace, "kind", "audit") != "audit":
+    ws_kind = getattr(workspace, "kind", "audit")
+    route = classify_command(run.get("command") or {})
+    is_risk_workflow = (
+        route.get("route") == ROUTE_WORKFLOW
+        and route.get("workflow_definition") == risk_workflow.WORKFLOW_ID
+    )
+    if ws_kind != "audit" and not is_risk_workflow:
         route = {
             "route": ROUTE_UNSUPPORTED,
             "engine": None,
@@ -1000,8 +1013,21 @@ def resolve_route(workspace: Workspace, run: dict) -> str:
         run["engine"] = None
         store.save_run(workspace, run)
         return route["engine"]
+    if ws_kind == "audit" and is_risk_workflow:
+        route = {
+            "route": ROUTE_UNSUPPORTED,
+            "engine": None,
+            "reason": "risk_workflow_requires_audit_plan_workspace",
+            "clarification": (
+                "Risk assessment revisions are only available in an annual audit "
+                "plan workspace."
+            ),
+        }
+        run["route"] = route
+        run["engine"] = None
+        store.save_run(workspace, run)
+        return route["engine"]
 
-    route = classify_command(run.get("command") or {})
     run["route"] = route
     run["engine"] = route["engine"]
     if route["route"] == ROUTE_WORKFLOW:

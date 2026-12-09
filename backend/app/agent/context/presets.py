@@ -63,6 +63,7 @@ _REPRESENTATION_PRIVACY_FIELD = {
     "analysis_summary": "allow_analysis_summary",
     "value_domain": "allow_value_domains",
     "auditor_instruction": "allow_auditor_instruction",
+    "universe_record": "allow_universe_records",
 }
 
 
@@ -562,6 +563,40 @@ _register_selectors(
             strategy="metadata",
         ),
         SelectorDefinition(
+            selector_id="risk.methodology",
+            selector_kind="deterministic",
+            supported_source_types=("audit_plan",),
+            implementation_hash=_implementation_hash(
+                "risk.methodology:metadata-all:source-ref-ascending"
+            ),
+            strategy="metadata",
+        ),
+        SelectorDefinition(
+            selector_id="risk.drivers",
+            selector_kind="deterministic",
+            supported_source_types=("audit_plan",),
+            implementation_hash=_implementation_hash(
+                "risk.drivers:metadata-all:source-ref-ascending"
+            ),
+            strategy="metadata",
+        ),
+        SelectorDefinition(
+            # Universe units are ranked by lexical relevance to the auditor's
+            # instruction while retaining unmatched units at the tail so any
+            # universe fitting the budget is supplied whole, and a larger
+            # universe drops only its least relevant tail (§5.3).
+            selector_id="risk.universe.lexical",
+            selector_kind="auto",
+            supported_source_types=("audit_plan",),
+            implementation_hash=_implementation_hash(
+                "risk.universe.lexical:stable-local-lexical-score"
+                ":retain-unmatched:source-ref-ascending"
+            ),
+            strategy="lexical",
+            configuration_keys=("query_fields",),
+            retain_unmatched=True,
+        ),
+        SelectorDefinition(
             selector_id="tables.all",
             selector_kind="deterministic",
             supported_source_types=("tables",),
@@ -688,8 +723,18 @@ PRESETS.register(
                     representations=(ContextRepresentation("auditor_instruction"),),
                     budget=ContextBudget(max_items=1, max_characters=2_000),
                 ),
+                # Read-only risk assessment extract when this engagement was
+                # started from an annual audit plan (§4.7).
+                ContextSource(
+                    id="risk_extract",
+                    source_type="planning",
+                    required=False,
+                    selector=ContextSelector(selector_id="planning.current"),
+                    representations=(ContextRepresentation("planning_context"),),
+                    budget=ContextBudget(max_items=1, max_characters=16_000),
+                ),
             ),
-            budget=ContextBudget(max_items=10, max_characters=52_000),
+            budget=ContextBudget(max_items=11, max_characters=68_000),
             privacy=ContextPrivacy(
                 allow_auditor_instruction=True,
                 allow_planning_context=True,
@@ -891,11 +936,21 @@ PRESETS.register(
                     representations=(ContextRepresentation("auditor_instruction"),),
                     budget=ContextBudget(max_items=1, max_characters=2_000),
                 ),
+                # Read-only risk assessment extract when this engagement was
+                # started from an annual audit plan (§4.7).
+                ContextSource(
+                    id="risk_extract",
+                    source_type="planning",
+                    required=False,
+                    selector=ContextSelector(selector_id="planning.current"),
+                    representations=(ContextRepresentation("planning_context"),),
+                    budget=ContextBudget(max_items=1, max_characters=16_000),
+                ),
             ),
-            # 47 = the declared per-source ceilings summed; the population
-            # summary is one added item and the auditor's instruction another,
-            # and neither must cost the last methodology excerpt its slot.
-            budget=ContextBudget(max_items=47, max_characters=112_000),
+            # 48 = the declared per-source ceilings summed; the population
+            # summary, risk extract, and auditor instruction must never cost
+            # the last methodology excerpt its slot.
+            budget=ContextBudget(max_items=48, max_characters=128_000),
             privacy=ContextPrivacy(
                 allow_auditor_instruction=True,
                 allow_planning_context=True,
@@ -2724,6 +2779,68 @@ PRESETS.register(
             ),
             budget=ContextBudget(max_items=25, max_characters=36_000),
             privacy=ContextPrivacy(allow_document_text=True),
+        ),
+    )
+)
+
+
+PRESETS.register(
+    ContextPreset(
+        preset_id="risk.universe",
+        spec=ContextSpec(
+            sources=(
+                ContextSource(
+                    id="methodology",
+                    source_type="audit_plan",
+                    required=True,
+                    selector=ContextSelector(selector_id="risk.methodology"),
+                    representations=(ContextRepresentation("universe_record"),),
+                    budget=ContextBudget(max_items=1, max_characters=20_000),
+                ),
+                ContextSource(
+                    id="universe",
+                    source_type="audit_plan",
+                    required=True,
+                    selector=AutoSelect(
+                        selector_id="risk.universe.lexical",
+                        item_limit=200,
+                        configuration={"query_fields": ["instruction"]},
+                    ),
+                    representations=(ContextRepresentation("universe_record"),),
+                    budget=ContextBudget(max_items=200, max_characters=60_000),
+                ),
+                ContextSource(
+                    id="drivers",
+                    source_type="audit_plan",
+                    required=False,
+                    selector=ContextSelector(selector_id="risk.drivers"),
+                    representations=(ContextRepresentation("universe_record"),),
+                    budget=ContextBudget(max_items=40, max_characters=16_000),
+                ),
+                ContextSource(
+                    id="documents",
+                    source_type="documents",
+                    required=False,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    representations=(ContextRepresentation("raw_pages"),),
+                    budget=ContextBudget(max_items=120, max_characters=30_000),
+                    contiguous=True,
+                ),
+                ContextSource(
+                    id="instruction",
+                    source_type="instructions",
+                    required=True,
+                    selector=ContextSelector(selector_id="instructions.current"),
+                    representations=(ContextRepresentation("auditor_instruction"),),
+                    budget=ContextBudget(max_items=1, max_characters=4_000),
+                ),
+            ),
+            budget=ContextBudget(max_items=362, max_characters=130_000),
+            privacy=ContextPrivacy(
+                allow_universe_records=True,
+                allow_document_text=True,
+                allow_auditor_instruction=True,
+            ),
         ),
     )
 )

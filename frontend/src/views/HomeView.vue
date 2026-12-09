@@ -183,7 +183,10 @@ onMounted(load)
               <i class="aw-icon aw-icon-calendar" /> No assessment yet
             </span>
             <span v-if="ws.plan_summary?.latest_year">
-              {{ ws.plan_summary.planned_lines }} planned line{{ ws.plan_summary.planned_lines === 1 ? '' : 's' }}
+              {{ ws.plan_summary.completed_lines ?? 0 }} of {{ ws.plan_summary.planned_lines }} completed
+            </span>
+            <span v-if="(ws.plan_summary?.overdue_occurrences ?? 0) > 0" class="plan-overdue">
+              {{ ws.plan_summary?.overdue_occurrences }} overdue
             </span>
           </div>
         </template>

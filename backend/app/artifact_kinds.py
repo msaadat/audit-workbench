@@ -80,11 +80,18 @@ class ArtifactKind:
 KINDS: tuple[ArtifactKind, ...] = (
     ArtifactKind(
         "planning", "Planning artifact", "single", "work_product", "text",
-        storage=("Planning/context.json", "Planning/APM.md", "Planning/.delta", "Planning/.revisions"),
+        storage=(
+            "Planning/context.json",
+            "Planning/APM.md",
+            "Planning/risk_extract.json",
+            "Planning/.delta",
+            "Planning/.revisions",
+        ),
         viewer="apm",
         fixed_ids=("context", "apm", "cycle"),
         note=(
-            "The planning context, the memorandum and the cycle design. Change "
+            "The planning context, the memorandum, the risk assessment extract "
+            "(when started from an annual audit plan) and the cycle design. Change "
             "assessments (.delta) and revision records (.revisions) are filed "
             "beside them; the index lists the memorandum."
         ),

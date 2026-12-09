@@ -3935,6 +3935,7 @@ def run_planning_context_worker(
     """Transform only the supplied bundle into one budgeted model request."""
     current = _supplied_items(request, PLANNING_CONTEXT_CURRENT_SOURCE_ID)
     documents = _supplied_items(request, PLANNING_CONTEXT_DOCUMENT_SOURCE_ID)
+    risk_extract = _supplied_items(request, "risk_extract")
     if not documents:
         raise WorkerContractError(
             "Planning-context synthesis requires at least one supplied document."
@@ -3942,6 +3943,12 @@ def run_planning_context_worker(
     instruction = auditor_instruction(request)
     user = (
         (f"AUDITOR INSTRUCTION:\n{instruction}\n\n" if instruction else "")
+        + (
+            "RISK ASSESSMENT EXTRACT (from annual audit plan):\n"
+            f"{json.dumps(risk_extract[0], default=str)}\n\n"
+            if risk_extract
+            else ""
+        )
         + "CURRENT PLANNING CONTEXT:\n"
         f"{json.dumps(current[0] if current else {}, default=str)}\n\n"
         "INCLUDED DOCUMENT CONTENT:\n"

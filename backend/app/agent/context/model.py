@@ -347,6 +347,11 @@ class ContextPrivacy(_JSONModel):
     # and hash-recorded like every other source; the manifest keeps the hash and
     # the size, never the words.
     allow_auditor_instruction: bool = False
+    # Annual audit plan universe records: the methodology (with factor guidance),
+    # in-scope auditable units (their auditor-authored scores, rationales, and
+    # prior audit history), and top-down risk drivers. These are the auditor's
+    # own risk judgments rather than engagement table rows (§5.3).
+    allow_universe_records: bool = False
 
     _FIELDS: ClassVar[tuple[str, ...]] = (
         "allow_provider",
@@ -370,6 +375,7 @@ class ContextPrivacy(_JSONModel):
         "allow_analysis_summary",
         "allow_value_domains",
         "allow_auditor_instruction",
+        "allow_universe_records",
     )
 
     def __post_init__(self) -> None:

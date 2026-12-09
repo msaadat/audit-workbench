@@ -226,7 +226,7 @@ class WorkspaceConflict(WorkspaceError):
 
 _workspace_write_locks: dict[str, threading.RLock] = {}
 _workspace_write_locks_guard = threading.Lock()
-_request_revision: ContextVar[dict[str, int] | None] = ContextVar(
+_request_revision: ContextVar[dict[str, Any] | None] = ContextVar(
     "workspace_request_revision", default=None
 )
 
@@ -1181,8 +1181,13 @@ def sync_workspace(target: "Workspace", source: "Workspace") -> "Workspace":
     return target
 
 
-def set_request_revision(revision: int) -> Token:
-    return _request_revision.set({"revision": int(revision)})
+def set_request_revision(revision: int, *, workspace_id: str | None = None) -> Token:
+    return _request_revision.set(
+        {
+            "revision": int(revision),
+            "workspace_id": str(workspace_id).strip() if workspace_id else None,
+        }
+    )
 
 
 def reset_request_revision(token: Token) -> None:
@@ -1650,9 +1655,22 @@ class Workspace:
         with workspace_write_lock(self.root):
             self._save_locked(expected_revision=expected_revision)
 
+    def _matches_request_revision(self, request_state: dict[str, Any] | None) -> bool:
+        if request_state is None:
+            return False
+        target = request_state.get("workspace_id")
+        if not target:
+            return True
+        return str(target) in {
+            str(self.id),
+            str(self.uid),
+            str(self.dir_name),
+            *(({str(self.legacy_slug)}) if self.legacy_slug else set()),
+        }
+
     def _expected_revision(self, expected_revision: int | None) -> int:
         request_state = _request_revision.get()
-        if request_state is not None:
+        if self._matches_request_revision(request_state):
             return int(request_state["revision"])
         if expected_revision is not None:
             return int(expected_revision)
@@ -1749,7 +1767,7 @@ class Workspace:
         self._artifact_snapshot = after_artifacts
         self._manifest_snapshot = self._manifest_state()
         stage_status.mark_dirty(self)
-        if request_state is not None:
+        if self._matches_request_revision(request_state):
             request_state["revision"] = self.revision
         # Debug telemetry is best-effort and must never make the auditor's
         # primary workspace write fail. Import lazily to avoid a storage cycle.
@@ -3548,6 +3566,13 @@ def delete_workspace(workspace_id: str, actor=None) -> None:
     from . import telemetry_db
 
     ws = open_workspace(_actor(actor), workspace_id)
+    if ws.kind == DEFAULT_WORKSPACE_KIND:
+        try:
+            from .audit_plan import engagements as plan_engagements
+
+            plan_engagements.on_audit_workspace_deleted(ws, actor=_actor(actor))
+        except Exception:
+            pass
     for entry in ws.tables:
         path = ws.data_dir / entry["file"]
         if path.exists():

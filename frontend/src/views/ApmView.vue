@@ -15,6 +15,7 @@ import type {
   AnalysisDetail, AnalysisExceptions, ArtifactProvenance, AuditDocument, FramePayload,
   MarkdownTemplate, PlanningPayload, SavedAnalysis, WorkspaceSummary,
 } from '../types'
+import type { RiskExtractStatus } from '../planTypes'
 import { classificationTone, foundSummary } from '../components/analysis/analysisStatus'
 import { svgImage } from '../components/analysis/exhibitImage'
 import type { ExhibitWord } from '../components/analysis/memoDocx'
@@ -55,6 +56,8 @@ const data = ref<PlanningPayload | null>(null)
 const provenance = ref<ArtifactProvenance | null>(null)
 const documents = ref<AuditDocument[]>([])
 const analyses = ref<SavedAnalysis[]>([])
+const riskExtract = ref<RiskExtractStatus | null>(null)
+const refreshingExtract = ref(false)
 const takingMemo = ref(false)
 const saving = ref(false)
 const exporting = ref(false)
@@ -153,6 +156,24 @@ async function reload() {
   void api.get<{ analyses: SavedAnalysis[] }>(`/api/workspaces/${props.workspace.id}/analyses`)
     .then(value => { analyses.value = value.analyses ?? [] })
     .catch(() => { analyses.value = [] })
+  void api.get<RiskExtractStatus>(`/api/workspaces/${props.workspace.id}/planning/risk-extract`)
+    .then(value => { riskExtract.value = value })
+    .catch(() => { riskExtract.value = null })
+}
+
+async function refreshRiskExtract() {
+  refreshingExtract.value = true
+  try {
+    riskExtract.value = await api.post<RiskExtractStatus>(
+      `/api/workspaces/${props.workspace.id}/planning/risk-extract/refresh`,
+      {},
+    )
+    toast.add({ severity: 'success', summary: 'Risk assessment extract refreshed', life: 2200 })
+  } catch (error) {
+    fail('Could not refresh the risk assessment extract', error)
+  } finally {
+    refreshingExtract.value = false
+  }
 }
 
 /**
@@ -488,6 +509,57 @@ const exportItems = computed(() => [
     </header>
     <input ref="importInput" type="file" accept=".md,.markdown,.txt" hidden @change="importApm" />
 
+    <section
+      v-if="riskExtract?.has_extract && riskExtract.extract"
+      class="risk-extract-banner aw-screen-only"
+      :data-stale="riskExtract.stale ? 'true' : 'false'"
+    >
+      <div class="risk-extract-head">
+        <div>
+          <strong>From {{ riskExtract.extract.source.plan_workspace_name }} ({{ riskExtract.extract.source.year }})</strong>
+          <span class="risk-extract-meta">
+            {{ riskExtract.extract.units.length }} unit{{ riskExtract.extract.units.length === 1 ? '' : 's' }}
+            <template v-if="riskExtract.extract.drivers.length">
+              · {{ riskExtract.extract.drivers.length }} top-down driver{{ riskExtract.extract.drivers.length === 1 ? '' : 's' }}
+            </template>
+            <template v-if="riskExtract.stale">
+              · Source assessment updated since snapshot
+            </template>
+          </span>
+        </div>
+        <div class="risk-extract-actions">
+          <Button
+            v-if="riskExtract.stale && riskExtract.source_available"
+            label="Refresh extract"
+            icon="aw-icon aw-icon-refresh-cw"
+            size="small"
+            outlined
+            severity="secondary"
+            :loading="refreshingExtract"
+            @click="refreshRiskExtract"
+          />
+          <Button
+            label="Open plan"
+            icon="aw-icon aw-icon-arrow-up-right"
+            size="small"
+            text
+            severity="secondary"
+            @click="router.push(`/plan/${riskExtract.extract.source.plan_workspace_id}`)"
+          />
+        </div>
+      </div>
+      <div v-if="riskExtract.extract.units.length" class="risk-extract-units">
+        <span
+          v-for="u in riskExtract.extract.units"
+          :key="u.id"
+          class="risk-extract-chip"
+          :title="u.rationale || u.description || u.name"
+        >
+          {{ u.name }} ({{ u.final_rating || '—' }}<template v-if="u.score !== null && u.score !== undefined"> · {{ u.score }}</template>)
+        </span>
+      </div>
+    </section>
+
     <UiEmptyState
       v-if="!hasContent"
       icon="aw-icon aw-icon-map"
@@ -677,4 +749,49 @@ const exportItems = computed(() => [
 .template-note { margin: 0 0 .6rem; color: var(--aw-muted); font-size: var(--aw-text-sm); }
 .template-editor { width: 100%; font-family: var(--aw-font-mono); font-size: var(--aw-text-sm); }
 .template-foot { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .75rem; }
+
+.risk-extract-banner {
+  margin: 0 0 .85rem;
+  padding: .65rem .85rem;
+  border: 1px solid var(--aw-border);
+  border-left: 3px solid var(--aw-teal, #0d9488);
+  border-radius: var(--aw-radius-control, 6px);
+  background: var(--aw-panel);
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+}
+.risk-extract-banner[data-stale='true'] {
+  border-left-color: var(--aw-warn, #d97706);
+}
+.risk-extract-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  font-size: var(--aw-text-xs);
+}
+.risk-extract-meta {
+  display: block;
+  color: var(--aw-muted);
+  margin-top: .1rem;
+}
+.risk-extract-actions {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+.risk-extract-units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+.risk-extract-chip {
+  font-size: var(--aw-text-2xs);
+  padding: .15rem .45rem;
+  border-radius: var(--aw-radius-pill, 999px);
+  background: var(--aw-raised);
+  color: var(--aw-ink);
+}
 </style>

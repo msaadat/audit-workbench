@@ -545,6 +545,8 @@ def test_planning_apm_preset_declares_all_current_adapter_sources():
         "methodology",
         # Optional, and absent on every run the workflow schedules for itself.
         "instruction",
+        # Optional: only an engagement started from an annual audit plan has one.
+        "risk_extract",
     ]
     assert [source.selector.selector_id for source in spec.sources] == [
         "planning.current",
@@ -557,6 +559,7 @@ def test_planning_apm_preset_declares_all_current_adapter_sources():
         "documents.lexical",
         "methodology.lexical",
         "instructions.current",
+        "planning.current",
     ]
     assert spec.privacy.allow_planning_context is True
     assert spec.privacy.allow_template_text is True

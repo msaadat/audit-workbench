@@ -326,6 +326,7 @@ SOURCE_TYPE_KINDS: dict[str, tuple[str, ...]] = {
     "methodology": (),
     "templates": (),
     "staged_files": (),
+    "audit_plan": (),
 }
 
 #: Edges of ``audit_workflow_v3`` between two file-writing capabilities that
@@ -378,6 +379,9 @@ PRODUCES_MISMATCHES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "fieldwork.executed": ((), ("doctest",)),
     "doc_tests.definitions_ready": ((), ("doctest_item",)),
     "working_papers.generated": (("procedure",), ("working_paper",)),
+    # Annual audit plan revisions live in audit_plan workspaces; audit_plan is an
+    # internal artifact kind rather than an engagement file type.
+    "risk.revised": (("audit_plan",), ()),
 }
 
 

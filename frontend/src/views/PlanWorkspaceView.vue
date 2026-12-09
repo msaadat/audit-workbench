@@ -16,12 +16,15 @@ import type {
   PlanAssessment,
   PlanAssessmentListItem,
   PlanChangeEntry,
+  PlanDashboard,
   PlanImportPreview,
   PlanMethodologyPayload,
   PlanScenarioComparison,
 } from '../planTypes'
 import PlanMethodologyPanel from '../components/plan/PlanMethodologyPanel.vue'
 import PlanGridPanel from '../components/plan/PlanGridPanel.vue'
+import PlanDriversPanel from '../components/plan/PlanDriversPanel.vue'
+import PlanRevisionBox from '../components/plan/PlanRevisionBox.vue'
 import PlanLinesPanel from '../components/plan/PlanLinesPanel.vue'
 import PlanChangesPanel from '../components/plan/PlanChangesPanel.vue'
 
@@ -29,10 +32,11 @@ const props = defineProps<{ id: string }>()
 const router = useRouter()
 const toast = useToast()
 
-type PlanTab = 'grid' | 'plan' | 'methodology' | 'changes'
+type PlanTab = 'grid' | 'drivers' | 'plan' | 'methodology' | 'changes'
 
 const activeTab = ref<PlanTab>('grid')
 const workspace = ref<WorkspaceSummary | null>(null)
+const workspaceDocs = ref<Array<{ id: string; title: string }>>([])
 const methPayload = ref<PlanMethodologyPayload>({
   methodology: null,
   effective_weights: [],
@@ -41,6 +45,7 @@ const methPayload = ref<PlanMethodologyPayload>({
 const assessments = ref<PlanAssessmentListItem[]>([])
 const selectedYear = ref<number | null>(null)
 const assessment = ref<PlanAssessment | null>(null)
+const dashboard = ref<PlanDashboard | null>(null)
 const scenarios = ref<PlanScenarioComparison[]>([])
 const changes = ref<PlanChangeEntry[]>([])
 const loading = ref(true)
@@ -95,12 +100,19 @@ const carryOptions = computed(() => [
 async function loadWorkspace() {
   loading.value = true
   try {
-    const [ws, meth, list] = await Promise.all([
+    const [ws, meth, list, docsRes] = await Promise.all([
       api.get<WorkspaceSummary>(`/api/workspaces/${props.id}`),
       api.get<PlanMethodologyPayload>(`/api/plan/${props.id}/methodology`),
       api.get<{ assessments: PlanAssessmentListItem[] }>(`/api/plan/${props.id}/assessments`),
+      api.get<{ items: Array<{ id: string; title?: string; source_filename?: string }> }>(
+        `/api/workspaces/${props.id}/documents`,
+      ).catch(() => ({ items: [] })),
     ])
     workspace.value = ws
+    workspaceDocs.value = (docsRes.items || []).map(d => ({
+      id: d.id,
+      title: d.title || d.source_filename || d.id,
+    }))
     methPayload.value = meth
     assessments.value = list.assessments
 
@@ -127,14 +139,16 @@ async function loadWorkspace() {
 
 async function loadAssessment(year: number) {
   try {
-    const [data, sc, ch] = await Promise.all([
+    const [data, sc, ch, dash] = await Promise.all([
       api.get<PlanAssessment>(`/api/plan/${props.id}/assessments/${year}`),
       api.get<{ scenarios: PlanScenarioComparison[] }>(`/api/plan/${props.id}/assessments/${year}/scenarios`),
       api.get<{ changes: PlanChangeEntry[] }>(`/api/plan/${props.id}/assessments/${year}/changes`),
+      api.get<PlanDashboard>(`/api/plan/${props.id}/assessments/${year}/dashboard`).catch(() => null),
     ])
     assessment.value = data
     scenarios.value = sc.scenarios
     changes.value = ch.changes
+    dashboard.value = dash
   } catch (error) {
     toast.add({ severity: 'error', summary: `Failed to load ${year}`, detail: String(error), life: 5000 })
   }
@@ -160,15 +174,24 @@ function onAssessmentUpdated(updated: PlanAssessment) {
   void refreshSideData(updated.year)
 }
 
+function onDashboardUpdated(updated: PlanDashboard) {
+  dashboard.value = updated
+  if (selectedYear.value) {
+    void loadAssessment(selectedYear.value)
+  }
+}
+
 async function refreshSideData(year: number) {
-  const [list, sc, ch] = await Promise.all([
+  const [list, sc, ch, dash] = await Promise.all([
     api.get<{ assessments: PlanAssessmentListItem[] }>(`/api/plan/${props.id}/assessments`),
     api.get<{ scenarios: PlanScenarioComparison[] }>(`/api/plan/${props.id}/assessments/${year}/scenarios`),
     api.get<{ changes: PlanChangeEntry[] }>(`/api/plan/${props.id}/assessments/${year}/changes`),
+    api.get<PlanDashboard>(`/api/plan/${props.id}/assessments/${year}/dashboard`).catch(() => null),
   ])
   assessments.value = list.assessments
   scenarios.value = sc.scenarios
   changes.value = ch.changes
+  dashboard.value = dash
 }
 
 function openNewYearDialog() {
@@ -463,6 +486,15 @@ onMounted(loadWorkspace)
       <button
         type="button"
         class="plan-tab"
+        :class="{ 'plan-tab--active': activeTab === 'drivers' }"
+        @click="activeTab = 'drivers'"
+      >
+        Top-down
+        <span v-if="assessment?.drivers?.length" class="tab-count">{{ assessment.drivers.length }}</span>
+      </button>
+      <button
+        type="button"
+        class="plan-tab"
         :class="{ 'plan-tab--active': activeTab === 'plan' }"
         @click="activeTab = 'plan'"
       >
@@ -523,10 +555,26 @@ onMounted(loadWorkspace)
         </div>
       </template>
 
-      <PlanGridPanel
-        v-else-if="activeTab === 'grid'"
+      <div v-else-if="activeTab === 'grid'" class="grid-stack">
+        <PlanRevisionBox
+          :workspace-id="id"
+          :year="assessment.year"
+          :locked="assessment.locked"
+          :documents="workspaceDocs"
+          @committed="refreshAll"
+        />
+        <PlanGridPanel
+          :workspace-id="id"
+          :assessment="assessment"
+          @updated="onAssessmentUpdated"
+        />
+      </div>
+
+      <PlanDriversPanel
+        v-else-if="activeTab === 'drivers'"
         :workspace-id="id"
         :assessment="assessment"
+        :documents="workspaceDocs"
         @updated="onAssessmentUpdated"
       />
 
@@ -534,8 +582,10 @@ onMounted(loadWorkspace)
         v-else-if="activeTab === 'plan'"
         :workspace-id="id"
         :assessment="assessment"
+        :dashboard="dashboard"
         :scenarios="scenarios"
         @updated="onAssessmentUpdated"
+        @dashboard-updated="onDashboardUpdated"
       />
 
       <PlanChangesPanel
@@ -846,6 +896,12 @@ onMounted(loadWorkspace)
 
 .plan-body {
   padding-top: 1rem;
+}
+
+.grid-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
 }
 
 .plan-placeholder {

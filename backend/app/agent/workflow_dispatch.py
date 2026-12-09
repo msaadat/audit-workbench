@@ -14,6 +14,7 @@ from .workflows import analysis as analysis_workflow
 from .workflows import audit as audit_workflow
 from .workflows import doc_tests as doc_tests_workflow
 from .workflows import documents as documents_workflow
+from .workflows import risk_assessment as risk_workflow
 from .workflows import skills as skills_workflow
 
 
@@ -37,6 +38,10 @@ def build_workflow_runner(
         from .skills_execution import build_skills_workflow_runner
 
         return build_skills_workflow_runner(workspace, run, handle)
+    if definition == risk_workflow.WORKFLOW_ID:
+        from .risk_execution import build_risk_workflow_runner
+
+        return build_risk_workflow_runner(workspace, run, handle)
     if definition == documents_workflow.WORKFLOW_ID:
         from .documents_execution import build_documents_workflow_runner
 

@@ -32,6 +32,30 @@ ENGAGEMENT_RATINGS = ("highest",)
 ENGAGEMENT_DUE_MODES = ("any_unit_due", "all_units_due")
 
 DEFAULT_OPINIONS = ["Satisfactory", "Fair", "Marginal", "Unsatisfactory"]
+
+#: The opinion of an engagement that issues none (a regulatory certification, a
+#: special review). Always accepted beside a methodology's own scale and never
+#: part of it: the scale is ordered best first, and "not rated" is neither.
+NOT_RATED = "N/A"
+_NOT_RATED_SPELLINGS = frozenset({"n/a", "na", "not rated", "not applicable", "unrated"})
+
+
+def is_not_rated(value: object) -> bool:
+    return str(value or "").strip().casefold() in _NOT_RATED_SPELLINGS
+
+
+def canonical_opinion(opinions: list[str], value: object) -> str | None:
+    """``value`` as the methodology spells it: "" when blank, ``NOT_RATED`` for
+    an unrated engagement, None when it is not on the scale. With no scale
+    declared any stated opinion stands."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if is_not_rated(text):
+        return NOT_RATED
+    if not opinions:
+        return text
+    return next((op for op in opinions if op.casefold() == text.casefold()), None)
 DEFAULT_PLAN_LINE_TYPES = [
     "Risk-based",
     "Regulatory",
@@ -524,6 +548,13 @@ def validate_methodology(payload: dict) -> tuple[dict, list[dict]]:
     else:
         errors.append({"field": "opinions", "message": "opinions must be a list of strings."})
         opinions = list(DEFAULT_OPINIONS)
+    for op in opinions:
+        if is_not_rated(op):
+            errors.append({
+                "field": "opinions",
+                "message": f"'{op}' is reserved: {NOT_RATED} (not rated) is always accepted "
+                           "and is not part of the ordered opinion scale.",
+            })
 
     raw_types = payload.get("plan_line_types")
     if raw_types is None:

@@ -627,13 +627,15 @@ def _parse_assessment_sheets(
 
             opinion = ""
             if op_raw:
-                if opinions and op_raw.lower() not in opinions_lower:
+                canonical = meth_mod.canonical_opinion(opinions, op_raw)
+                if canonical is None:
                     errors.append(_err(
                         sname, idx, "Opinion",
-                        f"Unknown opinion '{op_raw}'. Expected one of: {', '.join(opinions)}.",
+                        f"Unknown opinion '{op_raw}'. Expected one of: "
+                        f"{', '.join([*opinions, meth_mod.NOT_RATED])}.",
                     ))
                 else:
-                    opinion = opinions_lower.get(op_raw.lower(), op_raw)
+                    opinion = canonical
             new_history.append({
                 "id": _new_id("hist"),
                 "unit_id": uid,
@@ -1300,7 +1302,8 @@ def export_template_xlsx(workspace: Workspace, *, year: int | None = None) -> by
             ("Ratings", "Rating levels ordered highest risk first (Rating ID, Label, Min score for bands, Cycle years, Colour)."),
             ("Factor groups", "Group IDs referenced by score_formula and their aggregation (sum, mean, max, weighted_sum, weighted_mean)."),
             ("Factors", "One row per scoring factor. Each Factor ID becomes a column header on the Units sheet."),
-            ("Opinions", "Audit opinion scale ordered best first (used to validate Audit history)."),
+            ("Opinions", "Audit opinion scale ordered best first (used to validate Audit history). "
+             "N/A is always accepted for an engagement that issues no rating."),
             ("Plan line types", "Allowed plan line types (e.g. Risk-based, Regulatory, Special, Ad hoc)."),
             ("Assessment", "Assessment year (required when importing data sheets) and optional as_of date."),
             ("Units", "One row per auditable unit. Put numeric factor scores under each Factor ID column. Computed totals/ratings are calculated automatically."),

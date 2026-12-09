@@ -555,7 +555,7 @@ async function removeHistory(entryId: string) {
             <Select
               v-if="assessment.methodology.opinions.length"
               v-model="histOpinion"
-              :options="assessment.methodology.opinions"
+              :options="[...assessment.methodology.opinions, 'N/A']"
               placeholder="Opinion"
             />
             <InputText v-else v-model="histOpinion" placeholder="Opinion" />

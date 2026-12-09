@@ -26,6 +26,7 @@ from ..workflows import analysis as analysis_workflow
 from ..workflows import audit as audit_workflow
 from ..workflows import doc_tests as doc_tests_workflow
 from ..workflows import documents as documents_workflow
+from ..workflows import risk_assessment as risk_workflow
 from ..workflows import skills as skills_workflow
 from . import (
     analysis,
@@ -34,6 +35,7 @@ from . import (
     fieldwork,
     planning,
     reporting,
+    risk_assessment,
     skills,
     sources,
     tests as tests_group,
@@ -139,10 +141,15 @@ ANALYSIS_CAPABILITY_GROUPS = (analysis,)
 DOCUMENT_CAPABILITY_GROUPS = (documents,)
 DOC_TEST_CAPABILITY_GROUPS = (doc_tests,)
 SKILL_CAPABILITY_GROUPS = (skills,)
+RISK_CAPABILITY_GROUPS = (risk_assessment,)
 
 FULL_SKILL_OUTCOMES = skills_workflow.FULL_SKILL_OUTCOMES
 SKILL_TEMPLATE_OUTCOMES = skills_workflow.TEMPLATE_OUTCOMES
 skill_outcomes_for_template = skills_workflow.outcomes_for_template
+
+FULL_RISK_OUTCOMES = risk_workflow.FULL_RISK_OUTCOMES
+RISK_TEMPLATE_OUTCOMES = risk_workflow.TEMPLATE_OUTCOMES
+risk_outcomes_for_template = risk_workflow.outcomes_for_template
 
 
 class AuditCompositionError(ValueError):
@@ -201,6 +208,12 @@ def build_skills_registry() -> CapabilityRegistry:
     """Compose the skill-run capability registry."""
 
     return _build_registry(SKILL_CAPABILITY_GROUPS, skills_workflow.BASIS_PRODUCERS)
+
+
+def build_risk_assessment_registry() -> CapabilityRegistry:
+    """Compose the risk-assessment revision capability registry."""
+
+    return _build_registry(RISK_CAPABILITY_GROUPS, risk_workflow.BASIS_PRODUCERS)
 
 
 def build_doc_tests_registry() -> CapabilityRegistry:
@@ -404,12 +417,31 @@ def validate_skills_composition(
     )
 
 
+def validate_risk_assessment_composition(
+    registry: CapabilityRegistry,
+    *,
+    executions: CapabilityExecutionRegistry | None = None,
+) -> CapabilityRegistry:
+    """Validate the composed registry against the authoritative risk-assessment graph."""
+
+    return validate_composition(
+        registry,
+        dependencies=risk_workflow.DEPENDENCIES,
+        groups=RISK_CAPABILITY_GROUPS,
+        label="risk assessment",
+        executions=executions,
+    )
+
+
 # Startup validation: build and validate each grouped composition at import time.
 AUDIT_REGISTRY = validate_audit_composition(build_audit_registry())
 ANALYSIS_REGISTRY = validate_analysis_composition(build_analysis_registry())
 DOCUMENTS_REGISTRY = validate_documents_composition(build_documents_registry())
 DOC_TESTS_REGISTRY = validate_doc_tests_composition(build_doc_tests_registry())
 SKILLS_REGISTRY = validate_skills_composition(build_skills_registry())
+RISK_ASSESSMENT_REGISTRY = validate_risk_assessment_composition(
+    build_risk_assessment_registry()
+)
 # The live registry name used by routing and audit dispatch.
 REGISTRY = AUDIT_REGISTRY
 
@@ -421,6 +453,7 @@ REGISTRY_BY_WORKFLOW = {
     documents_workflow.WORKFLOW_ID: DOCUMENTS_REGISTRY,
     doc_tests_workflow.WORKFLOW_ID: DOC_TESTS_REGISTRY,
     skills_workflow.WORKFLOW_ID: SKILLS_REGISTRY,
+    risk_workflow.WORKFLOW_ID: RISK_ASSESSMENT_REGISTRY,
 }
 
 
@@ -508,6 +541,12 @@ __all__ = [
     "FULL_DOCUMENT_OUTCOMES",
     "REGISTRY",
     "REGISTRY_BY_WORKFLOW",
+    "RISK_ASSESSMENT_REGISTRY",
+    "RISK_TEMPLATE_OUTCOMES",
+    "FULL_RISK_OUTCOMES",
+    "build_risk_assessment_registry",
+    "risk_outcomes_for_template",
+    "validate_risk_assessment_composition",
     "SKILLS_REGISTRY",
     "SKILL_TEMPLATE_OUTCOMES",
     "FULL_SKILL_OUTCOMES",

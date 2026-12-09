@@ -320,7 +320,7 @@ function removeScenario(idx: number) {
           </label>
         </div>
         <label class="field">
-          <span>Audit opinions (comma-separated, best first)</span>
+          <span>Audit opinions (comma-separated, best first; N/A is always available)</span>
           <InputText v-model="opinionsText" />
         </label>
         <label class="field">

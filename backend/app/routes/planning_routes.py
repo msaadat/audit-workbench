@@ -116,6 +116,24 @@ def patch_planning(workspace_id: str, payload: dict = Body(...)):
     return _planning(ws)
 
 
+@router.get("/planning/risk-extract")
+def get_risk_extract(workspace_id: str):
+    """Return the read-only risk assessment extract for an audit started from a plan (§4.7)."""
+    from ..audit_plan import engagements as plan_engagements
+
+    ws = _ws(workspace_id)
+    return plan_engagements.get_risk_extract_status(ws)
+
+
+@router.post("/planning/risk-extract/refresh")
+def refresh_risk_extract(workspace_id: str):
+    """Explicitly refresh the audit workspace's risk assessment extract from its source plan (§4.7)."""
+    from ..audit_plan import engagements as plan_engagements
+
+    ws = _ws(workspace_id)
+    return plan_engagements.refresh_risk_extract(ws)
+
+
 @router.get("/planning/cycle/graph")
 def get_cycle_graph(workspace_id: str, matrix: str = Query(rcm_files.DEFAULT)):
     """The cycle drawn: one entry per step, and the edges between their fields.

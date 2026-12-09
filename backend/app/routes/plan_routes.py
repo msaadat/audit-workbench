@@ -7,14 +7,17 @@ same way an unknown workspace is refused.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 
-from fastapi import APIRouter, Body, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from .. import uploads, workspaces
-from ..audit_plan import engine, excel_io, methodology as meth_mod, store
+from ..agent import runner as agent_runner, store as agent_store
+from ..agent.workflows import risk_assessment as risk_workflow
+from ..audit_plan import engagements, engine, excel_io, methodology as meth_mod, store
 
 WORKSPACE_KIND = workspaces.AUDIT_PLAN_WORKSPACE_KIND
 router = APIRouter(prefix="/api/plan/{workspace_id}", tags=["audit-plan"])
@@ -485,3 +488,304 @@ def export_assessment(workspace_id: str, year: int):
     ws = _ws(workspace_id)
     data = excel_io.export_assessment_xlsx(ws, year)
     return _xlsx_response(data, f"{ws.dir_name}_{year}.xlsx")
+
+
+# ------------------------------------------------------------ top-down drivers
+@router.post("/assessments/{year}/drivers")
+def add_driver(
+    workspace_id: str,
+    year: int,
+    payload: dict = Body(...),
+    request: Request = None,
+):
+    ws = _ws(workspace_id)
+    return store.add_driver(ws, year, payload, actor=_actor_id(request))
+
+
+@router.patch("/assessments/{year}/drivers/{driver_id}")
+def update_driver(
+    workspace_id: str,
+    year: int,
+    driver_id: str,
+    payload: dict = Body(...),
+    request: Request = None,
+):
+    ws = _ws(workspace_id)
+    return store.update_driver(ws, year, driver_id, payload, actor=_actor_id(request))
+
+
+@router.delete("/assessments/{year}/drivers/{driver_id}")
+def delete_driver(
+    workspace_id: str,
+    year: int,
+    driver_id: str,
+    reason: str = Query(default=""),
+    request: Request = None,
+):
+    ws = _ws(workspace_id)
+    return store.delete_driver(ws, year, driver_id, reason=reason, actor=_actor_id(request))
+
+
+# --------------------------------------------------- model-assisted revisions
+def _revision_view(run: dict) -> dict:
+    info = dict(run.get("risk_revision") or {})
+    context = dict(run.get("context") or {})
+    approvals = list(run.get("approvals") or [])
+    pending_approval = next(
+        (a for a in approvals if a.get("status") == "pending"), None
+    )
+    return {
+        "run_id": run["id"],
+        "status": run.get("status"),
+        "mode": run.get("mode"),
+        "year": info.get("year") if info.get("year") is not None else context.get("year"),
+        "instruction": info.get("instruction") or context.get("instruction") or (run.get("command") or {}).get("text") or "",
+        "document_ids": list(info.get("document_ids") or context.get("document_ids") or []),
+        "created_at": run.get("created_at") or run.get("started"),
+        "finished_at": run.get("finished"),
+        "error": run.get("error"),
+        "warnings": list(run.get("warnings") or []),
+        "summary_markdown": run.get("summary_markdown") or "",
+        "preview": info.get("preview"),
+        "committed": info.get("committed"),
+        "pending_approval": pending_approval,
+    }
+
+
+@router.post("/assessments/{year}/revisions")
+async def start_revision(
+    workspace_id: str,
+    year: int,
+    payload: dict = Body(...),
+):
+    """Start a bounded model revision run through ``risk_assessment_workflow_v1``."""
+    ws = _ws(workspace_id)
+    instruction = str(payload.get("instruction") or "").strip()
+    if not instruction:
+        raise workspaces.WorkspaceError("Provide an instruction describing what changed this year.")
+    # Validate year, lock status, and attached docs synchronously before starting run
+    raw = store._load_raw(ws, year)
+    store._require_unlocked(raw, "propose a model revision")
+    if not any(u.get("in_scope", True) for u in raw.get("units") or []):
+        raise workspaces.WorkspaceError(f"Assessment {year} has no in-scope units to evaluate.")
+
+    doc_ids = [str(d).strip() for d in (payload.get("document_ids") or []) if str(d).strip()]
+    known_docs = {str(d.get("id")) for d in ws.documents}
+    for doc_id in doc_ids:
+        if doc_id not in known_docs:
+            raise workspaces.WorkspaceError(f"Attached document '{doc_id}' not found in workspace.")
+
+    mode = str(payload.get("mode") or "permission").strip().lower()
+    if mode not in ("permission", "auto"):
+        raise workspaces.WorkspaceError("Revision mode must be 'permission' or 'auto'.")
+
+    target_refs = [f"audit_plan:assessment.{int(year)}", *(f"document:{d}" for d in doc_ids)]
+    try:
+        run = await asyncio.to_thread(
+            agent_runner.start_command_run,
+            ws,
+            mode,
+            {
+                "source": "tab_button",
+                "text": instruction,
+                "goal_template": "risk_revision",
+                "target_refs": target_refs,
+                "generation_mode": "force",
+            },
+            None,
+            {
+                "year": int(year),
+                "instruction": instruction,
+                "document_ids": doc_ids,
+            },
+        )
+    except agent_runner.AgentBusyError as error:
+        raise HTTPException(409, detail=str(error)) from error
+    return _revision_view(run)
+
+
+@router.get("/assessments/{year}/revisions")
+def list_revisions(workspace_id: str, year: int):
+    ws = _ws(workspace_id)
+    store._load_raw(ws, year)
+    agent_runner.recover_workspace(ws)
+    items: list[dict] = []
+    for summary in agent_store.list_runs(ws):
+        try:
+            full = agent_store.load_run(ws, summary["id"])
+        except Exception:
+            continue
+        wf = (full.get("workflow") or {}).get("definition")
+        if wf != risk_workflow.WORKFLOW_ID:
+            continue
+        view = _revision_view(full)
+        if view["year"] == int(year):
+            items.append(view)
+    return {"revisions": items}
+
+
+@router.get("/assessments/{year}/revisions/{run_id}")
+def get_revision(workspace_id: str, year: int, run_id: str):
+    ws = _ws(workspace_id)
+    store._load_raw(ws, year)
+    agent_runner.recover_workspace(ws)
+    run = agent_store.load_run(ws, run_id)
+    if (run.get("workflow") or {}).get("definition") != risk_workflow.WORKFLOW_ID:
+        raise workspaces.WorkspaceError(f"Revision run '{run_id}' not found.")
+    return _revision_view(run)
+
+
+@router.post("/assessments/{year}/revisions/{run_id}/decide")
+async def decide_revision(
+    workspace_id: str,
+    year: int,
+    run_id: str,
+    payload: dict = Body(...),
+):
+    """Accept or reject proposed drivers and unit changes on a paused revision run."""
+    ws = _ws(workspace_id)
+    store._load_raw(ws, year)
+    agent_runner.recover_workspace(ws)
+    run = agent_store.load_run(ws, run_id)
+    if (run.get("workflow") or {}).get("definition") != risk_workflow.WORKFLOW_ID:
+        raise workspaces.WorkspaceError(f"Revision run '{run_id}' not found.")
+    pending = next(
+        (a for a in (run.get("approvals") or []) if a.get("status") == "pending"),
+        None,
+    )
+    if pending is None:
+        raise workspaces.WorkspaceError("This revision run has no pending proposal to review.")
+
+    raw_decisions = payload.get("decisions")
+    if raw_decisions is None:
+        accepted_ids = {str(i) for i in (payload.get("accepted_item_ids") or [])}
+        decisions = [
+            {
+                "item_id": item["id"],
+                "action": "approve" if str(item["id"]) in accepted_ids else "reject",
+            }
+            for item in pending.get("items") or []
+        ]
+    else:
+        decisions = [
+            {
+                "item_id": str(d.get("item_id") or d.get("id") or ""),
+                "action": str(d.get("action") or d.get("decision") or "reject"),
+                **({"spec": d["spec"]} if d.get("spec") is not None else {}),
+            }
+            for d in raw_decisions
+            if isinstance(d, dict)
+        ]
+
+    has_live_handle = agent_runner.get_handle(run_id) is not None
+    updated = agent_runner.resolve_approval(ws, run_id, pending["id"], decisions)
+    if not has_live_handle and updated.get("status") not in agent_store.TERMINAL_STATUSES:
+        updated = await asyncio.to_thread(agent_runner.resume_run, ws, run_id)
+    return _revision_view(updated)
+
+
+# ------------------------------------ Phase 5: engagements & plan dashboard
+@router.get("/available-engagements")
+def list_available_engagements(workspace_id: str):
+    """List accessible audit engagement workspaces that can be linked to plan lines."""
+    _ws(workspace_id)
+    items = workspaces.list_workspaces(kind=workspaces.DEFAULT_WORKSPACE_KIND)
+    return {
+        "engagements": [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "description": item.get("description") or "",
+                "created": item.get("created") or "",
+            }
+            for item in items
+        ]
+    }
+
+
+@router.get("/assessments/{year}/dashboard")
+def get_plan_dashboard(workspace_id: str, year: int):
+    ws = _ws(workspace_id)
+    return engagements.get_dashboard(ws, year)
+
+
+@router.post("/assessments/{year}/plan/lines/{line_id}/start-engagement")
+def start_plan_engagement(
+    workspace_id: str,
+    year: int,
+    line_id: str,
+    payload: dict = Body(default={}),
+    request: Request = None,
+):
+    ws = _ws(workspace_id)
+    return engagements.start_engagement(
+        ws,
+        year,
+        line_id,
+        name=(payload or {}).get("name"),
+        description=(payload or {}).get("description"),
+        occurrence_id=(payload or {}).get("occurrence_id"),
+        actor=_actor_id(request) or "person",
+    )
+
+
+@router.post("/assessments/{year}/plan/lines/{line_id}/link-engagement")
+def link_plan_engagement(
+    workspace_id: str,
+    year: int,
+    line_id: str,
+    payload: dict = Body(...),
+    request: Request = None,
+):
+    ws = _ws(workspace_id)
+    target_ws_id = str((payload or {}).get("workspace_id") or "").strip()
+    if not target_ws_id:
+        raise workspaces.WorkspaceError("workspace_id is required to link an engagement.")
+    return engagements.link_engagement(
+        ws,
+        year,
+        line_id,
+        workspace_id=target_ws_id,
+        occurrence_id=(payload or {}).get("occurrence_id"),
+        actor=_actor_id(request) or "person",
+    )
+
+
+@router.delete("/assessments/{year}/plan/lines/{line_id}/link-engagement")
+def unlink_plan_engagement(
+    workspace_id: str,
+    year: int,
+    line_id: str,
+    occurrence_id: str | None = Query(default=None),
+    reason: str = Query(default=""),
+    request: Request = None,
+):
+    ws = _ws(workspace_id)
+    return engagements.unlink_engagement(
+        ws,
+        year,
+        line_id,
+        occurrence_id=occurrence_id,
+        reason=reason,
+        actor=_actor_id(request) or "person",
+    )
+
+
+@router.post("/assessments/{year}/plan/lines/{line_id}/complete-outside")
+def complete_plan_line_outside(
+    workspace_id: str,
+    year: int,
+    line_id: str,
+    payload: dict = Body(...),
+    request: Request = None,
+):
+    ws = _ws(workspace_id)
+    return engagements.complete_outside_app(
+        ws,
+        year,
+        line_id,
+        opinion=str((payload or {}).get("opinion") or ""),
+        reason=str((payload or {}).get("reason") or ""),
+        occurrence_id=(payload or {}).get("occurrence_id"),
+        actor=_actor_id(request) or "person",
+    )

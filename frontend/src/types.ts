@@ -13,6 +13,8 @@ export interface AuditPlanCardSummary {
   latest_year: number | null
   rating_counts: Record<string, number>
   planned_lines: number
+  completed_lines?: number
+  overdue_occurrences?: number
   in_scope_units?: number
   locked: boolean
 }

@@ -720,6 +720,26 @@ def instruction_candidates(
     )
 
 
+RISK_EXTRACT_SOURCE_ID = "risk_extract"
+
+
+def risk_extract_candidates(workspace: Workspace) -> tuple[ContextCandidate, ...]:
+    """Expose the read-only risk assessment extract when present on an audit workspace (§4.7)."""
+    from ...audit_plan import engagements as plan_engagements
+
+    extract = plan_engagements.read_risk_extract(workspace)
+    if not extract:
+        return ()
+    return (
+        ContextCandidate(
+            source_ref="planning:risk_extract",
+            source=extract,
+            representations={"planning_context": extract},
+            metadata={"artifact": "risk_extract"},
+        ),
+    )
+
+
 def apm_document_methodology_scope(
     workspace: Workspace,
     *,
@@ -784,6 +804,7 @@ def apm_document_methodology_scope(
             ),
             APM_METHODOLOGY_SOURCE_ID: apm_methodology_candidates(workspace),
             INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
+            RISK_EXTRACT_SOURCE_ID: risk_extract_candidates(workspace),
         },
         selector_context={**context, "apm_query": apm_query},
     )
@@ -1023,6 +1044,7 @@ def planning_context_scope(
                 workspace,
                 document_ids=document_ids,
             ),
+            RISK_EXTRACT_SOURCE_ID: risk_extract_candidates(workspace),
         },
         selector_context=dict(context),
     )

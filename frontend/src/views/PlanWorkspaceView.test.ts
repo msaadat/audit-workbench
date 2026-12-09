@@ -152,6 +152,7 @@ describe('PlanWorkspaceView', () => {
       if (url === '/api/workspaces/ws_plan1') {
         return { id: 'ws_plan1', revision: 1, name: 'FM Audit Plan', description: 'Annual universe', created: '2026-01-01', tables: [] }
       }
+      if (url === '/api/workspaces/ws_plan1/documents') return { items: [] }
       if (url === '/api/plan/ws_plan1/methodology') return SAMPLE_METH
       if (url === '/api/plan/ws_plan1/assessments') {
         return {
@@ -161,8 +162,65 @@ describe('PlanWorkspaceView', () => {
         }
       }
       if (url === '/api/plan/ws_plan1/assessments/2026') return SAMPLE_ASSESSMENT
+      if (url === '/api/plan/ws_plan1/assessments/2026/dashboard') {
+        return {
+          year: 2026,
+          locked: false,
+          history_synced: false,
+          headline: {
+            planned_lines: 1,
+            completed_total: 0,
+            overdue_occurrences: 0,
+            not_started: 1,
+            planning: 0,
+            fieldwork: 0,
+            reporting: 0,
+            completed: 0,
+            completed_outside: 0,
+            deferred: 0,
+            cancelled: 0,
+            inaccessible: 0,
+          },
+          by_rating: [
+            { rating: 'H', label: 'High', total: 1, completed: 0, in_progress: 0, not_started: 1, status_counts: { not_started: 1 } },
+          ],
+          by_origin: [
+            { origin: 'due', label: 'Due (risk-based)', total: 1, completed: 0, share: 1 },
+          ],
+          by_type: [{ type: 'Risk-based', total: 1, completed: 0, share: 1 }],
+          approved_baseline: null,
+          amendments: [],
+          coverage: { planned: 1, covered_last_year: 0, subsequent: 0, out_of_scope: 0 },
+          heat_list: [
+            { business_group: 'Finance', total: 1, rating_counts: { H: 1, M: 0, L: 0 }, planned: 1, covered_last_year: 0, subsequent: 0, due: 1, completed_units: 0 },
+          ],
+          completed_vs_risk: [],
+          plan_lines: [
+            {
+              ...SAMPLE_ASSESSMENT.plan_lines[0],
+              business_groups: ['Finance'],
+              execution_status: 'not_started',
+              progress_summary: null,
+              occurrences: [],
+              occurrences_total: 0,
+              occurrences_completed: 0,
+              occurrences_overdue: 0,
+              linked_workspace_id: null,
+              linked_workspace_name: null,
+              audit_rating: null,
+              overdue: false,
+              status_note: null,
+              outside_opinion: null,
+              outside_reason: null,
+              deleted_note: null,
+            },
+          ],
+          deferrals: [],
+        }
+      }
       if (url === '/api/plan/ws_plan1/assessments/2026/scenarios') return { scenarios: [] }
       if (url === '/api/plan/ws_plan1/assessments/2026/changes') return { changes: [] }
+      if (url === '/api/plan/ws_plan1/assessments/2026/revisions') return { revisions: [] }
       throw new Error(`Unexpected GET ${url}`)
     })
 
@@ -174,14 +232,21 @@ describe('PlanWorkspaceView', () => {
 
     expect(wrapper.text()).toContain('FM Audit Plan')
     expect(wrapper.text()).toContain('Regulatory Reporting')
+    expect(wrapper.text()).toContain('What changed this year?')
 
-    // Switch to Plan tab
+    // Switch to Top-down tab
     const tabs = wrapper.findAll('button.plan-tab')
     await tabs[1].trigger('click')
+    expect(wrapper.text()).toContain('Top-down risk drivers')
+
+    // Switch to Plan dashboard tab
+    await tabs[2].trigger('click')
     expect(wrapper.text()).toContain('Finance Audit')
+    expect(wrapper.text()).toContain('Progress by risk rating')
+    expect(wrapper.text()).toContain('Universe coverage & heat list')
 
     // Switch to Methodology tab
-    await tabs[2].trigger('click')
+    await tabs[3].trigger('click')
     expect(wrapper.text()).toContain('Effective group weights')
   })
 })

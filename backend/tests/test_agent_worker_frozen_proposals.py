@@ -966,6 +966,89 @@ def _documents_requirement_mapping(_fixture):
     return proposal, request
 
 
+@builds("risk.revision")
+def _risk_revision(getfixture):
+    from app.agent.context.risk_scope import (
+        RISK_DOCUMENTS_SOURCE_ID,
+        RISK_METHODOLOGY_SOURCE_ID,
+        RISK_UNIVERSE_SOURCE_ID,
+    )
+    from app.agent.context.model import ContextBundle, ContextBundleItem, ContextRepresentation, ContextSize
+    from app.agent.workers.model import WorkerRequest
+
+    items = (
+        ContextBundleItem(
+            source_id=RISK_METHODOLOGY_SOURCE_ID,
+            source_ref="audit_plan:methodology:v1",
+            representation=ContextRepresentation("universe_record"),
+            content={
+                "version": 1,
+                "factors": [{"id": "operational", "name": "Operational", "scale_min": 1, "scale_max": 10, "step": 1}],
+                "ratings": [{"id": "H", "label": "High", "cycle_years": 1}, {"id": "M", "label": "Medium", "cycle_years": 2}],
+                "override": {"allowed": True, "direction": "any", "justification_required": True},
+            },
+            supplied_size=ContextSize(items=1, characters=200, estimated_tokens=50),
+        ),
+        ContextBundleItem(
+            source_id=RISK_UNIVERSE_SOURCE_ID,
+            source_ref="unit:u_epd",
+            representation=ContextRepresentation("universe_record"),
+            content={
+                "id": "u_epd",
+                "name": "Engineering & Projects",
+                "factors": {"operational": 6},
+                "computed_rating": "M",
+            },
+            supplied_size=ContextSize(items=1, characters=100, estimated_tokens=25),
+        ),
+        ContextBundleItem(
+            source_id=RISK_DOCUMENTS_SOURCE_ID,
+            source_ref="document:doc_1:page:00001",
+            representation=ContextRepresentation("raw_pages"),
+            content={"document_id": "doc_1", "title": "Strategy Deck", "page": 1, "text": "Branch growth."},
+            supplied_size=ContextSize(items=1, characters=80, estimated_tokens=20),
+        ),
+    )
+    bundle = ContextBundle(
+        capability_id="risk.revised",
+        unit_id="risk:2026:test",
+        items=items,
+        supplied_size=ContextSize(items=3, characters=380, estimated_tokens=95),
+    )
+    request = WorkerRequest(
+        worker_id="risk.revision",
+        capability_id="risk.revised",
+        unit_id="risk:2026:test",
+        context=bundle,
+        unit_input={"year": 2026},
+    )
+    proposal = {
+        "summary": "Branch growth elevates EPD.",
+        "drivers": [
+            {
+                "ref": "driver_0",
+                "action": "add",
+                "area": "Strategy",
+                "risk_factors": "20% branch growth",
+                "assessment": "Prioritize EPD",
+                "impacted_units": [{"unit_id": "u_epd", "impact": "Construction volume"}],
+                "sources": ["doc_1"],
+            }
+        ],
+        "unit_changes": [
+            {
+                "unit_id": "u_epd",
+                "driver_ref": "driver_0",
+                "factor_changes": [
+                    {"factor": "operational", "from": 6, "to": 9, "reason": "Branch construction strain"}
+                ],
+                "rationale": "Elevated workload.",
+            }
+        ],
+    }
+    return proposal, request
+
+
 # --------------------------------------------------------------------------- #
 # The guard
 # --------------------------------------------------------------------------- #

@@ -186,7 +186,7 @@ def create_app() -> FastAPI:
             and _READONLY_WORKSPACE_POST.match(request.url.path) is not None
         )
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and expected is not None:
-            token = set_request_revision(expected)
+            token = set_request_revision(expected, workspace_id=workspace_id)
         try:
             response = await call_next(request)
         finally:
@@ -202,13 +202,16 @@ def create_app() -> FastAPI:
                     stage_status.mark_dirty(workspace_root_of(workspace_id))
                 except WorkspaceError:
                     pass
-        if is_mutating:
-            try:
-                from .workspaces import read_revision
+        # Re-read after every request, reads included: a read may write (the
+        # plan dashboard files a completed engagement's opinion into audit
+        # history), and an ETag from before it would fail the client's next
+        # write with a conflict it never caused.
+        try:
+            from .workspaces import read_revision
 
-                current = read_revision(workspace_id)
-            except WorkspaceError:
-                pass
+            current = read_revision(workspace_id)
+        except WorkspaceError:
+            pass
         if current is not None:
             response.headers["ETag"] = f'"rev-{current}"'
             response.headers["X-Workspace-Revision"] = str(current)

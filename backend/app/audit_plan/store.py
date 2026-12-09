@@ -166,18 +166,14 @@ def _methodology_for(workspace: Workspace, assessment: dict) -> dict:
 
 
 def _canonical_opinion(methodology: dict, value: Any) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    opinions = methodology.get("opinions") or []
-    if not opinions:
-        return text
-    by_lower = {op.lower(): op for op in opinions}
-    if text.lower() in by_lower:
-        return by_lower[text.lower()]
-    raise WorkspaceError(
-        f"Unknown audit opinion '{text}'. Expected one of: {', '.join(opinions)}."
-    )
+    opinions = list(methodology.get("opinions") or [])
+    canonical = meth_mod.canonical_opinion(opinions, value)
+    if canonical is None:
+        raise WorkspaceError(
+            f"Unknown audit opinion '{str(value or '').strip()}'. Expected one of: "
+            f"{', '.join([*opinions, meth_mod.NOT_RATED])}."
+        )
+    return canonical
 
 
 def _validate_override(
@@ -338,6 +334,17 @@ def workspace_card_summary(workspace: Workspace) -> dict:
     raw = _load_raw(workspace, latest)
     pinned = _methodology_for(workspace, raw)
     computed = engine.compute_assessment(pinned, raw)
+    completed_lines = 0
+    overdue_occurrences = 0
+    try:
+        from . import engagements as plan_engagements
+
+        prog = plan_engagements.latest_year_progress(workspace)
+        if prog:
+            completed_lines = prog["completed_lines"]
+            overdue_occurrences = prog["overdue_occurrences"]
+    except Exception:
+        pass
     return {
         "has_methodology": meth is not None,
         "methodology_version": meth.get("version") if meth else None,
@@ -345,6 +352,8 @@ def workspace_card_summary(workspace: Workspace) -> dict:
         "latest_year": latest,
         "rating_counts": computed["summary"]["rating_counts"],
         "planned_lines": computed["summary"]["planned_lines"],
+        "completed_lines": completed_lines,
+        "overdue_occurrences": overdue_occurrences,
         "in_scope_units": computed["summary"]["in_scope_units"],
         "locked": bool(raw.get("locked")),
     }
@@ -1696,3 +1705,502 @@ def activate_scenario(
             ])
             workspace.save()
     return get_assessment(workspace, year)
+
+
+# ------------------------------------------------------------ top-down drivers
+def _normalize_indicators(raw_indicators: Any) -> list[dict]:
+    if not raw_indicators:
+        return []
+    if not isinstance(raw_indicators, list):
+        raise WorkspaceError("Driver indicators must be a list.")
+    out: list[dict] = []
+    for item in raw_indicators:
+        if not isinstance(item, dict):
+            raise WorkspaceError("Each driver indicator must be an object.")
+        metric = str(item.get("metric") or item.get("name") or "").strip()
+        if not metric:
+            continue
+        out.append({
+            "metric": metric,
+            "prior": str(item.get("prior") or "").strip(),
+            "current": str(item.get("current") or "").strip(),
+            "note": str(item.get("note") or "").strip(),
+        })
+    return out
+
+
+def _normalize_impacted_units(raw_impacted: Any, unit_ids: set[str]) -> list[dict]:
+    if not raw_impacted:
+        return []
+    if not isinstance(raw_impacted, list):
+        raise WorkspaceError("Driver impacted_units must be a list.")
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw_impacted:
+        if not isinstance(item, dict):
+            raise WorkspaceError("Each impacted unit entry must be an object.")
+        uid = str(item.get("unit_id") or "").strip()
+        if not uid:
+            continue
+        if uid not in unit_ids:
+            raise WorkspaceError(f"Driver references unknown unit '{uid}'.")
+        if uid in seen:
+            continue
+        seen.add(uid)
+        out.append({
+            "unit_id": uid,
+            "impact": str(item.get("impact") or "").strip(),
+        })
+    return out
+
+
+def _normalize_sources(raw_sources: Any, workspace: Workspace) -> list[str]:
+    if not raw_sources:
+        return []
+    if not isinstance(raw_sources, list):
+        raise WorkspaceError("Driver sources must be a list of document IDs.")
+    known_docs = {str(d.get("id")) for d in workspace.documents}
+    out: list[str] = []
+    for item in raw_sources:
+        doc_id = str(item or "").strip()
+        if not doc_id:
+            continue
+        if doc_id not in known_docs:
+            raise WorkspaceError(f"Driver references unknown workspace document '{doc_id}'.")
+        if doc_id not in out:
+            out.append(doc_id)
+    return out
+
+
+def add_driver(
+    workspace: Workspace,
+    year: int,
+    payload: dict,
+    *,
+    actor: str | None = None,
+    source: str = "person",
+) -> dict:
+    """Create a top-down risk driver linked to units and optional documents (§4.4)."""
+    with meth_mod.plan_write(workspace):
+        raw = _load_raw(workspace, year)
+        _require_unlocked(raw, "add a top-down driver")
+        area = str(payload.get("area") or "").strip()
+        if not area:
+            raise WorkspaceError("Driver area is required.")
+        did = str(payload.get("id") or "").strip() or _new_id("drv")
+        if any(str(d.get("id")) == did for d in raw.get("drivers") or []):
+            raise WorkspaceError(f"Driver id '{did}' already exists in {year}.")
+        unit_ids = {str(u["id"]) for u in raw.get("units") or []}
+        driver = {
+            "id": did,
+            "area": area,
+            "risk_factors": str(payload.get("risk_factors") or "").strip(),
+            "assessment": str(payload.get("assessment") or "").strip(),
+            "indicators": _normalize_indicators(payload.get("indicators")),
+            "impacted_units": _normalize_impacted_units(payload.get("impacted_units"), unit_ids),
+            "sources": _normalize_sources(payload.get("sources"), workspace),
+            "linked_changes": list(payload.get("linked_changes") or []),
+            "created_at": _utcnow(),
+            "updated_at": _utcnow(),
+        }
+        raw.setdefault("drivers", []).append(driver)
+        raw["updated_at"] = _utcnow()
+        write_json_atomic(_assessment_path(workspace, year), raw)
+        _append_changes(workspace, year, [
+            _make_change(
+                actor=actor,
+                source=source,
+                entity_type="driver",
+                entity_id=did,
+                field="created",
+                from_value=None,
+                to_value=area,
+                reason=str(payload.get("reason") or ""),
+            )
+        ])
+        workspace.save()
+    return get_assessment(workspace, year)
+
+
+def update_driver(
+    workspace: Workspace,
+    year: int,
+    driver_id: str,
+    payload: dict,
+    *,
+    actor: str | None = None,
+    source: str = "person",
+) -> dict:
+    with meth_mod.plan_write(workspace):
+        raw = _load_raw(workspace, year)
+        _require_unlocked(raw, "edit a top-down driver")
+        driver = next(
+            (d for d in raw.get("drivers") or [] if str(d.get("id")) == str(driver_id)),
+            None,
+        )
+        if driver is None:
+            raise WorkspaceError(f"Top-down driver '{driver_id}' not found in {year}.")
+        unit_ids = {str(u["id"]) for u in raw.get("units") or []}
+        reason = str(payload.get("reason") or "").strip()
+        changes: list[dict] = []
+
+        for text_field in ("area", "risk_factors", "assessment"):
+            if text_field not in payload:
+                continue
+            new_val = str(payload.get(text_field) or "").strip()
+            if text_field == "area" and not new_val:
+                raise WorkspaceError("Driver area cannot be empty.")
+            old_val = str(driver.get(text_field) or "")
+            if old_val != new_val:
+                driver[text_field] = new_val
+                changes.append(_make_change(
+                    actor=actor,
+                    source=source,
+                    entity_type="driver",
+                    entity_id=driver_id,
+                    field=text_field,
+                    from_value=old_val or None,
+                    to_value=new_val or None,
+                    reason=reason,
+                ))
+
+        if "indicators" in payload:
+            new_ind = _normalize_indicators(payload.get("indicators"))
+            if driver.get("indicators") != new_ind:
+                changes.append(_make_change(
+                    actor=actor,
+                    source=source,
+                    entity_type="driver",
+                    entity_id=driver_id,
+                    field="indicators",
+                    from_value=driver.get("indicators") or [],
+                    to_value=new_ind,
+                    reason=reason,
+                ))
+                driver["indicators"] = new_ind
+
+        if "impacted_units" in payload:
+            new_imp = _normalize_impacted_units(payload.get("impacted_units"), unit_ids)
+            if driver.get("impacted_units") != new_imp:
+                changes.append(_make_change(
+                    actor=actor,
+                    source=source,
+                    entity_type="driver",
+                    entity_id=driver_id,
+                    field="impacted_units",
+                    from_value=driver.get("impacted_units") or [],
+                    to_value=new_imp,
+                    reason=reason,
+                ))
+                driver["impacted_units"] = new_imp
+
+        if "sources" in payload:
+            new_src = _normalize_sources(payload.get("sources"), workspace)
+            if driver.get("sources") != new_src:
+                changes.append(_make_change(
+                    actor=actor,
+                    source=source,
+                    entity_type="driver",
+                    entity_id=driver_id,
+                    field="sources",
+                    from_value=driver.get("sources") or [],
+                    to_value=new_src,
+                    reason=reason,
+                ))
+                driver["sources"] = new_src
+
+        if changes:
+            driver["updated_at"] = _utcnow()
+            raw["updated_at"] = _utcnow()
+            write_json_atomic(_assessment_path(workspace, year), raw)
+            _append_changes(workspace, year, changes)
+            workspace.save()
+    return get_assessment(workspace, year)
+
+
+def delete_driver(
+    workspace: Workspace,
+    year: int,
+    driver_id: str,
+    *,
+    reason: str = "",
+    actor: str | None = None,
+) -> dict:
+    with meth_mod.plan_write(workspace):
+        raw = _load_raw(workspace, year)
+        _require_unlocked(raw, "delete a top-down driver")
+        drivers = raw.get("drivers") or []
+        target = next((d for d in drivers if str(d.get("id")) == str(driver_id)), None)
+        if target is None:
+            raise WorkspaceError(f"Top-down driver '{driver_id}' not found in {year}.")
+        raw["drivers"] = [d for d in drivers if str(d.get("id")) != str(driver_id)]
+        raw["updated_at"] = _utcnow()
+        write_json_atomic(_assessment_path(workspace, year), raw)
+        _append_changes(workspace, year, [
+            _make_change(
+                actor=actor,
+                source="person",
+                entity_type="driver",
+                entity_id=driver_id,
+                field="deleted",
+                from_value=target.get("area"),
+                to_value=None,
+                reason=reason,
+            )
+        ])
+        workspace.save()
+    return get_assessment(workspace, year)
+
+
+def apply_revision_commit(
+    workspace: Workspace,
+    year: int,
+    *,
+    drivers: list[dict],
+    unit_changes: list[dict],
+    run_id: str,
+    instruction: str,
+    provenance: dict | None = None,
+) -> dict:
+    """Atomically commit accepted model-proposed drivers and unit score revisions.
+
+    Called by the ``risk.revision`` executor inside a single write lock. Every
+    factor ``from`` value is re-verified against live state before writing so a
+    stale proposal can never overwrite a concurrent manual edit (§5.2).
+    """
+    with meth_mod.plan_write(workspace):
+        raw = _load_raw(workspace, year)
+        _require_unlocked(raw, "apply a model revision")
+        meth = _methodology_for(workspace, raw)
+        factor_by_id = {f["id"]: f for f in meth.get("factors") or []}
+        unit_ids = {str(u["id"]) for u in raw.get("units") or []}
+        scores = raw.setdefault("scores", {})
+        existing_drivers = raw.setdefault("drivers", [])
+        actor = f"model:{run_id}"
+        changes: list[dict] = []
+        created_driver_ids: dict[str, str] = {}
+        committed_drivers: list[str] = []
+        committed_units: list[str] = []
+
+        # 1. Stage & apply accepted drivers
+        for idx, drv in enumerate(drivers or []):
+            action = str(drv.get("action") or "add").strip().lower()
+            area = str(drv.get("area") or "").strip()
+            if not area:
+                raise WorkspaceError("Proposed driver is missing 'area'.")
+            impacted = _normalize_impacted_units(drv.get("impacted_units"), unit_ids)
+            indicators = _normalize_indicators(drv.get("indicators"))
+            sources = _normalize_sources(drv.get("sources"), workspace)
+            ref_key = str(drv.get("ref") or drv.get("id") or f"driver_{idx}")
+
+            if action == "update" and drv.get("id"):
+                target = next(
+                    (d for d in existing_drivers if str(d.get("id")) == str(drv["id"])),
+                    None,
+                )
+                if target is None:
+                    raise WorkspaceError(f"Proposed driver update targets unknown id '{drv['id']}'.")
+                old_summary = target.get("assessment")
+                target["area"] = area
+                target["risk_factors"] = str(drv.get("risk_factors") or "").strip()
+                target["assessment"] = str(drv.get("assessment") or "").strip()
+                if indicators:
+                    target["indicators"] = indicators
+                if impacted:
+                    target["impacted_units"] = impacted
+                if sources:
+                    target["sources"] = sources
+                target["updated_at"] = _utcnow()
+                if provenance:
+                    target["provenance"] = dict(provenance)
+                did = str(target["id"])
+                created_driver_ids[ref_key] = did
+                created_driver_ids[did] = did
+                committed_drivers.append(did)
+                changes.append(_make_change(
+                    actor=actor,
+                    source="model",
+                    entity_type="driver",
+                    entity_id=did,
+                    field="updated",
+                    from_value=old_summary,
+                    to_value=target["assessment"] or area,
+                    reason=instruction,
+                ))
+            else:
+                did = _new_id("drv")
+                record = {
+                    "id": did,
+                    "area": area,
+                    "risk_factors": str(drv.get("risk_factors") or "").strip(),
+                    "assessment": str(drv.get("assessment") or "").strip(),
+                    "indicators": indicators,
+                    "impacted_units": impacted,
+                    "sources": sources,
+                    "linked_changes": [],
+                    "created_at": _utcnow(),
+                    "updated_at": _utcnow(),
+                    **({"provenance": dict(provenance)} if provenance else {}),
+                }
+                existing_drivers.append(record)
+                # Keyed by the proposal's own ref only: the accepted list is a
+                # subset, so an index into it can name a driver the auditor
+                # rejected and link its unit changes to the wrong one.
+                created_driver_ids[ref_key] = did
+                committed_drivers.append(did)
+                changes.append(_make_change(
+                    actor=actor,
+                    source="model",
+                    entity_type="driver",
+                    entity_id=did,
+                    field="created",
+                    from_value=None,
+                    to_value=area,
+                    reason=instruction,
+                ))
+
+        # 2. Verify & apply accepted unit score/rationale/override changes
+        for uc in unit_changes or []:
+            uid = str(uc.get("unit_id") or "").strip()
+            if uid not in unit_ids:
+                raise WorkspaceError(f"Proposed change targets unknown unit '{uid}'.")
+            rec = scores.setdefault(uid, {
+                "factors": {},
+                "factor_notes": {},
+                "rationale": "",
+                "override": None,
+                "override_justification": "",
+            })
+            rec.setdefault("factors", {})
+            rec.setdefault("factor_notes", {})
+            driver_ref = str(uc.get("driver_ref") or "").strip()
+            linked_driver_id = created_driver_ids.get(driver_ref) if driver_ref else None
+            unit_change_ids: list[str] = []
+
+            for fc in uc.get("factor_changes") or []:
+                fid = str(fc.get("factor") or "").strip()
+                if fid not in factor_by_id:
+                    raise WorkspaceError(f"Proposed change names unknown factor '{fid}'.")
+                fdef = factor_by_id[fid]
+                expected_from = fc.get("from")
+                current_val = rec["factors"].get(fid)
+                if expected_from is None:
+                    if current_val is not None:
+                        raise WorkspaceError(
+                            f"Stale proposal for '{uid}.{fid}': expected blank, found {current_val}."
+                        )
+                else:
+                    if current_val is None or float(current_val) != float(expected_from):
+                        raise WorkspaceError(
+                            f"Stale proposal for '{uid}.{fid}': expected {expected_from}, found {current_val}."
+                        )
+                to_raw = fc.get("to")
+                if to_raw is None or isinstance(to_raw, bool):
+                    raise WorkspaceError(f"Proposed score for '{uid}.{fid}' must be numeric.")
+                to_val = float(to_raw)
+                if to_val < float(fdef["scale_min"]) or to_val > float(fdef["scale_max"]):
+                    raise WorkspaceError(
+                        f"Proposed score {to_val} for '{uid}.{fid}' is outside "
+                        f"[{fdef['scale_min']}, {fdef['scale_max']}]."
+                    )
+                if int(to_val) == to_val:
+                    to_val = int(to_val)
+                reason_text = str(fc.get("reason") or "").strip()
+                if not reason_text:
+                    raise WorkspaceError(f"Proposed change for '{uid}.{fid}' is missing a reason.")
+
+                if current_val != to_val:
+                    rec["factors"][fid] = to_val
+                    chg = _make_change(
+                        actor=actor,
+                        source="model",
+                        entity_type="score",
+                        entity_id=uid,
+                        field=f"factor.{fid}",
+                        from_value=current_val,
+                        to_value=to_val,
+                        reason=f"{reason_text} [Instruction: {instruction}]",
+                    )
+                    if linked_driver_id:
+                        chg["driver_id"] = linked_driver_id
+                    changes.append(chg)
+                    unit_change_ids.append(chg["id"])
+
+            if "rationale" in uc and uc.get("rationale") is not None:
+                new_rat = str(uc.get("rationale") or "").strip()
+                old_rat = str(rec.get("rationale") or "")
+                if new_rat and new_rat != old_rat:
+                    rec["rationale"] = new_rat
+                    chg = _make_change(
+                        actor=actor,
+                        source="model",
+                        entity_type="score",
+                        entity_id=uid,
+                        field="rationale",
+                        from_value=old_rat or None,
+                        to_value=new_rat,
+                        reason=f"Revised rationale [Instruction: {instruction}]",
+                    )
+                    if linked_driver_id:
+                        chg["driver_id"] = linked_driver_id
+                    changes.append(chg)
+                    unit_change_ids.append(chg["id"])
+
+            if "override" in uc and uc.get("override") is not None:
+                cand_ov = str(uc.get("override") or "").strip() or None
+                cand_just = str(uc.get("override_justification") or "").strip()
+                if cand_ov != rec.get("override"):
+                    preview_u = engine.preview_unit(
+                        meth, factors=rec["factors"], plan_year=int(raw["year"])
+                    )
+                    valid_ov, valid_just = _validate_override(
+                        meth, preview_u.get("computed_rating"), cand_ov, cand_just
+                    )
+                    old_ov = rec.get("override")
+                    rec["override"] = valid_ov
+                    rec["override_justification"] = valid_just
+                    chg = _make_change(
+                        actor=actor,
+                        source="model",
+                        entity_type="score",
+                        entity_id=uid,
+                        field="override",
+                        from_value=old_ov,
+                        to_value=valid_ov,
+                        reason=f"{valid_just} [Instruction: {instruction}]",
+                    )
+                    if linked_driver_id:
+                        chg["driver_id"] = linked_driver_id
+                    changes.append(chg)
+                    unit_change_ids.append(chg["id"])
+
+            if unit_change_ids:
+                committed_units.append(uid)
+                if linked_driver_id:
+                    drv_obj = next(
+                        (d for d in existing_drivers if str(d.get("id")) == linked_driver_id),
+                        None,
+                    )
+                    if drv_obj is not None:
+                        drv_obj.setdefault("linked_changes", []).extend(unit_change_ids)
+
+        # A factor change moves the computed rating beneath a standing
+        # override, which an upward-only policy may then refuse.
+        _refuse_problems(
+            score_problems(meth, raw, unit_ids=set(committed_units)),
+            "The accepted revision would leave the assessment inconsistent",
+        )
+
+        if changes:
+            if provenance:
+                raw["last_revision_provenance"] = dict(provenance)
+            raw["updated_at"] = _utcnow()
+            write_json_atomic(_assessment_path(workspace, year), raw)
+            _append_changes(workspace, year, changes)
+            workspace.save()
+
+        return {
+            "drivers_applied": committed_drivers,
+            "units_updated": committed_units,
+            "change_count": len(changes),
+        }
