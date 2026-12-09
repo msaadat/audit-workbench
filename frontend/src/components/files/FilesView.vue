@@ -10,16 +10,15 @@ import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
 import type { FramePayload, WorkspaceSummary } from '../../types'
-import { destinationLabel, useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
+import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
+import { destinationLabel } from '../../composables/useWorkspaceNavigation'
 import { workspaceContextKey } from '../../composables/useWorkspaceContext'
-import { useShellLayout } from '../../composables/useShellLayout'
 import { plural, sentenceCase } from '../../format'
 import FrameTable from '../FrameTable.vue'
 import MarkdownEditor from '../MarkdownEditor.vue'
 import MarkdownView from '../MarkdownView.vue'
-import UiEmptyState from '../ui/UiEmptyState.vue'
-import UiMasterDetail from '../ui/UiMasterDetail.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
+import UiViewModeToggle from '../ui/UiViewModeToggle.vue'
 import FileTreeFolder from './FileTreeFolder.vue'
 import SkillPanel from './SkillPanel.vue'
 import {
@@ -65,19 +64,24 @@ const detailLoading = ref(false)
 
 const base = computed(() => `/api/workspaces/${props.workspace.id}`)
 const selectedId = computed(() => String(route.query.file ?? ''))
-/**
- * In the binder layout the rail lists every file already, so a named file
- * opens alone: no second tree, no page header over it. The classic layout,
- * and the binder with no file named, keep the whole page.
- */
-const { binder } = useShellLayout()
-const alone = computed(() => binder.value && Boolean(selectedId.value))
+const viewMode = ref<'grid' | 'list'>('grid')
+const viewPrefsKey = computed(() => `aw-files-view:${props.workspace.id}`)
 const selected = computed(() => findFile(tree.value, selectedId.value))
 const folders = computed(() => (tree.value?.folders ?? []).map(folder => filterFolder(folder, search.value)))
 const viewer = computed(() => (selected.value ? viewerFor(selected.value) : null))
 const signOff = computed(() => (selected.value ? signOffFor(selected.value) : null))
 const skill = computed(() => skillName(selected.value))
 const waiting = computed(() => (tree.value?.folders ?? []).reduce((sum, folder) => sum + awaiting(folder), 0))
+
+function loadViewPref() {
+  try {
+    const saved = localStorage.getItem(viewPrefsKey.value)
+    if (saved === 'grid' || saved === 'list') viewMode.value = saved
+  } catch { /* ignore */ }
+}
+watch(viewMode, value => {
+  try { localStorage.setItem(viewPrefsKey.value, value) } catch { /* ignore */ }
+})
 
 function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
@@ -110,7 +114,11 @@ async function loadDetail() {
 }
 
 function select(node: FileNode) {
-  void nav.replace('files', { file: node.id })
+  void nav.push('files', { file: node.id })
+}
+
+function closeFile() {
+  void nav.replace('files', {})
 }
 
 /** A skill saved or accepted: its state in the tree moved, and a renamed one moved with it. */
@@ -120,7 +128,10 @@ async function skillChanged(name: string) {
   if (name !== skill.value) void nav.replace('files', { file: `skill.${name}` })
 }
 
-onMounted(load)
+onMounted(() => {
+  loadViewPref()
+  void load()
+})
 // An import, or a run, moves the workspace's revision: the tree follows it.
 watch(() => [props.workspace.id, props.workspace.revision], load)
 watch(selected, loadDetail, { immediate: true })
@@ -368,13 +379,14 @@ function when(value: string | null | undefined): string {
 
 <template>
   <section class="files">
-    <header v-if="!alone" class="page-head">
+    <header v-if="!selected" class="page-head">
       <h1>Files</h1>
       <span v-if="tree" class="aw-type-meta">
         {{ plural(tree.count, 'file') }}<template v-if="waiting"> · {{ waiting }} awaiting sign-off</template>
       </span>
       <span class="grow" />
       <InputText v-model="search" class="search" size="small" placeholder="Find a file" aria-label="Find a file" />
+      <UiViewModeToggle v-model="viewMode" />
       <Button
         icon="aw-icon aw-icon-refresh-cw"
         size="small"
@@ -386,41 +398,41 @@ function when(value: string | null | undefined): string {
       />
     </header>
 
-    <UiMasterDetail rail-width="20rem" :empty="alone">
-      <template #rail>
-        <nav class="tree" aria-label="Files">
-          <FileTreeFolder
-            v-for="folder in folders"
-            :key="folder.id"
-            :folder="folder"
-            :selected-id="selectedId"
-            :searching="Boolean(search.trim())"
-            @select="select"
-            @act="act"
-            @move="moveFile"
-          />
-        </nav>
-        <input
-          ref="uploadInput"
-          type="file"
-          class="upload-input"
-          multiple
-          accept=".md,.markdown,.txt,.json"
-          aria-hidden="true"
-          tabindex="-1"
-          @change="uploadChosen"
-        />
-      </template>
+    <input
+      ref="uploadInput"
+      type="file"
+      class="upload-input"
+      multiple
+      accept=".md,.markdown,.txt,.json"
+      aria-hidden="true"
+      tabindex="-1"
+      @change="uploadChosen"
+    />
 
-      <UiEmptyState
-        v-if="!selected"
-        icon="aw-icon aw-icon-folder-open"
-        title="Choose a file"
-        description="Select a file to inspect it, or add working files under Files."
+    <!-- Index View: Full-width File Manager (Icons by default) -->
+    <nav v-if="!selected" class="tree" :class="{ 'tree--grid': viewMode === 'grid' }" aria-label="Files">
+      <FileTreeFolder
+        v-for="folder in folders"
+        :key="folder.id"
+        :folder="folder"
+        :selected-id="selectedId"
+        :searching="Boolean(search.trim())"
+        :view="viewMode"
+        @select="select"
+        @act="act"
+        @move="moveFile"
       />
+    </nav>
 
-      <div v-else class="detail">
-        <header class="detail__head">
+    <!-- Detail View: Full-width file viewer -->
+    <div v-else class="detail">
+      <div class="detail__nav">
+        <button type="button" class="back-to-files" @click="closeFile">
+          <i class="aw-icon aw-icon-arrow-left" aria-hidden="true" />
+          <span>Files</span>
+        </button>
+      </div>
+      <header class="detail__head">
           <i :class="['aw-icon', fileIcon(selected), 'detail__icon']" aria-hidden="true" />
           <div class="detail__copy">
             <h2 class="aw-type-section">{{ selected.title }}</h2>
@@ -530,8 +542,7 @@ function when(value: string | null | undefined): string {
             <p v-else class="aw-type-meta">Nothing to show for this file.</p>
           </template>
         </template>
-      </div>
-    </UiMasterDetail>
+    </div>
 
     <Dialog
       :visible="Boolean(naming)"
@@ -566,7 +577,18 @@ function when(value: string | null | undefined): string {
 .grow { flex: 1; }
 .search { width: 14rem; }
 .tree { display: flex; flex-direction: column; gap: .5rem; }
+.tree--grid { gap: .75rem; }
 .detail { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
+.detail__nav { display: flex; align-items: center; }
+.back-to-files {
+  display: inline-flex; align-items: center; gap: .35rem;
+  padding: .25rem .5rem; margin-left: -.5rem;
+  border: 0; border-radius: var(--aw-radius-control);
+  background: transparent; color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-sm); font-weight: 600;
+  cursor: pointer;
+}
+.back-to-files:hover { background: var(--aw-raised); color: var(--aw-ink-strong); }
 .detail__head { display: flex; align-items: flex-start; gap: .625rem; flex-wrap: wrap; }
 .detail__icon { margin-top: .3rem; color: var(--aw-muted); }
 .detail__copy { display: flex; flex-direction: column; gap: .25rem; }

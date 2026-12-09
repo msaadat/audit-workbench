@@ -20,7 +20,10 @@ import type { AIActivityEvent, AgentRun, AuditDocument, DocumentAnalysisCitation
 import MarkdownEditor from './MarkdownEditor.vue'
 import MarkdownView from './MarkdownView.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
+import UiFileGrid from './ui/UiFileGrid.vue'
+import UiFileTile from './ui/UiFileTile.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
+import UiViewModeToggle from './ui/UiViewModeToggle.vue'
 import DocumentTypeReview from './documents/DocumentTypeReview.vue'
 import PdfHighlightViewer from './documents/PdfHighlightViewer.vue'
 import StructuredEvidenceSheet from './documents/StructuredEvidenceSheet.vue'
@@ -66,6 +69,7 @@ const editingReading = ref(false)
 const search = ref('')
 const statusFilter = ref<DocumentsFilter[]>([])
 const groupBy = ref<'type' | 'folder' | 'status'>('type')
+const indexView = ref<'grid' | 'list'>('grid')
 const collapsedGroups = ref<Set<string>>(new Set())
 const sourceView = ref<'annotated' | 'original' | 'text' | 'fields'>('original')
 const highlights = ref<DocumentHighlightsPayload | null>(null)
@@ -852,14 +856,15 @@ const prefsKey = `aw-doc-rail:${props.workspace.id}`
 
 function loadRailPrefs() {
   try {
-    const raw = JSON.parse(localStorage.getItem(prefsKey) || '{}') as { groupBy?: string; collapsed?: unknown }
+    const raw = JSON.parse(localStorage.getItem(prefsKey) || '{}') as { groupBy?: string; view?: string; collapsed?: unknown }
     if (raw.groupBy === 'type' || raw.groupBy === 'folder' || raw.groupBy === 'status') groupBy.value = raw.groupBy
+    if (raw.view === 'grid' || raw.view === 'list') indexView.value = raw.view
     if (Array.isArray(raw.collapsed)) collapsedGroups.value = new Set(raw.collapsed.map(String))
   } catch { /* corrupt prefs are discarded */ }
 }
 
 function saveRailPrefs() {
-  localStorage.setItem(prefsKey, JSON.stringify({ groupBy: groupBy.value, collapsed: [...collapsedGroups.value] }))
+  localStorage.setItem(prefsKey, JSON.stringify({ groupBy: groupBy.value, view: indexView.value, collapsed: [...collapsedGroups.value] }))
 }
 
 function toggleGroup(key: string) {
@@ -870,13 +875,32 @@ function toggleGroup(key: string) {
   saveRailPrefs()
 }
 
+const switcherGroups = computed(() => {
+  const map = new Map<string, Array<{ value: string; label: string }>>()
+  for (const doc of documents.value) {
+    const cat = doc.category ? sentenceCase(doc.category.replace(/_/g, ' ')) : 'Not yet read'
+    const list = map.get(cat) ?? []
+    list.push({ value: doc.id, label: doc.source || doc.title || doc.id })
+    map.set(cat, list)
+  }
+  return [...map.entries()].map(([label, items]) => ({ label, items }))
+})
+
 async function loadDocuments() {
   const result = await api.get<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`)
   documents.value = result.items
   const requested = String(route.query.doc || '')
-  if (requested && result.items.some(doc => doc.id === requested)) selectedId.value = requested
-  else if (!selectedId.value || !result.items.some(doc => doc.id === selectedId.value)) selectedId.value = result.items[0]?.id || ''
+  if (requested && result.items.some(doc => doc.id === requested)) {
+    selectedId.value = requested
+  } else if (selectedId.value && !result.items.some(doc => doc.id === selectedId.value)) {
+    selectedId.value = ''
+  }
   await loadVocabulary()
+}
+
+function closeDocument() {
+  selectedId.value = ''
+  void nav.replace('documents', {})
 }
 
 function scheduleIndexingPoll(delay = 800) {
@@ -909,6 +933,7 @@ function beginIndexingPolling() {
 }
 
 async function selectDocument(id: string, page?: number) {
+  const fromIndex = !selectedId.value
   if (id !== selectedId.value) {
     sourceSearch.value = ''
     sourceResults.value = []
@@ -930,7 +955,8 @@ async function selectDocument(id: string, page?: number) {
   }
   selectedId.value = id
   currentPage.value = page || Number(route.query.page || 1)
-  await nav.replace('documents', { doc: id, page: currentPage.value })
+  if (fromIndex) await nav.push('documents', { doc: id, page: currentPage.value })
+  else await nav.replace('documents', { doc: id, page: currentPage.value })
   await loadDetail()
 }
 
@@ -1364,9 +1390,13 @@ async function searchPacks() {
   packResults.value = packSearch.value.trim() ? (await api.get<{ items: Array<Record<string, unknown>> }>(`/api/workspaces/${props.workspace.id}/knowledge-packs/search?q=${encodeURIComponent(packSearch.value)}`)).items : []
 }
 
-watch(() => route.query.doc, id => { if (id && id !== selectedId.value) void selectDocument(String(id), Number(route.query.page || 1)) })
+watch(() => route.query.doc, id => {
+  const nextId = String(id || '')
+  if (nextId && nextId !== selectedId.value) void selectDocument(nextId, Number(route.query.page || 1))
+  else if (!nextId && selectedId.value) selectedId.value = ''
+})
 watch(currentPage, page => { if (selectedId.value) void nav.replace('documents', { doc: selectedId.value, page }) })
-watch(groupBy, saveRailPrefs)
+watch([groupBy, indexView], saveRailPrefs)
 watch([selected, groupBy], () => {
   const doc = selected.value
   if (!doc) return
@@ -1391,7 +1421,7 @@ onUnmounted(() => {
 
 <template>
   <section class="documents-tab">
-    <header class="page-head">
+    <header v-if="!selected" class="page-head">
       <h1>Documents</h1>
       <div v-if="documents.length" class="pipeline" aria-label="Document analysis status">
         <span class="step" data-by="ai">
@@ -1412,7 +1442,6 @@ onUnmounted(() => {
         </span>
       </div>
       <span class="grow" />
-      <!-- A background job, reported at the size of a background job. -->
       <span
         v-if="indexingActive"
         class="indexing-chip"
@@ -1426,103 +1455,223 @@ onUnmounted(() => {
       <UiOverflowMenu :items="secondaryActions" tooltip="More document actions" />
     </header>
 
-    <div v-if="documents.length" class="document-layout">
-      <div class="document-grid" :data-pane="pane">
-        <aside class="document-rail" aria-label="Documents">
-          <div class="rail-tools">
-            <IconField>
-              <InputIcon class="aw-icon aw-icon-search" />
-              <InputText v-model="search" size="small" :placeholder="`Search ${plural(filtered.length, 'document')}`" />
-            </IconField>
-            <div v-if="leftToReview > 0 || reviewOnly" class="aw-segmented rail-review-seg" role="group" aria-label="Show">
-              <button type="button" :class="{ on: reviewOnly }" :aria-pressed="reviewOnly" @click="setReviewOnly(true)">
-                To review <span class="aw-figure">{{ leftToReview }}</span>
-              </button>
-              <button type="button" :class="{ on: !reviewOnly }" :aria-pressed="!reviewOnly" @click="setReviewOnly(false)">
-                All <span class="aw-figure">{{ documents.length }}</span>
-              </button>
-            </div>
-            <div class="rail-filters">
-              <Select
-                class="refine-select"
-                :modelValue="refineValue"
-                :options="refineOptions"
-                optionLabel="label"
-                optionValue="value"
-                placeholder="Everything"
-                size="small"
-                aria-label="Narrow the list"
-                @update:modelValue="setRefine"
-              />
-              <button type="button" class="group-by" @click="cycleGrouping">By {{ groupBy }} <i class="aw-icon aw-icon-chevron-down" aria-hidden="true" /></button>
-            </div>
-          </div>
-          <div v-if="!filtered.length" class="rail-empty">No document matches this view.</div>
-          <section
-            v-for="group in groups"
-            :key="group.key"
-            class="doc-group"
-            :data-category="groupBy === 'type' ? group.value || 'unread' : null"
-          >
-            <button class="group-head" :aria-expanded="!collapsedGroups.has(group.key)" @click="toggleGroup(group.key)">
-              <span v-if="groupBy === 'type'" class="cat-tile" aria-hidden="true"><i :class="['aw-icon', categoryMeta(group.value).icon]" /></span>
-              <span class="group-copy">
-                <span class="group-name">{{ sentenceCase(group.label) }} <span class="group-count aw-figure">{{ group.items.length }}</span></span>
+    <header v-else class="page-head review-head">
+      <button type="button" class="back-to-index" @click="closeDocument">
+        <i class="aw-icon aw-icon-arrow-left" aria-hidden="true" />
+        <span>Documents</span>
+      </button>
+      <span class="head-sep" aria-hidden="true">/</span>
+      <Select
+        class="doc-switcher"
+        :modelValue="selectedId"
+        :options="switcherGroups"
+        optionGroupLabel="label"
+        optionGroupChildren="items"
+        optionLabel="label"
+        optionValue="value"
+        filter
+        filterPlaceholder="Switch document…"
+        size="small"
+        aria-label="Switch document"
+        @update:modelValue="(id: string) => id && selectDocument(id, 1)"
+      />
+      <span v-if="listPosition" class="list-step head-step">
+        <Button
+          icon="aw-icon aw-icon-chevron-left"
+          size="small"
+          text
+          severity="secondary"
+          aria-label="Previous document"
+          :disabled="!previousDoc"
+          @click="previousDoc && selectDocument(previousDoc.id, 1)"
+        />
+        <span class="aw-figure">{{ listPosition }}</span>
+        <Button
+          icon="aw-icon aw-icon-chevron-right"
+          size="small"
+          text
+          severity="secondary"
+          aria-label="Next document"
+          :disabled="!followingDoc"
+          @click="followingDoc && selectDocument(followingDoc.id, 1)"
+        />
+      </span>
+      <span class="grow" />
+      <span
+        v-if="indexingActive"
+        class="indexing-chip"
+        role="status"
+        aria-live="polite"
+        v-tooltip.bottom="indexingDetail"
+      >
+        <i class="aw-icon aw-icon-spin aw-icon-loader-circle" />Indexing<template v-if="indexingProgress"> {{ indexingProgress }}</template>
+      </span>
+      <UiOverflowMenu :items="secondaryActions" tooltip="More document actions" />
+    </header>
+
+    <!-- View 1: Full-width Documents Index -->
+    <div v-if="documents.length && !selected" class="documents-index">
+      <div class="index-toolbar">
+        <IconField class="index-search">
+          <InputIcon class="aw-icon aw-icon-search" />
+          <InputText
+            v-model="search"
+            size="small"
+            :placeholder="`Search ${plural(filtered.length, 'document')}…`"
+            @keyup.enter="search.trim() && runContentSearch()"
+          />
+        </IconField>
+        <Button
+          v-if="search.trim()"
+          label="Search inside"
+          icon="aw-icon aw-icon-search"
+          size="small"
+          severity="secondary"
+          outlined
+          :loading="searchBusy"
+          @click="runContentSearch()"
+        />
+        <div v-if="leftToReview > 0 || reviewOnly" class="aw-segmented" role="group" aria-label="Show">
+          <button type="button" :class="{ on: reviewOnly }" :aria-pressed="reviewOnly" @click="setReviewOnly(true)">
+            To review <span class="aw-figure">{{ leftToReview }}</span>
+          </button>
+          <button type="button" :class="{ on: !reviewOnly }" :aria-pressed="!reviewOnly" @click="setReviewOnly(false)">
+            All <span class="aw-figure">{{ documents.length }}</span>
+          </button>
+        </div>
+        <span class="grow" />
+        <Select
+          class="refine-select"
+          :modelValue="refineValue"
+          :options="refineOptions"
+          optionLabel="label"
+          optionValue="value"
+          placeholder="Everything"
+          size="small"
+          aria-label="Narrow the list"
+          @update:modelValue="setRefine"
+        />
+        <button type="button" class="group-by" @click="cycleGrouping">
+          By {{ groupBy }} <i class="aw-icon aw-icon-chevron-down" aria-hidden="true" />
+        </button>
+        <UiViewModeToggle v-model="indexView" />
+      </div>
+
+      <div v-if="searchResults.length" class="index-results">
+        <p class="rail-results-head">
+          {{ plural(searchResults.length, 'content match') }}
+          <button type="button" @click="searchResults = []">Clear</button>
+        </p>
+        <button v-for="result in searchResults" :key="result.citation_id" class="rail-result" @click="openSearchResult(result)">
+          <span class="doc-name">{{ result.title }}</span>
+          <span class="doc-meta">Page {{ result.page }}<template v-if="result.heading_path?.length"> · {{ result.heading_path.join(' › ') }}</template></span>
+          <span class="excerpt">{{ result.excerpt }}</span>
+        </button>
+      </div>
+
+      <div v-if="!filtered.length" class="rail-empty">No document matches this view.</div>
+
+      <div v-else class="index-groups">
+        <section
+          v-for="group in groups"
+          :key="group.key"
+          class="doc-group index-group"
+          :data-category="groupBy === 'type' ? group.value || 'unread' : null"
+        >
+          <button class="group-head" :aria-expanded="!collapsedGroups.has(group.key)" @click="toggleGroup(group.key)">
+            <span v-if="groupBy === 'type'" class="cat-tile" aria-hidden="true"><i :class="['aw-icon', categoryMeta(group.value).icon]" /></span>
+            <span class="group-copy">
+              <span class="group-name">
+                {{ sentenceCase(group.label) }}
+                <span class="group-count aw-figure">{{ group.items.length }}</span>
               </span>
-              <i :class="collapsedGroups.has(group.key) ? 'aw-icon aw-icon-chevron-right' : 'aw-icon aw-icon-chevron-down'" class="group-chev" />
-            </button>
-            <template v-if="!collapsedGroups.has(group.key)">
-              <div v-for="part in group.sections" :key="part.key || 'all'" class="doc-section">
-                <p v-if="part.label" class="type-head" :data-warn="part.warn || null">
-                  {{ sentenceCase(part.label) }}
-                  <span class="aw-figure">{{ part.items.length }}</span>
-                </p>
+              <span v-if="groupBy === 'type' && categoryMeta(group.value).role" class="group-role">{{ categoryMeta(group.value).role }}</span>
+            </span>
+            <i :class="collapsedGroups.has(group.key) ? 'aw-icon aw-icon-chevron-right' : 'aw-icon aw-icon-chevron-down'" class="group-chev" />
+          </button>
+          <template v-if="!collapsedGroups.has(group.key)">
+            <div v-for="part in group.sections" :key="part.key || 'all'" class="doc-section">
+              <p v-if="part.label" class="type-head index-type-head" :data-warn="part.warn || null">
+                {{ sentenceCase(part.label) }}
+                <span class="aw-figure">{{ part.items.length }}</span>
+              </p>
+              <UiFileGrid v-if="indexView === 'grid'">
+                <UiFileTile
+                  v-for="doc in part.items"
+                  :key="doc.id"
+                  :title="doc.source || documentLabel(doc).name"
+                  :tooltip="doc.source"
+                  @click="selectDocument(doc.id, 1)"
+                >
+                  <template v-if="rowTone(doc)" #badge>
+                    <span
+                      class="dot"
+                      :data-tone="rowTone(doc)"
+                      role="img"
+                      :aria-label="rowStatus(doc)"
+                      :title="rowStatus(doc)"
+                    />
+                  </template>
+                  <template #icon>
+                    <FileBadge class="doc-tile-badge" :file="doc.file" />
+                  </template>
+                  <template #meta>
+                    <span class="aw-figure">{{ doc.pages ? plural(doc.pages, 'page') : '—' }}</span>
+                    <template v-if="rowTone(doc)">
+                      <span aria-hidden="true">·</span>
+                      <span>{{ rowStatus(doc) }}</span>
+                    </template>
+                    <template v-else-if="needsReview(doc)">
+                      <span aria-hidden="true">·</span>
+                      <span class="status-warn">To review</span>
+                    </template>
+                  </template>
+                </UiFileTile>
+              </UiFileGrid>
+              <template v-else>
                 <button
                   v-for="doc in part.items"
                   :key="doc.id"
-                  class="doc-row"
-                  :class="{ active: doc.id === selectedId }"
+                  class="index-row"
                   :title="doc.source"
                   @click="selectDocument(doc.id, 1)"
                 >
                   <FileBadge :file="doc.file" />
                   <span class="doc-identity">
-                    <span v-if="documentLabel(doc).reference" class="doc-name doc-ref">{{ documentLabel(doc).reference }}</span>
-                    <span v-else class="doc-name">{{ documentLabel(doc).name }}</span>
+                    <span class="doc-name">{{ doc.source || documentLabel(doc).name }}</span>
                     <span v-if="rowMeta(doc, Boolean(part.label)).length" class="doc-meta">
                       <template v-for="(item, index) in rowMeta(doc, Boolean(part.label))" :key="item.text">
                         <span v-if="index" aria-hidden="true"> · </span><span :data-tone="item.tone">{{ item.text }}</span>
                       </template>
                     </span>
                   </span>
-                  <span v-if="rowTone(doc)" class="dot" :data-tone="rowTone(doc)" role="img" :aria-label="rowStatus(doc)" :title="rowStatus(doc)" />
+                  <span class="index-pages aw-figure">{{ doc.pages ? plural(doc.pages, 'page') : '—' }}</span>
+                  <span class="index-status">
+                    <template v-if="rowTone(doc)">
+                      <span class="dot" :data-tone="rowTone(doc)" aria-hidden="true" />
+                      <span>{{ rowStatus(doc) }}</span>
+                    </template>
+                    <span v-else-if="isReviewed(doc)" class="status-ok">Reviewed</span>
+                    <span v-else-if="needsReview(doc)" class="status-warn">Needs review</span>
+                    <span v-else-if="isAnalysed(doc)" class="status-muted">Analysed</span>
+                  </span>
+                  <i class="aw-icon aw-icon-chevron-right index-chev" aria-hidden="true" />
                 </button>
-              </div>
-            </template>
-          </section>
-          <button v-if="search.trim()" class="rail-deep-search" @click="runContentSearch()">
-            <i class="aw-icon aw-icon-search" /><span>Search inside documents for “{{ search.trim() }}”</span>
-          </button>
-          <!-- The results of that search replace the list in place; the modal
-               that used to hold them is retired. -->
-          <div v-if="searchResults.length" class="rail-results">
-            <p class="rail-results-head">
-              {{ plural(searchResults.length, 'match') }}
-              <button type="button" @click="searchResults = []">Clear</button>
-            </p>
-            <button v-for="result in searchResults" :key="result.citation_id" class="rail-result" @click="openSearchResult(result)">
-              <span class="doc-name">{{ result.title }}</span>
-              <span class="doc-meta">Page {{ result.page }}<template v-if="result.heading_path?.length"> · {{ result.heading_path.join(' › ') }}</template></span>
-              <span class="excerpt">{{ result.excerpt }}</span>
-            </button>
-          </div>
-        </aside>
+              </template>
+            </div>
+          </template>
+        </section>
+      </div>
+    </div>
 
+    <!-- View 2: 2-Column Document Review (Original | Reading) -->
+    <div v-else-if="documents.length && selected" class="document-layout">
+      <div class="document-grid" :data-pane="pane">
         <!-- Only drawn when the original and the reading share one column. -->
-        <div v-if="selected" class="pane-switch" role="group" aria-label="Show">
+        <div class="pane-switch" role="group" aria-label="Show">
           <button type="button" :class="{ on: pane === 'original' }" :aria-pressed="pane === 'original'" @click="pane = 'original'">Original</button>
           <button type="button" :class="{ on: pane === 'reading' }" :aria-pressed="pane === 'reading'" @click="pane = 'reading'">
-            Reading<i v-if="selected && needsReview(selected)" class="switch-dot" aria-label="needs review" />
+            Reading<i v-if="needsReview(selected)" class="switch-dot" aria-label="needs review" />
           </button>
         </div>
 
@@ -2113,7 +2262,6 @@ onUnmounted(() => {
             </div>
           </footer>
         </aside>
-        <UiEmptyState v-if="!selected" class="no-selection" icon="aw-icon aw-icon-file" title="Select a document" description="Choose a document from the list to inspect it." compact />
       </div>
     </div>
     <UiEmptyState v-else icon="aw-icon aw-icon-file-plus" title="Add engagement documents" description="Upload policies, contracts, evidence, and reports.">
@@ -2192,29 +2340,75 @@ onUnmounted(() => {
 /* A running background job, not a problem to be solved. */
 .indexing-chip { display: inline-flex; align-items: center; gap: .4rem; min-height: var(--aw-control-height-sm); padding: .2rem .6rem; border: 1px solid var(--aw-info-line); border-radius: var(--aw-radius-pill); background: var(--aw-info-soft); color: var(--aw-info); font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap; }
 
-/* --- three panes ---------------------------------------------------------- */
-/* The layout is its own container, so the panes give way to the width they
-   actually have — the assistant beside the page takes a third of it. */
+/* --- review header (back + switcher + stepper) ---------------------------- */
+.review-head { gap: .5rem; }
+.back-to-index {
+  display: inline-flex; align-items: center; gap: .35rem;
+  padding: .25rem .45rem; border: 0; border-radius: var(--aw-radius-control);
+  background: transparent; color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-sm); font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+}
+.back-to-index:hover { background: var(--aw-raised); color: var(--aw-ink-strong); }
+.head-sep { color: var(--aw-border-strong); font-size: var(--aw-text-sm); }
+.review-head :deep(.doc-switcher.p-select) { width: min(24rem, 42vw); min-width: 11rem; }
+.head-step { margin-left: .125rem; }
+
+/* --- View 1: Full-width Documents Index ----------------------------------- */
+.documents-index {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: .75rem;
+  overflow-y: auto; overscroll-behavior: contain; padding-bottom: 1rem;
+}
+.index-toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem;
+  padding: .625rem .75rem;
+  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
+  background: var(--aw-panel);
+}
+.index-search { flex: 1 1 14rem; max-width: 24rem; min-width: 10rem; }
+.index-search :deep(.p-inputtext) { width: 100%; }
+.index-toolbar :deep(.refine-select.p-select) { min-width: 10rem; min-height: 1.75rem; }
+.index-toolbar :deep(.refine-select .p-select-label) { padding: .125rem .25rem .125rem .5rem; font-size: var(--aw-text-xs); }
+.index-results { display: flex; flex-direction: column; gap: .35rem; padding: .75rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
+.index-groups { display: flex; flex-direction: column; gap: .75rem; }
+.index-group { margin-bottom: 0; padding: .25rem .625rem .625rem; }
+.index-type-head { padding: 0 .25rem .25rem; }
+.doc-tile-badge { transform: scale(1.25); }
+.index-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) 5.5rem 8.5rem auto;
+  align-items: center; gap: .75rem; width: 100%;
+  padding: .45rem .6rem; border: 1px solid transparent; border-radius: var(--aw-radius-control);
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.index-row:hover { border-color: var(--aw-border); background: var(--aw-panel); }
+.index-row:hover .doc-name { color: var(--aw-teal-strong); }
+.index-pages { color: var(--aw-muted); font-size: var(--aw-text-xs); text-align: right; white-space: nowrap; }
+.index-status { display: inline-flex; align-items: center; justify-content: flex-end; gap: .35rem; font-size: var(--aw-text-xs); white-space: nowrap; color: var(--aw-ink-soft); }
+.status-ok { color: var(--aw-ok); font-weight: 500; }
+.status-warn { color: var(--aw-warn-ink); font-weight: 600; }
+.status-muted { color: var(--aw-muted); }
+.index-chev { color: var(--aw-border-strong); font-size: var(--aw-text-xs); transition: color 120ms ease, transform 120ms ease; }
+.index-row:hover .index-chev { color: var(--aw-teal); transform: translateX(2px); }
+
+/* --- View 2: Two-column Document Review (Original | Reading) -------------- */
 .document-layout { container: documents / inline-size; flex: 1 1 auto; min-height: 0; display: flex; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); overflow: hidden; }
 .document-grid {
   flex: 1; min-width: 0; min-height: 0; display: grid;
-  grid-template-columns: minmax(14.5rem, 17.5rem) minmax(0, 1fr) minmax(21rem, 27rem);
+  grid-template-columns: minmax(0, 1.25fr) minmax(22rem, .85fr);
   grid-template-rows: minmax(0, 1fr);
-  grid-template-areas: "list viewer reading";
+  grid-template-areas: "viewer reading";
 }
-.document-rail { grid-area: list; }
 .viewer-pane { grid-area: viewer; }
 .reading-pane { grid-area: reading; }
-.no-selection { grid-column: 2 / -1; margin: 1.25rem; }
 .pane-switch { display: none; }
 
-/* Too narrow for three columns: the original and the reading share one, and
+/* Too narrow for two columns: the original and the reading share one, and
    a switch above it says which is showing. */
-@container documents (max-width: 60rem) {
+@container documents (max-width: 50rem) {
   .document-grid {
-    grid-template-columns: minmax(14rem, 17rem) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas: "list switch" "list pane";
+    grid-template-areas: "switch" "pane";
   }
   .pane-switch { grid-area: switch; display: flex; gap: 2px; margin: .5rem .75rem 0; padding: 3px; border-radius: var(--aw-radius-control); background: var(--aw-raised); align-self: start; justify-self: start; }
   .pane-switch button { display: inline-flex; align-items: center; gap: .375rem; height: 1.75rem; padding: 0 .75rem; border: 0; border-radius: 6px; background: transparent; color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-sm); cursor: pointer; }
@@ -2223,11 +2417,6 @@ onUnmounted(() => {
   .viewer-pane, .reading-pane { grid-area: pane; border-left: 0; }
   .document-grid[data-pane='reading'] .viewer-pane,
   .document-grid[data-pane='original'] .reading-pane { display: none; }
-  .no-selection { grid-column: 2; grid-row: 1 / -1; }
-}
-@container documents (max-width: 36rem) {
-  .document-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); grid-template-areas: "list" "switch" "pane"; }
-  .document-rail { max-height: 16rem; border-right: 0; border-bottom: 1px solid var(--aw-border); }
 }
 
 /* --- the list ------------------------------------------------------------- */

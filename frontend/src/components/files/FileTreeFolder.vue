@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
+import UiFileGrid from '../ui/UiFileGrid.vue'
+import UiFileTile from '../ui/UiFileTile.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
+import { plural } from '../../format'
 import { SIGN_OFF, awaiting, fileIcon, filesIn, folderActions, holdsFiles, isFreeFile } from './fileTree'
 import type { FileFolder, FileNode, FolderAction } from './fileTree'
 
@@ -16,7 +19,7 @@ import type { FileFolder, FileNode, FolderAction } from './fileTree'
  * it (a file or folder made or uploaded in it, renamed, removed once empty),
  * and a free file dragged onto it is moved there. Inputs offers the import.
  */
-const props = defineProps<{ folder: FileFolder; selectedId: string; searching: boolean; depth?: number }>()
+const props = defineProps<{ folder: FileFolder; selectedId: string; searching: boolean; depth?: number; view?: 'grid' | 'list' }>()
 const emit = defineEmits<{
   select: [node: FileNode]
   act: [action: FolderAction, folder: FileFolder]
@@ -94,10 +97,15 @@ function togglePack(node: FileNode) {
   else next.add(node.id)
   openPacks.value = next
 }
+function tileMeta(node: FileNode): string {
+  if (node.children?.length) return plural(node.children.length, 'voucher')
+  if (node.grain === 'bundle' && node.member_count) return plural(node.member_count, 'record')
+  return ''
+}
 </script>
 
 <template>
-  <div class="folder" :style="{ '--depth': depth ?? 0 }">
+  <div class="folder" :class="{ 'folder--grid': view === 'grid', 'folder--root': (depth ?? 0) === 0 }" :style="{ '--depth': depth ?? 0 }">
     <div
       class="folder__row"
       :class="{ over }"
@@ -113,6 +121,7 @@ function togglePack(node: FileNode) {
         @click="open = !open"
       >
         <i :class="['aw-icon', shown ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right']" aria-hidden="true" />
+        <i v-if="view === 'grid'" :class="['aw-icon', shown ? 'aw-icon-folder-open' : 'aw-icon-folder', 'folder__icon']" aria-hidden="true" />
         <span class="folder__label">{{ folder.label }}</span>
         <span v-if="!empty" class="folder__count">{{ all.length }}</span>
         <span v-if="!shown && waiting" class="folder__waiting" :title="`${waiting} awaiting sign-off`">{{ waiting }} open</span>
@@ -140,6 +149,7 @@ function togglePack(node: FileNode) {
         :selected-id="selectedId"
         :searching="searching"
         :depth="(depth ?? 0) + 1"
+        :view="view"
         @select="node => emit('select', node)"
         @act="(action, child) => emit('act', action, child)"
         @move="(id, path) => emit('move', id, path)"
@@ -147,47 +157,68 @@ function togglePack(node: FileNode) {
       <p v-if="empty && holdsFiles(folder)" class="folder__empty">
         Empty
       </p>
-      <template v-for="node in folder.items" :key="node.id">
-        <div class="entry-row">
-          <button
-            v-if="node.children?.length"
-            type="button"
-            class="pack-toggle"
-            :aria-expanded="packOpen(node)"
-            :aria-label="packOpen(node) ? `Hide the vouchers in ${node.title}` : `Show the vouchers in ${node.title}`"
-            @click="togglePack(node)"
-          >
-            <i :class="['aw-icon', packOpen(node) ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right']" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="entry"
-            :class="{ on: node.id === selectedId }"
-            :aria-current="node.id === selectedId ? 'page' : undefined"
-            :draggable="isFreeFile(node) ? 'true' : undefined"
-            @dragstart="isFreeFile(node) && dragStart($event, node)"
-            @click="emit('select', node)"
-          >
+      <UiFileGrid v-if="view === 'grid' && folder.items.length" class="folder-tile-grid">
+        <UiFileTile
+          v-for="node in folder.items"
+          :key="node.id"
+          :title="node.title"
+          :meta="tileMeta(node)"
+          :active="node.id === selectedId"
+          :draggable="isFreeFile(node)"
+          @dragstart="dragStart($event, node)"
+          @click="emit('select', node)"
+        >
+          <template v-if="SIGN_OFF[node.sign_off]" #badge>
+            <UiStateIcon :state="SIGN_OFF[node.sign_off]!.state" :label="SIGN_OFF[node.sign_off]!.label" />
+          </template>
+          <template #icon>
             <i :class="['aw-icon', fileIcon(node)]" aria-hidden="true" />
-            <span class="entry__title">{{ node.title }}</span>
-            <UiStateIcon v-if="SIGN_OFF[node.sign_off]" :state="SIGN_OFF[node.sign_off]!.state" :label="SIGN_OFF[node.sign_off]!.label" />
-          </button>
-        </div>
-        <div v-if="node.children?.length && packOpen(node)" class="pack">
-          <button
-            v-for="child in node.children"
-            :key="child.id"
-            type="button"
-            class="entry"
-            :class="{ on: child.id === selectedId }"
-            :aria-current="child.id === selectedId ? 'page' : undefined"
-            @click="emit('select', child)"
-          >
-            <i :class="['aw-icon', fileIcon(child)]" aria-hidden="true" />
-            <span class="entry__title">{{ child.title }}</span>
-            <UiStateIcon v-if="SIGN_OFF[child.sign_off]" :state="SIGN_OFF[child.sign_off]!.state" :label="SIGN_OFF[child.sign_off]!.label" />
-          </button>
-        </div>
+          </template>
+        </UiFileTile>
+      </UiFileGrid>
+      <template v-else>
+        <template v-for="node in folder.items" :key="node.id">
+          <div class="entry-row">
+            <button
+              v-if="node.children?.length"
+              type="button"
+              class="pack-toggle"
+              :aria-expanded="packOpen(node)"
+              :aria-label="packOpen(node) ? `Hide the vouchers in ${node.title}` : `Show the vouchers in ${node.title}`"
+              @click="togglePack(node)"
+            >
+              <i :class="['aw-icon', packOpen(node) ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right']" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="entry"
+              :class="{ on: node.id === selectedId }"
+              :aria-current="node.id === selectedId ? 'page' : undefined"
+              :draggable="isFreeFile(node) ? 'true' : undefined"
+              @dragstart="isFreeFile(node) && dragStart($event, node)"
+              @click="emit('select', node)"
+            >
+              <i :class="['aw-icon', fileIcon(node)]" aria-hidden="true" />
+              <span class="entry__title">{{ node.title }}</span>
+              <UiStateIcon v-if="SIGN_OFF[node.sign_off]" :state="SIGN_OFF[node.sign_off]!.state" :label="SIGN_OFF[node.sign_off]!.label" />
+            </button>
+          </div>
+          <div v-if="node.children?.length && packOpen(node)" class="pack">
+            <button
+              v-for="child in node.children"
+              :key="child.id"
+              type="button"
+              class="entry"
+              :class="{ on: child.id === selectedId }"
+              :aria-current="child.id === selectedId ? 'page' : undefined"
+              @click="emit('select', child)"
+            >
+              <i :class="['aw-icon', fileIcon(child)]" aria-hidden="true" />
+              <span class="entry__title">{{ child.title }}</span>
+              <UiStateIcon v-if="SIGN_OFF[child.sign_off]" :state="SIGN_OFF[child.sign_off]!.state" :label="SIGN_OFF[child.sign_off]!.label" />
+            </button>
+          </div>
+        </template>
       </template>
     </div>
   </div>
@@ -195,6 +226,14 @@ function togglePack(node: FileNode) {
 
 <style scoped>
 .folder { display: flex; flex-direction: column; }
+.folder--grid.folder--root {
+  padding: .35rem .625rem .625rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-surface);
+  background: var(--aw-canvas);
+}
+.folder__icon { color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
+.folder-tile-grid { padding-left: calc(.25rem + var(--depth) * .9rem); }
 .folder__row { display: flex; align-items: center; border-radius: var(--aw-radius-control); }
 .folder__row.over { outline: 1px dashed var(--aw-accent); background: var(--aw-accent-soft); }
 .folder__actions { display: none; gap: .125rem; padding-right: .25rem; }
