@@ -90,6 +90,48 @@ describe('AgentApprovalCard', () => {
     expect(feedback).toContain('Keep it to two bullet points.')
   })
 
+  it('renders rich risk revision drivers and before/after unit score diffs', () => {
+    const wrapper = render(approval('risk_revision', [
+      item('d1', 'Driver: Branch expansion', {
+        kind: 'driver',
+        driver: {
+          action: 'add',
+          area: 'Bank strategy',
+          risk_factors: 'Branch count grew by 20%',
+          assessment: 'Higher workload for Engineering & Projects',
+          impacted_units: [{ unit_id: 'u_epd', unit_name: 'Engineering & Projects', impact: 'More sites to audit' }],
+        },
+      }),
+      item('u1', 'Engineering & Projects', {
+        kind: 'unit_change',
+        unit_change: {
+          unit_id: 'u_epd',
+          name: 'Engineering & Projects',
+          business_group: 'Shared Services',
+          before: { score: 10, final_rating: 'M', coverage: 'subsequent' },
+          after: { score: 15, final_rating: 'H', coverage: 'planned' },
+          coverage_movement: 'Moves into 2026 plan',
+          factor_changes: [
+            { factor: 'operational', factor_name: 'Operational complexity', from: 5, to: 9, reason: 'Branch rollout pressure' },
+          ],
+          rationale: 'Expanded construction pipeline',
+        },
+      }),
+    ]))
+
+    expect(wrapper.text()).toContain('Risk assessment revision')
+    expect(wrapper.text()).toContain('Add driver')
+    expect(wrapper.text()).toContain('Branch count grew by 20%')
+    expect(wrapper.text()).toContain('Score 10 → 15')
+    expect(wrapper.text()).toContain('Rating M → H')
+    expect(wrapper.text()).toContain('Moves into 2026 plan')
+    expect(wrapper.text()).toContain('More sites to audit')
+    expect(wrapper.text()).toContain('Operational complexity')
+    expect(wrapper.text()).not.toContain('operational ')
+    expect(wrapper.find('.changes del').text()).toBe('5')
+    expect(wrapper.find('.changes ins').text()).toBe('9')
+  })
+
   it('leaves other batches as they were', () => {
     const wrapper = render(approval('rcm', [item('i1', 'Duplicate payments', { risk: 'Duplicate payments', decision: 'revise' })]))
     expect(wrapper.find('.changes').exists()).toBe(false)

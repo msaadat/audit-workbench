@@ -126,17 +126,23 @@ class AgentLoop(BaseRunner):
 
     def __init__(self, workspace: Workspace, run: dict, handle, **kwargs):
         super().__init__(workspace, run, handle, **kwargs)
+        ws_kind = str(getattr(workspace, "kind", "audit") or "audit")
+        self._ws_kind = ws_kind
+        self._system_prompt = (
+            prompts.PLAN_LOOP_SYSTEM if ws_kind == "audit_plan" else prompts.LOOP_SYSTEM
+        )
         self.conversation_store = ConversationStore(workspace, run["id"])
         self.conversation: list[dict] = []
         self.reads = ReadToolSession(workspace, chat_id=run.get("chat_id"))
         self.tools = loop_tools.LoopTools(self)
+        read_schemas = loop_tool_schemas(workspace_kind=ws_kind)
         self._tool_schemas = [
-            *loop_tool_schemas(),
-            *loop_tools.tool_schemas(),
-            *loop_tools.action_tools(),
+            *read_schemas,
+            *loop_tools.tool_schemas(workspace_kind=ws_kind),
+            *loop_tools.action_tools(workspace_kind=ws_kind),
         ]
         self._read_names = {
-            str(schema["function"]["name"]) for schema in loop_tool_schemas()
+            str(schema["function"]["name"]) for schema in read_schemas
         }
         # Exploratory compute (run_python) is active work (e.g., refining a
         # Polars check before editing a Data Test) rather than a passive
@@ -209,7 +215,7 @@ class AgentLoop(BaseRunner):
         if limits.get("max_estimated_prompt_tokens"):
             return
         turn_characters = (
-            len(prompts.LOOP_SYSTEM)
+            len(self._system_prompt)
             + len(json.dumps(self._tool_schemas, default=str, ensure_ascii=False))
             # The conversation is trimmed back to its cap before each turn, but
             # the newest tool result is never trimmed and can sit on top of it.
@@ -294,7 +300,7 @@ class AgentLoop(BaseRunner):
                 task_id="loop",
             )
             message = self._llm_message(
-                prompts.LOOP_SYSTEM,
+                self._system_prompt,
                 bounded_conversation(self.conversation),
                 self._tool_schemas,
                 # Every loop turn is a first attempt at a *different* turn. The

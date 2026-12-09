@@ -53,6 +53,16 @@ def project_revision_proposal(
     meth = plan_store._methodology_for(workspace, raw_before)
     before_comp = engine.compute_assessment(meth, raw_before)
     before_by_id = {u["id"]: u for u in before_comp["units"]}
+    # Display names for the approval card, which has no methodology or universe
+    # of its own to read ids against. The commit reads only the ids.
+    factor_names = {str(f.get("id")): str(f.get("name") or f.get("id")) for f in meth.get("factors") or []}
+    for drv in drivers:
+        if isinstance(drv.get("impacted_units"), list):
+            drv["impacted_units"] = [
+                {**imp, "unit_name": (before_by_id.get(str(imp.get("unit_id"))) or {}).get("name")}
+                if isinstance(imp, dict) else imp
+                for imp in drv["impacted_units"]
+            ]
 
     # Build a synthetic copy with all proposed unit changes applied to compute after state
     raw_after = copy.deepcopy(raw_before)
@@ -100,7 +110,11 @@ def project_revision_proposal(
             "business_group": b["business_group"],
             "engagement": b["engagement"],
             "driver_ref": uc.get("driver_ref"),
-            "factor_changes": list(uc.get("factor_changes") or []),
+            "factor_changes": [
+                {**fc, "factor_name": factor_names.get(str(fc.get("factor")), str(fc.get("factor")))}
+                if isinstance(fc, dict) else fc
+                for fc in uc.get("factor_changes") or []
+            ],
             "rationale": uc.get("rationale"),
             "rationale_before": b["rationale"],
             "override": uc.get("override"),

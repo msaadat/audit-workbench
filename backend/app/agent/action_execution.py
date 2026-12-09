@@ -354,6 +354,14 @@ class ActionExecution(BaseRunner):
         if definition.target_kinds and not target.get("kind") and len(definition.target_kinds) == 1:
             target["kind"] = definition.target_kinds[0]
         definition = actions.validate_action(action)
+        ws_kind = str(getattr(self.ws, "kind", None) or "audit")
+        if ws_kind not in definition.workspace_kinds:
+            # The tool lists are filtered by kind already; this is the ledger's
+            # own refusal, so no caller that skips them can run an audit action
+            # on an audit plan or the reverse.
+            raise WorkspaceError(
+                f"Action '{definition.type}' is not available in {ws_kind} workspaces."
+            )
         if definition.target_kinds:
             defaults = {"planning": "apm", "report": "working"}
             if not target.get("resolved_id") and target.get("kind") in defaults and not target.get("selector"):

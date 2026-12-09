@@ -34,7 +34,7 @@ def _unoffered() -> frozenset[str]:
     return UNOFFERED_ACTIONS
 
 
-def artifact_operations(kind: str) -> dict:
+def artifact_operations(kind: str, *, workspace_kind: str = "audit") -> dict:
     """Every way the agent may change or re-derive one kind of artifact.
 
     Returns ``actions`` (immediate, targeted, receipted) and ``outcomes``
@@ -53,7 +53,7 @@ def artifact_operations(kind: str) -> dict:
             "does": definition.description,
             "risk": definition.risk,
         }
-        for definition in action_catalog.REGISTRY.all()
+        for definition in action_catalog.REGISTRY.for_workspace_kind(workspace_kind)
         if wanted in definition.target_kinds and definition.type not in unoffered
     ]
     seen: set[str] = set()
@@ -89,8 +89,13 @@ def artifact_operations(kind: str) -> dict:
     return {"actions": actions, "outcomes": outcomes}
 
 
-def creating_actions() -> list[dict]:
-    """Actions that make a new artifact, which target no existing one."""
+def creating_actions(*, workspace_kind: str = "audit") -> list[dict]:
+    """Actions that make a new artifact, which target no existing one.
+
+    Only the actions of this kind of workspace: an audit plan's actions target
+    nothing in the artifact index either, and offered to an audit loop they
+    would name work it can never call.
+    """
 
     unoffered = _unoffered()
     return [
@@ -99,7 +104,7 @@ def creating_actions() -> list[dict]:
             "does": definition.description,
             "risk": definition.risk,
         }
-        for definition in action_catalog.REGISTRY.all()
+        for definition in action_catalog.REGISTRY.for_workspace_kind(workspace_kind)
         if not definition.target_kinds and definition.type not in unoffered
     ]
 

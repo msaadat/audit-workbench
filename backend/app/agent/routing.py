@@ -667,13 +667,21 @@ def resolution_scope(
         if raw_text.startswith("/"):
             from . import commands as command_registry
 
-            _, instruction = command_registry.parse_slash(raw_text)
+            _, instruction = command_registry.parse_slash(
+                raw_text, workspace_kind=getattr(workspace, "kind", "audit")
+            )
         else:
             # A revision started from a registered command has no other place to
             # carry what was asked: the auditor's own message is the instruction.
             instruction = raw_text
     if instruction:
         scope["instruction"] = instruction
+    if definition_id == risk_workflow.WORKFLOW_ID:
+        run_ctx = run.get("context") or {}
+        if run_ctx.get("year") is not None:
+            scope["year"] = run_ctx["year"]
+        if run_ctx.get("document_ids"):
+            scope["document_ids"] = [str(v) for v in run_ctx["document_ids"] if str(v).strip()]
     # A change assessment a revision was asked to apply, by the basis it is
     # filed under. Copied for the same reason the instruction is.
     assessment = str((run.get("context") or {}).get("from_assessment") or "").strip()
@@ -882,7 +890,9 @@ def install_resolution(workspace: Workspace, run: dict, resolution: dict) -> Non
         )
     explanation = _explanation(registry, resolved, stages, reused, requested)
     run["schema_version"] = 3
-    if analysis_route:
+    if definition_id == risk_workflow.WORKFLOW_ID:
+        calculated_model_turns = 8
+    elif analysis_route:
         calculated_model_turns = _analysis_model_turns(workspace, scope)
     elif doc_test_route:
         calculated_model_turns = _doc_test_model_turns(workspace, scope)
@@ -966,7 +976,7 @@ def install_resolution(workspace: Workspace, run: dict, resolution: dict) -> Non
     if analysis_route:
         run.setdefault("analysis", {"relationships": []})
         return
-    if document_route or doc_test_route:
+    if document_route or doc_test_route or definition_id == risk_workflow.WORKFLOW_ID:
         return
     run.setdefault(
         "planning_changes",
@@ -999,7 +1009,8 @@ def resolve_route(workspace: Workspace, run: dict) -> str:
         route.get("route") == ROUTE_WORKFLOW
         and route.get("workflow_definition") == risk_workflow.WORKFLOW_ID
     )
-    if ws_kind != "audit" and not is_risk_workflow:
+    is_agent_loop = route.get("route") == ROUTE_AGENT
+    if ws_kind != "audit" and not (is_risk_workflow or is_agent_loop):
         route = {
             "route": ROUTE_UNSUPPORTED,
             "engine": None,

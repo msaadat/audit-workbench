@@ -44,6 +44,8 @@ class Command:
     # Whether the slash command accepts trailing instruction text after the
     # command name (e.g. ``/revise rcm merge duplicate vendor risks``).
     accepts_arguments: bool = False
+    # Workspace kinds where this command is available.
+    workspace_kinds: tuple[str, ...] = ("audit",)
 
 
 COMMANDS: dict[str, Command] = {
@@ -224,7 +226,18 @@ COMMANDS: dict[str, Command] = {
         Command(
             "status", None, "Audit status",
             slash=("status",), local_handler="status",
-            description="Show the current audit status without using the model.",
+            description="Show the current status without using the model.",
+            workspace_kinds=("audit", "audit_plan"),
+        ),
+        Command(
+            "revise_risk", "risk_revision", "Revise risk assessment",
+            slash=("revise risk", "risk revision"),
+            description=(
+                "Propose top-down risk drivers and unit score revisions from what "
+                "changed this year. The message itself is the instruction."
+            ),
+            accepts_arguments=True,
+            workspace_kinds=("audit_plan",),
         ),
     )
 }
@@ -271,7 +284,15 @@ def is_slash(content: str) -> bool:
     return content.strip().startswith("/")
 
 
-def parse_slash(content: str) -> tuple[Command | None, str]:
+def _allowed(command: Command | None, workspace_kind: str | None) -> Command | None:
+    if command is None:
+        return None
+    if workspace_kind and workspace_kind not in command.workspace_kinds:
+        return None
+    return command
+
+
+def parse_slash(content: str, *, workspace_kind: str | None = None) -> tuple[Command | None, str]:
     """Resolve a slash-prefixed message into ``(command, argument_text)``.
 
     Commands with ``accepts_arguments=True`` accept trailing instruction prose
@@ -283,24 +304,26 @@ def parse_slash(content: str) -> tuple[Command | None, str]:
     if not stripped.startswith("/"):
         return None, ""
     raw_body = stripped[1:]
-    exact = _SLASH_INDEX.get(_normalize(raw_body))
+    exact = _allowed(_SLASH_INDEX.get(_normalize(raw_body)), workspace_kind)
     if exact is not None:
         return exact, ""
     for pattern, command in _ARGUMENT_PATTERNS:
+        if _allowed(command, workspace_kind) is None:
+            continue
         match = pattern.match(raw_body)
         if match is not None:
             return command, str(match.group("arg") or "").strip()
     return None, ""
 
 
-def match_slash(content: str) -> Command | None:
+def match_slash(content: str, *, workspace_kind: str | None = None) -> Command | None:
     """Resolve a slash-prefixed message to its command, or ``None`` if unknown."""
 
-    command, _argument = parse_slash(content)
+    command, _argument = parse_slash(content, workspace_kind=workspace_kind)
     return command
 
 
-def match_phrase(content: str) -> Command | None:
+def match_phrase(content: str, *, workspace_kind: str | None = None) -> Command | None:
     """Resolve a message that *is* one known command phrase, or ``None``.
 
     Whole-message only. "generate the audit report" is the command; "tell me
@@ -308,14 +331,19 @@ def match_phrase(content: str) -> Command | None:
     assistant's tool loop rather than to a run started without a model turn.
     """
 
-    return _PHRASE_INDEX.get(_normalize(content))
+    return _allowed(_PHRASE_INDEX.get(_normalize(content)), workspace_kind)
 
 
-def help_text() -> str:
-    return ", ".join(f"/{command.slash[0]}" for command in COMMANDS.values())
+def for_workspace_kind(workspace_kind: str = "audit") -> list[Command]:
+    return [c for c in COMMANDS.values() if workspace_kind in c.workspace_kinds]
 
 
-def list_for_ui() -> list[dict]:
+def help_text(*, workspace_kind: str | None = None) -> str:
+    items = for_workspace_kind(workspace_kind) if workspace_kind else list(COMMANDS.values())
+    return ", ".join(f"/{command.slash[0]}" for command in items)
+
+
+def list_for_ui(*, workspace_kind: str = "audit") -> list[dict]:
     """The registry projected for the composer's slash-command autocomplete."""
 
     return [
@@ -326,5 +354,5 @@ def list_for_ui() -> list[dict]:
             "description": command.description,
             "accepts_arguments": command.accepts_arguments,
         }
-        for command in COMMANDS.values()
+        for command in for_workspace_kind(workspace_kind)
     ]

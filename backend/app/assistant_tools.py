@@ -20,7 +20,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .workspaces import Workspace
+from .audit_plan import assistant_read as plan_read
+from .workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace
 
 #: The reads the loop is given. Includes bounded read-only local compute
 #: (``run_python``) so the steering loop can inspect data hypotheses or test
@@ -56,6 +57,13 @@ LOOP_READ_TOOL_NAMES = (
 #: :meth:`ReadToolSession.dispatch` happens to be tested first.
 ARTIFACT_READ_TOOL_NAMES = ("list_artifacts", "get_artifact")
 
+#: Read tools offered to the steering loop inside an ``audit_plan`` workspace.
+PLAN_LOOP_READ_TOOL_NAMES = (
+    *plan_read.PLAN_READ_TOOL_NAMES,
+    "search_documents",
+    "read_document",
+)
+
 #: Labels for the activity strip, keyed by tool name.
 TOOL_LABELS = {
     "get_audit_progress": "Reading audit progress",
@@ -71,10 +79,11 @@ TOOL_LABELS = {
     "run_python": "Running a Polars check",
     "list_artifacts": "Listing current artifacts",
     "get_artifact": "Reading an artifact",
+    **plan_read.PLAN_TOOL_LABELS,
 }
 
 
-def loop_tool_schemas() -> list[dict]:
+def loop_tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
     """Wire schemas for the reads the loop may make, in a stable order."""
 
     from . import assistant
@@ -82,18 +91,23 @@ def loop_tool_schemas() -> list[dict]:
 
     available = {
         str(schema["function"]["name"]): schema
-        for schema in [*assistant.TOOLS, *action_tools.TOOL_SCHEMAS]
+        for schema in [*assistant.TOOLS, *plan_read.PLAN_READ_TOOL_SCHEMAS, *action_tools.TOOL_SCHEMAS]
     }
     # ``action_tools`` comes second so its wording wins for the two names both
     # registries define: the loop is the caller those descriptions were written
     # for.
-    missing = [name for name in LOOP_READ_TOOL_NAMES if name not in available]
+    wanted = (
+        PLAN_LOOP_READ_TOOL_NAMES
+        if workspace_kind == AUDIT_PLAN_WORKSPACE_KIND
+        else LOOP_READ_TOOL_NAMES
+    )
+    missing = [name for name in wanted if name not in available]
     if missing:
         raise RuntimeError(
             "Loop read tools name schemas that are not registered: "
             + ", ".join(missing)
         )
-    return [available[name] for name in LOOP_READ_TOOL_NAMES]
+    return [available[name] for name in wanted]
 
 
 class ReadToolSession:
@@ -104,13 +118,18 @@ class ReadToolSession:
         workspace: Workspace,
         *,
         chat_id: str | None = None,
-        names: tuple[str, ...] = LOOP_READ_TOOL_NAMES,
+        names: tuple[str, ...] | None = None,
     ):
         from . import assistant
         from .agent import action_tools
 
         self.workspace = workspace
-        self.names = tuple(names)
+        default_names = (
+            PLAN_LOOP_READ_TOOL_NAMES
+            if getattr(workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND
+            else LOOP_READ_TOOL_NAMES
+        )
+        self.names = tuple(names if names is not None else default_names)
         self._assistant = assistant._Session(
             workspace, chat_id=chat_id, record_artifacts=False, isolate_python=True
         )
@@ -131,6 +150,8 @@ class ReadToolSession:
 
         if name not in self.names:
             raise LookupError(f"Unknown read tool '{name}'.")
+        if name in plan_read.PLAN_READ_TOOL_NAMES:
+            return plan_read.dispatch_plan_read(self.workspace, name, args)
         if name in assistant.READ_TOOL_REGISTRY and name not in ARTIFACT_READ_TOOL_NAMES:
             handler = assistant.READ_TOOL_REGISTRY[name].handler
             content, _artifact = getattr(self._assistant, handler)(args)
@@ -146,6 +167,7 @@ class ReadToolSession:
 __all__ = [
     "ARTIFACT_READ_TOOL_NAMES",
     "LOOP_READ_TOOL_NAMES",
+    "PLAN_LOOP_READ_TOOL_NAMES",
     "TOOL_LABELS",
     "ReadToolSession",
     "loop_tool_schemas",

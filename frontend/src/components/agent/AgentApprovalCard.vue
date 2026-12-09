@@ -23,6 +23,7 @@ const kindLabel: Record<string, string> = {
   rcm_revision: 'Matrix revision',
   apm_revision: 'Memorandum revision',
   work_program: 'Audit program',
+  risk_revision: 'Risk assessment revision',
 }
 
 // A revision proposes one decision per item. The decision is the headline,
@@ -131,6 +132,43 @@ function revisionKind(): boolean {
   return props.approval.kind === 'rcm_revision' || props.approval.kind === 'apm_revision'
 }
 
+interface RiskDriverSpec {
+  action?: string
+  area?: string
+  risk_factors?: string
+  assessment?: string
+  impacted_units?: Array<{ unit_id?: string; unit_name?: string | null; impact?: string }>
+}
+
+interface RiskUnitChangeSpec {
+  unit_id?: string
+  name?: string
+  business_group?: string
+  before?: { score?: number | null; final_rating?: string | null; coverage?: string }
+  after?: { score?: number | null; final_rating?: string | null; coverage?: string }
+  coverage_movement?: string | null
+  factor_changes?: Array<{ factor: string; factor_name?: string; from?: number | null; to: number; reason?: string }>
+  override?: string | null
+  override_justification?: string
+  rationale?: string
+}
+
+function isRiskRevision(): boolean {
+  return props.approval.kind === 'risk_revision'
+}
+
+function riskDriver(spec: Record<string, unknown>): RiskDriverSpec | null {
+  if (!isRiskRevision() || spec.kind !== 'driver') return null
+  const drv = spec.driver
+  return drv && typeof drv === 'object' ? (drv as RiskDriverSpec) : null
+}
+
+function riskUnitChange(spec: Record<string, unknown>): RiskUnitChangeSpec | null {
+  if (!isRiskRevision() || spec.kind !== 'unit_change') return null
+  const uc = spec.unit_change
+  return uc && typeof uc === 'object' ? (uc as RiskUnitChangeSpec) : null
+}
+
 // The fields a revise decision rewrites, or an added row's fields, paired with
 // any prior field value so the auditor reads a before -> after diff.
 function revisionChanges(spec: Record<string, unknown>): Array<{ label: string; before?: string; value: string }> {
@@ -164,6 +202,7 @@ function codePreview(spec: Record<string, unknown>): string {
 }
 
 function readableSpec(spec: Record<string, unknown>): Array<{ label: string; value: string }> {
+  if (isRiskRevision() && (spec.kind === 'driver' || spec.kind === 'unit_change')) return []
   return Object.entries(spec)
     .filter(([key]) => !revisionKind() || !REVISION_DETAIL_KEYS.has(key))
     .filter(([, value]) => value === null || ['string', 'number', 'boolean'].includes(typeof value) || (Array.isArray(value) && value.every(item => ['string', 'number'].includes(typeof item))))
@@ -227,6 +266,59 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
         />
       </div>
       <small v-if="item.rationale" class="rationale">{{ item.rationale }}</small>
+      <div v-if="riskDriver(item.spec)" class="risk-card">
+        <div class="risk-meta">
+          <Tag :value="riskDriver(item.spec)!.action === 'update' ? 'Update driver' : 'Add driver'" severity="secondary" />
+          <span v-if="riskDriver(item.spec)!.area" class="risk-area">{{ riskDriver(item.spec)!.area }}</span>
+        </div>
+        <p v-if="riskDriver(item.spec)!.risk_factors" class="risk-text">{{ riskDriver(item.spec)!.risk_factors }}</p>
+        <p v-if="riskDriver(item.spec)!.assessment" class="risk-text muted">{{ riskDriver(item.spec)!.assessment }}</p>
+        <ul v-if="riskDriver(item.spec)!.impacted_units?.length" class="changes">
+          <li v-for="(imp, idx) in riskDriver(item.spec)!.impacted_units" :key="imp.unit_id ?? idx">
+            <span class="aw-label">{{ imp.unit_name || imp.unit_id }}</span>
+            <span v-if="imp.impact">{{ imp.impact }}</span>
+          </li>
+        </ul>
+      </div>
+      <div v-else-if="riskUnitChange(item.spec)" class="risk-card">
+        <div class="risk-meta">
+          <span v-if="riskUnitChange(item.spec)!.business_group" class="risk-group">
+            {{ riskUnitChange(item.spec)!.business_group }}
+          </span>
+          <span class="risk-delta">
+            Score {{ riskUnitChange(item.spec)!.before?.score ?? '—' }} →
+            <strong>{{ riskUnitChange(item.spec)!.after?.score ?? '—' }}</strong>
+          </span>
+          <span class="risk-delta">
+            Rating {{ riskUnitChange(item.spec)!.before?.final_rating ?? '—' }} →
+            <strong>{{ riskUnitChange(item.spec)!.after?.final_rating ?? '—' }}</strong>
+          </span>
+          <Tag
+            v-if="riskUnitChange(item.spec)!.coverage_movement"
+            :value="riskUnitChange(item.spec)!.coverage_movement!"
+            severity="warn"
+          />
+        </div>
+        <ul v-if="riskUnitChange(item.spec)!.factor_changes?.length" class="changes">
+          <li v-for="(fc, idx) in riskUnitChange(item.spec)!.factor_changes" :key="idx">
+            <span class="aw-label">{{ fc.factor_name || fc.factor }}</span>
+            <span>
+              <del class="diff-del-inline">{{ fc.from ?? 'blank' }}</del>
+              <ins class="diff-add-inline">{{ fc.to }}</ins>
+              <template v-if="fc.reason"> — {{ fc.reason }}</template>
+            </span>
+          </li>
+        </ul>
+        <p v-if="riskUnitChange(item.spec)!.override" class="risk-text">
+          <strong>Override:</strong> {{ riskUnitChange(item.spec)!.override }}
+          <span v-if="riskUnitChange(item.spec)!.override_justification" class="muted">
+            — {{ riskUnitChange(item.spec)!.override_justification }}
+          </span>
+        </p>
+        <p v-if="riskUnitChange(item.spec)!.rationale" class="risk-text muted">
+          <strong>Rationale:</strong> {{ riskUnitChange(item.spec)!.rationale }}
+        </p>
+      </div>
       <dl v-if="readableSpec(item.spec).length" class="spec-summary">
         <div v-for="field in readableSpec(item.spec)" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div>
       </dl>
@@ -338,6 +430,13 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
 .changes { margin: .4rem 0 0; padding: 0; list-style: none; font-size: var(--aw-text-xs); }
 .changes li { display: grid; gap: .15rem; padding: .2rem 0; }
 .changes .aw-label { margin-right: .3rem; color: var(--aw-muted); }
+.risk-card { display: flex; flex-direction: column; gap: .3rem; margin-top: .35rem; }
+.risk-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: var(--aw-text-xs); }
+.risk-area { font-weight: 600; color: var(--aw-ink); }
+.risk-group { color: var(--aw-muted); }
+.risk-delta { padding: .1rem .4rem; border-radius: var(--aw-radius-control); background: var(--aw-canvas); border: 1px solid var(--aw-border); color: var(--aw-ink); font-size: var(--aw-text-xs); }
+.risk-text { margin: 0; font-size: var(--aw-text-xs); line-height: 1.4; color: var(--aw-ink); }
+.risk-text.muted { color: var(--aw-muted); }
 .diff-del-inline { padding: .15rem .3rem; border-radius: var(--aw-radius-control); background: var(--aw-danger-soft); color: var(--aw-danger); text-decoration: line-through; }
 .diff-add-inline { padding: .15rem .3rem; border-radius: var(--aw-radius-control); background: var(--aw-teal-soft); color: var(--aw-ink-strong); text-decoration: none; }
 .diff-view {

@@ -1104,15 +1104,16 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   `runner.start_command_run`, which enforces one live run per workspace
   (`AgentBusyError`; `AGENT_MAX_CONCURRENT` caps the process), creates the run
   document, calls `routing.resolve_route(...)`, then launches a daemon thread.
-- A request is classified exactly once, and `resolve_route` **always returns an
-  engine**. It persists the normalized `run["route"]` and the selected
-  `run["engine"]` before the thread starts, and installs the materialized graph
-  for a workflow route. There is no pending route and no router turn left, so no
-  routing path calls the provider. `clarification` and `unsupported` are legacy
-  route values: nothing produces them any more, and
-  `routing.finish_without_engine(...)` exists so an already-persisted record
-  carrying one still reaches a terminal status with a reply instead of failing
-  closed on an engine it never had.
+- A request is classified exactly once, and in an audit workspace
+  `resolve_route` **always returns an engine**. It persists the normalized
+  `run["route"]` and the selected `run["engine"]` before the thread starts, and
+  installs the materialized graph for a workflow route. There is no pending
+  route and no router turn left, so no routing path calls the provider.
+  `clarification` is a legacy route value nothing produces any more.
+  `unsupported` has one producer: an audit workflow requested in an audit plan
+  workspace, which fails closed (no engine) rather than running audit
+  capabilities over a plan. `routing.finish_without_engine(...)` brings a record
+  carrying either to a terminal status with a reply.
 - `runner._run_engine` calls `routing.dispatch_engine(...)` and then dispatches
   on the explicit `run["engine"]`. It is the one engine switch in the process: a
   top-level run reaches it on its own thread through `_execute`, and a child run
@@ -1801,6 +1802,19 @@ npm run build
   `document_test_preparation` workflow templates through assistant chat. Run
   context is a per-template scope allowlist (`routing.TEMPLATE_RUN_CONTEXT_KEYS`),
   so the Run button can name its test without widening the route.
+- **The audit plan (`audit_plan` workspace kind) has its own assistant.** The
+  chat and the steering loop read it through the plan read tools
+  (`app/audit_plan/assistant_read.py`, each collection capped with its total)
+  plus the shared document tools, and change it through the plan actions in
+  `agent/actions_plan.py`. Every action, command and read tool declares the
+  workspace kinds it belongs to (`workspace_kinds`, default `("audit",)`); the
+  loop's tool lists, the artifact operations and `ActionExecution` all filter on
+  it, so neither kind can call the other's. Plan actions carry
+  `requires_approval=False` and log every change with `source="model"`, which
+  the Changes tab shows as the assistant's. Locking (approving) and unlocking a
+  year are not actions: they are the auditor's, on the plan page. A plan loop
+  may run one workflow, `risk_assessment_workflow_v1` (`risk.revised`, the
+  `/revise risk` command), whose proposal the auditor approves item by item.
 - The debug console is a first-class local diagnostics surface, not just test
   scaffolding.
 - PrimeVue `Select` still needs the full pointer event sequence in UI-driving

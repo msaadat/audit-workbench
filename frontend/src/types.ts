@@ -57,6 +57,7 @@ export interface TableInfo {
 
 export interface WorkspaceSummary {
   id: string
+  kind?: 'audit' | 'audit_plan'
   revision: number
   name: string
   description: string

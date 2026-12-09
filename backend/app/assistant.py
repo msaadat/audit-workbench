@@ -28,7 +28,8 @@ from dataclasses import dataclass
 import polars as pl
 
 from . import analysis_results, analytics, apm_analytics, debug_store, document_context as document_context_module, document_search, documents, explore, llm, model_context, sandbox, tooling
-from .workspaces import Workspace, WorkspaceError
+from .audit_plan import assistant_read as plan_read
+from .workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, WorkspaceError
 
 
 class AskCancelledError(RuntimeError):
@@ -70,6 +71,8 @@ def workspace_manifest(workspace: Workspace) -> dict:
     and counts avoids biasing every question toward whichever domain happens to
     have the largest payload.
     """
+    if getattr(workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND:
+        return plan_read.plan_workspace_manifest(workspace)
 
     from . import doc_tests
 
@@ -1372,6 +1375,16 @@ class _Session:
         return dict(self.started_run), None
 
     def dispatch(self, name: str, args: dict):
+        if getattr(self.workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND:
+            if name in plan_read.PLAN_READ_TOOL_NAMES:
+                return plan_read.dispatch_plan_read(self.workspace, name, args), None
+            if name in {"search_documents", "read_document", "get_latest_run"}:
+                definition = READ_TOOL_REGISTRY.get(name)
+                if definition is not None:
+                    return getattr(self, definition.handler)(args)
+            if name in _COMMAND_TOOL_HANDLERS:
+                return getattr(self, _COMMAND_TOOL_HANDLERS[name])(args)
+            return {"error": f"Unknown tool '{name}'."}, None
         definition = READ_TOOL_REGISTRY.get(name)
         if definition is not None:
             return getattr(self, definition.handler)(args)
@@ -1446,6 +1459,22 @@ entire table at once. Attached document text is also available as context.
 Mention concrete figures when the tools provide them. Note truncation, blockers, \
 or data-quality caveats briefly. Never claim to have changed the workspace \
 unless a tool you called reports that it did.
+
+Workspace manifest:
+%s
+"""
+
+
+PLAN_SYSTEM_PROMPT = """You are an assistant inside an Annual Audit Plan & Risk Assessment workspace.
+Answer questions about the methodology, auditable universe, factor scores, ratings, overrides, top-down risk drivers, audit history, coverage cycles, plan lines, deferrals, linked engagements, and uploaded documents using the tools provided.
+
+Rules:
+- Use get_plan_methodology to inspect factor definitions, scales, scoring guidance, score formula, rating bands/matrix, coverage cycles, scenarios, opinion scale, and line types.
+- Use get_assessment_summary and get_plan_dashboard for counts, status progress, business-group heat lists, coverage, and completed ratings vs risk ratings.
+- Use list_plan_units to search or filter the universe (by business group, rating, coverage, due/changed flags) and get_unit_details for one unit's complete factor scores, rationale, override, history, drivers, and change log.
+- Use list_top_down_drivers and list_plan_changes for top-down risk context and audit trails.
+- Use search_documents / read_document for uploaded strategy papers, regulatory circulars, or policies.
+- Give concise, grounded answers with exact figures and unit/engagement names from the tools. Never claim to have changed the plan unless a mutating tool reports that it did.
 
 Workspace manifest:
 %s
@@ -1545,6 +1574,7 @@ _TOOL_DISPLAY_LABELS = {
     "run_python": "Running Polars analysis",
     "start_command": "Starting workflow",
     "take_action": "Handing off to agent",
+    **plan_read.PLAN_TOOL_LABELS,
 }
 
 
@@ -1651,9 +1681,17 @@ def ask(
 
     session = _Session(workspace, chat_id=chat_id, commander=commander)
     command_schemas = _command_schemas(commander)
-    tools = TOOLS + command_schemas
+    is_plan_ws = getattr(workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND
+    if is_plan_ws:
+        shared_doc_tools = [
+            t for t in TOOLS
+            if t.get("function", {}).get("name") in {"search_documents", "read_document", "get_latest_run"}
+        ]
+        tools = plan_read.PLAN_READ_TOOL_SCHEMAS + shared_doc_tools + command_schemas
+    else:
+        tools = TOOLS + command_schemas
     manifest_text = json.dumps(workspace_manifest(workspace), separators=(",", ":"))
-    system_prompt = SYSTEM_PROMPT % manifest_text
+    system_prompt = (PLAN_SYSTEM_PROMPT if is_plan_ws else SYSTEM_PROMPT) % manifest_text
     if command_schemas:
         system_prompt += COMMAND_RULES
     ui_block = _ui_context_block(ui_context)

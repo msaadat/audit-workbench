@@ -354,7 +354,7 @@ def delete_chat(workspace: Workspace, chat_id: str) -> None:
         _processing_locks.pop(key, None)
 
 
-def capabilities() -> dict:
+def capabilities(*, workspace_kind: str = "audit") -> dict:
     assistant_status = llm.status()
     agent_status = llm.agent_status()
     return {
@@ -362,7 +362,7 @@ def capabilities() -> dict:
         "act": bool(agent_status.get("configured")),
         "assistant": assistant_status,
         "agent": agent_status,
-        "commands": commands.list_for_ui(),
+        "commands": commands.list_for_ui(workspace_kind=workspace_kind),
     }
 
 
@@ -536,12 +536,63 @@ def _sanitize_ui_context(raw: object) -> dict | None:
     return cleaned or None
 
 
+def _plan_mention_candidates(workspace: Workspace, needle: str, limit: int) -> list[dict]:
+    """@-mention targets for an Annual Audit Plan workspace."""
+    from .audit_plan import store as plan_store
+
+    items: list[dict] = []
+    seen: set[str] = set()
+
+    def add(ref: str, kind: str, label: str, detail: str = "") -> None:
+        if not ref or ref in seen or len(items) >= limit:
+            return
+        if needle and needle not in f"{ref} {kind} {label} {detail}".casefold():
+            return
+        seen.add(ref)
+        items.append({"ref": ref, "kind": kind, "label": label[:90], "detail": detail[:90]})
+
+    for doc in workspace.documents:
+        doc_id = str(doc.get("id") or "")
+        title = str(doc.get("title") or doc.get("source_filename") or doc_id)
+        add(f"document:{doc_id}", "document", title, "Document")
+
+    years = plan_store.list_years(workspace)
+    if years:
+        try:
+            assessment = plan_store.get_assessment(workspace, years[0])
+        except WorkspaceError:
+            assessment = None
+        if assessment is not None:
+            for unit in assessment.get("units") or []:
+                uid = str(unit.get("id") or "")
+                bg = str(unit.get("business_group") or "")
+                rating = str(unit.get("final_rating") or "Unscored")
+                detail = f"{bg} · {rating}" if bg else rating
+                add(f"unit:{uid}", "unit", str(unit.get("name") or uid), detail)
+            for driver in assessment.get("drivers") or []:
+                did = str(driver.get("id") or "")
+                add(f"driver:{did}", "driver", str(driver.get("area") or did), "Top-down driver")
+            for line in assessment.get("plan_lines") or []:
+                lid = str(line.get("id") or "")
+                add(
+                    f"plan_line:{lid}",
+                    "plan_line",
+                    str(line.get("title") or lid),
+                    f"Plan ({assessment.get('year')})",
+                )
+
+    return items[:limit]
+
+
 def mention_candidates(workspace: Workspace, query: str = "", limit: int = 30) -> list[dict]:
     """Compact @-mention targets across workspace artifacts and tables."""
-    from .agent import artifact_index
-
     needle = str(query or "").strip().casefold()
     limit = max(1, min(int(limit or 30), 80))
+    if getattr(workspace, "kind", "audit") == "audit_plan":
+        return _plan_mention_candidates(workspace, needle, limit)
+
+    from .agent import artifact_index
+
     seen: set[str] = set()
     pinned: list[dict] = []
     tables: list[dict] = []
@@ -991,7 +1042,7 @@ class CommandLaunchError(WorkspaceError):
         self.run_id = run_id
 
 
-def auditor_instruction_of(user: Mapping) -> str:
+def auditor_instruction_of(user: Mapping, *, workspace_kind: str = "audit") -> str:
     """The auditor's message as an instruction, or empty when it is not one.
 
     Typed in the composer and not a bare slash command. Slash commands that
@@ -1006,12 +1057,12 @@ def auditor_instruction_of(user: Mapping) -> str:
     if not text:
         return ""
     if text.startswith("/"):
-        _, argument = commands.parse_slash(text)
+        _, argument = commands.parse_slash(text, workspace_kind=workspace_kind)
         return argument
     # A message that is, whole, one of a command's registered phrases
     # ("Generate the audit report.") is the command, like a button: it asks
     # for nothing the command does not already do.
-    if commands.match_phrase(text) is not None:
+    if commands.match_phrase(text, workspace_kind=workspace_kind) is not None:
         return ""
     return text
 
@@ -1081,7 +1132,8 @@ def _launch_command(
     # the specific asks this exists to carry. A freeform "test capture
     # timeliness, dealing hours and segregation" routed to `data_analysis`
     # once reached the register as nothing at all (B6).
-    instruction = auditor_instruction_of(user)
+    ws_kind = getattr(workspace, "kind", "audit")
+    instruction = auditor_instruction_of(user, workspace_kind=ws_kind)
     if instruction and not str(planning_context.get("instruction") or "").strip():
         planning_context["instruction"] = instruction
     target_refs: list[str] = []
@@ -1163,10 +1215,12 @@ def _launch_command(
         "requested_outcomes": list(requested_outcomes or []),
         **({"generation_mode": generation_mode} if generation_mode else {}),
     }
-    if goal_template == "planning" and not planning_context.get("document_ids"):
-        planning_context["document_ids"] = list(
+    if goal_template in {"planning", "risk_revision"} and not planning_context.get("document_ids"):
+        composer_docs = list(
             (user.get("document_context") or {}).get("document_ids") or []
         )
+        if composer_docs or goal_template == "planning":
+            planning_context["document_ids"] = composer_docs
     if active:
         response = runner.steer(
             workspace, active["id"], request, chat_id=chat_id,
@@ -1278,7 +1332,8 @@ def _commander(
         # coordinator holds the conversation, so it quotes what is carried, and
         # the instruction is both: B6 was exactly this, a "carry on" routed to
         # `data_analysis` whose named tests were one message back.
-        instruction = auditor_instruction_of(user)
+        ws_kind = getattr(workspace, "kind", "audit")
+        instruction = auditor_instruction_of(user, workspace_kind=ws_kind)
         carried = str(carried or "").strip()
         context = (
             {
@@ -1333,10 +1388,11 @@ def _commander(
             },
         )
 
+    ws_kind = getattr(workspace, "kind", "audit")
     return assistant.Commander(
         catalog=tuple(
             {"id": item.id, "label": item.label, "description": item.description}
-            for item in commands.COMMANDS.values()
+            for item in commands.for_workspace_kind(ws_kind)
             if item.goal_template
         ),
         launch_command=launch_command,
@@ -1387,10 +1443,13 @@ def _process_message(
     requested_outcomes: list[str] | None = None, local_handler: str | None = None,
     *, ui_context: dict | None = None, on_event=None, cancel_event: threading.Event | None = None,
 ) -> dict:
+    ws_kind = getattr(workspace, "kind", "audit")
     slash_command = None
     slash_argument = ""
     if commands.is_slash(user["content"]):
-        slash_command, slash_argument = commands.parse_slash(user["content"])
+        slash_command, slash_argument = commands.parse_slash(
+            user["content"], workspace_kind=ws_kind
+        )
         if slash_command and slash_command.local_handler:
             local_handler = slash_command.local_handler
 
@@ -1423,7 +1482,7 @@ def _process_message(
         and user["requested_intent"] == "auto"
         and not commands.is_slash(user["content"])
     ):
-        phrase_command = commands.match_phrase(user["content"])
+        phrase_command = commands.match_phrase(user["content"], workspace_kind=ws_kind)
         if phrase_command is not None and phrase_command.local_handler:
             local_handler = phrase_command.local_handler
     if local_handler == "run_data_tests":
@@ -1436,9 +1495,11 @@ def _process_message(
         matched_command = slash_command
         matched_argument = slash_argument
         if matched_command is None:
-            matched_command, matched_argument = commands.parse_slash(user["content"])
+            matched_command, matched_argument = commands.parse_slash(
+                user["content"], workspace_kind=ws_kind
+            )
         if matched_command is None:
-            text = f"Unknown command. Available: {commands.help_text()}"
+            text = f"Unknown command. Available: {commands.help_text(workspace_kind=ws_kind)}"
             outcome = {"kind": "clarification_requested"}
             def done(rec, stored):
                 stored.update(state="complete", resolved_intent="clarify", outcome=outcome)
@@ -1453,7 +1514,7 @@ def _process_message(
         # A message that *is* a registered command phrase resolves without a
         # model turn. Anything else is left to the coordinator, which decides
         # by tool-calling whether to answer or to start work.
-        phrase_match = commands.match_phrase(user["content"])
+        phrase_match = commands.match_phrase(user["content"], workspace_kind=ws_kind)
         resolved = "act" if phrase_match else "coordinate"
         if phrase_match:
             goal_template = phrase_match.goal_template
@@ -1557,8 +1618,82 @@ def _status_label(value: str) -> str:
     return str(value or "unknown").replace("_", " ").capitalize()
 
 
+def _plan_status_text(workspace: Workspace) -> str:
+    """Render a concise deterministic Annual Audit Plan status reply."""
+    from .audit_plan import engagements as plan_engagements
+    from .audit_plan import methodology as meth_mod
+    from .audit_plan import store as plan_store
+
+    meth = meth_mod.load_methodology(workspace)
+    years = plan_store.list_years(workspace)
+    lines = ["## Audit plan status", ""]
+    if meth is None:
+        lines.append("**Stage:** Methodology not configured yet.")
+        lines.append("")
+        lines.append(
+            "Configure the risk methodology (factor groups, factors, weights, bands, and coverage cycles) to begin."
+        )
+    else:
+        factors = meth.get("factors") or []
+        group_desc = ", ".join(
+            f"{g.get('name') or g.get('id')} ({sum(1 for f in factors if f.get('group') == g.get('id'))})"
+            for g in meth.get("groups") or []
+        )
+        lines.append(
+            f"**Methodology:** v{meth.get('version', 1)} · {group_desc or 'no factor groups'}"
+        )
+        if not years:
+            lines.append("**Assessments:** No assessment years created yet.")
+        else:
+            latest_year = years[0]
+            try:
+                assess = plan_store.get_assessment(workspace, latest_year)
+            except WorkspaceError as error:
+                assess = None
+                lines.append(f"**Latest year:** {latest_year} could not be read ({error}).")
+            if assess is not None:
+                summary = assess.get("summary") or {}
+                units = assess.get("units") or []
+                in_scope = [u for u in units if u.get("in_scope", True)]
+                scored = [u for u in in_scope if u.get("final_rating")]
+                counts = summary.get("rating_counts") or {}
+                labels = {str(r.get("id")): str(r.get("label") or r.get("id")) for r in meth.get("ratings") or []}
+                rating_str = ", ".join(
+                    f"{labels.get(str(rid), rid)} {n}" for rid, n in counts.items() if n
+                ) or "none rated"
+                state_label = "approved and locked" if assess.get("locked") else "open"
+                lines.append(
+                    f"**Latest year:** {latest_year} ({state_label}) — "
+                    f"{len(in_scope)} in-scope unit(s), {len(scored)} rated ({rating_str}); "
+                    f"{summary.get('due_units', 0)} due; "
+                    f"{len(assess.get('drivers') or [])} top-down driver(s)"
+                )
+                try:
+                    headline = plan_engagements.get_dashboard(workspace, latest_year).get("headline") or {}
+                except WorkspaceError:
+                    headline = None
+                if headline is not None:
+                    in_progress = sum(int(headline.get(k) or 0) for k in ("planning", "fieldwork", "reporting"))
+                    lines.append(
+                        f"**Plan execution ({latest_year}):** {headline.get('planned_lines', 0)} planned "
+                        f"engagement(s) — {headline.get('completed_total', 0)} completed, "
+                        f"{in_progress} in progress, {headline.get('not_started', 0)} not started, "
+                        f"{headline.get('deferred', 0)} deferred"
+                    )
+            if len(years) > 1:
+                lines.append(f"**All years:** {', '.join(str(y) for y in years)}")
+    if workspace.documents:
+        lines.append(f"**Documents:** {len(workspace.documents)} uploaded")
+    active = _active_run(workspace)
+    if active:
+        lines.extend(["", f"**Current run:** {_current_activity(active)}."])
+    return "\n".join(lines)
+
+
 def _audit_status_text(workspace: Workspace) -> str:
     """Render the deterministic engagement projection as a concise chat reply."""
+    if getattr(workspace, "kind", "audit") == "audit_plan":
+        return _plan_status_text(workspace)
     phases = engagement_progress.engagement_status_payload(workspace).get("phases") or []
     states = {str(phase.get("state") or "") for phase in phases}
     if "attention" in states:
@@ -1952,9 +2087,99 @@ def _assessment_suggestion(workspace: Workspace) -> list[dict]:
     }]
 
 
+def _plan_chat_suggestions(
+    workspace: Workspace, linked_runs: dict[str, dict]
+) -> list[dict]:
+    from .audit_plan import methodology as meth_mod
+    from .audit_plan import store as plan_store
+
+    newest = sorted(
+        linked_runs.values(), key=lambda item: str(item.get("created") or ""), reverse=True
+    )
+    latest_loop = next(
+        (
+            run for run in newest
+            if run.get("engine") == store.AGENT_ENGINE
+            and run.get("status") in store.TERMINAL_STATUSES
+        ),
+        None,
+    )
+    suggestions = _loop_suggestions(latest_loop or {})
+    suggestions.extend(_review_suggestion(newest))
+    seen = {item["label"] for item in suggestions}
+
+    def offer(label: str, message: str, reason: str) -> None:
+        if label in seen or len(suggestions) >= MAX_CHAT_SUGGESTIONS:
+            return
+        seen.add(label)
+        suggestions.append({
+            "capability": "",
+            "requested_outcomes": [],
+            "target_refs": [],
+            "label": label,
+            "command": message,
+            "message": message,
+            "reason": reason,
+            "source": "plan",
+        })
+
+    meth = meth_mod.load_methodology(workspace)
+    years = plan_store.list_years(workspace)
+    if meth is None:
+        offer(
+            "Set up risk methodology",
+            "Help me configure the risk assessment methodology for this annual audit plan.",
+            "No methodology is configured yet",
+        )
+    elif not years:
+        offer(
+            "Create assessment year",
+            "Create a new assessment year and help me build the audit universe.",
+            "Methodology is ready; no assessment year exists yet",
+        )
+    else:
+        yr = years[0]
+        try:
+            assess = plan_store.get_assessment(workspace, yr)
+        except WorkspaceError:
+            assess = None
+        if assess is not None:
+            units = assess.get("units") or []
+            in_scope = [u for u in units if u.get("in_scope", True)]
+            unscored = [u for u in in_scope if not u.get("final_rating")]
+            if not in_scope:
+                offer(
+                    "Add universe units",
+                    f"Help me add auditable units to the {yr} risk assessment.",
+                    f"No units in {yr} yet",
+                )
+            elif unscored:
+                offer(
+                    f"Score {len(unscored)} unscored unit(s)",
+                    f"Review the {len(unscored)} unscored unit(s) in {yr} and help me score them.",
+                    f"{len(unscored)} unit(s) still need risk scores",
+                )
+            if workspace.documents and in_scope and not assess.get("locked"):
+                offer(
+                    "Revise risk scores from documents",
+                    f"/revise risk Review the uploaded documents and propose risk updates for {yr}.",
+                    f"{len(workspace.documents)} document(s) available for risk revision",
+                )
+            if in_scope:
+                offer(
+                    f"Summarize {yr} audit plan",
+                    f"Summarize the {yr} risk assessment, due engagements, and execution status.",
+                    "Quick overview of coverage and plan progress",
+                )
+
+    return suggestions[:MAX_CHAT_SUGGESTIONS]
+
+
 def _chat_suggestions(
     workspace: Workspace, workflow_state: dict | None, linked_runs: dict[str, dict]
 ) -> list[dict]:
+    if getattr(workspace, "kind", "audit") == "audit_plan":
+        return _plan_chat_suggestions(workspace, linked_runs)
     newest = sorted(
         linked_runs.values(), key=lambda item: str(item.get("created") or ""), reverse=True
     )
@@ -2278,37 +2503,43 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
     workflow_state = None
     suggestions: list[dict] | None = None
     guided_workflows: list[dict] | None = None
+    ws_kind = getattr(workspace, "kind", "audit")
     if include_suggestions:
-        # Both calls below independently resolve Document Test scope for every
-        # capability they check, which otherwise re-materializes the same
-        # cycle-vouching tests many times over for one read-only chat render.
-        # Nothing in this span writes a test, so the two calls can safely share
-        # one cache.
-        with doc_tests.request_cache_scope():
-            try:
-                from .agent import capabilities as audit_capabilities
-
-                workflow_state = audit_capabilities.workflow_state(workspace)
-            except Exception:
-                # Recommendation UI must not make an otherwise durable chat unreadable.
-                workflow_state = None
-            if workflow_state is not None:
+        if ws_kind == "audit_plan":
+            suggestions = _plan_chat_suggestions(workspace, linked_runs)
+            guided_workflows = []
+        else:
+            # Both calls below independently resolve Document Test scope for every
+            # capability they check, which otherwise re-materializes the same
+            # cycle-vouching tests many times over for one read-only chat render.
+            # Nothing in this span writes a test, so the two calls can safely share
+            # one cache.
+            with doc_tests.request_cache_scope():
                 try:
-                    workflow_state = {
-                        **workflow_state,
-                        **audit_capabilities.doc_tests_workflow_state(workspace),
-                    }
+                    from .agent import capabilities as audit_capabilities
+
+                    workflow_state = audit_capabilities.workflow_state(workspace)
                 except Exception:
-                    # Keep audit recommendations available if a standalone worklist
-                    # cannot be inspected.
-                    pass
-        suggestions = _chat_suggestions(workspace, workflow_state, linked_runs)
-        guided_workflows = narration.guided_workflows(workflow_state)
+                    # Recommendation UI must not make an otherwise durable chat unreadable.
+                    workflow_state = None
+                if workflow_state is not None:
+                    try:
+                        workflow_state = {
+                            **workflow_state,
+                            **audit_capabilities.doc_tests_workflow_state(workspace),
+                        }
+                    except Exception:
+                        # Keep audit recommendations available if a standalone worklist
+                        # cannot be inspected.
+                        pass
+            suggestions = _chat_suggestions(workspace, workflow_state, linked_runs)
+            guided_workflows = narration.guided_workflows(workflow_state)
 
     result = dict(record)
     result.update({
         "transcript": transcript, "artifacts": artifacts, "artifact_errors": artifact_errors,
-        "runs": linked, "missing_document_ids": missing, "capabilities": capabilities(),
+        "runs": linked, "missing_document_ids": missing,
+        "capabilities": capabilities(workspace_kind=ws_kind),
         "suggestions": suggestions,
         "guided_workflows": guided_workflows,
     })

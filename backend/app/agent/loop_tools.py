@@ -190,8 +190,9 @@ def accepted_ref_forms() -> list[str]:
     return [f"{kind}:{_REF_ID_FORMS.get(kind, '<id>')}" for kind in sorted(kinds)]
 
 
-def tool_schemas() -> list[dict]:
+def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
     """Wire schemas for the loop's own tools, in a stable order."""
+    is_plan = str(workspace_kind or "audit") == "audit_plan"
 
     # No enum on outcome or action names: each list is ~1,100 characters and
     # was sent up to three times on every turn. Names are validated where they
@@ -201,20 +202,31 @@ def tool_schemas() -> list[dict]:
         "type": "array",
         "items": {"type": "string"},
         "description": (
-            "Registered workflow outcome ids, all from one workflow — "
-            + ", ".join(_OUTCOME_EXAMPLES)
-            + " and the rest the artifacts' operations name."
+            "Registered workflow outcome ids — in an audit_plan workspace, "
+            "use ['risk.revised'] to propose top-down drivers and unit score "
+            "changes with a before/after review diff."
+            if is_plan
+            else (
+                "Registered workflow outcome ids, all from one workflow — "
+                + ", ".join(_OUTCOME_EXAMPLES)
+                + " and the rest the artifacts' operations name."
+            )
         ),
     }
     target_array = {
         "type": "array",
         "items": {"type": "string"},
         "description": (
-            "What to work on, as typed refs: "
-            + ", ".join(accepted_ref_forms())
-            + ". A skill run names one skill:<name> and the inputs its record's "
-            "run_with lists; a gap assessment names its requirement_register:<id>. "
-            "Omit for the whole workspace."
+            "Typed refs to scope the risk revision: audit_plan:assessment.<year> "
+            "and any document:<id> refs to read."
+            if is_plan
+            else (
+                "What to work on, as typed refs: "
+                + ", ".join(accepted_ref_forms())
+                + ". A skill run names one skill:<name> and the inputs its record's "
+                "run_with lists; a gap assessment names its requirement_register:<id>. "
+                "Omit for the whole workspace."
+            )
         ),
     }
     generation_mode = {
@@ -253,17 +265,25 @@ def tool_schemas() -> list[dict]:
             "current, however it was made, so an imported matrix is left alone."
         ),
     }
-    return [
+    schemas = [
         _function(
             "run_outcomes",
-            "Run outcomes as a durable child run and wait for it, or with "
-            "plan_only preview what a run would schedule and start nothing. The "
-            "registry decides what executes: prerequisites are scheduled, "
-            "satisfied work is reused. A plan lists the stages, how many units "
-            "each would expand into, why each is scheduled (missing, out of "
-            "date, or redone because something it reads is being rewritten), "
-            "what would be reused, and what is blocked. A run returns its "
-            "status, stages, what it committed, and any failed or blocked units.",
+            (
+                "Run risk.revised as a durable child run to propose top-down "
+                "drivers and unit score revisions from what changed this year "
+                "(or preview with plan_only)."
+                if is_plan
+                else (
+                    "Run outcomes as a durable child run and wait for it, or with "
+                    "plan_only preview what a run would schedule and start nothing. The "
+                    "registry decides what executes: prerequisites are scheduled, "
+                    "satisfied work is reused. A plan lists the stages, how many units "
+                    "each would expand into, why each is scheduled (missing, out of "
+                    "date, or redone because something it reads is being rewritten), "
+                    "what would be reused, and what is blocked. A run returns its "
+                    "status, stages, what it committed, and any failed or blocked units."
+                )
+            ),
             {
                 "type": "object",
                 "properties": {
@@ -274,28 +294,34 @@ def tool_schemas() -> list[dict]:
                             "of a request."
                         ),
                     },
-                    "include_upstream": {
-                        "type": "boolean",
-                        "description": (
-                            "With target_refs, a run does only the work about "
-                            "those targets, and lists what else upstream is out "
-                            "of date in left_as_is. True also brings all of that "
-                            "up to date first, across the engagement."
-                        ),
-                    },
                     "requested_outcomes": outcome_array,
                     "target_refs": target_array,
                     "generation_mode": generation_mode,
                     "instruction": instruction_field,
-                    "review_each_stage": {
-                        "type": "boolean",
-                        "description": (
-                            "Ask the auditor before each stage runs. Only has "
-                            "an effect in permission mode."
-                        ),
-                    },
-                    "from_assessment": from_assessment_field,
-                    "files": files_field,
+                    **(
+                        {}
+                        if is_plan
+                        else {
+                            "include_upstream": {
+                                "type": "boolean",
+                                "description": (
+                                    "With target_refs, a run does only the work about "
+                                    "those targets, and lists what else upstream is out "
+                                    "of date in left_as_is. True also brings all of that "
+                                    "up to date first, across the engagement."
+                                ),
+                            },
+                            "review_each_stage": {
+                                "type": "boolean",
+                                "description": (
+                                    "Ask the auditor before each stage runs. Only has "
+                                    "an effect in permission mode."
+                                ),
+                            },
+                            "from_assessment": from_assessment_field,
+                            "files": files_field,
+                        }
+                    ),
                 },
             },
         ),
@@ -336,29 +362,34 @@ def tool_schemas() -> list[dict]:
                 "required": ["run_id", "unit_ids"],
             },
         ),
-        _function(
-            "assess_change",
-            "Decide what newly supplied documents change for the audit plan. "
-            "Reads the documents' analyses against the current memorandum and "
-            "matrix and returns an impact ('none', 'apm', 'rcm' or 'both'), a "
-            "summary, and where each change belongs. Changes nothing: revising "
-            "is a separate run you start after reading this.",
-            {
-                "type": "object",
-                "properties": {
-                    "document_ids": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "The documents to assess, by id.",
+    ]
+    if not is_plan:
+        schemas.append(
+            _function(
+                "assess_change",
+                "Decide what newly supplied documents change for the audit plan. "
+                "Reads the documents' analyses against the current memorandum and "
+                "matrix and returns an impact ('none', 'apm', 'rcm' or 'both'), a "
+                "summary, and where each change belongs. Changes nothing: revising "
+                "is a separate run you start after reading this.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "document_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "The documents to assess, by id.",
+                        },
+                        "instruction": {
+                            "type": "string",
+                            "description": "What the auditor asked you to look for, if anything.",
+                        },
                     },
-                    "instruction": {
-                        "type": "string",
-                        "description": "What the auditor asked you to look for, if anything.",
-                    },
+                    "required": ["document_ids"],
                 },
-                "required": ["document_ids"],
-            },
-        ),
+            )
+        )
+    schemas.extend([
         _function(
             "describe_action",
             "Inspect the exact argument schema, target kinds, and risk level "
@@ -371,8 +402,12 @@ def tool_schemas() -> list[dict]:
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Action names from artifact operations or creating "
-                            "actions. Omit to list all callable actions."
+                            "Action names to inspect. Omit to list all callable actions."
+                            if is_plan
+                            else (
+                                "Action names from artifact operations or creating "
+                                "actions. Omit to list all callable actions."
+                            )
                         ),
                     },
                 },
@@ -381,31 +416,40 @@ def tool_schemas() -> list[dict]:
         _function(
             "run_action",
             "Run one registered action through the action ledger with full "
-            "target resolution, approval gating, and receipts. Call "
-            "describe_action first whenever you need an action's exact args "
-            "schema or target kinds.",
+            "validation and receipts. Call describe_action first whenever you "
+            "need an action's exact args schema.",
             {
                 "type": "object",
                 "properties": {
                     "action_type": {
                         "type": "string",
                         "description": (
-                            "Registered action type, as artifact operations or "
-                            "describe_action name it."
+                            "Registered action type, as describe_action names it."
+                            if is_plan
+                            else (
+                                "Registered action type, as artifact operations or "
+                                "describe_action name it."
+                            )
                         ),
                     },
-                    "target": {
-                        "type": "object",
-                        "properties": {
-                            "kind": {"type": "string"},
-                            "id": {
-                                "type": "string",
-                                "description": "The artifact's bare id, for example RCM-123.",
+                    **(
+                        {}
+                        if is_plan
+                        else {
+                            "target": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type": "string"},
+                                    "id": {
+                                        "type": "string",
+                                        "description": "The artifact's bare id, for example RCM-123.",
+                                    },
+                                },
+                                "required": ["kind", "id"],
+                                "description": "Existing artifact this action applies to, when required by the action.",
                             },
-                        },
-                        "required": ["kind", "id"],
-                        "description": "Existing artifact this action applies to, when required by the action.",
-                    },
+                        }
+                    ),
                     "args": {
                         "type": "object",
                         "description": "Arguments matching the action's input schema.",
@@ -460,7 +504,8 @@ def tool_schemas() -> list[dict]:
                 "required": ["summary"],
             },
         ),
-    ]
+    ])
+    return schemas
 
 
 def _function(name: str, description: str, parameters: dict) -> dict:
@@ -470,17 +515,17 @@ def _function(name: str, description: str, parameters: dict) -> dict:
     }
 
 
-def callable_action_names() -> set[str]:
+def callable_action_names(*, workspace_kind: str = "audit") -> set[str]:
     """Every registered action the loop may invoke (top-level or via ``run_action``)."""
 
     return {
         definition.type
-        for definition in action_catalog.REGISTRY.all()
+        for definition in action_catalog.REGISTRY.for_workspace_kind(workspace_kind)
         if definition.type not in UNOFFERED_ACTIONS
     }
 
 
-def action_tools() -> list[dict]:
+def action_tools(*, workspace_kind: str = "audit") -> list[dict]:
     """Top-level action tool schemas sent on every loop turn.
 
     Only high-frequency actions in :data:`TOP_LEVEL_ACTIONS` are expanded into
@@ -492,7 +537,7 @@ def action_tools() -> list[dict]:
     """
 
     schemas = []
-    for definition in action_catalog.REGISTRY.all():
+    for definition in action_catalog.REGISTRY.for_workspace_kind(workspace_kind):
         if definition.type in UNOFFERED_ACTIONS or definition.type not in TOP_LEVEL_ACTIONS:
             continue
         properties = {
@@ -526,9 +571,9 @@ def action_tools() -> list[dict]:
     return schemas
 
 
-def action_tool_names() -> set[str]:
+def action_tool_names(*, workspace_kind: str = "audit") -> set[str]:
     return {
-        str(schema["function"]["name"]) for schema in action_tools()
+        str(schema["function"]["name"]) for schema in action_tools(workspace_kind=workspace_kind)
     }
 
 
@@ -564,6 +609,12 @@ class LoopTools:
     @property
     def ws(self) -> Workspace:
         return self.loop.ws
+
+    @property
+    def ws_kind(self) -> str:
+        loop = getattr(self, "loop", None)
+        ws = getattr(loop, "ws", None) if loop is not None else None
+        return str(getattr(ws, "kind", "audit") or "audit")
 
     @property
     def run(self) -> dict:
@@ -670,7 +721,7 @@ class LoopTools:
     def plan_outcomes(self, args: dict) -> dict:
         outcomes, target_refs, child_context, notes = self._request(args, "plan")
         mode = _generation_mode(args.get("generation_mode"))
-        definition_id = _validated_outcomes(outcomes)
+        definition_id = _validated_outcomes(outcomes, workspace_kind=self.ws_kind)
         # Previewed under the context the child would run with, not the loop's
         # own: a revision reads its instruction and assessment from there.
         preview = {
@@ -765,7 +816,12 @@ class LoopTools:
         outcomes, target_refs, context, notes = self._request(args, "run")
         mode = _generation_mode(args.get("generation_mode"))
         instruction = str(args.get("instruction") or "").strip()
-        definition_id = _validated_outcomes(outcomes)
+        definition_id = _validated_outcomes(outcomes, workspace_kind=self.ws_kind)
+        if self.ws_kind == "audit_plan" and "risk.revised" in outcomes:
+            if not any(ref.startswith("document:") for ref in target_refs) and not context.get("document_ids"):
+                attached = list((self.run.get("context") or {}).get("document_ids") or [])
+                if attached:
+                    context["document_ids"] = attached
         self._guard_force(mode, target_refs)
         self._guard_whole_matrix(outcomes, target_refs, context)
         self._guard_child_budget()
@@ -868,7 +924,7 @@ class LoopTools:
         """Return compact summaries or full definitions for callable actions."""
         from . import action_tools
 
-        known = callable_action_names()
+        known = callable_action_names(workspace_kind=self.ws_kind)
         catalog = action_tools.action_catalog_entries(known)
         wanted = _string_list(args.get("action_types"))
         unknown = [name for name in wanted if name not in known]
@@ -894,9 +950,10 @@ class LoopTools:
     def run_action(self, args: dict) -> dict:
         """Run one callable registered action by name through the action ledger."""
 
+        known = callable_action_names(workspace_kind=self.ws_kind)
         action_type = str(args.get("action_type") or "").strip()
-        if not action_type or action_type not in callable_action_names():
-            raise ToolError(_not_available("Action", action_type, callable_action_names()))
+        if not action_type or action_type not in known:
+            raise ToolError(_not_available("Action", action_type, known))
         action_args = args.get("args")
         if action_args is not None and not isinstance(action_args, dict):
             raise ToolError("Action args must be a JSON object.")
@@ -1008,6 +1065,11 @@ class LoopTools:
         reading the answer, so the judgment and the rewrite are separately
         reviewable and the rewrite can be declined.
         """
+        if self.ws_kind != "audit":
+            raise ToolError(
+                "assess_change is only available in audit engagement workspaces. "
+                "Use run_outcomes(['risk.revised']) to propose risk assessment revisions."
+            )
 
         document_ids = _string_list(args.get("document_ids"))
         if not document_ids:
@@ -1227,7 +1289,7 @@ def dispatch(tools: LoopTools, name: str, args: dict) -> dict:
         args = {**(args or {}), **extra}
     if name in LOOP_TOOL_NAMES:
         return getattr(tools, name)(args)
-    if name in callable_action_names():
+    if name in callable_action_names(workspace_kind=tools.ws_kind):
         return tools.run_registered_action(name, args)
     raise ToolError(f"Unknown tool '{name}'.")
 
@@ -1276,8 +1338,23 @@ def _not_available(kind: str, name: str, known: set[str]) -> str:
     return f"{kind} '{name}' is not available.{hint} {where}"
 
 
-def _validated_outcomes(outcomes: list[str]) -> str:
-    supported = routing.supported_outcomes()
+def _supported_outcomes_for_kind(workspace_kind: str = "audit") -> set[str]:
+    from .workflows import risk_assessment as risk_workflow
+
+    is_plan = str(workspace_kind or "audit") == "audit_plan"
+    result: set[str] = set()
+    for wf_id, registry in audit_capabilities.REGISTRY_BY_WORKFLOW.items():
+        if is_plan and wf_id != risk_workflow.WORKFLOW_ID:
+            continue
+        if not is_plan and wf_id == risk_workflow.WORKFLOW_ID:
+            continue
+        for capability in registry.all():
+            result.add(capability.id)
+    return result
+
+
+def _validated_outcomes(outcomes: list[str], *, workspace_kind: str = "audit") -> str:
+    supported = _supported_outcomes_for_kind(workspace_kind)
     unknown = [item for item in outcomes if item not in supported]
     if unknown:
         raise ToolError(_not_available("Outcome", unknown[0], supported))

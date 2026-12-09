@@ -273,6 +273,7 @@ def start_engagement(
     description: str | None = None,
     occurrence_id: str | None = None,
     actor: str = "person",
+    source: str = "person",
     principal=None,
 ) -> dict:
     """Create a new audit workspace for a plan line (or occurrence) and link both ways (§4.7)."""
@@ -310,7 +311,7 @@ def start_engagement(
     )
     try:
         write_risk_extract(audit_ws, extract)
-        _commit_start_link(plan_ws, int(year), line_id, occurrence_id, key, audit_ws, actor)
+        _commit_start_link(plan_ws, int(year), line_id, occurrence_id, key, audit_ws, actor, source)
     except BaseException:
         # The link was refused (another request linked this item first, or the
         # plan moved under us): the workspace made for it must not outlive it.
@@ -335,6 +336,7 @@ def _commit_start_link(
     key: str,
     audit_ws: Workspace,
     actor: str,
+    source: str = "person",
 ) -> None:
     with meth_mod.plan_write(plan_ws):
         raw = plan_store._load_raw(plan_ws, int(year))
@@ -363,7 +365,7 @@ def _commit_start_link(
             [
                 plan_store._make_change(
                     actor=actor,
-                    source="person",
+                    source=source,
                     entity_type="plan_line",
                     entity_id=key,
                     field="linked_workspace_id",
@@ -428,6 +430,7 @@ def link_engagement(
     workspace_id: str,
     occurrence_id: str | None = None,
     actor: str = "person",
+    source: str = "person",
     principal=None,
 ) -> dict:
     """Link an existing audit workspace to a plan line (or occurrence) and file the extract (§4.7)."""
@@ -481,7 +484,7 @@ def link_engagement(
             [
                 plan_store._make_change(
                     actor=actor,
-                    source="person",
+                    source=source,
                     entity_type="plan_line",
                     entity_id=key,
                     field="linked_workspace_id",
@@ -509,6 +512,7 @@ def unlink_engagement(
     occurrence_id: str | None = None,
     reason: str = "",
     actor: str = "person",
+    source: str = "person",
     principal=None,
 ) -> dict:
     """Remove the link from a plan line/occurrence (and clear the audit's extract if accessible)."""
@@ -534,7 +538,7 @@ def unlink_engagement(
             [
                 plan_store._make_change(
                     actor=actor,
-                    source="person",
+                    source=source,
                     entity_type="plan_line",
                     entity_id=key,
                     field="linked_workspace_id",
@@ -572,6 +576,7 @@ def complete_outside_app(
     reason: str,
     occurrence_id: str | None = None,
     actor: str = "person",
+    source: str = "person",
     principal=None,
 ) -> dict:
     """Mark a plan line (or occurrence) as completed outside the app with opinion & reason (§4.7).
@@ -628,7 +633,7 @@ def complete_outside_app(
         changes = [
             plan_store._make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="plan_line",
                 entity_id=key,
                 field="status",
@@ -645,6 +650,7 @@ def complete_outside_app(
             opinion=opinion_clean,
             engagement=eng_label,
             actor=actor,
+            source=source,
             reason=f"Completed outside the app ({reason_clean})",
             changes=changes,
         )
@@ -721,6 +727,7 @@ def _upsert_history_entries(
     opinion: str,
     engagement: str,
     actor: str,
+    source: str = "person",
     reason: str,
     changes: list[dict],
 ) -> None:
@@ -742,7 +749,7 @@ def _upsert_history_entries(
             changes.append(
                 plan_store._make_change(
                     actor=actor,
-                    source="person",
+                    source=source,
                     entity_type="history",
                     entity_id=uid,
                     field=f"year.{year}",
@@ -762,7 +769,7 @@ def _upsert_history_entries(
             changes.append(
                 plan_store._make_change(
                     actor=actor,
-                    source="person",
+                    source=source,
                     entity_type="history",
                     entity_id=uid,
                     field=f"year.{year}",

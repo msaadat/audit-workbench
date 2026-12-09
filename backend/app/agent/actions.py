@@ -91,6 +91,8 @@ class ActionDefinition:
     reconciler: Reconciler | None = None
     result_sanitizer: Callable[[dict], dict] = lambda value: value
     planning_significant: bool = False
+    workspace_kinds: tuple[str, ...] = ("audit",)
+    requires_approval: bool = True
 
 
 class ActionRegistry:
@@ -121,6 +123,13 @@ class ActionRegistry:
 
     def all(self) -> list[ActionDefinition]:
         return sorted(self._definitions.values(), key=lambda value: value.type)
+
+    def for_workspace_kind(self, workspace_kind: str = "audit") -> list[ActionDefinition]:
+        kind = str(workspace_kind or "audit")
+        return sorted(
+            (item for item in self._definitions.values() if kind in item.workspace_kinds),
+            key=lambda value: value.type,
+        )
 
 
 REGISTRY = ActionRegistry()
@@ -401,6 +410,8 @@ def normalize_created_targets(run: dict, created: list[dict]) -> list[dict]:
 
 
 def approval_required(definition: ActionDefinition, run: dict, action: dict) -> bool:
+    if not definition.requires_approval:
+        return False
     # Auto mode is an explicit authorization to execute every locally
     # validated action without an approval checkpoint. Permission mode keeps
     # approval gates for every mutation, including destructive actions and
@@ -1909,6 +1920,10 @@ _register(
     ("consolidation",),
 )
 _register("undo_action", "Undo an eligible reversible action", "reversible_mutation", required=("action_id",), properties={"action_id": STR, "run_id": STR})
+
+from . import actions_plan as _actions_plan
+
+_actions_plan.register_all(REGISTRY)
 
 
 ACTION_COVERAGE = [

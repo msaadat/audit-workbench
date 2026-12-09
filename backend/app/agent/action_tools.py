@@ -302,10 +302,14 @@ class ActionToolSession:
             # to a finding is a fact about findings, and repeating it beside
             # each of thirty would cost more than the list itself.
             result["operations_by_kind"] = {
-                kind: operations.artifact_operations(kind)
+                kind: operations.artifact_operations(
+                    kind, workspace_kind=getattr(self.workspace, "kind", "audit")
+                )
                 for kind in sorted({str(item.get("kind") or "") for item in kept} - {""})
             }
-            result["creating"] = operations.creating_actions()
+            result["creating"] = operations.creating_actions(
+                workspace_kind=getattr(self.workspace, "kind", "audit")
+            )
         return result
 
     def _get_artifact(self, args: dict) -> dict:
@@ -351,7 +355,9 @@ class ActionToolSession:
             # the capability registry rather than from a name. ``outcomes``
             # that do not accept this ref will run over their whole scope
             # however narrowly they are asked.
-            result["operations"] = operations.artifact_operations(str(entry["kind"]))
+            result["operations"] = operations.artifact_operations(
+                str(entry["kind"]), workspace_kind=getattr(self.workspace, "kind", "audit")
+            )
         return result
 
     def _get_table_schemas(self, args: dict) -> dict:

@@ -641,11 +641,14 @@ def test_every_registered_action_is_reachable_as_a_loop_tool():
     """The catalog is the contract; top-level tools stay compact while every
     callable action is reachable through describe_action + run_action."""
 
-    callable_actions = loop_tools.callable_action_names()
-    registered = {definition.type for definition in actions.REGISTRY.all()}
+    callable_actions = loop_tools.callable_action_names(workspace_kind="audit")
+    registered = {definition.type for definition in actions.REGISTRY.for_workspace_kind("audit")}
 
     assert callable_actions == registered - loop_tools.UNOFFERED_ACTIONS
-    assert {item["action"] for item in actions.ACTION_COVERAGE} >= callable_actions
+    plan_callable = loop_tools.callable_action_names(workspace_kind="audit_plan")
+    plan_registered = {definition.type for definition in actions.REGISTRY.for_workspace_kind("audit_plan")}
+    assert plan_callable == plan_registered - loop_tools.UNOFFERED_ACTIONS
+    assert {item["action"] for item in actions.ACTION_COVERAGE} >= (callable_actions | plan_callable)
     # Only high-frequency actions are expanded as top-level tools.
     top_level = {schema["function"]["name"] for schema in loop_tools.action_tools()}
     assert top_level == loop_tools.TOP_LEVEL_ACTIONS

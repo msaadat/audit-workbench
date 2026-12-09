@@ -136,11 +136,19 @@ def test_http_kind_separation_and_shared_routes():
 
 def test_agent_routing_refuses_audit_workflows_on_audit_plan_workspace():
     plan_ws = workspaces.create_workspace("Ops Audit Plan", kind="audit_plan")
-    run = agent_store.new_command_run(
+    wf_run = agent_store.new_command_run(
         plan_ws,
         mode="auto",
-        command={"source": "chat", "text": "Draft the APM and RCM."},
+        command={"source": "tab_button", "text": "Draft the APM and RCM.", "goal_template": "planning"},
     )
-    engine_name = routing.resolve_route(plan_ws, run)
+    engine_name = routing.resolve_route(plan_ws, wf_run)
     assert engine_name is None
-    assert run["route"]["route"] == routing.ROUTE_UNSUPPORTED
+    assert wf_run["route"]["route"] == routing.ROUTE_UNSUPPORTED
+
+    # Freeform steering loop runs are supported on audit_plan (scoped strictly to plan tools/actions).
+    loop_run = agent_store.new_command_run(
+        plan_ws,
+        mode="auto",
+        command={"source": "chat", "text": "Review the 2026 risk ratings."},
+    )
+    assert routing.resolve_route(plan_ws, loop_run) == agent_store.AGENT_ENGINE

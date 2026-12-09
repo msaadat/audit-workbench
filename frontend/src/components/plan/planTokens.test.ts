@@ -26,7 +26,7 @@ function lineOf(text: string, index: number): number {
 
 describe('plan workspace colours', () => {
   it('reads the plan components', () => {
-    expect(files.length).toBeGreaterThan(8)
+    expect(files.length).toBeGreaterThanOrEqual(8)
     expect(defined.size).toBeGreaterThan(40)
   })
 

@@ -24,7 +24,9 @@ const route = useRoute()
  * on a list of route names: every workspace route lives under this prefix, so
  * nothing has to be kept in step with `router.ts`.
  */
-const inWorkspace = computed(() => route.path.startsWith('/workspace/'))
+const inWorkspace = computed(() =>
+  route.path.startsWith('/workspace/') || route.path.startsWith('/plan/'),
+)
 </script>
 
 <template>

@@ -56,7 +56,11 @@ const shell = inject(workspaceContextKey, undefined)
 // An engagement with no tables and no documents cannot run any of the work the
 // assistant would otherwise offer, so the empty thread points at importing
 // instead. Matches the onboarding condition the audit file used to carry.
-const needsSources = computed(() => !props.workspace.tables.length && !props.workspace.document_count)
+// An engagement starts from imported files. An audit plan starts from its own
+// methodology and universe, so it is never waiting on an import.
+const needsSources = computed(
+  () => props.workspace.kind !== 'audit_plan' && !props.workspace.tables.length && !props.workspace.document_count,
+)
 
 const activeChat = computed(() => chats.state.chat)
 const status = computed(() => activeChat.value?.active_workspace_run?.status ?? '')

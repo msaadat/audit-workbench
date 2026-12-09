@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import PrimeVue from 'primevue/config'
+import ConfirmationService from 'primevue/confirmationservice'
 import ToastService from 'primevue/toastservice'
 
 import PlanWorkspaceView from './PlanWorkspaceView.vue'
@@ -9,6 +10,7 @@ import type { PlanAssessment, PlanMethodologyPayload } from '../planTypes'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
+  useRoute: () => ({ fullPath: '/plan/ws_plan1', path: '/plan/ws_plan1', query: {} }),
 }))
 
 const SAMPLE_METH: PlanMethodologyPayload = {
@@ -220,13 +222,14 @@ describe('PlanWorkspaceView', () => {
       }
       if (url === '/api/plan/ws_plan1/assessments/2026/scenarios') return { scenarios: [] }
       if (url === '/api/plan/ws_plan1/assessments/2026/changes') return { changes: [] }
-      if (url === '/api/plan/ws_plan1/assessments/2026/revisions') return { revisions: [] }
+      if (url.startsWith('/api/workspaces/ws_plan1/agent/')) return { runs: [] }
+      if (url.startsWith('/api/workspaces/ws_plan1/assistant/')) return { chats: [] }
       throw new Error(`Unexpected GET ${url}`)
     })
 
     const wrapper = mount(PlanWorkspaceView, {
       props: { id: 'ws_plan1' },
-      global: { plugins: [PrimeVue, ToastService] },
+      global: { plugins: [PrimeVue, ConfirmationService, ToastService], directives: { tooltip: {} } },
     })
     await flushPromises()
 
@@ -235,12 +238,16 @@ describe('PlanWorkspaceView', () => {
     expect(wrapper.text()).toContain('Finance Audit')
     expect(wrapper.text()).toContain('Progress by risk rating')
     expect(wrapper.text()).toContain('Universe coverage & heat list')
+    // Documents and Assistant buttons live in the header
+    expect(wrapper.text()).toContain('Documents')
+    expect(wrapper.text()).toContain('Assistant')
 
     // Switch to Assessment tab
     await wrapper.find('button[data-tab="grid"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Regulatory Reporting')
-    expect(wrapper.text()).toContain('What changed this year?')
+    // Standalone revision box was removed in favor of the Assistant drawer
+    expect(wrapper.text()).not.toContain('What changed this year?')
 
     // Columns are grouped by default (individual factor headers hidden)
     expect(wrapper.findAll('th.factor-hdr').length).toBe(0)
@@ -283,11 +290,13 @@ describe('PlanWorkspaceView', () => {
       if (url === '/api/workspaces/ws_empty/documents') return { items: [] }
       if (url === '/api/plan/ws_empty/methodology') return { methodology: null, effective_weights: [], versions: [] }
       if (url === '/api/plan/ws_empty/assessments') return { assessments: [] }
+      if (url.startsWith('/api/workspaces/ws_empty/agent/')) return { runs: [] }
+      if (url.startsWith('/api/workspaces/ws_empty/assistant/')) return { chats: [] }
       throw new Error(`Unexpected GET ${url}`)
     })
     const w1 = mount(PlanWorkspaceView, {
       props: { id: 'ws_empty' },
-      global: { plugins: [PrimeVue, ToastService] },
+      global: { plugins: [PrimeVue, ConfirmationService, ToastService], directives: { tooltip: {} } },
     })
     await flushPromises()
     expect(w1.find('button[data-tab="methodology"]').classes()).toContain('plan-tab--active')
@@ -311,12 +320,13 @@ describe('PlanWorkspaceView', () => {
       if (url === '/api/plan/ws_nounits/assessments/2026/dashboard') return null
       if (url === '/api/plan/ws_nounits/assessments/2026/scenarios') return { scenarios: [] }
       if (url === '/api/plan/ws_nounits/assessments/2026/changes') return { changes: [] }
-      if (url === '/api/plan/ws_nounits/assessments/2026/revisions') return { revisions: [] }
+      if (url.startsWith('/api/workspaces/ws_nounits/agent/')) return { runs: [] }
+      if (url.startsWith('/api/workspaces/ws_nounits/assistant/')) return { chats: [] }
       throw new Error(`Unexpected GET ${url}`)
     })
     const w2 = mount(PlanWorkspaceView, {
       props: { id: 'ws_nounits' },
-      global: { plugins: [PrimeVue, ToastService] },
+      global: { plugins: [PrimeVue, ConfirmationService, ToastService], directives: { tooltip: {} } },
     })
     await flushPromises()
     expect(w2.find('button[data-tab="grid"]').classes()).toContain('plan-tab--active')

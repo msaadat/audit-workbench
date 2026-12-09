@@ -738,6 +738,7 @@ def apply_methodology_upgrade(
     target_version: int | None = None,
     reason: str = "",
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     """Explicitly move an assessment onto a new methodology version (section 3.8)."""
     with meth_mod.plan_write(workspace):
@@ -763,7 +764,7 @@ def apply_methodology_upgrade(
         _append_changes(workspace, year, [
             _make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="assessment",
                 entity_id=str(year),
                 field="methodology_version",
@@ -875,6 +876,7 @@ def delete_unit(
     *,
     reason: str = "",
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     with meth_mod.plan_write(workspace):
         raw = _load_raw(workspace, year)
@@ -895,7 +897,7 @@ def delete_unit(
         _append_changes(workspace, year, [
             _make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="unit",
                 entity_id=unit_id,
                 field="deleted",
@@ -1165,6 +1167,7 @@ def delete_history_entry(
     entry_id: str,
     *,
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     with meth_mod.plan_write(workspace):
         raw = _load_raw(workspace, year)
@@ -1179,7 +1182,7 @@ def delete_history_entry(
         _append_changes(workspace, year, [
             _make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="history",
                 entity_id=str(target["unit_id"]),
                 field=str(target["year"]),
@@ -1338,6 +1341,7 @@ def update_plan_line(
     payload: dict,
     *,
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     """Update a manual plan line (title, clubbed units, type, frequency, notes, recurring)."""
     with meth_mod.plan_write(workspace):
@@ -1359,7 +1363,7 @@ def update_plan_line(
                 raise WorkspaceError("Plan line title cannot be empty.")
             if line["title"] != new_title:
                 changes.append(_make_change(
-                    actor=actor, source="person", entity_type="plan_line",
+                    actor=actor, source=source, entity_type="plan_line",
                     entity_id=line_id, field="title",
                     from_value=line["title"], to_value=new_title, reason=reason,
                 ))
@@ -1372,7 +1376,7 @@ def update_plan_line(
                 raise WorkspaceError(f"Unknown plan line type '{new_type}'.")
             if line.get("type") != new_type:
                 changes.append(_make_change(
-                    actor=actor, source="person", entity_type="plan_line",
+                    actor=actor, source=source, entity_type="plan_line",
                     entity_id=line_id, field="type",
                     from_value=line.get("type"), to_value=new_type, reason=reason,
                 ))
@@ -1390,7 +1394,7 @@ def update_plan_line(
                 raise WorkspaceError("A scoped_in plan line must name at least one unit.")
             if line.get("unit_ids") != new_uids:
                 changes.append(_make_change(
-                    actor=actor, source="person", entity_type="plan_line",
+                    actor=actor, source=source, entity_type="plan_line",
                     entity_id=line_id, field="unit_ids",
                     from_value=line.get("unit_ids"), to_value=new_uids, reason=reason,
                 ))
@@ -1416,7 +1420,7 @@ def update_plan_line(
                 existing_occurrences=line.get("occurrences"),
             )
             changes.append(_make_change(
-                actor=actor, source="person", entity_type="plan_line",
+                actor=actor, source=source, entity_type="plan_line",
                 entity_id=line_id, field="frequency",
                 from_value=None, to_value=freq, reason=reason,
             ))
@@ -1451,6 +1455,7 @@ def cancel_plan_line(
     *,
     reason: str,
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     clean_reason = str(reason or "").strip()
     if not clean_reason:
@@ -1475,7 +1480,7 @@ def cancel_plan_line(
         _append_changes(workspace, year, [
             _make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="plan_line",
                 entity_id=line_id,
                 field="status",
@@ -1496,6 +1501,7 @@ def cancel_occurrence(
     *,
     reason: str,
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     """Cancel one occurrence of a frequency-based plan line, leaving the rest intact."""
     clean_reason = str(reason or "").strip()
@@ -1537,7 +1543,7 @@ def cancel_occurrence(
         _append_changes(workspace, year, [
             _make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="plan_occurrence",
                 entity_id=occurrence_id,
                 field="status",
@@ -1623,6 +1629,7 @@ def remove_deferral(
     *,
     reason: str = "",
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     with meth_mod.plan_write(workspace):
         raw = _load_raw(workspace, year)
@@ -1646,7 +1653,7 @@ def remove_deferral(
         _append_changes(workspace, year, [
             _make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="deferral",
                 entity_id=str(target.get("unit_id") or target.get("engagement") or deferral_id),
                 field="deferred",
@@ -1671,6 +1678,7 @@ def activate_scenario(
     scenario_id: str,
     *,
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     """Set which named coverage scenario is active for this assessment year."""
     with meth_mod.plan_write(workspace):
@@ -1694,7 +1702,7 @@ def activate_scenario(
             _append_changes(workspace, year, [
                 _make_change(
                     actor=actor,
-                    source="person",
+                    source=source,
                     entity_type="assessment",
                     entity_id=str(year),
                     field="active_scenario_id",
@@ -1925,6 +1933,7 @@ def delete_driver(
     *,
     reason: str = "",
     actor: str | None = None,
+    source: str = "person",
 ) -> dict:
     with meth_mod.plan_write(workspace):
         raw = _load_raw(workspace, year)
@@ -1939,7 +1948,7 @@ def delete_driver(
         _append_changes(workspace, year, [
             _make_change(
                 actor=actor,
-                source="person",
+                source=source,
                 entity_type="driver",
                 entity_id=driver_id,
                 field="deleted",

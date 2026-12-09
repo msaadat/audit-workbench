@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
+import { useConfirm } from 'primevue/useconfirm'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
+import Tag from 'primevue/tag'
 import type { MenuItem } from 'primevue/menuitem'
 
 import { api } from '../api'
+import { useAgentRun } from '../composables/useAgentRun'
+import { useAssistantChat } from '../composables/useAssistantChat'
+import { sentenceCase } from '../format'
 import UiOverflowMenu from '../components/ui/UiOverflowMenu.vue'
+import AssistantPanel from '../components/agent/AssistantPanel.vue'
 import { planDate } from '../components/plan/planFormat'
 import type { WorkspaceSummary } from '../types'
 import type {
@@ -26,19 +32,43 @@ import type {
 import PlanMethodologyPanel from '../components/plan/PlanMethodologyPanel.vue'
 import PlanGridPanel from '../components/plan/PlanGridPanel.vue'
 import PlanDriversPanel from '../components/plan/PlanDriversPanel.vue'
-import PlanRevisionBox from '../components/plan/PlanRevisionBox.vue'
 import PlanLinesPanel from '../components/plan/PlanLinesPanel.vue'
 import PlanChangesPanel from '../components/plan/PlanChangesPanel.vue'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
 const toast = useToast()
+const confirm = useConfirm()
 
 type PlanTab = 'grid' | 'drivers' | 'plan' | 'methodology' | 'changes'
 
+interface PlanWorkspaceDoc {
+  id: string
+  title: string
+  source?: string
+  pages?: number
+  text_state?: string
+}
+
 const activeTab = ref<PlanTab>('grid')
 const workspace = ref<WorkspaceSummary | null>(null)
-const workspaceDocs = ref<Array<{ id: string; title: string }>>([])
+const workspaceDocs = ref<PlanWorkspaceDoc[]>([])
+const agent = computed(() => useAgentRun(props.id))
+const assistantOpen = computed(() => agent.value.state.panelMode !== 'closed')
+const pageCovered = computed(() => agent.value.state.panelMode === 'expanded')
+const assistantAttention = computed(() => {
+  if (agent.value.state.childAttention) return true
+  const status = agent.value.state.run?.status ?? ''
+  return status === 'awaiting_approval' || status === 'awaiting_input' || status === 'failed'
+})
+const assistantLive = computed(() => agent.value.isActive.value)
+const hasShellActions = ref(false)
+
+// Documents dialog
+const showDocuments = ref(false)
+const uploadingDocs = ref(false)
+const deletingDocId = ref<string | null>(null)
+const docFileInput = ref<HTMLInputElement | null>(null)
 const methPayload = ref<PlanMethodologyPayload>({
   methodology: null,
   effective_weights: [],
@@ -160,14 +190,17 @@ async function loadWorkspace() {
       api.get<WorkspaceSummary>(`/api/workspaces/${props.id}`),
       api.get<PlanMethodologyPayload>(`/api/plan/${props.id}/methodology`),
       api.get<{ assessments: PlanAssessmentListItem[] }>(`/api/plan/${props.id}/assessments`),
-      api.get<{ items: Array<{ id: string; title?: string; source_filename?: string }> }>(
+      api.get<{ items: Array<{ id: string; title?: string; source?: string; source_filename?: string; pages?: number; text_state?: string }> }>(
         `/api/workspaces/${props.id}/documents`,
       ).catch(() => ({ items: [] })),
     ])
     workspace.value = ws
     workspaceDocs.value = (docsRes.items || []).map(d => ({
       id: d.id,
-      title: d.title || d.source_filename || d.id,
+      title: d.title || d.source || d.source_filename || d.id,
+      source: d.source || d.source_filename,
+      pages: d.pages,
+      text_state: d.text_state,
     }))
     methPayload.value = meth
     assessments.value = list.assessments
@@ -214,10 +247,70 @@ async function loadAssessment(year: number) {
   }
 }
 
+async function loadDocuments() {
+  const docsRes = await api.get<{ items: Array<{ id: string; title?: string; source?: string; source_filename?: string; pages?: number; text_state?: string }> }>(
+    `/api/workspaces/${props.id}/documents`,
+  ).catch(() => ({ items: [] }))
+  workspaceDocs.value = (docsRes.items || []).map(d => ({
+    id: d.id,
+    title: d.title || d.source || d.source_filename || d.id,
+    source: d.source || d.source_filename,
+    pages: d.pages,
+    text_state: d.text_state,
+  }))
+}
+
+async function onDocumentsPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length) return
+  uploadingDocs.value = true
+  try {
+    await api.upload(`/api/workspaces/${props.id}/documents`, files)
+    await loadDocuments()
+    agent.value.invalidateWorkspace()
+    toast.add({
+      severity: 'success',
+      summary: `Uploaded ${files.length} document${files.length === 1 ? '' : 's'}`,
+      life: 3000,
+    })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Document upload failed', detail: String(error), life: 5000 })
+  } finally {
+    uploadingDocs.value = false
+  }
+}
+
+function deleteDocument(doc: PlanWorkspaceDoc) {
+  confirm.require({
+    header: 'Remove document',
+    message: `Remove "${doc.title}"? Drivers that cite it will keep a reference to a document that is gone.`,
+    icon: 'aw-icon aw-icon-triangle-alert',
+    acceptProps: { label: 'Remove', severity: 'danger' },
+    rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
+    accept: async () => {
+      deletingDocId.value = doc.id
+      try {
+        await api.del(`/api/workspaces/${props.id}/documents/${doc.id}`)
+        await useAssistantChat(props.id).removeDocument(doc.id)
+        await loadDocuments()
+        agent.value.invalidateWorkspace()
+        toast.add({ severity: 'info', summary: 'Document removed', life: 2500 })
+      } catch (error) {
+        toast.add({ severity: 'error', summary: 'Could not remove document', detail: String(error), life: 5000 })
+      } finally {
+        deletingDocId.value = null
+      }
+    },
+  })
+}
+
 async function refreshAll() {
   const [meth, list] = await Promise.all([
     api.get<PlanMethodologyPayload>(`/api/plan/${props.id}/methodology`),
     api.get<{ assessments: PlanAssessmentListItem[] }>(`/api/plan/${props.id}/assessments`),
+    loadDocuments(),
   ])
   methPayload.value = meth
   assessments.value = list.assessments
@@ -429,81 +522,135 @@ async function exportWorkbook() {
   }
 }
 
+let unsubscribeInvalidation: (() => void) | null = null
+
+function subscribeInvalidation() {
+  unsubscribeInvalidation?.()
+  unsubscribeInvalidation = agent.value.onWorkspaceInvalidated(() => {
+    void refreshAll()
+  })
+}
+
 watch(selectedYear, year => {
   if (year !== null) void loadAssessment(year)
 })
 
 watch(() => props.id, () => {
   selectedYear.value = null
+  subscribeInvalidation()
   void loadWorkspace()
 })
 
-onMounted(loadWorkspace)
+onMounted(() => {
+  hasShellActions.value = typeof document !== 'undefined' && Boolean(document.querySelector('#shell-actions'))
+  subscribeInvalidation()
+  void loadWorkspace()
+})
+
+onUnmounted(() => {
+  unsubscribeInvalidation?.()
+})
 </script>
 
 <template>
-  <div class="plan-page">
-    <div class="plan-topbar">
-      <div class="plan-topbar__left">
-        <Button
-          icon="aw-icon aw-icon-arrow-left"
-          severity="secondary"
-          text
-          aria-label="Back to home"
-          @click="router.push('/')"
-        />
-        <div>
-          <div class="plan-title-row">
-            <h1>{{ workspace?.name || 'Audit plan' }}</h1>
-            <span
-              v-if="assessment?.locked"
-              class="approved-state"
-              :title="assessment.locked_by ? `Locked by ${assessment.locked_by}` : undefined"
-            >
-              <i class="aw-icon aw-icon-lock" aria-hidden="true" />
-              Approved{{ assessment.locked_at ? ` ${planDate(assessment.locked_at)}` : '' }}
-            </span>
-          </div>
-          <p v-if="workspace?.description" class="plan-sub">{{ workspace.description }}</p>
-        </div>
-      </div>
+  <div class="plan-workspace-page">
+    <Teleport to="#shell-actions" :disabled="!hasShellActions">
+      <Button
+        v-if="hasShellActions"
+        :label="assistantAttention ? 'Assistant · needs you' : assistantLive ? 'Assistant · working' : 'Assistant'"
+        icon="aw-icon aw-icon-sparkles"
+        size="small"
+        class="assistant-toggle"
+        :class="{ on: assistantOpen, attention: assistantAttention }"
+        :aria-pressed="assistantOpen"
+        aria-label="Assistant"
+        :title="assistantOpen ? 'Close the assistant' : 'Open the assistant'"
+        @click="agent.togglePanel()"
+      />
+    </Teleport>
 
-      <div class="plan-topbar__actions">
-        <Select
-          v-if="yearOptions.length"
-          v-model="selectedYear"
-          :options="yearOptions"
-          option-label="label"
-          option-value="value"
-          placeholder="Select year"
-          size="small"
-          class="year-select"
-        />
-        <Button
-          v-if="methPayload.methodology && !yearOptions.length"
-          label="New year"
-          icon="aw-icon aw-icon-plus"
-          size="small"
-          @click="openNewYearDialog"
-        />
-        <Button
-          label="Import .xlsx"
-          icon="aw-icon aw-icon-upload"
-          size="small"
-          severity="secondary"
-          outlined
-          @click="openImportDialog"
-        />
-        <UiOverflowMenu :items="topbarMenuItems" tooltip="More plan actions" />
-        <Button
-          v-if="canApprove"
-          :label="`Approve ${assessment!.year} plan`"
-          icon="aw-icon aw-icon-lock"
-          size="small"
-          @click="showApprove = true"
-        />
-      </div>
-    </div>
+    <div class="plan-workspace-stage">
+      <div class="plan-scroll" :inert="pageCovered">
+        <div class="plan-page">
+          <div class="plan-topbar">
+            <div class="plan-topbar__left">
+              <Button
+                icon="aw-icon aw-icon-arrow-left"
+                severity="secondary"
+                text
+                aria-label="Back to home"
+                @click="router.push('/')"
+              />
+              <div>
+                <div class="plan-title-row">
+                  <h1>{{ workspace?.name || 'Audit plan' }}</h1>
+                  <span
+                    v-if="assessment?.locked"
+                    class="approved-state"
+                    :title="assessment.locked_by ? `Locked by ${assessment.locked_by}` : undefined"
+                  >
+                    <i class="aw-icon aw-icon-lock" aria-hidden="true" />
+                    Approved{{ assessment.locked_at ? ` ${planDate(assessment.locked_at)}` : '' }}
+                  </span>
+                </div>
+                <p v-if="workspace?.description" class="plan-sub">{{ workspace.description }}</p>
+              </div>
+            </div>
+
+            <div class="plan-topbar__actions">
+              <Select
+                v-if="yearOptions.length"
+                v-model="selectedYear"
+                :options="yearOptions"
+                option-label="label"
+                option-value="value"
+                placeholder="Select year"
+                size="small"
+                class="year-select"
+              />
+              <Button
+                v-if="methPayload.methodology && !yearOptions.length"
+                label="New year"
+                icon="aw-icon aw-icon-plus"
+                size="small"
+                @click="openNewYearDialog"
+              />
+              <Button
+                :label="workspaceDocs.length ? `Documents (${workspaceDocs.length})` : 'Documents'"
+                icon="aw-icon aw-icon-file-text"
+                size="small"
+                severity="secondary"
+                outlined
+                @click="showDocuments = true"
+              />
+              <Button
+                label="Import .xlsx"
+                icon="aw-icon aw-icon-upload"
+                size="small"
+                severity="secondary"
+                outlined
+                @click="openImportDialog"
+              />
+              <Button
+                v-if="!hasShellActions"
+                :label="assistantAttention ? 'Assistant · needs you' : assistantLive ? 'Assistant · working' : 'Assistant'"
+                icon="aw-icon aw-icon-sparkles"
+                size="small"
+                severity="secondary"
+                outlined
+                :aria-pressed="assistantOpen"
+                @click="agent.togglePanel()"
+              />
+              <UiOverflowMenu :items="topbarMenuItems" tooltip="More plan actions" />
+              <Button
+                v-if="canApprove"
+                :label="`Approve ${assessment!.year} plan`"
+                icon="aw-icon aw-icon-lock"
+                size="small"
+                @click="showApprove = true"
+              />
+            </div>
+          </div>
 
     <Message
       v-if="assessment && assessment.methodology_outdated"
@@ -617,36 +764,20 @@ onMounted(loadWorkspace)
         </div>
       </template>
 
-      <div v-else-if="activeTab === 'grid'" class="grid-stack">
-        <PlanRevisionBox
-          :workspace-id="id"
-          :year="assessment.year"
-          :locked="assessment.locked"
-          :documents="workspaceDocs"
-          @committed="refreshAll"
-        />
-        <PlanGridPanel
-          :workspace-id="id"
-          :assessment="assessment"
-          @updated="onAssessmentUpdated"
-        />
-      </div>
+      <PlanGridPanel
+        v-else-if="activeTab === 'grid'"
+        :workspace-id="id"
+        :assessment="assessment"
+        @updated="onAssessmentUpdated"
+      />
 
-      <div v-else-if="activeTab === 'drivers'" class="grid-stack">
-        <PlanRevisionBox
-          :workspace-id="id"
-          :year="assessment.year"
-          :locked="assessment.locked"
-          :documents="workspaceDocs"
-          @committed="refreshAll"
-        />
-        <PlanDriversPanel
-          :workspace-id="id"
-          :assessment="assessment"
-          :documents="workspaceDocs"
-          @updated="onAssessmentUpdated"
-        />
-      </div>
+      <PlanDriversPanel
+        v-else-if="activeTab === 'drivers'"
+        :workspace-id="id"
+        :assessment="assessment"
+        :documents="workspaceDocs"
+        @updated="onAssessmentUpdated"
+      />
 
       <PlanLinesPanel
         v-else-if="activeTab === 'plan'"
@@ -877,10 +1008,105 @@ onMounted(loadWorkspace)
         />
       </template>
     </Dialog>
+
+    <!-- Workspace documents dialog -->
+    <Dialog v-model:visible="showDocuments" header="Plan documents" modal :style="{ width: '36rem' }">
+      <div class="dialog-form">
+        <p class="dialog-hint">
+          Upload strategy decks, board packs, regulatory updates, or prior audit reports. Uploaded documents can be attached in the assistant or cited on top-down drivers.
+        </p>
+        <div class="docs-upload-bar">
+          <input
+            ref="docFileInput"
+            type="file"
+            multiple
+            accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.md,.pptx"
+            class="sr-only-input"
+            @change="onDocumentsPicked"
+          />
+          <Button
+            label="Upload documents"
+            icon="aw-icon aw-icon-upload"
+            size="small"
+            :loading="uploadingDocs"
+            @click="docFileInput?.click()"
+          />
+          <span class="dialog-hint">{{ workspaceDocs.length }} document{{ workspaceDocs.length === 1 ? '' : 's' }} uploaded</span>
+        </div>
+
+        <div v-if="workspaceDocs.length" class="docs-list">
+          <div v-for="doc in workspaceDocs" :key="doc.id" class="doc-row">
+            <i class="aw-icon aw-icon-file doc-row__icon" aria-hidden="true" />
+            <div class="doc-row__info">
+              <strong class="doc-row__title">{{ doc.title }}</strong>
+              <span class="doc-row__meta">
+                {{ doc.pages ? `${doc.pages} page${doc.pages === 1 ? '' : 's'}` : 'Document' }}
+              </span>
+            </div>
+            <Tag
+              v-if="doc.text_state"
+              :value="sentenceCase(doc.text_state.replaceAll('_', ' '))"
+              :severity="doc.text_state === 'extracted' ? 'success' : doc.text_state === 'failed' ? 'danger' : 'warn'"
+            />
+            <Button
+              icon="aw-icon aw-icon-trash-2"
+              size="small"
+              severity="danger"
+              text
+              :aria-label="`Remove ${doc.title}`"
+              :loading="deletingDocId === doc.id"
+              @click="deleteDocument(doc)"
+            />
+          </div>
+        </div>
+        <p v-else class="docs-empty">No documents uploaded yet.</p>
+      </div>
+      <template #footer>
+        <Button label="Close" severity="secondary" outlined @click="showDocuments = false" />
+        <Button
+          v-if="workspaceDocs.length"
+          label="Open assistant"
+          icon="aw-icon aw-icon-sparkles"
+          severity="secondary"
+          outlined
+          @click="showDocuments = false; agent.openPanel()"
+        />
+      </template>
+    </Dialog>
+        </div>
+      </div>
+      <AssistantPanel v-if="workspace" :workspace="workspace" />
+    </div>
   </div>
 </template>
 
 <style scoped>
+.plan-workspace-page {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.plan-workspace-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.plan-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .plan-page {
   max-width: 1440px;
   width: 100%;
@@ -1086,5 +1312,74 @@ onMounted(loadWorkspace)
   background: var(--aw-raised);
   font-size: var(--aw-text-xs);
   color: var(--aw-muted);
+}
+
+.docs-upload-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.sr-only-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 20rem;
+  overflow-y: auto;
+}
+
+.doc-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-canvas);
+}
+
+.doc-row__icon {
+  color: var(--aw-teal);
+  flex-shrink: 0;
+}
+
+.doc-row__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.doc-row__title {
+  font-size: var(--aw-text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-row__meta {
+  font-size: var(--aw-text-xs);
+  color: var(--aw-muted);
+}
+
+.docs-empty {
+  margin: 0;
+  padding: 1.5rem;
+  border: 1px dashed var(--aw-border);
+  border-radius: var(--aw-radius-control);
+  text-align: center;
+  color: var(--aw-muted);
+  font-size: var(--aw-text-sm);
 }
 </style>

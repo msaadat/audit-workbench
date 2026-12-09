@@ -17,8 +17,8 @@ router = APIRouter(prefix="/api", tags=["assistant-chats"])
 
 
 @router.get("/assistant/capabilities")
-def chat_capabilities():
-    return assistant_chats.capabilities()
+def chat_capabilities(workspace_kind: str = Query("audit")):
+    return assistant_chats.capabilities(workspace_kind=workspace_kind)
 
 
 @router.get("/workspaces/{workspace_id}/assistant/chats")
