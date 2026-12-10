@@ -231,6 +231,14 @@ backend/app/
 |- analysis_payloads.py        - recompute a saved analysis's spec into a
 |                                render-ready payload; a broken spec degrades
 |                                to an error card
+|- projection_cache.py         - read-only projections (record, status,
+|                                planning, artifact index, file tree, sign-off
+|                                queue, ...) keyed by a signature over every
+|                                file under the workspace; single-flight, held
+|                                in memory and stored in the workspace database
+|                                (`derived_state` row `projection:<name>`) when
+|                                the value survives JSON unchanged, so a
+|                                restart reads them back. `clear()` forgets both
 |- engagement_progress.py      - phase state at two prices: the console's
 |                                item-level derivation, and the index card's
 |                                screen over stored fields that settles amber,
@@ -246,7 +254,13 @@ backend/app/
 |                                against a status generation every writer
 |                                advances — sidecar-only commits leave the
 |                                revision alone, so the revision is not the
-|                                key. The same readiness sweep,
+|                                key. It also covers the outcomes the chat's
+|                                suggestions read (`narration.
+|                                readiness_outcomes`), which the chat takes
+|                                from the store, never stale
+|                                (`stage_readiness(serve_stale=False)`);
+|                                `SWEEP_VERSION` names the row. The same
+|                                readiness sweep,
 |                                marked out of date by every writer (request
 |                                middleware, save, run commit/end, indexer) and
 |                                redrawn by a background refresher. New
@@ -628,8 +642,9 @@ backend/app/
    |- actions.py               - registered action catalog and executors
    |- ledger.py                - domain-neutral action graph validation
    |- artifact_index.py        - artifact selectors and canonical resolution;
-   |                             the index kept in memory (projection_cache)
-   |                             while no file under the workspace or the
+   |                             the index kept (projection_cache: in memory,
+   |                             and in the workspace database so a restart
+   |                             reads it back) while no file under the workspace or the
    |                             auditor's reusable skills changes, and never
    |                             served for an instance with unsaved changes
    |- joins.py                 - deterministic join inference/diagnostics

@@ -47,13 +47,19 @@ interface ChatTracking {
   summarySeq: number
   pending: Map<string, AssistantChatMessage[]>
   abortController: AbortController | null
+  /**
+   * The full refresh in flight, if any. A refresh asked for the same chat
+   * while one runs joins it and has it run once more when it lands, rather
+   * than starting its own: each one recomputes the chat's suggestions.
+   */
+  refreshing: { chatId: string; again: boolean; task: Promise<void> } | null
 }
 const tracking = new Map<string, ChatTracking>()
 
 function track(workspaceId: string): ChatTracking {
   let value = tracking.get(workspaceId)
   if (!value) {
-    value = { chatSeq: 0, summarySeq: 0, pending: new Map(), abortController: null }
+    value = { chatSeq: 0, summarySeq: 0, pending: new Map(), abortController: null, refreshing: null }
     tracking.set(workspaceId, value)
   }
   return value
@@ -155,10 +161,30 @@ export function useAssistantChat(workspaceId: string) {
     await fetchChat(store.activeChatId, options.includeSuggestions ?? false)
   }
 
-  async function refresh() {
-    if (!store.activeChatId) return
-    await fetchChat(store.activeChatId, true)
-    await loadSummaries()
+  function refresh(): Promise<void> {
+    const chatId = store.activeChatId
+    if (!chatId) return Promise.resolve()
+    const running = tracked.refreshing
+    if (running && running.chatId === chatId) {
+      // What changed since it started is not in what it will return, so it
+      // goes round once more — once, however many asked meanwhile.
+      running.again = true
+      return running.task
+    }
+    const entry: NonNullable<ChatTracking['refreshing']> = { chatId, again: false, task: Promise.resolve() }
+    entry.task = (async () => {
+      try {
+        do {
+          entry.again = false
+          await fetchChat(chatId, true)
+          await loadSummaries()
+        } while (entry.again && store.activeChatId === chatId)
+      } finally {
+        if (tracked.refreshing === entry) tracked.refreshing = null
+      }
+    })()
+    tracked.refreshing = entry
+    return entry.task
   }
 
   async function switchChat(chatId: string) {

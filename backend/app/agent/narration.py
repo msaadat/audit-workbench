@@ -1396,6 +1396,16 @@ _GUIDED_WORKFLOWS: tuple[dict[str, object], ...] = (
 )
 
 
+def readiness_outcomes() -> tuple[str, ...]:
+    """Every capability whose readiness the suggestion strip and the guided
+    shortcuts read. The record's stored sweep covers these as well as its own
+    rows, so a chat can read that store instead of sweeping per request."""
+    outcomes = [*_NEXT_STEPS]
+    for workflow in _GUIDED_WORKFLOWS:
+        outcomes.extend(str(item) for item in workflow["outcomes"])  # type: ignore[union-attr]
+    return tuple(dict.fromkeys(outcomes))
+
+
 def guided_workflows(state: dict[str, dict] | None) -> list[dict]:
     """Return only guided workflows that still have useful work to do.
 

@@ -58,6 +58,26 @@ describe('chat loads that resolve out of order', () => {
     expect(chats.state.chat?.id).toBe('chat_b')
   })
 
+  it('merges refreshes asked for while one is in flight into one more', async () => {
+    const { useAssistantChat } = await import('./useAssistantChat')
+    const chats = useAssistantChat('ws_coalesce')
+    const opening = chats.init()
+    await vi.waitFor(() => expect(gets).toHaveLength(1))
+    pending(gets, '/chats/chat_a').resolve(chat('chat_a'))
+    await opening
+
+    // Three asks while the first is out: one request now, one after it lands.
+    const first = chats.refresh()
+    const second = chats.refresh()
+    const third = chats.refresh()
+    await vi.waitFor(() => expect(gets).toHaveLength(1))
+    pending(gets, '/chats/chat_a').resolve(chat('chat_a'))
+    await vi.waitFor(() => expect(gets).toHaveLength(1))
+    pending(gets, '/chats/chat_a').resolve(chat('chat_a'))
+    await Promise.all([first, second, third])
+    expect(gets).toHaveLength(0)
+  })
+
   it('does not erase a message still being sent when a refresh lands', async () => {
     const { useAssistantChat } = await import('./useAssistantChat')
     const chats = useAssistantChat('ws_pending')

@@ -18,18 +18,34 @@ call. This one reads the same files and dies with the first change to any.
 Reads are single-flight. Two requests that miss on the same key wait on one
 computation rather than each starting their own, which is what turns the
 shell's fan-out from three slow answers into one.
+
+**Kept across restarts.** A projection drawn for a workspace is also stored in
+its database (``derived_state``, row ``projection:<name>``) beside the
+signature it was drawn under, so a restarted process — every ``--reload`` —
+reads it back rather than drawing it again. The signature decides currency
+exactly as it does in memory, and writing the row moves no signature (the
+database is signed by its manifest content). Only a value that comes back from
+JSON equal to what was drawn is stored: one holding a tuple, a non-string key
+or a float NaN would come back different from the one memory serves, so it is
+left to memory alone.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
+import sqlite3
 import os
 import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, TypeVar
 
+from . import workspace_manifest
 from .workspace_manifest import MANIFEST_DB_FILENAME, content_signature
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from .workspaces import Workspace
@@ -95,6 +111,47 @@ def workspace_signature(root: Path | str) -> str:
     return digest.hexdigest()
 
 
+#: The ``derived_state`` row a projection is stored under.
+_ROW_PREFIX = "projection:"
+_STORE_ERRORS = (OSError, ValueError, TypeError, sqlite3.Error)
+#: Every (root, name) this process read a stored projection for or stored
+#: one under, so :func:`clear` can forget those too.
+_touched: set[tuple[str, str]] = set()
+
+
+def _stored(root: Path | str, name: str, signature: str) -> tuple[bool, object]:
+    """The projection the database holds for ``signature``, if it holds one."""
+    if not workspace_manifest.db_path(root).is_file():
+        return False, None
+    with _entries_lock:
+        _touched.add((str(root), name))
+    try:
+        payload = workspace_manifest.read_derived(root, _ROW_PREFIX + name).payload
+    except _STORE_ERRORS:
+        return False, None
+    if isinstance(payload, dict) and payload.get("signature") == signature and "value" in payload:
+        return True, payload["value"]
+    return False, None
+
+
+def _store(root: Path | str, name: str, signature: str, value: object) -> None:
+    """File ``value`` in the database under ``signature``, if JSON keeps it."""
+    if not workspace_manifest.db_path(root).is_file():
+        return
+    try:
+        if json.loads(json.dumps(value)) != value:
+            return
+        with _entries_lock:
+            _touched.add((str(root), name))
+        # The generation stamp is not what decides currency here; the
+        # signature in the payload is.
+        workspace_manifest.write_derived(
+            root, _ROW_PREFIX + name, {"signature": signature, "value": value}, generation=0
+        )
+    except _STORE_ERRORS:
+        log.debug("Projection %s not stored for %s", name, root, exc_info=True)
+
+
 def cached(
     root: Path | str,
     name: str,
@@ -108,7 +165,8 @@ def cached(
     auditor's reusable skills — signed with it, so a change there misses too.
 
     Answered from memory while nothing under ``root`` has changed since it was
-    computed; computed once, by the first of any concurrent callers, otherwise.
+    computed, else from the database if it stored the value under the same
+    signature; computed once, by the first of any concurrent callers, otherwise.
     The value handed back is shared: a caller must treat it as read-only.
 
     The signature is taken before computing and the value is filed under it.
@@ -133,7 +191,10 @@ def cached(
             if hit is not None and hit[0] == signature:
                 _entries.move_to_end(key)
                 return hit[1]  # type: ignore[return-value]
-        value = compute()
+        found, value = _stored(root, name, signature)
+        if not found:
+            value = compute()
+            _store(root, name, signature, value)
         with _entries_lock:
             _entries[key] = (signature, value)
             _entries.move_to_end(key)
@@ -165,18 +226,29 @@ def cached_for_workspace(
         return compute(workspace)
     root = workspace.root
 
-    def draw() -> tuple[int, T]:
+    # A dict, not a tuple: JSON keeps it, so the database can store it too.
+    def draw() -> dict:
         fresh = Workspace(root)
-        return fresh.revision, compute(fresh)
+        return {"revision": fresh.revision, "value": compute(fresh)}
 
-    revision, value = cached(root, name, draw, also=(reusable,))
-    if revision != workspace.revision:
+    drawn = cached(root, name, draw, also=(reusable,))
+    if drawn["revision"] != workspace.revision:
         return compute(workspace)
-    return value
+    return drawn["value"]
 
 
 def clear() -> None:
-    """Forget every cached projection. For tests, and for a process that
+    """Forget every cached projection — in memory, and the ones this process
+    stored or read in a workspace database. For tests, and for a process that
     knows it is about to read a workspace it did not write."""
     with _entries_lock:
         _entries.clear()
+        touched = list(_touched)
+        _touched.clear()
+    for root, name in touched:
+        if not workspace_manifest.db_path(root).is_file():
+            continue
+        try:
+            workspace_manifest.delete_derived(root, _ROW_PREFIX + name)
+        except _STORE_ERRORS:
+            pass

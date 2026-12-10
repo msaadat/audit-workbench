@@ -142,15 +142,27 @@ function dismissActiveContext() {
   dismissedContextKey.value = routeContextKey.value
 }
 
+// The watchers below answer changes to a run the panel already shows. The run
+// arriving with the panel's own first load is not one: `chats.init` fetches
+// the chat after it, and refreshing on it as well fetched the same chat three
+// times on every open.
+let opened = false
+
 onMounted(async () => {
-  await Promise.all([agent.init(), chats.init(), loadDocuments(), loadMentions()]).catch(error => fail('Could not open the assistant', error))
+  try {
+    await Promise.all([agent.init(), chats.init(), loadDocuments(), loadMentions()])
+  } catch (error) {
+    fail('Could not open the assistant', error)
+  } finally {
+    opened = true
+  }
 })
 
 // Status transitions refresh suggestions and the chat list; mid-run activity
 // ticks only refresh the open transcript without recomputing 34-capability
 // readiness or re-scanning every chat in the workspace.
 watch(() => [agent.state.run?.id, agent.state.run?.status].join(':'), () => {
-  if (chats.state.activeChatId) void chats.refresh()
+  if (opened && chats.state.activeChatId) void chats.refresh()
 })
 
 watch(() => [
@@ -165,7 +177,7 @@ watch(() => [
   agent.state.run?.milestones?.length ?? 0,
   agent.state.run?.messages?.length ?? 0,
 ].join(':'), () => {
-  if (!chats.state.activeChatId) return
+  if (!opened || !chats.state.activeChatId) return
   if (runActive.value) void chats.refreshTranscript({ includeSuggestions: false })
   else void chats.refresh()
 })

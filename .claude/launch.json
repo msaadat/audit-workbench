@@ -153,27 +153,6 @@
       },
       "port": 8014,
       "autoPort": false
-    },
-    {
-      "name": "app-profile",
-      "runtimeExecutable": "uv",
-      "runtimeArgs": [
-        "run",
-        "--no-project",
-        "uvicorn",
-        "app.main:app",
-        "--app-dir",
-        "backend",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "8015"
-      ],
-      "env": {
-        "WORKBENCH_DATA": "/tmp/claude-1000/s/177873989049/scratchpad/data"
-      },
-      "port": 8015,
-      "autoPort": false
     }
   ]
 }

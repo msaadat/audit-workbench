@@ -140,7 +140,7 @@ def stub_store(monkeypatch):
             engagement_record.rcm_execution, "completion",
             # Derived from the rows rather than fixed, so a fixture's matrix and
             # its conclusions cannot disagree with each other.
-            lambda workspace: {
+            lambda workspace, **_kwargs: {
                 "unreviewed_agent_conclusions": [],
                 # Row ids, which is what the real payload carries. It held
                 # whole rows here until a reader needed to look them up.
@@ -1815,7 +1815,7 @@ def test_the_record_reads_each_expensive_source_once(stub_store, monkeypatch):
         calls["tests"] += 1
         return [{"id": "D1", "status": "completed", "rcm_id": "R1"}]
 
-    def count_completion(workspace):
+    def count_completion(workspace, **_kwargs):
         calls["completion"] += 1
         return {"rcm_without_conclusion": [], "unreviewed_agent_conclusions": ["R1"]}
 
@@ -1837,7 +1837,7 @@ def test_assistant_set_conclusions_raise_no_open_point(stub_store, monkeypatch):
     stub_store([])
     monkeypatch.setattr(
         engagement_record.rcm_execution, "completion",
-        lambda workspace: {"rcm_without_conclusion": [], "unreviewed_agent_conclusions": ["R1"]},
+        lambda workspace, **_kwargs: {"rcm_without_conclusion": [], "unreviewed_agent_conclusions": ["R1"]},
     )
 
     result = engagement_record.record(_Workspace(rcm=[{"id": "R1"}], apm="# APM"))
@@ -1886,8 +1886,10 @@ def test_readiness_is_projected_once_for_the_whole_record(stub_store, monkeypatc
     assert calls["n"] == 1
     # ...and only for the rows it draws. The registries declare forty-six
     # capabilities; the ledger reads twelve, and the rest were computed for
-    # nothing — the disposition of every document test among them.
-    assert tuple(calls["only"]) == tuple(engagement_record._SPINE)
+    # nothing — the disposition of every document test among them. The chat's
+    # suggestions read the same stored sweep, so their outcomes ride along.
+    assert tuple(calls["only"]) == engagement_record._swept()
+    assert tuple(engagement_record._SPINE) == engagement_record._swept()[: len(engagement_record._SPINE)]
 
 
 def test_the_memo_does_not_outlive_the_call_that_opened_it(stub_store, monkeypatch):
@@ -1899,7 +1901,7 @@ def test_the_memo_does_not_outlive_the_call_that_opened_it(stub_store, monkeypat
     stub_store([])
     calls = {"completion": 0}
 
-    def count_completion(workspace):
+    def count_completion(workspace, **_kwargs):
         calls["completion"] += 1
         return {"rcm_without_conclusion": [], "unreviewed_agent_conclusions": []}
 
@@ -1994,8 +1996,8 @@ def _with_blank_conclusions(monkeypatch, *pairs):
     stubbed = engagement_record.rcm_execution.completion
     monkeypatch.setattr(
         engagement_record.rcm_execution, "completion",
-        lambda workspace: {
-            **stubbed(workspace),
+        lambda workspace, **_kwargs: {
+            **stubbed(workspace, **_kwargs),
             "blank_conclusions": [
                 {"rcm_id": rcm_id, "test_id": test_id} for rcm_id, test_id in pairs
             ],

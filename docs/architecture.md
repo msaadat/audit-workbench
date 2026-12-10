@@ -656,7 +656,8 @@ The engagement model sits on four coordinated abstractions:
    |                                      manifest, `derived_state` + `derived_generation`: the stored
    |                                      readiness sweep (stage_status.py) and the index card's phase
    |                                      states (engagement_progress.py), checked against the status
-   |                                      generation every writer advances)
+   |                                      generation every writer advances; and projection_cache.py's
+   |                                      entries, checked against the workspace signature)
    |- telemetry.db                       (telemetry_db.py: llm_calls, debug_events, run_events, AI activity)
    |- Data/                              (imported CSV/TSV/Excel tables)
    |- Documents/                         (raw files + .extracted/, .outline/, .segments/, .analysis/sections/)

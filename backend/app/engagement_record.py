@@ -44,6 +44,7 @@ from . import (
 )
 from .agent import capabilities as audit_capabilities
 from .agent import file_graph
+from .agent import narration
 from .agent import store
 from .agent.capabilities.documents import has_generated_analysis
 from .agent.workflows import audit as audit_workflow
@@ -507,7 +508,15 @@ def _once(key: str, compute):
 
 
 def _completion(workspace: Workspace) -> dict:
-    return _once("completion", lambda: rcm_execution.completion(workspace))
+    # Over the record's own document-test index: building a second one for
+    # the roll-up was most of the record's cost on an engagement with cycle
+    # tests (every test loaded, its population resolved, and deep-copied).
+    return _once(
+        "completion",
+        lambda: rcm_execution.completion(
+            workspace, document_tests=_document_test_index(workspace)
+        ),
+    )
 
 
 def _results(workspace: Workspace) -> dict[str, int]:
@@ -861,7 +870,7 @@ def _findings_body(workspace: Workspace) -> dict:
     }
 
 
-def _readiness(workspace: Workspace) -> dict[str, dict]:
+def _readiness(workspace: Workspace, *, serve_stale: bool = True) -> dict[str, dict]:
     """What every capability says about its own output.
 
     Four registries, because the record draws stages from more than one
@@ -890,7 +899,7 @@ def _readiness(workspace: Workspace) -> dict[str, dict]:
         stored = stage_status.lookup(workspace.root)
         if stored.stages is not None and stored.current:
             return stored.stages
-        if stored.stages is not None and stage_status.SERVE_STALE:
+        if stored.stages is not None and serve_stale and stage_status.SERVE_STALE:
             # The last answer, said to be out of date, while the refresher
             # draws the next one — rather than holding the page on the sweep.
             memo = _MEMO.get()
@@ -900,13 +909,21 @@ def _readiness(workspace: Workspace) -> dict[str, dict]:
             return stored.stages
         return stage_status.refresh(workspace.root, lambda: _sweep(workspace))
 
-    return _once("readiness", read)
+    return _once("readiness" if serve_stale else "readiness:current", read)
+
+
+def _swept() -> tuple[str, ...]:
+    """What the sweep asks about: the drawn stages, and the outcomes the chat's
+    suggestions read (``narration.readiness_outcomes``), so the chat reads the
+    stored answer rather than running its own. Changing this set changes what
+    a stored answer holds: bump ``stage_status.SWEEP_VERSION`` with it."""
+    return tuple(dict.fromkeys((*_SPINE, *narration.readiness_outcomes())))
 
 
 def _sweep(workspace: Workspace) -> dict[str, dict]:
     """The readiness of every drawn stage, from the four registries."""
     state: dict[str, dict] = {}
-    drawn = tuple(_SPINE)
+    drawn = _swept()
     for project in (
         audit_capabilities.workflow_state,
         audit_capabilities.analysis_workflow_state,
@@ -930,14 +947,16 @@ def compute_readiness(workspace: Workspace) -> dict[str, dict]:
         return _sweep(workspace)
 
 
-def stage_readiness(workspace: Workspace) -> dict[str, dict]:
+def stage_readiness(workspace: Workspace, *, serve_stale: bool = True) -> dict[str, dict]:
     """The drawn stages' readiness, from the store where it is kept.
 
-    For a reader beside the record (``engagement_overview``) that wants the
-    same answer at the same price.
+    For a reader beside the record (``engagement_overview``, the chat's
+    suggestions) that wants the same answer at the same price. ``serve_stale``
+    off never hands back an out-of-date answer: the first reader after a change
+    sweeps and stores, and every later one reads the store.
     """
     with _one_read():
-        return _readiness(workspace)
+        return _readiness(workspace, serve_stale=serve_stale)
 
 
 def _dependencies(capability: str) -> tuple[str, ...]:

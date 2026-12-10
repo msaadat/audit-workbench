@@ -160,3 +160,66 @@ def test_derived_state_in_the_database_does_not_redraw(tmp_path):
     workspace_manifest.update(tmp_path, revision=2)
     projection_cache.cached(tmp_path, "record", draw)
     assert calls["n"] == 2
+
+
+def _database(root):
+    from app import workspace_manifest
+
+    workspace_manifest.create(root, {
+        "schema_version": 4, "revision": 1, "id": "ws_s", "uid": "ws_s", "owner_id": "local",
+        "name": "S", "description": "", "created": "2026-01-01", "tables": [], "joins": [],
+    })
+
+
+def _forget_memory():
+    # What a restart does: the memory goes, the database stays.
+    with projection_cache._entries_lock:
+        projection_cache._entries.clear()
+
+
+def test_a_drawn_projection_outlives_the_process(tmp_path):
+    _database(tmp_path)
+    calls = {"n": 0}
+
+    def draw():
+        calls["n"] += 1
+        return {"drawn": calls["n"], "rows": [1, 2]}
+
+    first = projection_cache.cached(tmp_path, "record", draw)
+    _forget_memory()
+    second = projection_cache.cached(tmp_path, "record", draw)
+
+    assert second == first
+    assert calls["n"] == 1
+
+    _write(tmp_path / "artifact.json", "{}")
+    _forget_memory()
+    assert projection_cache.cached(tmp_path, "record", draw)["drawn"] == 2
+
+
+def test_a_value_json_would_change_is_left_to_memory(tmp_path):
+    _database(tmp_path)
+    calls = {"n": 0}
+
+    def draw():
+        calls["n"] += 1
+        return {"pair": (1, 2)}
+
+    projection_cache.cached(tmp_path, "pairs", draw)
+    _forget_memory()
+    assert projection_cache.cached(tmp_path, "pairs", draw) == {"pair": (1, 2)}
+    assert calls["n"] == 2
+
+
+def test_clear_forgets_the_stored_projections_too(tmp_path):
+    _database(tmp_path)
+    calls = {"n": 0}
+
+    def draw():
+        calls["n"] += 1
+        return calls["n"]
+
+    projection_cache.cached(tmp_path, "record", draw)
+    projection_cache.clear()
+    projection_cache.cached(tmp_path, "record", draw)
+    assert calls["n"] == 2

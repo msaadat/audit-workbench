@@ -1108,9 +1108,9 @@ def test_get_chat_can_skip_suggestions_for_lightweight_refreshes(workspace_with_
     called = {"workflow_state": 0}
     real_ws = audit_capabilities.workflow_state
 
-    def spy_workflow_state(workspace):
+    def spy_workflow_state(workspace, scope=None, **kwargs):
         called["workflow_state"] += 1
-        return real_ws(workspace)
+        return real_ws(workspace, scope, **kwargs)
 
     monkeypatch.setattr(audit_capabilities, "workflow_state", spy_workflow_state)
 

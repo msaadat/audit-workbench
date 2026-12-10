@@ -323,3 +323,22 @@ def test_a_stored_answer_is_redrawn_after_a_save(workspace_with_data):
     assert engagement_progress.progress(
         workspace_module.load_workspace(ws.id)
     )["fieldwork"] == "attention"
+
+
+def test_the_console_derivation_rolls_up_once(workspace_with_data, monkeypatch):
+    """Completion and the report's quality checks read one roll-up: the checks
+    used to run completion and a roll-up of their own on top of it."""
+    _completed(workspace_with_data)
+    calls = {"rollup": 0}
+    real = rcm_execution.rollup
+
+    def count(workspace, **kwargs):
+        calls["rollup"] += 1
+        return real(workspace, **kwargs)
+
+    monkeypatch.setattr(rcm_execution, "rollup", count)
+    payload = engagement_progress.engagement_status_payload(
+        workspace_module.load_workspace(workspace_with_data.id)
+    )
+    assert calls["rollup"] == 1
+    assert {phase["id"]: phase["state"] for phase in payload["phases"]}["fieldwork"] == "complete"

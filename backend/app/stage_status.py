@@ -27,8 +27,8 @@ revision where it was, which is why the generation, not the revision, is what a
 stored answer is checked against.
 
 The answer used to be kept in ``.status/stages.json``. A workspace that still
-has that file has it imported into the database the first time this process
-touches it, and the file removed.
+has that file has its counter carried into the database the first time this
+process touches it, and the file removed; the answer is swept again once.
 
 Workspaces created before this module are given the flag the first time they
 are opened (``workspaces.open_workspace``), so the sweep they paid on every
@@ -51,8 +51,14 @@ log = logging.getLogger(__name__)
 
 #: Manifest key marking a workspace that keeps its status here.
 FLAG = "status_store"
+#: What a stored sweep covers (``engagement_record._swept``). Part of the row's
+#: name, so an answer stored over a different set of capabilities is never read
+#: as current: the first read under a new version sweeps again.
+SWEEP_VERSION = 2
 #: The ``derived_state`` row the sweep is stored under.
-NAME = "stages"
+NAME = f"stages:v{SWEEP_VERSION}"
+#: Rows earlier versions stored, dropped when the current one is written.
+_RETIRED_NAMES = ("stages",)
 #: Where the sweep was kept before it moved into the database; imported and
 #: removed on first touch (:func:`adopt_legacy`).
 LEGACY_DIRNAME = ".status"
@@ -118,11 +124,10 @@ def _lock(table: dict[str, threading.Lock], root: Path | str) -> threading.Lock:
 
 
 def adopt_legacy(root: Path | str) -> None:
-    """Import a ``.status/stages.json`` left from before the database held it.
+    """Retire a ``.status/stages.json`` left from before the database held it.
 
-    Once per workspace per process. The file's counter is carried over with
-    its answer, so an answer that was current stays current and one that was
-    out of date stays out of date; then the file and its folder go.
+    Once per workspace per process. The file's counter is carried over, its
+    answer is not (see :data:`SWEEP_VERSION`); then the file and its folder go.
     """
     from . import workspace_manifest
 
@@ -139,13 +144,13 @@ def adopt_legacy(root: Path | str) -> None:
             except (OSError, ValueError):
                 data = {}
             data = data if isinstance(data, dict) else {}
+            # The counter is carried over so the generation never goes back.
+            # The answer itself is not: it covers the sweep of version 1, which
+            # asked about fewer capabilities than the chat now reads from it.
             try:
                 workspace_manifest.advance_generation(
                     root, at_least=int(data.get("generation") or 0)
                 )
-                stages, computed = data.get("stages"), data.get("computed")
-                if isinstance(stages, dict) and isinstance(computed, int):
-                    workspace_manifest.write_derived(root, NAME, stages, generation=computed)
             except _UNREADABLE:
                 return
             legacy.unlink(missing_ok=True)
@@ -224,6 +229,8 @@ def refresh(root: Path | str, compute: Callable[[], dict] | None = None) -> dict
             return stages
         try:
             workspace_manifest.write_derived(root, NAME, stages, generation=generation)
+            for retired in _RETIRED_NAMES:
+                workspace_manifest.delete_derived(root, retired)
             again = workspace_manifest.read_generation(root) != generation
         except _UNREADABLE:
             return stages

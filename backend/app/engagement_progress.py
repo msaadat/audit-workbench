@@ -175,7 +175,11 @@ def _engagement_state_uncached(workspace: Workspace) -> dict:
     document_tests = rcm_execution.document_test_index(workspace)
     tests = list(document_tests.summaries)
     completion = rcm_execution.completion(workspace, document_tests=document_tests)
-    quality = report.quality_checks(workspace, document_tests=document_tests)
+    # The completion's roll-up already left this instance's rows current; the
+    # checks take it rather than running completion and a roll-up again.
+    quality = report.quality_checks(
+        workspace, document_tests=document_tests, completion=completion
+    )
     current_report = report.hydrate(workspace)
     state_counts = {
         state: sum(int(test.get("state_counts", {}).get(state, 0)) for test in tests)

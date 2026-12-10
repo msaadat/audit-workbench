@@ -2509,29 +2509,19 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
             suggestions = _plan_chat_suggestions(workspace, linked_runs)
             guided_workflows = []
         else:
-            # Both calls below independently resolve Document Test scope for every
-            # capability they check, which otherwise re-materializes the same
-            # cycle-vouching tests many times over for one read-only chat render.
-            # Nothing in this span writes a test, so the two calls can safely share
-            # one cache.
-            with doc_tests.request_cache_scope():
-                try:
-                    from .agent import capabilities as audit_capabilities
+            # The record's stored readiness sweep covers every outcome the
+            # suggestions read (``narration.readiness_outcomes``), so a chat
+            # render reads it rather than sweeping all four registries itself:
+            # 0.5-1.3 seconds a request, and the open fetched it three times.
+            # Never served out of date: the first reader after a change sweeps
+            # and stores, and the rest read the store.
+            try:
+                from . import engagement_record
 
-                    workflow_state = audit_capabilities.workflow_state(workspace)
-                except Exception:
-                    # Recommendation UI must not make an otherwise durable chat unreadable.
-                    workflow_state = None
-                if workflow_state is not None:
-                    try:
-                        workflow_state = {
-                            **workflow_state,
-                            **audit_capabilities.doc_tests_workflow_state(workspace),
-                        }
-                    except Exception:
-                        # Keep audit recommendations available if a standalone worklist
-                        # cannot be inspected.
-                        pass
+                workflow_state = engagement_record.stage_readiness(workspace, serve_stale=False)
+            except Exception:
+                # Recommendation UI must not make an otherwise durable chat unreadable.
+                workflow_state = None
             suggestions = _chat_suggestions(workspace, workflow_state, linked_runs)
             guided_workflows = narration.guided_workflows(workflow_state)
 

@@ -49,6 +49,10 @@ the manifest: writing them never advances the revision, :func:`read` and the
 export leave them out, so a checkpoint never restores a stale answer, and
 :func:`content_signature` — what the projection cache signs the database by —
 ignores them. Losing them costs one recompute.
+
+The projection cache keeps its entries here too (``projection:<name>`` rows).
+Those are current by the workspace signature stored in their payload, not by
+the generation; their generation column is 0.
 """
 
 from __future__ import annotations
@@ -559,6 +563,13 @@ def write_derived(root: Path | str, name: str, payload: object, *, generation: i
         )
 
 
+def delete_derived(root: Path | str, name: str) -> None:
+    """Drop the answer stored under ``name``, if there is one."""
+
+    with _connect(_database(root)) as connection:
+        connection.execute("DELETE FROM derived_state WHERE name = ?", (name,))
+
+
 def content_signature(root: Path | str) -> str | None:
     """A hash over the manifest and the file rows — what the engagement says —
     leaving the derived-state tables out. ``None`` when there is no readable
@@ -595,6 +606,7 @@ __all__ = [
     "content_signature",
     "create",
     "db_path",
+    "delete_derived",
     "exists",
     "export_bytes",
     "import_bytes",

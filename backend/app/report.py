@@ -1904,8 +1904,14 @@ def quality_checks(
     markdown: str | None = None,
     *,
     document_tests: rcm_execution.DocumentTestIndex | None = None,
+    completion: dict | None = None,
 ) -> dict:
     """Read-only support/citation checks over the drafted report.
+
+    ``completion`` is ``rcm_execution.completion`` already computed by the
+    caller over this same workspace instance and ``document_tests``. Its
+    roll-up has left every row's result current on that instance, so the
+    checks reuse it rather than rolling up twice more.
 
     The pass below resolves the same Document Test scope once per finding —
     ``support_issues`` asks for the set of known test IDs, which lists and
@@ -1915,7 +1921,9 @@ def quality_checks(
     exactly this fan-out.
     """
     with doc_tests.request_cache_scope():
-        return _quality_checks(workspace, markdown, document_tests=document_tests)
+        return _quality_checks(
+            workspace, markdown, document_tests=document_tests, completion=completion
+        )
 
 
 def _quality_checks(
@@ -1923,8 +1931,10 @@ def _quality_checks(
     markdown: str | None = None,
     *,
     document_tests: rcm_execution.DocumentTestIndex | None = None,
+    completion: dict | None = None,
 ) -> dict:
     document_tests = document_tests or rcm_execution.document_test_index(workspace)
+    rolled_up = completion is not None
     report = hydrate(workspace)
     text = report["markdown"] if markdown is None else str(markdown)
     issues: list[dict] = []
@@ -2121,7 +2131,8 @@ def _quality_checks(
             "Recorded test scope limitations are not disclosed in the report.",
             [f"test:{test['id']}" for _row, test in limitations],
         ))
-    completion = rcm_execution.completion(workspace, document_tests=document_tests)
+    if completion is None:
+        completion = rcm_execution.completion(workspace, document_tests=document_tests)
     if completion["status"] != "completed" and text.strip() and "preliminary" not in text.casefold():
         issues.append(_issue(
             "preliminary_label_missing", "error",
@@ -2133,7 +2144,8 @@ def _quality_checks(
     # judgment the evidence does not contradict. The band is computed from the
     # three inputs it needs rather than from a full report context, because this
     # runs on every report read and a context build is not free.
-    rcm_execution.rollup(workspace, document_tests=document_tests)
+    if not rolled_up:
+        rcm_execution.rollup(workspace, document_tests=document_tests)
     band = rating_band({
         "preliminary": completion["status"] != "completed",
         "findings": supported_findings,

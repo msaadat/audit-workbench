@@ -321,26 +321,41 @@ def test_the_answer_lives_in_the_database_and_never_moves_the_revision():
     assert workspace_manifest.export_bytes(ws.root) == export
 
 
-def test_a_legacy_status_file_is_imported_and_removed(monkeypatch):
+def test_a_legacy_status_file_is_retired_and_its_counter_kept(monkeypatch):
     ws = _engagement("Legacy status file")
     swept = engagement_record.record(ws)
-    stages = stage_status.lookup(ws.root).stages
-    assert stages is not None
-    # As a workspace left by an older build: the answer in the file, none in
-    # the database.
+    # As a workspace left by an older build: the answer in the file.
     legacy = ws.root / stage_status.LEGACY_DIRNAME / stage_status.LEGACY_FILENAME
     legacy.parent.mkdir()
-    legacy.write_text(json.dumps({"generation": 40, "computed": 40, "stages": stages}))
-    workspace_manifest.write_derived(ws.root, stage_status.NAME, {}, generation=-1)
+    legacy.write_text(json.dumps({"generation": 40, "computed": 40, "stages": {"x": {}}}))
     stage_status._adopted.discard(stage_status._key(ws.root))
 
-    def refuse(_workspace):
-        raise AssertionError("an imported current answer must not be swept again")
-
-    monkeypatch.setattr(engagement_record, "_sweep", refuse)
     stored = stage_status.lookup(ws.root)
 
-    assert stored.current and stored.stages == stages
+    # The file's answer covered an older sweep; it is never read as current.
+    assert not stored.current
     assert workspace_manifest.read_generation(ws.root) == 40
     assert not legacy.parent.exists()
+    engagement_record.record(ws.reload())  # served stale; schedules the sweep
+    assert stage_status.wait_idle()
+    assert stage_status.lookup(ws.root).current
     assert _states(engagement_record.record(ws.reload())) == _states(swept)
+
+
+def test_the_stored_sweep_covers_what_the_chat_suggests_from():
+    from app.agent import narration
+
+    ws = _engagement("Chat reads the store")
+    engagement_record.record(ws)
+    stages = stage_status.lookup(ws.root).stages
+    assert stages is not None
+    assert set(narration.readiness_outcomes()) <= set(stages)
+
+
+def test_an_older_stored_row_is_dropped_when_the_current_one_is_written():
+    ws = _engagement("Retired row")
+    workspace_manifest.write_derived(ws.root, "stages", {"old": {}}, generation=0)
+    stage_status.mark_dirty(ws.root)
+    assert stage_status.wait_idle()
+    assert workspace_manifest.read_derived(ws.root, "stages").payload is None
+    assert stage_status.lookup(ws.root).current
