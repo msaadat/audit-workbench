@@ -123,3 +123,41 @@ def test_the_manifest_is_checkpointed_under_its_old_name_and_restored(workspace_
     restored = workspaces.load_workspace(ws.id)
     assert restored.description != "after the checkpoint"
     assert "workspace.json" not in checkpoints.plan(ws, summary["id"])["changed"]
+
+
+def _manifest(root: Path) -> None:
+    workspace_manifest.create(root, {
+        "schema_version": 4, "revision": 3, "id": "ws_derived", "uid": "ws_derived",
+        "owner_id": "local", "name": "Derived", "description": "", "created": "2026-01-01",
+        "tables": [], "joins": [],
+    })
+
+
+def test_derived_state_is_outside_the_manifest(tmp_path):
+    _manifest(tmp_path)
+    export = workspace_manifest.export_bytes(tmp_path)
+    signature = workspace_manifest.content_signature(tmp_path)
+
+    assert workspace_manifest.read_derived(tmp_path, "stages").payload is None
+    generation = workspace_manifest.advance_generation(tmp_path)
+    workspace_manifest.write_derived(tmp_path, "stages", {"a": 1}, generation=generation)
+
+    stored = workspace_manifest.read_derived(tmp_path, "stages")
+    assert stored.current and stored.payload == {"a": 1}
+    assert workspace_manifest.read_revision(tmp_path) == 3
+    assert workspace_manifest.export_bytes(tmp_path) == export
+    assert workspace_manifest.content_signature(tmp_path) == signature
+    assert "stages" not in json.dumps(workspace_manifest.read(tmp_path))
+
+    workspace_manifest.advance_generation(tmp_path)
+    assert not workspace_manifest.read_derived(tmp_path, "stages").current
+    # A manifest write is seen by the signature.
+    workspace_manifest.update(tmp_path, name="Renamed")
+    assert workspace_manifest.content_signature(tmp_path) != signature
+
+
+def test_a_counter_kept_elsewhere_is_imported_without_going_backwards(tmp_path):
+    _manifest(tmp_path)
+    assert workspace_manifest.advance_generation(tmp_path, at_least=12) == 12
+    assert workspace_manifest.advance_generation(tmp_path, at_least=4) == 12
+    assert workspace_manifest.advance_generation(tmp_path) == 13

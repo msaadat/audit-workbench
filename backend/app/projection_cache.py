@@ -29,6 +29,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, TypeVar
 
+from .workspace_manifest import MANIFEST_DB_FILENAME, content_signature
+
 if TYPE_CHECKING:
     from .workspaces import Workspace
 
@@ -36,9 +38,11 @@ T = TypeVar("T")
 
 #: Files whose churn says nothing about a projection: the telemetry database
 #: and its journal are written on every request, including the one asking.
-# ``workspace.sqlite`` itself is signed: a commit lands in the file (DELETE
-# journal mode), so its size and mtime move with every revision. Its transient
-# rollback journal and staging files are not.
+# ``workspace.sqlite`` itself is signed by what it says rather than by its size
+# and mtime (``workspace_manifest.content_signature``): the database also holds
+# derived state — the stored stage sweep and phase states, and the status
+# generation every write advances — and rewriting those changes no projection.
+# Its transient rollback journal and staging files are not signed at all.
 _IGNORED_PREFIXES = ("telemetry.db", "workspace.sqlite-", ".workspace.sqlite.")
 
 #: Enough for every open workspace's handful of projections. A payload is a
@@ -71,6 +75,11 @@ def workspace_signature(root: Path | str) -> str:
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
                         continue
+                    if entry.name == MANIFEST_DB_FILENAME:
+                        content = content_signature(current)
+                        if content is not None:
+                            digest.update(f"{entry.path}|manifest|{content}\n".encode("utf-8"))
+                            continue
                     try:
                         info = entry.stat(follow_symlinks=False)
                     except OSError:

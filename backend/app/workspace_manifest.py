@@ -37,23 +37,39 @@ replaces the rows in the same transaction as the manifest, so a file's row and
 the revision that publishes it commit together. :func:`read` leaves them out —
 the manifest's shape is unchanged — and :func:`read_files` reads them. The
 export carries them under ``files``, so a checkpoint restores them too.
+
+**Derived state.** Answers derived from the engagement and expensive to draw —
+the record's stage sweep, the index card's phase states — are kept in
+``derived_state``, one row per name, each stamped with the *status generation*
+it was drawn at. The generation (``derived_generation``) is advanced by every
+writer that can change what those answers read, including the ones that write
+only sidecars and leave the revision alone (a run's commit, the document
+indexer); a row is current while its stamp equals it. Neither table is part of
+the manifest: writing them never advances the revision, :func:`read` and the
+export leave them out, so a checkpoint never restores a stale answer, and
+:func:`content_signature` — what the projection cache signs the database by —
+ignores them. Losing them costs one recompute.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 MANIFEST_DB_FILENAME = "workspace.sqlite"
 LEGACY_JSON_FILENAME = "workspace.json"
 LEGACY_BACKUP_FILENAME = "workspace.legacy.json"
 #: The database schema's own version, in ``PRAGMA user_version``. 2 added the
-#: ``files`` table; a version-1 database is upgraded on first connect.
-DB_SCHEMA_VERSION = 2
+#: ``files`` table and 3 the derived-state tables; an older database is upgraded
+#: on first connect.
+DB_SCHEMA_VERSION = 3
 
 #: Manifest keys stored as columns. Anything else the manifest carries is kept
 #: verbatim in ``extra``, so a key this module does not know is never lost.
@@ -107,6 +123,16 @@ CREATE TABLE IF NOT EXISTS files (
     created TEXT,
     updated TEXT,
     meta TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS derived_generation (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    generation INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS derived_state (
+    name TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL,
+    computed_at TEXT,
+    payload TEXT NOT NULL
 );
 """
 
@@ -434,24 +460,152 @@ def import_bytes(root: Path | str, data: bytes) -> None:
     write(root, manifest, files=list(rows))
 
 
+# --------------------------------------------------------------------------- #
+# Derived state: outside the manifest, never part of a revision.
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class Derived:
+    """A stored answer and whether the workspace has moved since it was drawn."""
+
+    #: The workspace's status generation now.
+    generation: int
+    #: The stored answer, or ``None`` when there is none.
+    payload: object
+    #: The generation the answer was drawn at, or ``None``.
+    computed: int | None
+    computed_at: str | None
+
+    @property
+    def current(self) -> bool:
+        return self.payload is not None and self.computed == self.generation
+
+
+def _generation(connection: sqlite3.Connection) -> int:
+    row = connection.execute(
+        "SELECT generation FROM derived_generation WHERE singleton = 1"
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def read_generation(root: Path | str) -> int:
+    """The status generation: how many changes have been announced."""
+
+    with _connect(_database(root)) as connection:
+        return _generation(connection)
+
+
+def advance_generation(root: Path | str, *, at_least: int | None = None) -> int:
+    """Announce a change; returns the new generation. The revision is untouched.
+
+    ``at_least`` raises the generation to that value instead, if it is higher,
+    without counting a change: for importing a counter kept elsewhere.
+    """
+
+    with _connect(_database(root)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            current = _generation(connection)
+            target = current + 1 if at_least is None else max(current, int(at_least))
+            connection.execute(
+                "INSERT INTO derived_generation(singleton, generation) VALUES(1, ?)"
+                " ON CONFLICT(singleton) DO UPDATE SET generation = excluded.generation",
+                (target,),
+            )
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        connection.execute("COMMIT")
+    return target
+
+
+def read_derived(root: Path | str, name: str) -> Derived:
+    """The answer stored under ``name``, beside the generation now."""
+
+    with _connect(_database(root)) as connection:
+        generation = _generation(connection)
+        row = connection.execute(
+            "SELECT generation, computed_at, payload FROM derived_state WHERE name = ?",
+            (name,),
+        ).fetchone()
+    if row is None:
+        return Derived(generation, None, None, None)
+    try:
+        payload = json.loads(row[2])
+    except ValueError:
+        return Derived(generation, None, None, None)
+    return Derived(generation, payload, int(row[0]), row[1])
+
+
+def write_derived(root: Path | str, name: str, payload: object, *, generation: int) -> None:
+    """Store ``payload`` under ``name`` as drawn at ``generation``.
+
+    ``generation`` is the one read *before* drawing it: a change announced
+    while it was being drawn leaves it stored but not current.
+    """
+
+    with _connect(_database(root)) as connection:
+        connection.execute(
+            "INSERT INTO derived_state(name, generation, computed_at, payload) VALUES(?, ?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET generation = excluded.generation,"
+            " computed_at = excluded.computed_at, payload = excluded.payload",
+            (
+                name,
+                int(generation),
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                json.dumps(payload, sort_keys=True, default=str),
+            ),
+        )
+
+
+def content_signature(root: Path | str) -> str | None:
+    """A hash over the manifest and the file rows — what the engagement says —
+    leaving the derived-state tables out. ``None`` when there is no readable
+    database at ``root``. Never migrates or upgrades: it only reads."""
+
+    database = db_path(root)
+    if not database.is_file():
+        return None
+    digest = hashlib.sha1()
+    try:
+        with _connect(database) as connection:
+            for table, order in (
+                ("workspace", "singleton"), ("tables", "position"),
+                ("joins", "position"), ("files", "position"),
+            ):
+                for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}"):
+                    digest.update(json.dumps([table, *row], default=str).encode("utf-8"))
+                    digest.update(b"\n")
+    except sqlite3.Error:
+        return None
+    return digest.hexdigest()
+
+
 __all__ = [
     "DB_SCHEMA_VERSION",
+    "Derived",
     "EXPORT_FILES_KEY",
     "FILE_COLUMNS",
     "LEGACY_BACKUP_FILENAME",
     "LEGACY_JSON_FILENAME",
     "MANIFEST_DB_FILENAME",
     "ManifestError",
+    "advance_generation",
+    "content_signature",
     "create",
     "db_path",
     "exists",
     "export_bytes",
     "import_bytes",
     "read",
+    "read_derived",
     "read_files",
+    "read_generation",
     "read_revision",
     "remove",
     "update",
     "write",
+    "write_derived",
     "write_files",
 ]

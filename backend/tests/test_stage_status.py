@@ -1,7 +1,7 @@
 """The record's stage status, stored and refreshed instead of swept per read.
 
 A workspace created with the ``status_store`` flag keeps the readiness sweep in
-``.status/stages.json``; one created before it sweeps on every read, exactly as
+its database (``derived_state``); one created before it sweeps on every read, exactly as
 before. These pin both sides, the writers that must announce a change, and the
 property everything else rests on: a stored answer is the sweep, not an
 approximation of it.
@@ -93,7 +93,7 @@ def test_a_workspace_without_the_flag_sweeps_and_stores_nothing(monkeypatch):
     assert not ws.status_store
     assert first["refreshing"] is False
     assert len(sweeps) == 2
-    assert not (ws.root / stage_status.DIRNAME).exists()
+    assert workspace_manifest.read_derived(ws.root, stage_status.NAME).payload is None
 
 
 def _unflag(ws) -> int:
@@ -238,13 +238,12 @@ def test_reading_the_record_does_not_mark_it_out_of_date():
     client = TestClient(create_app())
     client.get(f"/api/workspaces/{ws.id}/engagement/record")
     assert stage_status.wait_idle()
-    generation = json.loads((ws.root / stage_status.DIRNAME / stage_status.FILENAME).read_text())["generation"]
+    generation = workspace_manifest.read_generation(ws.root)
 
     client.get(f"/api/workspaces/{ws.id}/engagement/record")
 
     assert stage_status.lookup(ws.root).current
-    stored = json.loads((ws.root / stage_status.DIRNAME / stage_status.FILENAME).read_text())
-    assert stored["generation"] == generation
+    assert workspace_manifest.read_generation(ws.root) == generation
 
 
 def test_a_run_commit_marks_the_answer_out_of_date(monkeypatch):
@@ -272,7 +271,7 @@ def test_a_deleted_workspace_is_not_recreated_by_a_late_refresh():
     workspaces.delete_workspace(ws.id)
     stage_status.schedule_refresh(root)
     assert stage_status.wait_idle()
-    assert not (root / stage_status.DIRNAME).exists()
+    assert not workspace_manifest.exists(root)
 
 
 def test_read_only_posts_do_not_mark_stage_status_dirty(monkeypatch):
@@ -280,8 +279,7 @@ def test_read_only_posts_do_not_mark_stage_status_dirty(monkeypatch):
     client = TestClient(create_app())
     client.get(f"/api/workspaces/{ws.id}/engagement/record")
     assert stage_status.wait_idle()
-    status_file = ws.root / stage_status.DIRNAME / stage_status.FILENAME
-    generation_before = json.loads(status_file.read_text(encoding="utf-8"))["generation"]
+    generation_before = workspace_manifest.read_generation(ws.root)
 
     scheduled = []
     monkeypatch.setattr(stage_status, "schedule_refresh", lambda root: scheduled.append(root))
@@ -304,4 +302,45 @@ def test_read_only_posts_do_not_mark_stage_status_dirty(monkeypatch):
     assert search_resp.status_code == 200
     assert scheduled == []
     assert stage_status.lookup(ws.root).current
-    assert json.loads(status_file.read_text(encoding="utf-8"))["generation"] == generation_before
+    assert workspace_manifest.read_generation(ws.root) == generation_before
+
+
+def test_the_answer_lives_in_the_database_and_never_moves_the_revision():
+    ws = _engagement()
+    revision = workspace_manifest.read_revision(ws.root)
+    export = workspace_manifest.export_bytes(ws.root)
+
+    engagement_record.record(ws)
+    stage_status.mark_dirty(ws.root)
+    assert stage_status.wait_idle()
+
+    assert stage_status.lookup(ws.root).current
+    assert not (ws.root / stage_status.LEGACY_DIRNAME).exists()
+    assert workspace_manifest.read_revision(ws.root) == revision
+    # Neither the manifest a checkpoint captures nor its content changed.
+    assert workspace_manifest.export_bytes(ws.root) == export
+
+
+def test_a_legacy_status_file_is_imported_and_removed(monkeypatch):
+    ws = _engagement("Legacy status file")
+    swept = engagement_record.record(ws)
+    stages = stage_status.lookup(ws.root).stages
+    assert stages is not None
+    # As a workspace left by an older build: the answer in the file, none in
+    # the database.
+    legacy = ws.root / stage_status.LEGACY_DIRNAME / stage_status.LEGACY_FILENAME
+    legacy.parent.mkdir()
+    legacy.write_text(json.dumps({"generation": 40, "computed": 40, "stages": stages}))
+    workspace_manifest.write_derived(ws.root, stage_status.NAME, {}, generation=-1)
+    stage_status._adopted.discard(stage_status._key(ws.root))
+
+    def refuse(_workspace):
+        raise AssertionError("an imported current answer must not be swept again")
+
+    monkeypatch.setattr(engagement_record, "_sweep", refuse)
+    stored = stage_status.lookup(ws.root)
+
+    assert stored.current and stored.stages == stages
+    assert workspace_manifest.read_generation(ws.root) == 40
+    assert not legacy.parent.exists()
+    assert _states(engagement_record.record(ws.reload())) == _states(swept)

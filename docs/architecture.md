@@ -652,9 +652,12 @@ The engagement model sits on four coordinated abstractions:
 `- Users/<owner>/Workspaces/<dir>/       (registry.py is the sole path-joining authority)
    |- workspace.sqlite                   (workspace_manifest.py, DELETE journal mode:
    |                                      identity, optimistic revision, settings, criteria_sources,
-   |                                      file_folders, tables, joins, native `files` table)
+   |                                      file_folders, tables, joins, native `files` table; outside the
+   |                                      manifest, `derived_state` + `derived_generation`: the stored
+   |                                      readiness sweep (stage_status.py) and the index card's phase
+   |                                      states (engagement_progress.py), checked against the status
+   |                                      generation every writer advances)
    |- telemetry.db                       (telemetry_db.py: llm_calls, debug_events, run_events, AI activity)
-   |- .status/stages.json                (stage_status.py: cached readiness sweep, async background refresh)
    |- Data/                              (imported CSV/TSV/Excel tables)
    |- Documents/                         (raw files + .extracted/, .outline/, .segments/, .analysis/sections/)
    |- Planning/                          (APM, cycle, rulesets, RCM row JSONs)

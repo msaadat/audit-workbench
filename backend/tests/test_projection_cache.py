@@ -136,3 +136,27 @@ def test_the_cache_is_bounded(tmp_path, monkeypatch):
     projection_cache.cached(tmp_path, "c", draw)
 
     assert calls["n"] == 1
+
+
+def test_derived_state_in_the_database_does_not_redraw(tmp_path):
+    from app import workspace_manifest
+
+    workspace_manifest.create(tmp_path, {
+        "schema_version": 4, "revision": 1, "id": "ws_p", "uid": "ws_p", "owner_id": "local",
+        "name": "P", "description": "", "created": "2026-01-01", "tables": [], "joins": [],
+    })
+    calls = {"n": 0}
+
+    def draw():
+        calls["n"] += 1
+        return calls["n"]
+
+    projection_cache.cached(tmp_path, "record", draw)
+    generation = workspace_manifest.advance_generation(tmp_path)
+    workspace_manifest.write_derived(tmp_path, "stages", {"x": 1}, generation=generation)
+    projection_cache.cached(tmp_path, "record", draw)
+    assert calls["n"] == 1
+
+    workspace_manifest.update(tmp_path, revision=2)
+    projection_cache.cached(tmp_path, "record", draw)
+    assert calls["n"] == 2

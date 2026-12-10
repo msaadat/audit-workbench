@@ -146,7 +146,12 @@ backend/app/
 |                                as the JSON ``workspace.json`` held. Also the
 |                                ``files`` table: one row per native file,
 |                                replaced in the same transaction as the
-|                                revision, the content kept as a real file
+|                                revision, the content kept as a real file.
+|                                Derived state (the stage sweep, the card's
+|                                phase states) sits in ``derived_state`` beside
+|                                it: never part of a revision, the export or
+|                                the projection cache's signature, which signs
+|                                the database by its manifest content
 |- workspace_transactions.py   - compare-and-swap mutation helper used by the
 |                                workflow engine for conflict-aware commits
 |- artifact_kinds.py           - the kind registry: one declaration per ref
@@ -230,10 +235,18 @@ backend/app/
 |                                item-level derivation, and the index card's
 |                                screen over stored fields that settles amber,
 |                                escalates anything else to the derivation
-|                                beside it, and memoizes per workspace revision
-|- stage_status.py             - the record's stage states stored in
-|                                `.status/stages.json` for workspaces carrying
-|                                `status_store`: the same readiness sweep,
+|                                beside it. With `status_store` the answer is
+|                                kept in the workspace database beside the
+|                                stage sweep, against the same generation, so
+|                                it outlives a restart; without, memoized in
+|                                process per revision
+|- stage_status.py             - the record's stage states stored in the
+|                                workspace database (`derived_state`) for
+|                                workspaces carrying `status_store`, checked
+|                                against a status generation every writer
+|                                advances — sidecar-only commits leave the
+|                                revision alone, so the revision is not the
+|                                key. The same readiness sweep,
 |                                marked out of date by every writer (request
 |                                middleware, save, run commit/end, indexer) and
 |                                redrawn by a background refresher. New

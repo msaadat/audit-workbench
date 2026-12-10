@@ -152,8 +152,6 @@ def _traces_artifact_transitions(path: Path) -> bool:
     """
     if "Debug" in path.parts or ".Transactions" in path.parts:
         return False
-    if stage_status.DIRNAME in path.parts:
-        return False
     if path.name in (workspace_manifest.LEGACY_JSON_FILENAME, workspace_manifest.MANIFEST_DB_FILENAME):
         return False
     if path.name == "run.json" and "AgentRuns" in path.parts:
@@ -3363,6 +3361,10 @@ def open_workspace(
         # handed back must carry it too, or the first open reads as unflagged.
         _adopt_status_store(root)
         ws = Workspace(root)
+    if ws.status_store:
+        # Once per workspace per process: a status file left by an older build
+        # moves into the database the first time the workspace is reached.
+        stage_status.adopt_legacy(root)
     return ws
 
 
@@ -3411,6 +3413,8 @@ def list_workspaces(actor=None, *, kind: str | None = None) -> list[dict]:
             continue
         if kind_filter is not None and ws.kind != kind_filter:
             continue
+        if ws.status_store:
+            stage_status.adopt_legacy(ws.root)
         if ws.kind == AUDIT_PLAN_WORKSPACE_KIND:
             items.append(
                 {

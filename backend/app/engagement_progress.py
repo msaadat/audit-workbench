@@ -33,6 +33,7 @@ makes the one-directional rule above checkable by reading.
 from __future__ import annotations
 
 import threading
+import sqlite3
 from collections import OrderedDict
 from pathlib import Path
 
@@ -630,13 +631,36 @@ def _confirm(workspace: Workspace) -> dict[str, str]:
     }
 
 
+#: The ``derived_state`` row the phase states are stored under.
+STORED_NAME = "progress"
+
+
+def _derive(workspace: Workspace) -> dict[str, str]:
+    screened = _screen(workspace)
+    settled = (
+        {phase: str(screened[phase]) for phase in PHASES}
+        if all(screened[phase] is not None for phase in PHASES)
+        else _confirm(workspace)
+    )
+    return {phase: str(settled.get(phase) or "not_started") for phase in PHASES}
+
+
+def _valid(payload: object) -> bool:
+    return isinstance(payload, dict) and all(isinstance(payload.get(phase), str) for phase in PHASES)
+
+
 def progress(workspace: Workspace) -> dict[str, str]:
     """Where this engagement stands, one state per phase.
 
-    Memoized against the workspace revision, which advances on every write, so
-    a listing that recomputes nothing is the normal case and a changed
-    workspace is recomputed exactly once.
+    A workspace that keeps a stored status (``status_store``) keeps this answer
+    in its database beside the stage sweep, stamped with the status generation
+    every writer advances — sidecar-only commits included, which leave the
+    revision alone — so it survives a restart and is drawn once per change.
+    One without the flag is memoized in this process against its revision.
     """
+    if getattr(workspace, "status_store", False):
+        return _stored_progress(workspace)
+
     key = (str(workspace.root.resolve()), int(workspace.revision))
     with _cache_guard:
         cached = _cache.get(key)
@@ -644,19 +668,43 @@ def progress(workspace: Workspace) -> dict[str, str]:
             _cache.move_to_end(key)
             return dict(cached)
 
-    screened = _screen(workspace)
-    settled = (
-        {phase: str(screened[phase]) for phase in PHASES}
-        if all(screened[phase] is not None for phase in PHASES)
-        else _confirm(workspace)
-    )
-    states = {phase: str(settled.get(phase) or "not_started") for phase in PHASES}
+    states = _derive(workspace)
 
     with _cache_guard:
         _cache[key] = states
         _cache.move_to_end(key)
         while len(_cache) > _CACHE_LIMIT:
             _cache.popitem(last=False)
+    return dict(states)
+
+
+def _stored_progress(workspace: Workspace) -> dict[str, str]:
+    from . import workspace_manifest
+
+    if workspace.has_unsaved_changes():
+        # Not what the database answers for: draw it, store nothing.
+        return _derive(workspace)
+    try:
+        stored = workspace_manifest.read_derived(workspace.root, STORED_NAME)
+    except (OSError, ValueError, sqlite3.Error):
+        return _derive(workspace)
+    if stored.current and _valid(stored.payload):
+        return dict(stored.payload)  # type: ignore[arg-type]
+    # Drawn from the workspace as it stands on disk, loaded after the
+    # generation was read: a change announced meanwhile leaves this answer
+    # stored but not current. A fresh instance also keeps the derivation —
+    # which marks roll-up state onto what it hydrates — off the caller's.
+    try:
+        fresh = Workspace(workspace.root)
+    except Exception:
+        return _derive(workspace)
+    states = _derive(fresh)
+    try:
+        workspace_manifest.write_derived(
+            workspace.root, STORED_NAME, states, generation=stored.generation
+        )
+    except (OSError, ValueError, sqlite3.Error):
+        pass
     return dict(states)
 
 

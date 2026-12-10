@@ -262,3 +262,64 @@ def test_stored_tests_read_the_file_without_rebuilding_its_population(
     )
 
     assert doc_tests.stored_tests(workspace_with_data) == []
+
+
+def _stored(workspace):
+    """The workspace as one that keeps a stored status: the flag is set the
+    way adoption sets it, without a new revision."""
+    from app import stage_status, workspace_manifest
+
+    workspace_manifest.update(workspace.root, **{stage_status.FLAG: True})
+    return workspace_module.load_workspace(workspace.id)
+
+
+def test_a_stored_answer_outlives_the_process(workspace_with_data, monkeypatch):
+    from app import workspace_manifest
+
+    _completed(workspace_with_data)
+    ws = _stored(workspace_with_data)
+    revision = ws.revision
+    assert engagement_progress.progress(ws)["fieldwork"] == "complete"
+    assert workspace_manifest.read_derived(ws.root, engagement_progress.STORED_NAME).current
+    assert workspace_manifest.read_revision(ws.root) == revision
+
+    # A restart forgets every memo in the process; the database still answers.
+    engagement_progress.clear_cache()
+    monkeypatch.setattr(engagement_progress, "_screen", lambda _ws: pytest.fail("recomputed"))
+    assert engagement_progress.progress(
+        workspace_module.load_workspace(ws.id)
+    )["fieldwork"] == "complete"
+
+
+def test_a_change_that_leaves_the_revision_alone_still_redraws(workspace_with_data):
+    """A run commit that writes only sidecars announces itself without a new
+    revision; the stored answer must not outlive it."""
+    from app import stage_status
+
+    _completed(workspace_with_data)
+    ws = _stored(workspace_with_data)
+    engagement_progress.progress(ws)
+    drawn = []
+    derive = engagement_progress._derive
+    engagement_progress._derive = lambda w: drawn.append(1) or derive(w)
+    try:
+        stage_status.mark_dirty(ws, refresh=False)
+        again = workspace_module.load_workspace(ws.id)
+        assert again.revision == ws.revision
+        engagement_progress.progress(again)
+        engagement_progress.progress(again)
+    finally:
+        engagement_progress._derive = derive
+    assert drawn == [1]
+
+
+def test_a_stored_answer_is_redrawn_after_a_save(workspace_with_data):
+    _completed(workspace_with_data)
+    ws = _stored(workspace_with_data)
+    assert engagement_progress.progress(ws)["fieldwork"] == "complete"
+
+    ws.add_rcm({"process": "Procurement", "risk": "Orders may be unauthorised"})
+
+    assert engagement_progress.progress(
+        workspace_module.load_workspace(ws.id)
+    )["fieldwork"] == "attention"

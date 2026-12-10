@@ -6,20 +6,29 @@ unit — and some of those answers are expensive: the analysis stages resolve
 their table scope, and resolving it builds every join route between every pair
 of tables. The record only wants the state, and it asked on every open.
 
-A workspace whose manifest carries ``status_store`` keeps that answer in
-``.status/stages.json``. The answer is the same ``readiness()`` sweep, with no
-rule of its own; what changes is when it is computed. Nothing is compared to
-decide whether it is current. Writers announce themselves instead: every write
-path calls :func:`mark_dirty`, which advances a generation counter, and a
-background worker recomputes the sweep and records which generation it read.
-The answer is current while the two agree.
+A workspace whose manifest carries ``status_store`` keeps that answer in its
+database, as the ``stages`` row of ``derived_state``
+(``workspace_manifest.read_derived``). The answer is the same ``readiness()``
+sweep, with no rule of its own; what changes is when it is computed. Nothing is
+compared to decide whether it is current. Writers announce themselves instead:
+every write path calls :func:`mark_dirty`, which advances the workspace's status
+generation, and a background worker recomputes the sweep and records which
+generation it read. The answer is current while the two agree. The index card's
+phase states (``engagement_progress``) are stored beside it against the same
+generation.
 
 The writers that announce are the ones that can change a workspace: the HTTP
 middleware after any state-changing request on a workspace, ``Workspace.save``,
 an agent run after each commit and when it ends, and the document indexer. A
 writer that does not announce leaves a stored answer looking current when it is
 not — which is why the hooks are on those shared paths rather than on
-individual artifact writers.
+individual artifact writers. Some of them write only sidecars and leave the
+revision where it was, which is why the generation, not the revision, is what a
+stored answer is checked against.
+
+The answer used to be kept in ``.status/stages.json``. A workspace that still
+has that file has it imported into the database the first time this process
+touches it, and the file removed.
 
 Workspaces created before this module are given the flag the first time they
 are opened (``workspaces.open_workspace``), so the sweep they paid on every
@@ -35,7 +44,6 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -43,8 +51,12 @@ log = logging.getLogger(__name__)
 
 #: Manifest key marking a workspace that keeps its status here.
 FLAG = "status_store"
-DIRNAME = ".status"
-FILENAME = "stages.json"
+#: The ``derived_state`` row the sweep is stored under.
+NAME = "stages"
+#: Where the sweep was kept before it moved into the database; imported and
+#: removed on first touch (:func:`adopt_legacy`).
+LEGACY_DIRNAME = ".status"
+LEGACY_FILENAME = "stages.json"
 
 #: Whether ``create_workspace`` sets the flag and ``open_workspace`` gives it to
 #: a workspace that predates it. Off only in tests that exercise the record
@@ -60,6 +72,9 @@ SERVE_STALE = True
 #: or one run stage makes is read once. A refresh is never pushed back further
 #: by later writes, so a steady stream of commits cannot starve it.
 DEBOUNCE_SECONDS = 1.0
+
+#: What a missing, deleted or unreadable workspace database raises here.
+_UNREADABLE = (OSError, ValueError, sqlite3.Error)
 
 
 @dataclass(frozen=True)
@@ -80,38 +95,21 @@ def _is_workspace(root: Path | str) -> bool:
     return workspace_manifest.exists(root)
 
 
-def _path(root: Path | str) -> Path:
-    return Path(root) / DIRNAME / FILENAME
-
-
 def enabled(root: Path | str) -> bool:
     """Whether the workspace at ``root`` keeps a stored status."""
     from . import workspace_manifest
 
     try:
         definition = workspace_manifest.read(root)
-    except (OSError, ValueError, sqlite3.Error):
+    except _UNREADABLE:
         return False
     return isinstance(definition, dict) and bool(definition.get(FLAG))
 
 
-def _read(root: Path | str) -> dict:
-    try:
-        value = json.loads(_path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
-def _write(root: Path | str, data: dict) -> None:
-    from .workspaces import write_json_atomic
-
-    write_json_atomic(_path(root), data)
-
-
-_file_locks: dict[str, threading.Lock] = {}
 _refresh_locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
+_adopted: set[str] = set()
+_adopt_guard = threading.Lock()
 
 
 def _lock(table: dict[str, threading.Lock], root: Path | str) -> threading.Lock:
@@ -119,12 +117,56 @@ def _lock(table: dict[str, threading.Lock], root: Path | str) -> threading.Lock:
         return table.setdefault(_key(root), threading.Lock())
 
 
+def adopt_legacy(root: Path | str) -> None:
+    """Import a ``.status/stages.json`` left from before the database held it.
+
+    Once per workspace per process. The file's counter is carried over with
+    its answer, so an answer that was current stays current and one that was
+    out of date stays out of date; then the file and its folder go.
+    """
+    from . import workspace_manifest
+
+    key = _key(root)
+    if key in _adopted:
+        return
+    with _adopt_guard:
+        if key in _adopted:
+            return
+        legacy = Path(root) / LEGACY_DIRNAME / LEGACY_FILENAME
+        if legacy.is_file() and _is_workspace(root):
+            try:
+                data = json.loads(legacy.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            data = data if isinstance(data, dict) else {}
+            try:
+                workspace_manifest.advance_generation(
+                    root, at_least=int(data.get("generation") or 0)
+                )
+                stages, computed = data.get("stages"), data.get("computed")
+                if isinstance(stages, dict) and isinstance(computed, int):
+                    workspace_manifest.write_derived(root, NAME, stages, generation=computed)
+            except _UNREADABLE:
+                return
+            legacy.unlink(missing_ok=True)
+            try:
+                legacy.parent.rmdir()
+            except OSError:
+                pass
+        _adopted.add(key)
+
+
 def lookup(root: Path | str) -> Stored:
-    data = _read(root)
-    stages = data.get("stages")
-    if not isinstance(stages, dict):
+    from . import workspace_manifest
+
+    adopt_legacy(root)
+    try:
+        stored = workspace_manifest.read_derived(root, NAME)
+    except _UNREADABLE:
         return Stored(None, False)
-    return Stored(stages, data.get("computed") == int(data.get("generation") or 0))
+    if not isinstance(stored.payload, dict):
+        return Stored(None, False)
+    return Stored(stored.payload, stored.current)
 
 
 def mark_dirty(target, *, refresh: bool = True) -> None:
@@ -135,6 +177,8 @@ def mark_dirty(target, *, refresh: bool = True) -> None:
     manifest is read for it. A no-op for a workspace without the flag, and for
     one that no longer exists: a delete is a state-changing request too.
     """
+    from . import workspace_manifest
+
     # Checked by type, not by attribute: a ``Path`` has a ``root`` of its own.
     if isinstance(target, (str, Path)):
         root, flagged = Path(target), enabled(target)
@@ -142,10 +186,11 @@ def mark_dirty(target, *, refresh: bool = True) -> None:
         root, flagged = target.root, bool(target.status_store)
     if not flagged:
         return
-    with _lock(_file_locks, root):
-        data = _read(root)
-        data["generation"] = int(data.get("generation") or 0) + 1
-        _write(root, data)
+    adopt_legacy(root)
+    try:
+        workspace_manifest.advance_generation(root)
+    except _UNREADABLE:
+        return
     if refresh:
         schedule_refresh(root)
 
@@ -158,12 +203,13 @@ def refresh(root: Path | str, compute: Callable[[], dict] | None = None) -> dict
     ``compute`` lets the record sweep inside the read scope it already holds;
     without it the workspace is loaded fresh from ``root``.
     """
+    from . import workspace_manifest
+
     with _lock(_refresh_locks, root):
         stored = lookup(root)
         if stored.current and stored.stages is not None:
             return stored.stages
-        with _lock(_file_locks, root):
-            generation = int(_read(root).get("generation") or 0)
+        generation = workspace_manifest.read_generation(root)
         if compute is None:
             from .engagement_record import compute_readiness
             from .workspaces import Workspace
@@ -171,20 +217,16 @@ def refresh(root: Path | str, compute: Callable[[], dict] | None = None) -> dict
             stages = compute_readiness(Workspace(Path(root)))
         else:
             stages = compute()
-        # Stored and served in the one shape, so an answer read back from disk
-        # and one computed in this request cannot differ.
+        # Stored and served in the one shape, so an answer read back from the
+        # database and one computed in this request cannot differ.
         stages = json.loads(json.dumps(stages, default=str))
-        with _lock(_file_locks, root):
-            if not _is_workspace(root):
-                return stages
-            data = _read(root)
-            data.update(
-                stages=stages,
-                computed=generation,
-                computed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            )
-            _write(root, data)
-            again = int(data.get("generation") or 0) != generation
+        if not _is_workspace(root):
+            return stages
+        try:
+            workspace_manifest.write_derived(root, NAME, stages, generation=generation)
+            again = workspace_manifest.read_generation(root) != generation
+        except _UNREADABLE:
+            return stages
     if again:
         schedule_refresh(root)
     return stages
