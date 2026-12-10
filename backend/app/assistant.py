@@ -1379,17 +1379,22 @@ class _Session:
         self.handed_off = True
         return dict(self.started_run), None
 
+    # Only a call that returned something counts: a site refusing the request
+    # (503, 403, a reset) used up the allowance in the FM Audit run before one
+    # page had been read.
     def web_search(self, args: dict):
         if self._web_searches >= 8:
-            raise WorkspaceError("Web search limit (8) reached for this turn. Synthesize what you have gathered.")
+            raise WorkspaceError("Web search limit (8) reached for this request. Synthesize what you have gathered.")
+        result = web_research.dispatch_web_tool("web_search", args)
         self._web_searches += 1
-        return web_research.dispatch_web_tool("web_search", args), None
+        return result, None
 
     def fetch_webpage(self, args: dict):
         if self._web_fetches >= 8:
-            raise WorkspaceError("Webpage fetch limit (8) reached for this turn. Synthesize what you have gathered.")
+            raise WorkspaceError("Webpage fetch limit (8) reached for this request. Synthesize what you have gathered.")
+        result = web_research.dispatch_web_tool("fetch_webpage", args)
         self._web_fetches += 1
-        return web_research.dispatch_web_tool("fetch_webpage", args), None
+        return result, None
 
     def dispatch(self, name: str, args: dict):
         if getattr(self.workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND:

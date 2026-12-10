@@ -55,6 +55,7 @@ CACHE_MAX_ENTRIES = 128
 
 VALID_MODES = ("text", "news")
 VALID_TIMELIMITS = ("d", "w", "m", "y")
+FALLBACK_BACKENDS = {"text": "duckduckgo, yahoo, mojeek, startpage", "news": "duckduckgo, yahoo, bing"}
 
 _cache_lock = threading.Lock()
 _search_cache: dict[tuple, tuple[float, dict]] = {}
@@ -211,24 +212,27 @@ def web_search(
         if cached and time.monotonic() - cached[0] <= CACHE_TTL_SECONDS:
             return dict(cached[1], cached=True)
 
-    try:
-        with _make_ddgs(SEARCH_TIMEOUT_SECONDS) as client:
-            if clean_mode == "news":
-                raw = client.news(
+    # ``auto`` starts with an engine picked at random and can fail on that
+    # engine alone (one this network cannot resolve, say); a second try names
+    # engines in a fixed order so one unreachable engine does not end the search.
+    last_error: Exception | None = None
+    raw = None
+    for backend in ("auto", FALLBACK_BACKENDS[clean_mode]):
+        try:
+            with _make_ddgs(SEARCH_TIMEOUT_SECONDS) as client:
+                search = client.news if clean_mode == "news" else client.text
+                raw = search(
                     clean_query,
                     region=clean_region,
                     timelimit=clean_tl,
                     max_results=limit,
+                    backend=backend,
                 )
-            else:
-                raw = client.text(
-                    clean_query,
-                    region=clean_region,
-                    timelimit=clean_tl,
-                    max_results=limit,
-                )
-    except Exception as error:
-        raise WebResearchError(f"Web search failed: {error}") from error
+            break
+        except Exception as error:  # noqa: BLE001 - reported to the model below
+            last_error = error
+    if raw is None and last_error is not None:
+        raise WebResearchError(f"Web search failed: {last_error}") from last_error
 
     results: list[dict[str, Any]] = []
     for item in (raw or [])[:limit]:
