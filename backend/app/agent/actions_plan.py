@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ..audit_plan import methodology as meth_mod, store as plan_store
+from ..audit_plan import driver_evidence, methodology as meth_mod, store as plan_store
 from ..workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, WorkspaceError
 
 if TYPE_CHECKING:
@@ -375,9 +375,10 @@ def _normalize_driver_indicators(raw_items: Any) -> list[dict]:
                 "prior": str(item.get("prior") or "").strip(),
                 "current": str(item.get("current") or "").strip(),
                 "note": str(item.get("note") or "").strip(),
+                "source": str(item.get("source") or "").strip(),
             })
         elif str(item or "").strip():
-            out.append({"metric": str(item).strip(), "prior": "", "current": "", "note": ""})
+            out.append({"metric": str(item).strip(), "prior": "", "current": "", "note": "", "source": ""})
     return out
 
 
@@ -396,6 +397,15 @@ def _normalize_driver_impacted(workspace: Workspace, year: int, raw_items: Any) 
 
 
 # ----------------------------------------------------------- top-down drivers
+def _archive_cited_pages(workspace: Workspace, payload: dict) -> list[str]:
+    """Save the pages a driver cites as plan documents and cite those too."""
+    archived = driver_evidence.archive(workspace, payload.get("external_sources") or [])
+    if archived:
+        sources = [str(s) for s in payload.get("sources") or []]
+        payload["sources"] = [*sources, *[a for a in archived if a not in sources]]
+    return archived
+
+
 def _exec_add_top_down_driver(workspace: Workspace, action: dict, _run: dict) -> dict:
     _require_plan_ws(workspace)
     args = dict(action.get("args") or {})
@@ -406,7 +416,9 @@ def _exec_add_top_down_driver(workspace: Workspace, action: dict, _run: dict) ->
         payload["indicators"] = _normalize_driver_indicators(payload["indicators"])
     if "impacted_units" in payload and isinstance(payload["impacted_units"], list):
         payload["impacted_units"] = _normalize_driver_impacted(workspace, year, payload["impacted_units"])
-    assess = plan_store.add_driver(workspace, year, payload, actor="agent", source="model")
+    driver_evidence.check(workspace, payload)
+    archived = _archive_cited_pages(workspace, payload)
+    assess = plan_store.add_driver(workspace.reload(), year, payload, actor="agent", source="model")
     created = next(
         (d for d in assess.get("drivers") or [] if str(d.get("id")) not in before_ids),
         (assess.get("drivers") or [None])[-1],
@@ -421,6 +433,7 @@ def _exec_add_top_down_driver(workspace: Workspace, action: dict, _run: dict) ->
             "indicators_count": len((created or {}).get("indicators") or []),
             "impacted_units": (created or {}).get("impacted_units") or [],
             "external_sources_count": len((created or {}).get("external_sources") or []),
+            "archived_documents": archived,
         },
     )
 
@@ -435,7 +448,31 @@ def _exec_update_top_down_driver(workspace: Workspace, action: dict, _run: dict)
         payload["indicators"] = _normalize_driver_indicators(payload["indicators"])
     if "impacted_units" in payload and isinstance(payload["impacted_units"], list):
         payload["impacted_units"] = _normalize_driver_impacted(workspace, year, payload["impacted_units"])
-    assess = plan_store.update_driver(workspace, year, driver_id, payload, actor="agent", source="model")
+    current = next(
+        (d for d in plan_store._load_raw(workspace, year).get("drivers") or [] if str(d.get("id")) == driver_id),
+        None,
+    )
+    if current is not None:
+        # The argument (text, indicators, citations) must stand on evidence;
+        # moving which units a driver touches does not re-argue it.
+        argues = bool({"risk_factors", "assessment", "indicators", "sources", "external_sources"} & set(payload))
+        driver_evidence.check(
+            workspace,
+            {
+                "sources": payload.get("sources", current.get("sources") or []),
+                "external_sources": payload.get("external_sources", current.get("external_sources") or []),
+                "indicators": payload.get("indicators") or [],
+            },
+            require_citation=argues,
+            prior_urls=[str(e.get("url") or "") for e in current.get("external_sources") or [] if isinstance(e, dict)],
+        )
+    archived: list[str] = []
+    if "external_sources" in payload:
+        # Archived pages join the driver's citations; they do not replace them.
+        if "sources" not in payload and current is not None:
+            payload["sources"] = list(current.get("sources") or [])
+        archived = _archive_cited_pages(workspace, payload)
+    assess = plan_store.update_driver(workspace.reload(), year, driver_id, payload, actor="agent", source="model")
     driver = next((d for d in assess.get("drivers") or [] if str(d.get("id")) == driver_id), {})
     return _plan_receipt(
         action,
@@ -447,6 +484,7 @@ def _exec_update_top_down_driver(workspace: Workspace, action: dict, _run: dict)
             "indicators_count": len(driver.get("indicators") or []),
             "impacted_units": driver.get("impacted_units") or [],
             "external_sources_count": len(driver.get("external_sources") or []),
+            "archived_documents": archived,
         },
     )
 
@@ -474,7 +512,7 @@ def _exec_save_research_note(workspace: Workspace, action: dict, _run: dict) -> 
         filename,
         body.encode("utf-8"),
         category="",
-        note="External research brief saved by assistant",
+        note=driver_evidence.RESEARCH_NOTE_MARK,
         replace=True,
     )
     # The file is named from a slug; the document list shows the note's own title.
@@ -941,7 +979,7 @@ def register_all(registry: ActionRegistry) -> None:
     )
     _add(
         "add_top_down_driver",
-        "Add a top-down risk driver (area, risk_factors, assessment, indicators as [{metric, prior, current, note}], impacted_units as [{unit_id, impact}], workspace document sources, and external_sources as [{title, url, publisher?, published_date?, retrieved_at?}]).",
+        "Add a top-down risk driver (area, risk_factors, assessment, indicators as [{metric, prior, current, note, source}], impacted_units as [{unit_id, impact}], workspace document sources, and external_sources as [{title, url, publisher?, published_date?, retrieved_at?}]). Refused unless it cites a fetched page or an uploaded document; each indicator's figures must appear in its source as stated.",
         "create",
         _exec_add_top_down_driver,
         required=("area",),

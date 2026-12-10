@@ -294,7 +294,24 @@ function deleteDriver(drv: PlanDriver) {
             </thead>
             <tbody>
               <tr v-for="(ind, idx) in drv.indicators" :key="idx">
-                <td><strong>{{ ind.metric }}</strong></td>
+                <td>
+                  <strong>{{ ind.metric }}</strong>
+                  <a
+                    v-if="ind.source?.startsWith('http')"
+                    :href="ind.source"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="indicator-source"
+                    :title="ind.source"
+                  >Source</a>
+                  <button
+                    v-else-if="ind.source && docTitleById[ind.source]"
+                    type="button"
+                    class="indicator-source"
+                    :title="docTitleById[ind.source]"
+                    @click="emit('open-document', ind.source)"
+                  >Source</button>
+                </td>
                 <td>{{ ind.prior || '—' }}</td>
                 <td>{{ ind.current || '—' }}</td>
                 <td>{{ ind.note || '—' }}</td>
@@ -614,6 +631,20 @@ function deleteDriver(drv: PlanDriver) {
   align-items: center;
   gap: 0.4rem;
 }
+
+.indicator-source {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aw-teal);
+  font: inherit;
+  font-size: var(--aw-text-xs);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.indicator-source:hover { text-decoration: underline; }
 
 button.ext-source-link {
   font: inherit;

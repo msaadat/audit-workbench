@@ -60,6 +60,16 @@ FALLBACK_BACKENDS = {"text": "duckduckgo, yahoo, mojeek, startpage", "news": "du
 _cache_lock = threading.Lock()
 _search_cache: dict[tuple, tuple[float, dict]] = {}
 _fetch_cache: dict[str, tuple[float, dict]] = {}
+#: The whole text of each page fetched in this process, kept longer than the
+#: fetch cache and uncut, so a figure a driver quotes can be checked against
+#: the page it cites (``app/audit_plan/driver_evidence.py``).
+EVIDENCE_TTL_SECONDS = 6 * 3600.0
+EVIDENCE_MAX_PAGES = 64
+EVIDENCE_MAX_CHARS = 400_000
+#: A PDF's own bytes are kept too, so a cited one is archived as the file it
+#: is; past this many bytes in all, the oldest lose theirs (their text stays).
+EVIDENCE_MAX_PDF_BYTES = 120 * 1024 * 1024
+_evidence: dict[str, tuple[float, dict]] = {}
 
 
 class WebResearchError(WorkspaceError):
@@ -100,6 +110,43 @@ def clear_cache() -> None:
     with _cache_lock:
         _search_cache.clear()
         _fetch_cache.clear()
+        _evidence.clear()
+
+
+def _remember_evidence(urls: list[str], page: dict) -> None:
+    now = time.monotonic()
+    stored = dict(page, text=str(page.get("text") or "")[:EVIDENCE_MAX_CHARS])
+    with _cache_lock:
+        for url in urls:
+            _evidence[url] = (now, stored)
+        for url in [u for u, (ts, _) in _evidence.items() if now - ts > EVIDENCE_TTL_SECONDS]:
+            _evidence.pop(url, None)
+        while len(_evidence) > EVIDENCE_MAX_PAGES:
+            _evidence.pop(min(_evidence.items(), key=lambda pair: pair[1][0])[0], None)
+        held = 0
+        for _url, (_ts, entry) in sorted(_evidence.items(), key=lambda pair: -pair[1][0]):
+            size = len(entry.get("pdf") or b"")
+            if size and held + size > EVIDENCE_MAX_PDF_BYTES:
+                entry["pdf"] = None
+            else:
+                held += size
+
+
+def fetched_page(url: str) -> dict | None:
+    """A page fetched recently in this process: ``url`` (where it was read),
+    ``text``, ``retrieved_at`` and, for a PDF, ``pdf`` (its bytes); or None."""
+    key = str(url or "").strip()
+    with _cache_lock:
+        entry = _evidence.get(key)
+    if entry is None or time.monotonic() - entry[0] > EVIDENCE_TTL_SECONDS:
+        return None
+    return dict(entry[1])
+
+
+def fetched_text(url: str) -> str | None:
+    """The whole text of a page fetched recently in this process, or None."""
+    page = fetched_page(url)
+    return None if page is None else str(page.get("text") or "")
 
 
 def _prune_cache(store: dict, max_entries: int) -> None:
@@ -382,6 +429,11 @@ def fetch_webpage(
     with _cache_lock:
         _prune_cache(_fetch_cache, CACHE_MAX_ENTRIES // 2)
         _fetch_cache[clean_url] = (time.monotonic(), stored)
+    is_pdf = not response["markdown"] and (response["content_type"] == "application/pdf" or body[:5] == b"%PDF-")
+    _remember_evidence(
+        list(dict.fromkeys([clean_url, current])),
+        {"url": current, "text": text, "retrieved_at": retrieved_at, "pdf": body if is_pdf else None},
+    )
 
     return {
         "url": current,

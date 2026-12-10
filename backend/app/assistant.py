@@ -287,7 +287,8 @@ _TOOL_SCHEMAS = [
             "Read a long written document in numbered windows: one whole "
             "section by heading, or from a line number on. The first window "
             "carries the outline. Says where it stopped (next_offset) and the "
-            "document's sha1. Copy text for an edit without the line numbers."
+            "document's sha1. Copy text for an edit without the line numbers. "
+            "An uploaded document is document:<id>, read only."
         ),
         {
             "type": "object",
@@ -607,6 +608,10 @@ def _command_schemas(commander: Commander | None) -> list[dict]:
     ]
 
 
+#: Distinct pages one request may fetch; a page fetched again is free.
+MAX_WEB_FETCHES = 12
+
+
 class _Session:
     """Holds per-request state: the workspace, a frame cache, and artifacts."""
 
@@ -631,7 +636,7 @@ class _Session:
         self.step_details: list[dict] = []
         self._handoff_entries: list[dict] = []
         self._web_searches: int = 0
-        self._web_fetches: int = 0
+        self._fetched_urls: set[str] = set()
         # The action planner's artifact reads, minus the operations block: this
         # session answers questions and hands work over as a brief, so the
         # action vocabulary is one it cannot spend. The empty catalog is what
@@ -1390,10 +1395,17 @@ class _Session:
         return result, None
 
     def fetch_webpage(self, args: dict):
-        if self._web_fetches >= 8:
-            raise WorkspaceError("Webpage fetch limit (8) reached for this request. Synthesize what you have gathered.")
+        # A page already fetched is read again from memory: it costs the
+        # allowance nothing (FM Audit's agent was refused a re-read of a
+        # statement it had fetched, at the moment it came to cite it).
+        url = str(args.get("url") or "").strip()
+        if url not in self._fetched_urls and len(self._fetched_urls) >= MAX_WEB_FETCHES:
+            raise WorkspaceError(
+                f"Webpage fetch limit ({MAX_WEB_FETCHES} pages) reached for this request. "
+                "Pages already fetched can still be read again. Synthesize what you have gathered."
+            )
         result = web_research.dispatch_web_tool("fetch_webpage", args)
-        self._web_fetches += 1
+        self._fetched_urls.add(url)
         return result, None
 
     def dispatch(self, name: str, args: dict):

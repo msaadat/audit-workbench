@@ -261,6 +261,10 @@ def test_plan_action_catalog_full_workflow_no_approval():
         },
     )
     cyber_id = r_add["result"]["unit_id"]
+    from app import documents
+
+    # A driver the agent writes cites the evidence it stands on.
+    threat_doc = documents.add_document(ws.reload(), "threat-report.md", b"# Threat report\n\nRansomware incidents rose 40% in 2026.\n")
     assert cyber_id
     assert r_add["result"]["final_rating"] == "H"
 
@@ -292,6 +296,7 @@ def test_plan_action_catalog_full_workflow_no_approval():
             "risk_factors": "Ransomware trend",
             "assessment": "Increase IT audit frequency",
             "impacted_units": [cyber_id],
+            "sources": [threat_doc["id"]],
         },
     )
     assert r_drv["result"]["driver_id"]

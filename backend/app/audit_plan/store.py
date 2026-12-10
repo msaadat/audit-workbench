@@ -1733,6 +1733,8 @@ def _normalize_indicators(raw_indicators: Any) -> list[dict]:
             "prior": str(item.get("prior") or "").strip(),
             "current": str(item.get("current") or "").strip(),
             "note": str(item.get("note") or "").strip(),
+            # Where the figures were read: a document id or a fetched URL.
+            "source": str(item.get("source") or "").strip(),
         })
     return out
 

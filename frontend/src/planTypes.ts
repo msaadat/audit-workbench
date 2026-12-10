@@ -216,6 +216,8 @@ export interface PlanDriverIndicator {
   prior: string
   current: string
   note: string
+  /** Where the figures were read: a plan document id or a fetched URL. */
+  source?: string
 }
 
 export interface PlanDriverImpact {

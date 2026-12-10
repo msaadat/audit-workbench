@@ -274,6 +274,16 @@ def test_plan_agent_loop_researches_web_saves_note_and_adds_cited_driver(monkeyp
             ],
         },
     )
+    # The page the driver's figures are read from, as fetched in this request.
+    monkeypatch.setattr(
+        web_research,
+        "fetched_text",
+        lambda url: (
+            "The policy rate was reduced from 17.5 percent to 12.0 percent. "
+            "Liquid FX reserves rose from $8.2 billion to $11.5 billion."
+            if url == "https://www.sbp.org.pk/m_policy/2026/mps.htm" else None
+        ),
+    )
     monkeypatch.setattr(
         web_research,
         "fetch_webpage",
@@ -371,8 +381,8 @@ def test_plan_agent_loop_researches_web_saves_note_and_adds_cited_driver(monkeyp
                                     "risk_factors": "Monetary easing (17.5% -> 12.0%) and FX reserve rebuild ($8.2B -> $11.5B).",
                                     "assessment": "Review treasury repricing and FX open-position limits.",
                                     "indicators": [
-                                        {"metric": "SBP Policy Rate", "prior": "17.5%", "current": "12.0%", "note": "550 bps easing"},
-                                        {"metric": "SBP FX Reserves", "prior": "$8.2B", "current": "$11.5B", "note": "Improved external buffer"},
+                                        {"metric": "SBP Policy Rate", "prior": "17.5%", "current": "12.0%", "note": "550 bps easing", "source": "https://www.sbp.org.pk/m_policy/2026/mps.htm"},
+                                        {"metric": "SBP FX Reserves", "prior": "$8.2B", "current": "$11.5B", "note": "Improved external buffer", "source": "https://www.sbp.org.pk/m_policy/2026/mps.htm"},
                                     ],
                                     "impacted_units": [{"unit_id": "FM-071", "impact": "Direct FX liquidity and spread impact"}],
                                     "sources": [doc_id],

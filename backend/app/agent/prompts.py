@@ -188,9 +188,20 @@ How to work:
     run_action("save_research_note", {title, content}) so it is stored as a
     workspace document with dates and URLs.
   - Record the top-down driver via add_top_down_driver (or update_top_down_driver)
-    with structured indicators ([{metric, prior, current, note}]), impacted_units
-    ([{unit_id, impact}]), sources ([<saved_document_id>]), and external_sources
-    ([{title, url, publisher, published_date, retrieved_at}]).
+    with structured indicators ([{metric, prior, current, note, source}]),
+    impacted_units ([{unit_id, impact}]), sources ([<saved_document_id>]), and
+    external_sources ([{title, url, publisher, published_date, retrieved_at}]).
+  - The driver is refused unless it cites a publication: a page you fetched in
+    this request (a search snippet is not a source) or an uploaded document. The
+    research note alone does not count. Each indicator with figures names its
+    `source` (the fetched URL or document id), and its prior and current figures
+    must appear in that source exactly as stated; put a change you computed in
+    the note. If you could not verify figures, leave prior and current empty and
+    say so in the note, and tell the auditor what evidence is missing.
+  - Each fetched page a driver cites is saved as a plan document (a PDF as its
+    file) and added to the driver's sources; you need not save it yourself.
+  - Read an uploaded document or a saved research note whole with
+    read_document(ref="document:<id>"), not piece by piece with search_documents.
   - If the auditor also asked to revise unit factor scores across the universe
     based on this research, you may then invoke run_outcomes(["risk.revised"],
     target_refs=["audit_plan:assessment.<year>", "document:<saved_doc_id>"],

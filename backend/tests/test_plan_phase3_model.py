@@ -296,6 +296,21 @@ def test_risk_revision_worker_semantic_validation_catches_invalid_proposals():
     with pytest.raises(WorkerResponseValidationError, match="unattached document"):
         validate_risk_revision(bad_doc, req)
 
+    # 6. A new driver citing nothing is refused (FM Audit's provisional driver)
+    no_source = json.loads(json.dumps(valid))
+    no_source["drivers"][0]["sources"] = []
+    with pytest.raises(WorkerResponseValidationError, match="cites no attached document"):
+        validate_risk_revision(no_source, req)
+
+    # 7. Indicator figures must be found in the cited document
+    stated = json.loads(json.dumps(valid))
+    stated["drivers"][0]["indicators"] = [{"metric": "Branches", "prior": "1,482", "current": "1,818", "note": "+23%"}]
+    validate_risk_revision(stated, req)
+    invented = json.loads(json.dumps(valid))
+    invented["drivers"][0]["indicators"] = [{"metric": "Branches", "prior": "1,482", "current": "1,950"}]
+    with pytest.raises(WorkerResponseValidationError, match="1950"):
+        validate_risk_revision(invented, req)
+
 
 # ------------------------------------ end-to-end UnitPipeline + approval + crash
 def _wait_for_status(client: TestClient, ws_id: str, year: int, run_id: str, targets: set[str], timeout: float = 8.0) -> dict:

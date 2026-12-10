@@ -47,8 +47,8 @@ def _split(ref: str) -> tuple[str, str]:
     if not separator or not item_id:
         raise WorkspaceError(
             "Name a document as planning:apm, finding:<id>, report:working, "
-            "analysis_summary:<id> (current is the engagement-wide memo) or "
-            "file:<id> (a Markdown file)."
+            "analysis_summary:<id> (current is the engagement-wide memo), "
+            "file:<id> (a Markdown file) or document:<id> (an uploaded document, read only)."
         )
     return kind, item_id
 
@@ -92,6 +92,20 @@ def document_text(workspace: Workspace, ref: str) -> tuple[str, str]:
                 "text; read it with get_artifact."
             )
         return str(record.get("content") or ""), str(record.get("title") or item_id)
+    if kind == "document":
+        # An uploaded document, read page by page as extracted. Read only:
+        # ``document`` is not among EDITABLE_KINDS. In an audit plan this is
+        # the one way the loop reads a research note or a circular whole.
+        from . import documents
+
+        doc = next((d for d in workspace.documents if str(d.get("id")) == item_id), None)
+        if doc is None:
+            raise WorkspaceError(f"Document '{item_id}' was not found.")
+        pages = documents.preview(workspace, item_id, None).get("pages") or []
+        text = "\n\n".join(
+            str(page.get("markdown") or page.get("text") or "").strip() for page in pages
+        ).strip()
+        return text, str(doc.get("title") or doc.get("source") or item_id)
     raise WorkspaceError(f"'{ref}' is not a document that can be read this way.")
 
 

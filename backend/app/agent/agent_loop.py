@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import time
 
-from .. import llm
+from .. import llm, web_research
 from ..workspaces import Workspace, WorkspaceError, write_json_atomic
 from . import loop_tools, narration, prompts, store
 from ..assistant_tools import ReadToolSession, loop_tool_schemas
@@ -46,6 +46,11 @@ KEPT_TOOL_TURNS = 2
 #: Results the loop cannot cheaply read again (each is capped per request), so
 #: they are trimmed only after every workspace read that can be repeated.
 EXTERNAL_TOOL_NAMES = frozenset({"web_search", "fetch_webpage"})
+#: Tool calls an audit plan request with web research may make.
+PLAN_RESEARCH_TOOL_CALLS = 100
+#: Conversation characters and turns such a request may keep and take.
+PLAN_RESEARCH_CONVERSATION_CHARS = 150_000
+PLAN_RESEARCH_LOOP_TURNS = 32
 #: Trimmed bodies keep this much of what they said.
 OMITTED_SUMMARY_CHARS = 200
 
@@ -99,7 +104,7 @@ class ConversationStore:
         )
 
 
-def bounded_conversation(messages: list[dict]) -> list[dict]:
+def bounded_conversation(messages: list[dict], cap: int = MAX_CONVERSATION_CHARS) -> list[dict]:
     """Trim old tool bodies until the conversation fits its budget.
 
     Oldest first, and only tool results: an assistant turn is a decision the
@@ -108,7 +113,7 @@ def bounded_conversation(messages: list[dict]) -> list[dict]:
     for the model to know it already looked and roughly what it saw.
     """
 
-    if len(json.dumps(messages, default=str)) <= MAX_CONVERSATION_CHARS:
+    if len(json.dumps(messages, default=str)) <= cap:
         return messages
     trimmed = [dict(message) for message in messages]
     names: dict[str, str] = {}
@@ -135,13 +140,19 @@ def bounded_conversation(messages: list[dict]) -> list[dict]:
         trimmed[index]["content"] = json.dumps(
             {"omitted": True, "summary": content[:OMITTED_SUMMARY_CHARS]}
         )
-        if len(json.dumps(trimmed, default=str)) <= MAX_CONVERSATION_CHARS:
+        if len(json.dumps(trimmed, default=str)) <= cap:
             break
     return trimmed
 
 
 class AgentLoop(BaseRunner):
     """One request, carried out by a model steering gated capabilities."""
+
+    @property
+    def _conversation_cap(self) -> int:
+        """The conversation this request may send a turn, in characters."""
+        limits = self.run.get("limits") or {}
+        return int(limits.get("max_conversation_chars") or MAX_CONVERSATION_CHARS)
 
     def __init__(self, workspace: Workspace, run: dict, handle, **kwargs):
         super().__init__(workspace, run, handle, **kwargs)
@@ -233,12 +244,29 @@ class AgentLoop(BaseRunner):
         limits = self.run.setdefault("limits", {})
         if limits.get("max_estimated_prompt_tokens"):
             return
+        # An audit plan request that researches spends twenty or more calls on
+        # searching and fetching before it plans anything; at the default sixty
+        # FM Audit's agent ran out before it wrote the driver it had verified.
+        if self._ws_kind == "audit_plan" and web_research.is_enabled():
+            default = store.LOOP_LIMITS["max_tool_calls"]
+            if int(limits.get("max_tool_calls") or default) == default:
+                limits["max_tool_calls"] = PLAN_RESEARCH_TOOL_CALLS
+            # Fetched statements are long: at the default cap a policy
+            # statement read three turns earlier was cut to its first line, and
+            # the agent fetched the same eight pages thirty-two times.
+            limits.setdefault("max_conversation_chars", PLAN_RESEARCH_CONVERSATION_CHARS)
+            turns_default = store.LOOP_LIMITS.get("max_loop_turns", 24)
+            if int(limits.get("max_loop_turns") or turns_default) == turns_default:
+                limits["max_loop_turns"] = PLAN_RESEARCH_LOOP_TURNS
+            model_default = store.LOOP_LIMITS["max_model_turns"]
+            if int(limits.get("max_model_turns") or model_default) == model_default:
+                limits["max_model_turns"] = PLAN_RESEARCH_LOOP_TURNS + 4
         turn_characters = (
             len(self._system_prompt)
             + len(json.dumps(self._tool_schemas, default=str, ensure_ascii=False))
             # The conversation is trimmed back to its cap before each turn, but
             # the newest tool result is never trimmed and can sit on top of it.
-            + MAX_CONVERSATION_CHARS
+            + self._conversation_cap
             + MAX_TOOL_RESULT_CHARS
         )
         turns = int(
@@ -320,7 +348,7 @@ class AgentLoop(BaseRunner):
             )
             message = self._llm_message(
                 self._system_prompt,
-                bounded_conversation(self.conversation),
+                bounded_conversation(self.conversation, self._conversation_cap),
                 self._tool_schemas,
                 # Every loop turn is a first attempt at a *different* turn. The
                 # gateway reads ``attempt`` as a retry counter — it charges
