@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { DOCX_RENDER_OPTIONS, sanitizeRenderedDocx } from './ui/docxSanitize'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import { useConfirm } from 'primevue/useconfirm'
 import Button from 'primevue/button'
@@ -44,7 +44,20 @@ const emit = defineEmits<{ changed: []; 'import-requested': [] }>()
 const toast = useToast()
 const confirm = useConfirm()
 const route = useRoute()
+const router = useRouter()
 const nav = useWorkspaceNav()
+/**
+ * An annual audit plan shows this same page. It has no workbench route to
+ * navigate to, so the open document lives in the plan page's own query, and
+ * plans run no document-analysis workflow (the backend refuses it there), so
+ * the actions that start one are not offered.
+ */
+const isPlan = computed(() => props.workspace.kind === 'audit_plan')
+function goToDocuments(state: { doc?: string; page?: number }, mode: 'push' | 'replace' = 'replace') {
+  if (!isPlan.value) return nav[mode]('documents', state)
+  const query = { ...route.query, doc: state.doc || undefined, page: state.doc && state.page ? String(state.page) : undefined }
+  return router[mode]({ query })
+}
 const assistantChat = useAssistantChat(props.workspace.id)
 const agent = useAgentRun(props.workspace.id)
 
@@ -603,7 +616,7 @@ const readingActions = computed<MenuItem[]>(() => {
   const doc = selected.value
   const items: MenuItem[] = []
   if (!doc) return items
-  items.push(analysis.value?.generated
+  if (!isPlan.value) items.push(analysis.value?.generated
     ? { label: 'Refresh reading', icon: 'aw-icon aw-icon-refresh-cw', disabled: analysisBusy.value, command: () => void startAnalysis('refresh') }
     : { label: 'Analyse document', icon: 'aw-icon aw-icon-sparkles', disabled: analysisBusy.value, command: () => void startAnalysis('analyze') })
   if (doc.text_state === 'extracted' || doc.text_state === 'partial') {
@@ -613,7 +626,7 @@ const readingActions = computed<MenuItem[]>(() => {
       command: () => { fullVisualCoverage.value = !fullVisualCoverage.value },
     })
   }
-  if (isEvidence.value) {
+  if (isEvidence.value && !isPlan.value) {
     items.push({ label: 'Revise schema', icon: 'aw-icon aw-icon-list-checks', disabled: analysisBusy.value, command: () => void startAnalysis('revise_vocabulary') })
   }
   if (analysis.value?.candidate) {
@@ -731,7 +744,9 @@ function cycleGrouping() {
 
 const current = computed(() => previewPages.value.find(page => page.page === currentPage.value) || previewPages.value[0])
 /** The page's structured Markdown, or '' when the extraction has none (older or scanned pages). */
-const currentMarkdown = computed(() => (current.value?.markdown || '').trim())
+/** A Markdown file (an uploaded note, a research brief) is its own Markdown: its text is drawn formatted. */
+const isMarkdownFile = computed(() => !!selected.value && /\.(md|markdown)$/i.test(selected.value.file || selected.value.source || ''))
+const currentMarkdown = computed(() => (current.value?.markdown || (isMarkdownFile.value ? current.value?.text : '') || '').trim())
 const isPdf = computed(() => !!selected.value && /\.pdf$/i.test(selected.value.file))
 const isDocx = computed(() => !!selected.value && /\.docx$/i.test(selected.value.file))
 const isImage = computed(() => !!selected.value && /\.(png|jpe?g|webp|bmp)$/i.test(selected.value.file))
@@ -816,7 +831,7 @@ function toggleFind() {
   void nextTick(() => (findInput.value?.$el as HTMLInputElement | undefined)?.focus?.())
 }
 const secondaryActions = computed<MenuItem[]>(() => [
-  ...(documents.value.length >= 2
+  ...(documents.value.length >= 2 && !isPlan.value
     ? [{ label: 'Gap assessment', icon: 'aw-icon aw-icon-list-checks', command: () => void nav.push('registers') }]
     : []),
   { label: 'Reindex search', icon: 'aw-icon aw-icon-refresh-ccw', command: () => void reindexAll() },
@@ -900,7 +915,7 @@ async function loadDocuments() {
 
 function closeDocument() {
   selectedId.value = ''
-  void nav.replace('documents', {})
+  void goToDocuments({})
 }
 
 function scheduleIndexingPoll(delay = 800) {
@@ -955,8 +970,7 @@ async function selectDocument(id: string, page?: number) {
   }
   selectedId.value = id
   currentPage.value = page || Number(route.query.page || 1)
-  if (fromIndex) await nav.push('documents', { doc: id, page: currentPage.value })
-  else await nav.replace('documents', { doc: id, page: currentPage.value })
+  await goToDocuments({ doc: id, page: currentPage.value }, fromIndex ? 'push' : 'replace')
   await loadDetail()
 }
 
@@ -1160,7 +1174,7 @@ async function openCitation(citation: DocumentAnalysisCitation) {
   } else {
     sourceView.value = citation.evidence_kind === 'visual' ? 'original' : 'text'
   }
-  await nav.replace('documents', { doc: selected.value.id, page: citation.page })
+  await goToDocuments({ doc: selected.value.id, page: citation.page })
 }
 
 async function focusField(payload: { key: string; citation: DocumentAnalysisCitation | null }) {
@@ -1395,7 +1409,7 @@ watch(() => route.query.doc, id => {
   if (nextId && nextId !== selectedId.value) void selectDocument(nextId, Number(route.query.page || 1))
   else if (!nextId && selectedId.value) selectedId.value = ''
 })
-watch(currentPage, page => { if (selectedId.value) void nav.replace('documents', { doc: selectedId.value, page }) })
+watch(currentPage, page => { if (selectedId.value) void goToDocuments({ doc: selectedId.value, page }) })
 watch([groupBy, indexView], saveRailPrefs)
 watch([selected, groupBy], () => {
   const doc = selected.value
@@ -1423,14 +1437,14 @@ onUnmounted(() => {
   <section class="documents-tab">
     <header v-if="!selected" class="page-head">
       <h1>Documents</h1>
-      <div v-if="documents.length" class="pipeline" aria-label="Document analysis status">
+      <div v-if="documents.length && !isPlan" class="pipeline" aria-label="Document analysis status">
         <span class="step" data-by="ai">
           <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
           <span>Analysed</span>
           <b class="aw-figure">{{ pipeline.analysed }}</b>
           <span class="muted">of {{ pipeline.total }}</span>
           <button
-            v-if="eligibleDocuments.length"
+            v-if="eligibleDocuments.length && !isPlan"
             type="button"
             class="step-action"
             :disabled="analysisBusy"
@@ -1857,7 +1871,7 @@ onUnmounted(() => {
           <p v-if="selected.analysis_validity_state === 'stale'" class="strip warn">
             <i class="aw-icon aw-icon-history" aria-hidden="true" />
             <span>This reading was made against an earlier version of the file. Refresh it before relying on it.</span>
-            <button type="button" :disabled="analysisBusy" @click="startAnalysis('refresh')">Refresh</button>
+            <button v-if="!isPlan" type="button" :disabled="analysisBusy" @click="startAnalysis('refresh')">Refresh</button>
           </p>
           <p v-else-if="selected.candidate_analysis_id" class="strip info">
             <i class="aw-icon aw-icon-git-compare" aria-hidden="true" />
@@ -2019,10 +2033,10 @@ onUnmounted(() => {
                 v-if="!analysis?.effective"
                 icon="aw-icon aw-icon-sparkles"
                 title="Not analysed yet"
-                description="Analyse this document to extract key fields and summary notes."
+                :description="isPlan ? 'Document analysis runs in audit workspaces. The assistant reads this document\'s text directly.' : 'Analyse this document to extract key fields and summary notes.'"
                 compact
               >
-                <Button label="Analyse document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
+                <Button v-if="!isPlan" label="Analyse document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
               </UiEmptyState>
               <template v-else>
                 <!-- What the AI noticed that a person should weigh. -->

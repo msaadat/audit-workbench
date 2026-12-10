@@ -7,7 +7,6 @@ import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
 import MultiSelect from 'primevue/multiselect'
 import Select from 'primevue/select'
-import Tag from 'primevue/tag'
 import Textarea from 'primevue/textarea'
 
 import { api } from '../../api'
@@ -22,11 +21,12 @@ import { ratingTones, toneStyle } from './planTones'
 const props = defineProps<{
   workspaceId: string
   assessment: PlanAssessment
-  documents: Array<{ id: string; title: string }>
+  documents: Array<{ id: string; title: string; source?: string }>
 }>()
 
 const emit = defineEmits<{
   updated: [assessment: PlanAssessment]
+  'open-document': [docId: string]
 }>()
 
 const toast = useToast()
@@ -314,12 +314,18 @@ function deleteDriver(drv: PlanDriver) {
         </div>
 
         <div v-if="drv.sources?.length || drv.external_sources?.length" class="driver-sources">
-          <Tag
+          <button
             v-for="docId in drv.sources"
             :key="docId"
-            :value="docTitleById[docId] || docId"
-            severity="secondary"
-          />
+            type="button"
+            class="ext-source-link"
+            :disabled="!docTitleById[docId]"
+            :title="docTitleById[docId] ? 'Open document' : 'This document is no longer in the plan'"
+            @click="emit('open-document', docId)"
+          >
+            <i class="aw-icon aw-icon-file-text" aria-hidden="true" />
+            <span>{{ docTitleById[docId] || docId }}</span>
+          </button>
           <a
             v-for="(ext, idx) in drv.external_sources || []"
             :key="`ext-${idx}`"
@@ -607,6 +613,17 @@ function deleteDriver(drv: PlanDriver) {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
+}
+
+button.ext-source-link {
+  font: inherit;
+  font-size: var(--aw-text-xs);
+  cursor: pointer;
+}
+
+button.ext-source-link:disabled {
+  cursor: default;
+  color: var(--aw-muted);
 }
 
 .ext-source-link {

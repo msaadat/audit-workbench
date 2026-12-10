@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import type { RouteLocationRaw } from 'vue-router'
 import Menu from 'primevue/menu'
 import type { MenuItem } from 'primevue/menuitem'
 
@@ -13,7 +14,7 @@ import type { WorkspaceSummary } from '../../types'
 import BinderRailEntry from './BinderRailEntry.vue'
 import { createOptions } from './binderCreate'
 import { buildRail } from './binderRail'
-import type { RailEntry, RailLink } from './binderRail'
+import type { RailEntry, RailLink, RailSection } from './binderRail'
 
 /**
  * The binder rail (docs/ui-redesign.md §3): the engagement's one navigation in
@@ -24,9 +25,18 @@ import type { RailEntry, RailLink } from './binderRail'
  * shell's workspace is reloaded, which is what every commit, import and page
  * edit already triggers. Each row opens the page the classic shell opens, at
  * the same URL; only the frame differs.
+ *
+ * An annual audit plan draws this same rail over its own sections: it passes
+ * them as `sections`, with the `routeFor` that opens each, and nothing is
+ * fetched.
  */
 
-const props = defineProps<{ workspace: WorkspaceSummary }>()
+const props = defineProps<{
+  workspace: WorkspaceSummary
+  sections?: RailSection[]
+  routeFor?: (link: RailLink) => RouteLocationRaw
+  label?: string
+}>()
 
 const route = useRoute()
 const router = useRouter()
@@ -39,9 +49,9 @@ const create = inject(binderCreateKey, null)
 // The shell replaces its workspace object on every reload, and its phase
 // status on every page edit, so either is the signal that something the rail
 // lists may have moved.
-watch([() => props.workspace, () => shell?.phases.value], () => { void load() }, { immediate: true })
+watch([() => props.workspace, () => shell?.phases.value], () => { if (!props.sections) void load() }, { immediate: true })
 
-const sections = computed(() => buildRail(files.tree, files.reviewCount))
+const sections = computed(() => props.sections ?? buildRail(files.tree, files.reviewCount))
 
 /** The `+` beside a heading: its one addition, or a menu of them. */
 const addMenu = ref<InstanceType<typeof Menu> | null>(null)
@@ -63,7 +73,8 @@ function offer(entry: RailEntry, event: MouseEvent) {
   addMenu.value?.toggle(event)
 }
 
-function routeFor(link: RailLink) {
+function routeFor(link: RailLink): RouteLocationRaw {
+  if (props.routeFor) return props.routeFor(link)
   return workspaceRoute(props.workspace.id, link.destination, link.state ?? {})
 }
 
@@ -116,7 +127,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
 </script>
 
 <template>
-  <nav class="rail" :class="{ 'rail--collapsed': railCollapsed }" aria-label="Engagement binder">
+  <nav class="rail" :class="{ 'rail--collapsed': railCollapsed }" :aria-label="label || 'Engagement binder'">
     <template v-if="!railCollapsed">
       <div class="rail__head">
         <button type="button" class="rail__collapse" aria-label="Collapse sidebar" title="Collapse sidebar" @click="toggleRail">
@@ -124,7 +135,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
         </button>
       </div>
       <div class="rail__body">
-        <p v-if="files.failed" class="rail__failed aw-type-meta">Couldn't load files.</p>
+        <p v-if="files.failed && !$props.sections" class="rail__failed aw-type-meta">Couldn't load files.</p>
         <section v-for="section in sections" :key="section.id" class="rail__section" :class="`rail__section--${section.id}`">
           <h2 v-if="section.id !== 'pulse'" class="rail__section-label">{{ section.label }}</h2>
           <ul class="rail__list">

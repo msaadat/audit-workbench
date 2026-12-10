@@ -477,6 +477,8 @@ def _exec_save_research_note(workspace: Workspace, action: dict, _run: dict) -> 
         note="External research brief saved by assistant",
         replace=True,
     )
+    # The file is named from a slug; the document list shows the note's own title.
+    doc = documents.update_document(workspace, doc["id"], {"title": title})
     try:
         document_search.enqueue_indexing(workspace, [doc["id"]], reason="research_note")
     except Exception:

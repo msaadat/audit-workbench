@@ -64,6 +64,7 @@ export const RAIL_HEADING: Record<string, RailHeading | null> = {
 
 /** Where a rail row goes: a destination and the state that opens it. */
 export interface RailLink {
+  /** The audit workspace page. A rail given its own `routeFor` (the plan's) reads `state` instead. */
   destination: WorkspaceDestination
   state?: Record<string, string>
 }

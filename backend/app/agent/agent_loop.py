@@ -39,8 +39,13 @@ MAX_TOOL_RESULT_CHARS = 6_000
 #: summarized. The assistant's own turns are never trimmed — they are the
 #: reasoning that has to survive for the next turn to make sense.
 MAX_CONVERSATION_CHARS = 60_000
-#: How many recent turns keep their tool bodies whole while trimming.
-KEPT_TOOL_TURNS = 6
+#: How many recent assistant turns keep their tool bodies whole while trimming.
+#: Counted in turns, not results: a turn often issues six or more calls, and a
+#: count of results cut a page fetched one turn earlier before it was used.
+KEPT_TOOL_TURNS = 2
+#: Results the loop cannot cheaply read again (each is capped per request), so
+#: they are trimmed only after every workspace read that can be repeated.
+EXTERNAL_TOOL_NAMES = frozenset({"web_search", "fetch_webpage"})
 #: Trimmed bodies keep this much of what they said.
 OMITTED_SUMMARY_CHARS = 200
 
@@ -106,10 +111,24 @@ def bounded_conversation(messages: list[dict]) -> list[dict]:
     if len(json.dumps(messages, default=str)) <= MAX_CONVERSATION_CHARS:
         return messages
     trimmed = [dict(message) for message in messages]
-    tool_positions = [
-        index for index, message in enumerate(trimmed) if message.get("role") == "tool"
+    names: dict[str, str] = {}
+    assistant_turns = [
+        index for index, message in enumerate(trimmed) if message.get("role") == "assistant"
     ]
-    for index in tool_positions[:-KEPT_TOOL_TURNS] if len(tool_positions) > KEPT_TOOL_TURNS else []:
+    for message in trimmed:
+        for call in message.get("tool_calls") or []:
+            names[str(call.get("id"))] = str((call.get("function") or {}).get("name") or "")
+    kept_from = (
+        assistant_turns[-KEPT_TOOL_TURNS] if len(assistant_turns) >= KEPT_TOOL_TURNS else 0
+    )
+    older = [
+        index
+        for index, message in enumerate(trimmed)
+        if message.get("role") == "tool" and index < kept_from
+    ]
+    # Repeatable workspace reads go first, oldest first; external research last.
+    older.sort(key=lambda index: (names.get(str(trimmed[index].get("tool_call_id"))) in EXTERNAL_TOOL_NAMES, index))
+    for index in older:
         content = str(trimmed[index].get("content") or "")
         if content.startswith('{"omitted"'):
             continue

@@ -440,3 +440,27 @@ def test_plan_agent_loop_researches_web_saves_note_and_adds_cited_driver(monkeyp
     assert drv["sources"] == [saved_doc_id["id"]]
     assert len(drv["external_sources"]) == 1
     assert drv["external_sources"][0]["url"] == "https://www.sbp.org.pk/m_policy/2026/mps.htm"
+
+
+def test_the_loop_trims_repeatable_reads_before_fetched_pages():
+    # FM Audit: six calls a turn evicted a fetched policy statement within a
+    # turn, so the driver said its figures were "not verified".
+    import json
+
+    from app.agent import agent_loop
+
+    def turn(i, names):
+        calls = [{"id": f"{i}-{j}", "function": {"name": n, "arguments": "{}"}} for j, n in enumerate(names)]
+        return [{"role": "assistant", "content": "", "tool_calls": calls}] + [
+            {"role": "tool", "tool_call_id": c["id"], "content": json.dumps({"n": c["function"]["name"], "x": "y" * 5000})}
+            for c in calls
+        ]
+
+    messages = [{"role": "user", "content": "q"}, *turn(0, ["fetch_webpage", "list_plan_units"])]
+    for i in range(1, 6):
+        messages += turn(i, ["list_plan_units"] * 3)
+    out = agent_loop.bounded_conversation(messages)
+    bodies = [m["content"] for m in out if m["role"] == "tool"]
+    assert '"n": "fetch_webpage"' in bodies[0]
+    assert bodies[1].startswith('{"omitted"')
+    assert all('"n": "list_plan_units"' in b for b in bodies[-6:])

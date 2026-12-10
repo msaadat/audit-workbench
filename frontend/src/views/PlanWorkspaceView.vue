@@ -1,21 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
-import { useConfirm } from 'primevue/useconfirm'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import Tag from 'primevue/tag'
 import type { MenuItem } from 'primevue/menuitem'
 
 import { api } from '../api'
 import { useAgentRun } from '../composables/useAgentRun'
-import { useAssistantChat } from '../composables/useAssistantChat'
-import { sentenceCase } from '../format'
 import UiOverflowMenu from '../components/ui/UiOverflowMenu.vue'
 import AssistantPanel from '../components/agent/AssistantPanel.vue'
 import { planDate } from '../components/plan/planFormat'
@@ -32,15 +28,19 @@ import type {
 import PlanMethodologyPanel from '../components/plan/PlanMethodologyPanel.vue'
 import PlanGridPanel from '../components/plan/PlanGridPanel.vue'
 import PlanDriversPanel from '../components/plan/PlanDriversPanel.vue'
+import DocumentsTab from '../components/DocumentsTab.vue'
+import BinderRail from '../components/shell/BinderRail.vue'
+import type { RailLink, RailSection } from '../components/shell/binderRail'
 import PlanLinesPanel from '../components/plan/PlanLinesPanel.vue'
 import PlanChangesPanel from '../components/plan/PlanChangesPanel.vue'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
-const toast = useToast()
-const confirm = useConfirm()
+const route = useRoute()
 
-type PlanTab = 'grid' | 'drivers' | 'plan' | 'methodology' | 'changes'
+const toast = useToast()
+
+type PlanTab = 'grid' | 'drivers' | 'plan' | 'methodology' | 'changes' | 'documents'
 
 interface PlanWorkspaceDoc {
   id: string
@@ -53,6 +53,62 @@ interface PlanWorkspaceDoc {
 const activeTab = ref<PlanTab>('grid')
 const workspace = ref<WorkspaceSummary | null>(null)
 const workspaceDocs = ref<PlanWorkspaceDoc[]>([])
+
+// The plan's sections are the audit workspace's rail, drawn over the plan:
+// each row is `?tab=<section>` on this page, so the rail marks the open one and
+// a link (or a reload) lands on it. Documents is the audit workspace's own
+// Documents page, which keeps the open document in `?doc=`.
+const PLAN_TABS: readonly PlanTab[] = ['plan', 'grid', 'drivers', 'changes', 'documents', 'methodology']
+function tabInQuery(): PlanTab | null {
+  const tab = String(route.query.tab || '')
+  if ((PLAN_TABS as readonly string[]).includes(tab)) return tab as PlanTab
+  return route.query.doc ? 'documents' : null
+}
+function openDocuments(docId?: string) {
+  activeTab.value = 'documents'
+  void router.push({ query: { ...route.query, tab: 'documents', doc: docId || undefined, page: undefined } })
+}
+watch(() => [route.query.tab, route.query.doc], () => {
+  const tab = tabInQuery()
+  if (tab && tab !== activeTab.value) activeTab.value = tab
+}, { immediate: true })
+function syncTabQuery(tab: PlanTab) {
+  const leaving = tab !== 'documents'
+  if (route.query.tab === tab && !(leaving && (route.query.doc || route.query.page))) return
+  void router.replace({
+    query: { ...route.query, tab, ...(leaving ? { doc: undefined, page: undefined } : {}) },
+  })
+}
+watch(activeTab, syncTabQuery)
+
+const railSections = computed<RailSection[]>(() => {
+  const entry = (id: PlanTab, label: string, icon: string, count?: number | null) => ({
+    // `destination` is the audit workspace's; `railRoute` below opens the plan's tab instead.
+    id, label, icon, count: count || null, link: { destination: 'record' as const, state: { tab: id } },
+  })
+  return [
+    {
+      id: 'workpapers',
+      label: 'Annual plan',
+      entries: [
+        entry('plan', 'Plan', 'aw-icon aw-icon-calendar-check', dashboard.value?.headline.planned_lines ?? assessment.value?.summary.planned_lines),
+        entry('grid', 'Assessment', 'aw-icon aw-icon-table', assessment.value?.summary.in_scope_units),
+        entry('drivers', 'Top-down', 'aw-icon aw-icon-trending-up', assessment.value?.drivers?.length),
+        entry('changes', 'Changes', 'aw-icon aw-icon-history', changes.value.length),
+      ],
+    },
+    { id: 'sources', label: 'Sources', entries: [entry('documents', 'Documents', 'aw-icon aw-icon-file-text', workspaceDocs.value.length)] },
+    { id: 'toolkit', label: 'Toolkit & setup', entries: [entry('methodology', 'Methodology', 'aw-icon aw-icon-sliders-horizontal')] },
+  ]
+})
+function railRoute(link: RailLink) {
+  return { path: route.path, query: { tab: link.state?.tab } }
+}
+
+async function onDocumentsChanged() {
+  await loadDocuments()
+  agent.value.invalidateWorkspace()
+}
 const agent = computed(() => useAgentRun(props.id))
 const assistantOpen = computed(() => agent.value.state.panelMode !== 'closed')
 const pageCovered = computed(() => agent.value.state.panelMode === 'expanded')
@@ -65,9 +121,7 @@ const assistantLive = computed(() => agent.value.isActive.value)
 const hasShellActions = ref(false)
 
 // Documents dialog
-const showDocuments = ref(false)
 const uploadingDocs = ref(false)
-const deletingDocId = ref<string | null>(null)
 const docFileInput = ref<HTMLInputElement | null>(null)
 const methPayload = ref<PlanMethodologyPayload>({
   methodology: null,
@@ -216,13 +270,16 @@ async function loadWorkspace() {
         : list.assessments[0].year
       selectedYear.value = keep
       await loadAssessment(keep)
-      activeTab.value = defaultTabForStage(meth.methodology, assessment.value)
+      activeTab.value = tabInQuery() ?? defaultTabForStage(meth.methodology, assessment.value)
     } else {
       selectedYear.value = null
       assessment.value = null
       dashboard.value = null
       activeTab.value = 'grid'
     }
+    // Loading picks the section; when it is the one already set, nothing
+    // changed, so the rail would mark none without this.
+    syncTabQuery(activeTab.value)
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Failed to load audit plan', detail: String(error), life: 5000 })
   } finally {
@@ -280,30 +337,6 @@ async function onDocumentsPicked(event: Event) {
   } finally {
     uploadingDocs.value = false
   }
-}
-
-function deleteDocument(doc: PlanWorkspaceDoc) {
-  confirm.require({
-    header: 'Remove document',
-    message: `Remove "${doc.title}"? Drivers that cite it will keep a reference to a document that is gone.`,
-    icon: 'aw-icon aw-icon-triangle-alert',
-    acceptProps: { label: 'Remove', severity: 'danger' },
-    rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
-    accept: async () => {
-      deletingDocId.value = doc.id
-      try {
-        await api.del(`/api/workspaces/${props.id}/documents/${doc.id}`)
-        await useAssistantChat(props.id).removeDocument(doc.id)
-        await loadDocuments()
-        agent.value.invalidateWorkspace()
-        toast.add({ severity: 'info', summary: 'Document removed', life: 2500 })
-      } catch (error) {
-        toast.add({ severity: 'error', summary: 'Could not remove document', detail: String(error), life: 5000 })
-      } finally {
-        deletingDocId.value = null
-      }
-    },
-  })
 }
 
 async function refreshAll() {
@@ -570,7 +603,16 @@ onUnmounted(() => {
     </Teleport>
 
     <div class="plan-workspace-stage">
-      <div class="plan-scroll" :inert="pageCovered">
+      <BinderRail
+        v-if="workspace"
+        :workspace="workspace"
+        :sections="railSections"
+        :route-for="railRoute"
+        label="Audit plan"
+      />
+      <!-- Documents is the audit workspace's page, which scrolls inside its own
+           panes; it is given this box's height, as the workbench gives it. -->
+      <div class="plan-scroll" :class="{ 'plan-scroll--fill': activeTab === 'documents' }" :inert="pageCovered">
         <div class="plan-page">
           <div class="plan-topbar">
             <div class="plan-topbar__left">
@@ -614,14 +656,6 @@ onUnmounted(() => {
                 icon="aw-icon aw-icon-plus"
                 size="small"
                 @click="openNewYearDialog"
-              />
-              <Button
-                :label="workspaceDocs.length ? `Documents (${workspaceDocs.length})` : 'Documents'"
-                icon="aw-icon aw-icon-file-text"
-                size="small"
-                severity="secondary"
-                outlined
-                @click="showDocuments = true"
               />
               <Button
                 label="Import .xlsx"
@@ -674,67 +708,18 @@ onUnmounted(() => {
       </div>
     </Message>
 
-    <div class="plan-tabs">
-      <button
-        type="button"
-        data-tab="plan"
-        class="plan-tab"
-        :class="{ 'plan-tab--active': activeTab === 'plan' }"
-        @click="activeTab = 'plan'"
-      >
-        Plan
-        <span v-if="dashboard" class="tab-count">
-          {{ dashboard.headline.completed_total }}/{{ dashboard.headline.planned_lines }}
-        </span>
-        <span v-else-if="assessment" class="tab-count">{{ assessment.summary.planned_lines }}</span>
-      </button>
-      <button
-        type="button"
-        data-tab="grid"
-        class="plan-tab"
-        :class="{ 'plan-tab--active': activeTab === 'grid' }"
-        @click="activeTab = 'grid'"
-      >
-        Assessment
-        <span v-if="assessment?.summary.in_scope_units" class="tab-count">{{ assessment.summary.in_scope_units }}</span>
-      </button>
-      <button
-        type="button"
-        data-tab="drivers"
-        class="plan-tab"
-        :class="{ 'plan-tab--active': activeTab === 'drivers' }"
-        @click="activeTab = 'drivers'"
-      >
-        Top-down
-        <span v-if="assessment?.drivers?.length" class="tab-count">{{ assessment.drivers.length }}</span>
-      </button>
-      <button
-        type="button"
-        data-tab="methodology"
-        class="plan-tab"
-        :class="{ 'plan-tab--active': activeTab === 'methodology' }"
-        @click="activeTab = 'methodology'"
-      >
-        Methodology
-        <span v-if="methPayload.methodology?.version" class="tab-count">v{{ methPayload.methodology.version }}</span>
-      </button>
-      <button
-        type="button"
-        data-tab="changes"
-        class="plan-tab"
-        :class="{ 'plan-tab--active': activeTab === 'changes' }"
-        @click="activeTab = 'changes'"
-      >
-        Changes
-        <span v-if="changes.length" class="tab-count">{{ changes.length }}</span>
-      </button>
-    </div>
-
     <div v-if="loading" class="plan-loading">Loading…</div>
 
     <div v-else class="plan-body">
+      <DocumentsTab
+        v-if="activeTab === 'documents' && workspace"
+        :workspace="workspace"
+        @changed="onDocumentsChanged"
+        @import-requested="docFileInput?.click()"
+      />
+
       <PlanMethodologyPanel
-        v-if="activeTab === 'methodology'"
+        v-else-if="activeTab === 'methodology'"
         :workspace-id="id"
         :payload="methPayload"
         @saved="refreshAll"
@@ -777,6 +762,7 @@ onUnmounted(() => {
         :assessment="assessment"
         :documents="workspaceDocs"
         @updated="onAssessmentUpdated"
+        @open-document="openDocuments"
       />
 
       <PlanLinesPanel
@@ -1010,69 +996,14 @@ onUnmounted(() => {
     </Dialog>
 
     <!-- Workspace documents dialog -->
-    <Dialog v-model:visible="showDocuments" header="Plan documents" modal :style="{ width: '36rem' }">
-      <div class="dialog-form">
-        <p class="dialog-hint">
-          Upload strategy decks, board packs, regulatory updates, or prior audit reports. Uploaded documents can be attached in the assistant or cited on top-down drivers.
-        </p>
-        <div class="docs-upload-bar">
-          <input
-            ref="docFileInput"
-            type="file"
-            multiple
-            accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.md,.pptx"
-            class="sr-only-input"
-            @change="onDocumentsPicked"
-          />
-          <Button
-            label="Upload documents"
-            icon="aw-icon aw-icon-upload"
-            size="small"
-            :loading="uploadingDocs"
-            @click="docFileInput?.click()"
-          />
-          <span class="dialog-hint">{{ workspaceDocs.length }} document{{ workspaceDocs.length === 1 ? '' : 's' }} uploaded</span>
-        </div>
-
-        <div v-if="workspaceDocs.length" class="docs-list">
-          <div v-for="doc in workspaceDocs" :key="doc.id" class="doc-row">
-            <i class="aw-icon aw-icon-file doc-row__icon" aria-hidden="true" />
-            <div class="doc-row__info">
-              <strong class="doc-row__title">{{ doc.title }}</strong>
-              <span class="doc-row__meta">
-                {{ doc.pages ? `${doc.pages} page${doc.pages === 1 ? '' : 's'}` : 'Document' }}
-              </span>
-            </div>
-            <Tag
-              v-if="doc.text_state"
-              :value="sentenceCase(doc.text_state.replaceAll('_', ' '))"
-              :severity="doc.text_state === 'extracted' ? 'success' : doc.text_state === 'failed' ? 'danger' : 'warn'"
-            />
-            <Button
-              icon="aw-icon aw-icon-trash-2"
-              size="small"
-              severity="danger"
-              text
-              :aria-label="`Remove ${doc.title}`"
-              :loading="deletingDocId === doc.id"
-              @click="deleteDocument(doc)"
-            />
-          </div>
-        </div>
-        <p v-else class="docs-empty">No documents uploaded yet.</p>
-      </div>
-      <template #footer>
-        <Button label="Close" severity="secondary" outlined @click="showDocuments = false" />
-        <Button
-          v-if="workspaceDocs.length"
-          label="Open assistant"
-          icon="aw-icon aw-icon-sparkles"
-          severity="secondary"
-          outlined
-          @click="showDocuments = false; agent.openPanel()"
-        />
-      </template>
-    </Dialog>
+    <input
+      ref="docFileInput"
+      type="file"
+      multiple
+      accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.md,.pptx"
+      class="sr-only-input"
+      @change="onDocumentsPicked"
+    />
         </div>
       </div>
       <AssistantPanel v-if="workspace" :workspace="workspace" />
@@ -1105,6 +1036,30 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* The page fills the box at least, so the Documents page below gets the
+   height left under the header; on a short window it keeps its own minimum
+   and this box scrolls. */
+.plan-scroll--fill {
+  display: flex;
+  flex-direction: column;
+}
+.plan-scroll--fill > .plan-page {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 1rem;
+}
+.plan-scroll--fill .plan-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.plan-scroll--fill .plan-body > .documents-tab {
+  flex: 1 1 0;
+  height: auto;
 }
 
 .plan-page {
@@ -1181,49 +1136,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 1rem;
   width: 100%;
-}
-
-.plan-tabs {
-  display: flex;
-  gap: 0.25rem;
-  margin-top: 0.9rem;
-  border-bottom: 1px solid var(--aw-border);
-}
-
-.plan-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.55rem 0.9rem;
-  border: none;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--aw-muted);
-  font: inherit;
-  font-size: var(--aw-text-sm);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.plan-tab:hover {
-  color: var(--aw-ink);
-}
-
-.plan-tab--active {
-  color: var(--aw-teal);
-  border-bottom-color: var(--aw-teal);
-}
-
-.tab-count {
-  padding: 0.05rem 0.4rem;
-  border-radius: 999px;
-  background: var(--aw-raised);
-  font-size: var(--aw-text-xs);
-}
-
-.plan-loading {
-  padding: 2rem;
-  color: var(--aw-muted);
 }
 
 .plan-body {
@@ -1359,6 +1271,21 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
+}
+
+.doc-row__open {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--aw-teal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.doc-row__open:hover {
+  text-decoration: underline;
 }
 
 .doc-row__title {

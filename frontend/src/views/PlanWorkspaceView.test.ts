@@ -3,15 +3,44 @@ import { flushPromises, mount } from '@vue/test-utils'
 import PrimeVue from 'primevue/config'
 import ConfirmationService from 'primevue/confirmationservice'
 import ToastService from 'primevue/toastservice'
+import { defineComponent, h, reactive } from 'vue'
 
 import PlanWorkspaceView from './PlanWorkspaceView.vue'
 import { api } from '../api'
 import type { PlanAssessment, PlanMethodologyPayload } from '../planTypes'
+import type { RailSection } from '../components/shell/binderRail'
 
+// The plan keeps its section in `?tab=`; the route is reactive so the page
+// follows a navigation the way it does under the real router.
+const mockRoute = reactive({ fullPath: '/plan/ws_plan1', path: '/plan/ws_plan1', query: {} as Record<string, string> })
+function navigate(to: { query?: Record<string, unknown> }) {
+  mockRoute.query = Object.fromEntries(
+    Object.entries(to.query ?? {}).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]),
+  )
+  return Promise.resolve()
+}
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
-  useRoute: () => ({ fullPath: '/plan/ws_plan1', path: '/plan/ws_plan1', query: {} }),
+  useRouter: () => ({ push: navigate, replace: navigate }),
+  useRoute: () => mockRoute,
 }))
+
+/** The rail, reduced to a button per section that navigates as its row does. */
+const RailStub = defineComponent({
+  props: { sections: { type: Array as () => RailSection[], default: () => [] }, routeFor: { type: Function, required: true } },
+  setup(props) {
+    return () => h('nav', props.sections.flatMap(section => section.entries.map(entry =>
+      h('button', {
+        'data-tab': entry.id,
+        class: { 'plan-tab--active': mockRoute.query.tab === entry.id },
+        onClick: () => navigate(props.routeFor(entry.link)),
+      }, entry.label))))
+  },
+})
+const globalMount = {
+  plugins: [PrimeVue, ConfirmationService, ToastService],
+  directives: { tooltip: {} },
+  stubs: { BinderRail: RailStub },
+}
 
 const SAMPLE_METH: PlanMethodologyPayload = {
   methodology: {
@@ -133,6 +162,7 @@ const SAMPLE_ASSESSMENT: PlanAssessment = {
 
 describe('PlanWorkspaceView', () => {
   beforeEach(() => {
+    mockRoute.query = {}
     vi.restoreAllMocks()
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -229,7 +259,7 @@ describe('PlanWorkspaceView', () => {
 
     const wrapper = mount(PlanWorkspaceView, {
       props: { id: 'ws_plan1' },
-      global: { plugins: [PrimeVue, ConfirmationService, ToastService], directives: { tooltip: {} } },
+      global: globalMount,
     })
     await flushPromises()
 
@@ -296,7 +326,7 @@ describe('PlanWorkspaceView', () => {
     })
     const w1 = mount(PlanWorkspaceView, {
       props: { id: 'ws_empty' },
-      global: { plugins: [PrimeVue, ConfirmationService, ToastService], directives: { tooltip: {} } },
+      global: globalMount,
     })
     await flushPromises()
     expect(w1.find('button[data-tab="methodology"]').classes()).toContain('plan-tab--active')
@@ -324,9 +354,10 @@ describe('PlanWorkspaceView', () => {
       if (url.startsWith('/api/workspaces/ws_nounits/assistant/')) return { chats: [] }
       throw new Error(`Unexpected GET ${url}`)
     })
+    mockRoute.query = {} // another workspace opens on its own URL
     const w2 = mount(PlanWorkspaceView, {
       props: { id: 'ws_nounits' },
-      global: { plugins: [PrimeVue, ConfirmationService, ToastService], directives: { tooltip: {} } },
+      global: globalMount,
     })
     await flushPromises()
     expect(w2.find('button[data-tab="grid"]').classes()).toContain('plan-tab--active')
