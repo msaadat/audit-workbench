@@ -365,6 +365,8 @@ export interface PlanAssessment {
   active_scenario_id: string | null
   cycle_years: Record<string, number>
   changed_cells: Record<string, string[]>
+  /** Each unit's final rating in the year this one follows; null when none. */
+  prior_year?: { year: number; ratings: Record<string, string | null> } | null
 }
 
 export interface PlanAssessmentListItem {

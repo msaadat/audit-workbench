@@ -405,7 +405,37 @@ def get_assessment(
         "active_scenario_id": computed["active_scenario_id"],
         "cycle_years": computed["cycle_years"],
         "changed_cells": _changed_cells_map(workspace, year),
+        "prior_year": _prior_year_ratings(workspace, raw),
     }
+
+
+def _prior_year_ratings(workspace: Workspace, raw: dict) -> dict | None:
+    """Each unit's final rating in the year this one follows, for "moved since".
+
+    The year it was carried from, else the calendar year before. Its ratings
+    are ids of that year's methodology; a reader compares them by the current
+    one's order and shows an id it does not know as text. None when no earlier
+    assessment exists or it cannot be computed.
+    """
+
+    year = int(raw["year"])
+    prior = raw.get("carried_from_year")
+    candidates = [int(prior)] if prior else []
+    if year - 1 not in candidates:
+        candidates.append(year - 1)
+    for candidate in candidates:
+        try:
+            prior_raw = _load_raw(workspace, candidate)
+            computed = engine.compute_assessment(_methodology_for(workspace, prior_raw), prior_raw)
+        except (WorkspaceError, KeyError, TypeError, ValueError):
+            continue
+        return {
+            "year": candidate,
+            "ratings": {
+                str(unit["id"]): unit.get("final_rating") for unit in computed["units"]
+            },
+        }
+    return None
 
 
 def list_changes(
