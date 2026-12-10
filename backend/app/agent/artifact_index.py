@@ -80,28 +80,18 @@ def build(workspace: Workspace) -> dict:
 
     The entries are shared with later callers: read them, never change them.
     """
-    if workspace.has_unsaved_changes():
-        return _build(workspace)
-    try:
-        reusable = skills.reusable_root(workspace)
-    except Exception:
-        # A workspace outside the registry's layout has no home to sign.
-        return _build(workspace)
-    root = workspace.root
-
-    def draw() -> tuple[int, dict]:
-        fresh = Workspace(root)
-        return fresh.revision, _build(fresh)
-
-    revision, index = projection_cache.cached(
-        root, "artifact_index", draw, also=(reusable,)
+    index = projection_cache.cached_for_workspace(
+        workspace, "artifact_index", lambda current: _build(current)
     )
-    if revision != workspace.revision:
-        return _build(workspace)
     return {"revision": index["revision"], "entries": list(index["entries"])}
 
 
 def _build(workspace: Workspace) -> dict:
+    with doc_tests.request_cache_scope():
+        return _build_entries(workspace)
+
+
+def _build_entries(workspace: Workspace) -> dict:
     entries: list[dict] = []
     planning = workspace.planning
     entries.append(_entry("planning", "apm", "Audit planning memorandum", planning,

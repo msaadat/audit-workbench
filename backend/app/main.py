@@ -8,8 +8,11 @@ instead and proxies /api here.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 import re
+import threading
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -127,8 +130,41 @@ def _expected_revision(request: Request) -> int | None:
         raise WorkspaceError("The workspace revision header must be an integer ETag.") from error
 
 
+def _prewarm_runtime() -> None:
+    """Warm heavy optional ML/document imports in the background on server start.
+
+    CLI scripts, sandbox children, and unit tests avoid paying this at import
+    time, while the running API server warms them once so the first workspace
+    or chat open does not stall on module imports or ONNX model loading.
+    """
+    from . import documents, embedding
+
+    for loader in (
+        embedding.get_backend,
+        documents._load_pymupdf4llm,
+        documents._load_markitdown,
+    ):
+        try:
+            loader()
+        except Exception:
+            pass
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="Audit Workbench")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if (
+            not os.environ.get("PYTEST_CURRENT_TEST")
+            and not os.environ.get("WORKBENCH_DISABLE_PREWARM")
+        ):
+            threading.Thread(
+                target=_prewarm_runtime,
+                name="runtime-prewarm",
+                daemon=True,
+            ).start()
+        yield
+
+    app = FastAPI(title="Audit Workbench", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,

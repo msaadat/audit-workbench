@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from app import projection_cache, skills, workspaces
+from app import engagement_files, main, projection_cache, sign_off, skills, workspaces
 from app.agent import artifact_index
 
 from test_skills import CHECKLIST_MD, CHECKLIST_SCHEMA
@@ -106,3 +106,59 @@ def test_a_save_leaves_the_instance_clean(workspace_with_data):
     assert ws.has_unsaved_changes()
     ws.save()
     assert not ws.has_unsaved_changes()
+
+
+def test_files_tree_and_sign_off_queue_reuse_projection_cache(workspace_with_data, monkeypatch):
+    root = workspace_with_data.root
+    tree_calls: list[int] = []
+    real_tree = engagement_files._tree
+    monkeypatch.setattr(
+        engagement_files,
+        "_tree",
+        lambda ws: (tree_calls.append(ws.revision), real_tree(ws))[1],
+    )
+    queue_calls: list[int] = []
+    real_queue = sign_off._queue
+    monkeypatch.setattr(
+        sign_off,
+        "_queue",
+        lambda ws: (queue_calls.append(ws.revision), real_queue(ws))[1],
+    )
+
+    first_tree = engagement_files.tree(workspaces.Workspace(root))
+    second_tree = engagement_files.tree(workspaces.Workspace(root))
+    first_queue = sign_off.queue(workspaces.Workspace(root))
+    second_queue = sign_off.queue(workspaces.Workspace(root))
+
+    assert first_tree == second_tree
+    assert first_queue == second_queue
+    assert len(tree_calls) == 1
+    assert len(queue_calls) == 1
+
+    # Reusable skills sit outside the workspace root and still invalidate both.
+    skills.save_skill(
+        workspaces.Workspace(root),
+        skill_md=CHECKLIST_MD,
+        schema=CHECKLIST_SCHEMA,
+        scope="reusable",
+    )
+    engagement_files.tree(workspaces.Workspace(root))
+    sign_off.queue(workspaces.Workspace(root))
+    assert len(tree_calls) == 2
+    assert len(queue_calls) == 2
+
+
+def test_prewarm_runtime_warms_optional_loaders_and_tolerates_errors(monkeypatch):
+    from app import documents, embedding
+
+    called: list[str] = []
+    monkeypatch.setattr(embedding, "get_backend", lambda: called.append("embedding"))
+    monkeypatch.setattr(
+        documents,
+        "_load_pymupdf4llm",
+        lambda: (_ for _ in ()).throw(RuntimeError("missing pymupdf")),
+    )
+    monkeypatch.setattr(documents, "_load_markitdown", lambda: called.append("markitdown"))
+
+    main._prewarm_runtime()
+    assert called == ["embedding", "markitdown"]

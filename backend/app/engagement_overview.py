@@ -29,6 +29,7 @@ from . import (
     analysis_memos,
     control_gaps,
     criteria,
+    doc_tests,
     engagement_record,
     finding_consolidation,
     rcm_files,
@@ -138,6 +139,12 @@ def _criteria_row(file_id: str, title: str, kind: str, items: list[criteria.Item
 
 def overview(workspace: Workspace) -> dict:
     """Overview's status: who needs a person, then each heading in rail order."""
+
+    with doc_tests.request_cache_scope():
+        return _overview(workspace)
+
+
+def _overview(workspace: Workspace) -> dict:
 
     readiness = _readiness(workspace)
     planning = workspace.planning or {}

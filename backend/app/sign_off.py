@@ -52,7 +52,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from . import artifact_provenance
+from . import artifact_provenance, doc_tests, projection_cache
 from .document_analysis import AnalysisConflict
 from .artifact_hashes import canonical_sha1, material_projection, rcm_material_projection
 from .workspaces import Workspace, WorkspaceError, _editor_id
@@ -528,6 +528,18 @@ def queue(workspace: Workspace) -> dict:
     act would refuse. Nothing here signs: each item is signed through
     :func:`sign`, its own kind's act.
     """
+
+    return projection_cache.cached_for_workspace(
+        workspace, "sign_off_queue", lambda current: _queue(current)
+    )
+
+
+def _queue(workspace: Workspace) -> dict:
+    with doc_tests.request_cache_scope():
+        return _compute_queue(workspace)
+
+
+def _compute_queue(workspace: Workspace) -> dict:
 
     from . import findings
     from .agent import artifact_index

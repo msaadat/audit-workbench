@@ -34,7 +34,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 
-from . import artifact_currency, artifact_kinds
+from . import artifact_currency, artifact_kinds, projection_cache
 from .workspaces import Workspace, WorkspaceError
 
 DEFAULT_INSTANCE = "default"
@@ -284,6 +284,13 @@ def tree(workspace: Workspace) -> dict:
     its sign-off, so the view shows what awaits a person without opening
     anything.
     """
+
+    return projection_cache.cached_for_workspace(
+        workspace, "files_tree", lambda current: _tree(current)
+    )
+
+
+def _tree(workspace: Workspace) -> dict:
 
     from . import finding_consolidation, free_files, requirement_registers, sign_off
 

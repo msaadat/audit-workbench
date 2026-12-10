@@ -27,7 +27,10 @@ import os
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, Iterable, TypeVar
+from typing import TYPE_CHECKING, Callable, Iterable, TypeVar
+
+if TYPE_CHECKING:
+    from .workspaces import Workspace
 
 T = TypeVar("T")
 
@@ -128,6 +131,39 @@ def cached(
             while len(_entries) > MAX_ENTRIES:
                 _entries.popitem(last=False)
         return value
+
+
+def cached_for_workspace(
+    workspace: "Workspace",
+    name: str,
+    compute: Callable[["Workspace"], T],
+) -> T:
+    """``compute(workspace)`` kept between calls while nothing it reads moves.
+
+    Shared contract for projections that depend on files under the workspace
+    and the auditor's reusable skills: bypasses the cache when ``workspace``
+    has unsaved changes, falls outside the registry layout, or is at a
+    revision behind/ahead of disk.
+    """
+    if workspace.has_unsaved_changes():
+        return compute(workspace)
+    from . import skills
+    from .workspaces import Workspace
+
+    try:
+        reusable = skills.reusable_root(workspace)
+    except Exception:
+        return compute(workspace)
+    root = workspace.root
+
+    def draw() -> tuple[int, T]:
+        fresh = Workspace(root)
+        return fresh.revision, compute(fresh)
+
+    revision, value = cached(root, name, draw, also=(reusable,))
+    if revision != workspace.revision:
+        return compute(workspace)
+    return value
 
 
 def clear() -> None:
