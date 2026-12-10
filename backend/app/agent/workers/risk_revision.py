@@ -89,7 +89,7 @@ Return ONE JSON object with this exact shape:
       "risk_factors": "What changed.",
       "assessment": "Internal audit's assessment/response.",
       "indicators": [{{"metric": "Branches", "prior": "1,482", "current": "1,818", "note": "+23%"}}],
-      "impacted_units": [{{"unit_id": "<existing unit id>", "impact": "Why this unit is affected"}}],
+      "impacted_units": [{{"unit_id": "<existing unit id>", "impact": "Why this unit is affected", "direction": "increased|decreased|unchanged"}}],
       "sources": ["<optional attached document id>"]
     }}
   ],
@@ -267,6 +267,12 @@ def validate_risk_revision(
             if uid not in units_by_id:
                 errors.append(
                     f"drivers[{idx}].impacted_units[{imp_idx}] names unknown unit '{uid}'."
+                )
+            direction = str(imp.get("direction") or "").strip().lower()
+            if direction and direction not in ("increased", "decreased", "unchanged"):
+                errors.append(
+                    f"drivers[{idx}].impacted_units[{imp_idx}].direction must be "
+                    "increased, decreased or unchanged."
                 )
         cited: list[str] = []
         for src in drv.get("sources") or []:

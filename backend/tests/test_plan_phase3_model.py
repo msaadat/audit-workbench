@@ -101,7 +101,7 @@ def test_top_down_drivers_crud_and_lock_enforcement():
             "risk_factors": "Branch network expanded by ~23%.",
             "assessment": "Prioritize Engineering & Projects and Procurement in 2026.",
             "indicators": [{"metric": "Branches", "prior": "1,482", "current": "1,818", "note": "+22.7%"}],
-            "impacted_units": [{"unit_id": "u_epd", "impact": "Higher branch buildout volume"}],
+            "impacted_units": [{"unit_id": "u_epd", "impact": "Higher branch buildout volume", "direction": "up"}],
             "sources": [doc_id],
         },
     )
@@ -111,6 +111,15 @@ def test_top_down_drivers_crud_and_lock_enforcement():
     drv_id = drivers[0]["id"]
     assert drivers[0]["indicators"][0]["current"] == "1,818"
     assert drivers[0]["sources"] == [doc_id]
+    # Which way the unit's risk moved; an alias is stored as its word.
+    assert drivers[0]["impacted_units"][0]["direction"] == "increased"
+    assert (
+        client.post(
+            f"/api/plan/{ws.id}/assessments/2026/drivers",
+            json={"area": "Bad", "impacted_units": [{"unit_id": "u_epd", "direction": "sideways"}]},
+        ).status_code
+        == 400
+    )
 
     # Unknown unit or document is refused
     assert (

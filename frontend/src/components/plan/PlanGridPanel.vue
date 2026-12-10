@@ -7,6 +7,7 @@ import Dialog from 'primevue/dialog'
 import Drawer from 'primevue/drawer'
 import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
+import Popover from 'primevue/popover'
 import Select from 'primevue/select'
 import Tag from 'primevue/tag'
 import Textarea from 'primevue/textarea'
@@ -15,6 +16,8 @@ import { api } from '../../api'
 import type { PlanAssessment, PlanComputedUnit, PlanFactor } from '../../planTypes'
 import PlanUniverseGlance from './PlanUniverseGlance.vue'
 import { ratingTones, toneStyle } from './planTones'
+import { impactsByUnit, netDirection, type UnitDriverImpact } from './planDirections'
+import PlanDirectionBadge from './PlanDirectionBadge.vue'
 
 const props = defineProps<{
   workspaceId: string
@@ -23,6 +26,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   updated: [assessment: PlanAssessment]
+  'open-drivers': []
 }>()
 
 const toast = useToast()
@@ -242,6 +246,37 @@ function toggleRowGroup(bg: string) {
     ...collapsedRowGroups.value,
     [bg]: !collapsedRowGroups.value[bg],
   }
+}
+
+// --- Top-down drivers bearing on each unit ---
+// A unit a driver names gets a mark in the Top-down column; the mark opens
+// the drivers so the auditor can judge whether its factor scores, and so its
+// inherent rating, should move.
+const unitImpacts = computed(() => impactsByUnit(props.assessment.drivers))
+function impactsFor(unitId: string): UnitDriverImpact[] {
+  return unitImpacts.value.get(unitId) ?? []
+}
+const driversPopover = ref<InstanceType<typeof Popover> | null>(null)
+const popoverUnit = ref<PlanComputedUnit | null>(null)
+function showDrivers(event: Event, unit: PlanComputedUnit) {
+  const target = event.currentTarget as HTMLElement
+  // The same unit again closes it; another unit moves it there.
+  if (popoverUnit.value?.id === unit.id) {
+    driversPopover.value?.hide()
+    return
+  }
+  driversPopover.value?.hide()
+  popoverUnit.value = unit
+  setTimeout(() => driversPopover.value?.show(event, target), 0)
+}
+function adjustFromPopover() {
+  const unit = popoverUnit.value
+  driversPopover.value?.hide()
+  if (unit) openUnitDrawer(unit)
+}
+function openDriversTab() {
+  driversPopover.value?.hide()
+  emit('open-drivers')
 }
 
 // --- Quick-edit Unit Drawer ---
@@ -543,6 +578,7 @@ async function deleteUnit(unit: PlanComputedUnit) {
             <!-- Tier 1: Group super-header when any factor group is expanded -->
             <tr v-if="anyGroupExpanded" class="super-header">
               <th class="sticky-col" />
+              <th />
               <template v-for="g in groups" :key="`super-${g.id}`">
                 <th
                   v-if="isGroupExpanded(g.id)"
@@ -562,6 +598,7 @@ async function deleteUnit(unit: PlanComputedUnit) {
             <!-- Tier 2: Column headers -->
             <tr>
               <th class="sticky-col">Unit / Engagement</th>
+              <th class="computed-hdr topdown-hdr" title="Top-down drivers bearing on the unit">Top-down</th>
               <template v-for="g in groups" :key="`hdr-${g.id}`">
                 <template v-if="isGroupExpanded(g.id)">
                   <th
@@ -601,7 +638,7 @@ async function deleteUnit(unit: PlanComputedUnit) {
           <tbody>
             <tr v-if="!filteredUnits.length">
               <td
-                :colspan="totalDynamicCols + (assessment.methodology.score_formula ? 1 : 0) + 6"
+                :colspan="totalDynamicCols + (assessment.methodology.score_formula ? 1 : 0) + 7"
                 class="empty-row"
               >
                 No units match. Click <strong>Add unit</strong> or import an Excel workbook.
@@ -611,7 +648,7 @@ async function deleteUnit(unit: PlanComputedUnit) {
             <template v-for="bucket in groupedRows" :key="bucket.businessGroup">
               <!-- Collapsible Business Group Divider Row -->
               <tr class="group-divider-row" @click="toggleRowGroup(bucket.businessGroup)">
-                <td :colspan="totalDynamicCols + (assessment.methodology.score_formula ? 1 : 0) + 6">
+                <td :colspan="totalDynamicCols + (assessment.methodology.score_formula ? 1 : 0) + 7">
                   <div class="group-divider">
                     <i
                       class="aw-icon"
@@ -653,6 +690,19 @@ async function deleteUnit(unit: PlanComputedUnit) {
                       <span v-if="unit.engagement && unit.engagement !== unit.name" class="unit-meta">
                         {{ unit.engagement }}
                       </span>
+                    </button>
+                  </td>
+
+                  <td class="center-cell topdown-cell">
+                    <button
+                      v-if="impactsFor(unit.id).length"
+                      type="button"
+                      class="topdown-btn"
+                      :aria-label="`${impactsFor(unit.id).length} top-down driver${impactsFor(unit.id).length === 1 ? ' bears' : 's bear'} on ${unit.name}`"
+                      @click="showDrivers($event, unit)"
+                    >
+                      <PlanDirectionBadge :meta="netDirection(impactsFor(unit.id))" compact />
+                      <small v-if="impactsFor(unit.id).length > 1" class="topdown-count">{{ impactsFor(unit.id).length }}</small>
                     </button>
                   </td>
 
@@ -757,6 +807,39 @@ async function deleteUnit(unit: PlanComputedUnit) {
       </div>
     </template>
 
+    <!-- Top-down drivers bearing on one unit -->
+    <Popover ref="driversPopover" @hide="popoverUnit = null">
+      <div v-if="popoverUnit" class="drivers-pop">
+        <div class="drivers-pop__head">
+          <strong>{{ popoverUnit.name }}</strong>
+          <span v-if="popoverUnit.final_rating" class="rating-pill" :style="ratingPillStyle(popoverUnit.final_rating)">
+            {{ popoverUnit.final_rating }}
+          </span>
+        </div>
+        <ul class="drivers-pop__list">
+          <li v-for="imp in impactsFor(popoverUnit.id)" :key="imp.driverId" class="drivers-pop__item">
+            <div class="drivers-pop__area">
+              <PlanDirectionBadge :direction="imp.direction" />
+              <strong>{{ imp.area }}</strong>
+            </div>
+            <p v-if="imp.impact" class="drivers-pop__impact">{{ imp.impact }}</p>
+            <p v-if="imp.riskFactors" class="drivers-pop__factors">{{ imp.riskFactors }}</p>
+          </li>
+        </ul>
+        <div class="drivers-pop__actions">
+          <Button label="View drivers" severity="secondary" text size="small" @click="openDriversTab" />
+          <Button
+            label="Adjust scores"
+            icon="aw-icon aw-icon-sliders-horizontal"
+            severity="secondary"
+            outlined
+            size="small"
+            @click="adjustFromPopover"
+          />
+        </div>
+      </div>
+    </Popover>
+
     <!-- Quick-edit Unit Score & History Drawer -->
     <Drawer
       v-model:visible="showDrawer"
@@ -798,6 +881,20 @@ async function deleteUnit(unit: PlanComputedUnit) {
               {{ coverageLabel(drawerUnit.coverage) }}
             </span>
           </div>
+        </div>
+
+        <!-- Top-down drivers, beside the scores they may move -->
+        <div v-if="impactsFor(drawerUnit.id).length" class="drawer-section">
+          <h4>Top-down drivers</h4>
+          <ul class="drivers-pop__list">
+            <li v-for="imp in impactsFor(drawerUnit.id)" :key="imp.driverId" class="drivers-pop__item">
+              <div class="drivers-pop__area">
+                <PlanDirectionBadge :direction="imp.direction" />
+                <strong>{{ imp.area }}</strong>
+              </div>
+              <p v-if="imp.impact" class="drivers-pop__impact">{{ imp.impact }}</p>
+            </li>
+          </ul>
         </div>
 
         <!-- Factor scores by group (with methodology guidance) -->
@@ -1476,6 +1573,98 @@ thead .sticky-col {
   align-items: center;
   gap: 0.45rem;
   margin-top: 0.2rem;
+}
+
+.topdown-cell {
+  width: 1%;
+}
+
+.topdown-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  border: none;
+  background: transparent;
+  padding: 0.1rem 0.2rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  color: var(--aw-ink-soft);
+}
+
+.topdown-btn:hover,
+.topdown-btn:focus-visible {
+  background: var(--aw-raised);
+}
+
+.topdown-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.drivers-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(24rem, 80vw);
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.drivers-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.drivers-pop__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.drivers-pop__item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--aw-border);
+}
+
+.drivers-pop__item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.drivers-pop__area {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  font-size: var(--aw-text-sm);
+}
+
+.drivers-pop__impact,
+.drivers-pop__factors {
+  margin: 0;
+  font-size: var(--aw-text-sm);
+  line-height: 1.4;
+}
+
+.drivers-pop__factors {
+  color: var(--aw-ink-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.drivers-pop__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
 }
 
 .drawer-section {

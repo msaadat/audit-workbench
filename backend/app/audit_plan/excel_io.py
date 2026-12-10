@@ -659,6 +659,11 @@ def _parse_assessment_sheets(
             assess = _clean_str(_col_get(row, "Assessment"))
             uid = _clean_str(_col_get(row, "Unit ID"))
             impact = _clean_str(_col_get(row, "Impact"))
+            try:
+                direction = store.normalize_direction(_clean_str(_col_get(row, "Direction")))
+            except WorkspaceError as error:
+                errors.append(_err(sname, idx, "Direction", str(error)))
+                continue
 
             if not did:
                 errors.append(_err(sname, idx, "Driver ID", "Driver ID is required."))
@@ -678,7 +683,7 @@ def _parse_assessment_sheets(
                 }
                 driver_order.append(did)
             if uid:
-                driver_map[did]["impacted_units"].append({"unit_id": uid, "impact": impact})
+                driver_map[did]["impacted_units"].append({"unit_id": uid, "impact": impact, "direction": direction})
         drivers = [driver_map[did] for did in driver_order]
 
     # 4. Plan lines sheet (manual Add and Defer rows)
@@ -1308,7 +1313,7 @@ def export_template_xlsx(workspace: Workspace, *, year: int | None = None) -> by
             ("Assessment", "Assessment year (required when importing data sheets) and optional as_of date."),
             ("Units", "One row per auditable unit. Put numeric factor scores under each Factor ID column. Computed totals/ratings are calculated automatically."),
             ("Audit history", "One row per (Unit ID, Year) audited, with Opinion and optional Engagement."),
-            ("Top-down", "Optional strategic/regulatory risk drivers and impacted Unit IDs (repeat driver fields on each row)."),
+            ("Top-down", "Optional strategic/regulatory risk drivers and impacted Unit IDs (repeat driver fields on each row). Direction: increased, decreased or unchanged."),
             ("Plan lines", "Optional manual plan additions (Action = Add) or deferrals (Action = Defer). Due risk-based lines are computed automatically."),
         ]
         for idx, (sname, desc) in enumerate(guide_rows, start=3):
@@ -1349,7 +1354,7 @@ def export_template_xlsx(workspace: Workspace, *, year: int | None = None) -> by
         ws_t = wb.add_worksheet("Top-down")
         ws_t.write_row(
             0, 0,
-            ["Driver ID", "Area", "Risk factors", "Assessment", "Unit ID", "Impact"],
+            ["Driver ID", "Area", "Risk factors", "Assessment", "Unit ID", "Impact", "Direction"],
             hdr_fmt,
         )
 
@@ -1462,7 +1467,7 @@ def export_assessment_xlsx(workspace: Workspace, year: int) -> bytes:
         ws = wb.add_worksheet("Top-down")
         ws.write_row(
             0, 0,
-            ["Driver ID", "Area", "Risk factors", "Assessment", "Unit ID", "Impact"],
+            ["Driver ID", "Area", "Risk factors", "Assessment", "Unit ID", "Impact", "Direction"],
             hdr_fmt,
         )
         r_idx = 1
@@ -1471,7 +1476,7 @@ def export_assessment_xlsx(workspace: Workspace, year: int) -> bytes:
             if not impacts:
                 ws.write_row(r_idx, 0, [
                     drv["id"], drv.get("area") or "", drv.get("risk_factors") or "",
-                    drv.get("assessment") or "", "", "",
+                    drv.get("assessment") or "", "", "", "",
                 ])
                 r_idx += 1
             else:
@@ -1479,6 +1484,7 @@ def export_assessment_xlsx(workspace: Workspace, year: int) -> bytes:
                     ws.write_row(r_idx, 0, [
                         drv["id"], drv.get("area") or "", drv.get("risk_factors") or "",
                         drv.get("assessment") or "", imp.get("unit_id") or "", imp.get("impact") or "",
+                        imp.get("direction") or "",
                     ])
                     r_idx += 1
 

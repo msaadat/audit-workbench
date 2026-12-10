@@ -754,6 +754,7 @@ onUnmounted(() => {
         :workspace-id="id"
         :assessment="assessment"
         @updated="onAssessmentUpdated"
+        @open-drivers="activeTab = 'drivers'"
       />
 
       <PlanDriversPanel

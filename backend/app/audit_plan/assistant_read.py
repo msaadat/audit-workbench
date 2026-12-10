@@ -345,9 +345,13 @@ def dispatch_plan_read(workspace: Workspace, name: str, args: dict | None = None
                 "id": d.get("id"),
                 "area": d.get("area"),
                 "risk_factors": d.get("risk_factors"),
-                "impact": next(
-                    (imp.get("impact") for imp in (d.get("impacted_units") or []) if str(imp.get("unit_id")) == uid),
-                    "",
+                **next(
+                    (
+                        {"impact": imp.get("impact") or "", "direction": imp.get("direction") or ""}
+                        for imp in (d.get("impacted_units") or [])
+                        if str(imp.get("unit_id")) == uid
+                    ),
+                    {"impact": "", "direction": ""},
                 ),
             }
             for d in assess["drivers"]

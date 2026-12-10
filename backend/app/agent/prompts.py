@@ -189,7 +189,8 @@ How to work:
     workspace document with dates and URLs.
   - Record the top-down driver via add_top_down_driver (or update_top_down_driver)
     with structured indicators ([{metric, prior, current, note, source}]),
-    impacted_units ([{unit_id, impact}]), sources ([<saved_document_id>]), and
+    impacted_units ([{unit_id, impact, direction}], direction being whether the
+    unit's risk increased, decreased or is unchanged), sources ([<saved_document_id>]), and
     external_sources ([{title, url, publisher, published_date, retrieved_at}]).
   - The driver is refused unless it cites a publication: a page you fetched in
     this request (a search snippet is not a source) or an uploaded document. The

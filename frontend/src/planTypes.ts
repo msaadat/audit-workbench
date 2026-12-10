@@ -220,9 +220,13 @@ export interface PlanDriverIndicator {
   source?: string
 }
 
+export type PlanDriverDirection = 'increased' | 'decreased' | 'unchanged'
+
 export interface PlanDriverImpact {
   unit_id: string
   impact: string
+  /** Which way the driver moves the unit's inherent risk; empty when not stated. */
+  direction?: PlanDriverDirection | ''
 }
 
 export interface PlanExternalSource {

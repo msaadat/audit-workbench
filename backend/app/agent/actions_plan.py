@@ -389,10 +389,15 @@ def _normalize_driver_impacted(workspace: Workspace, year: int, raw_items: Any) 
     for item in raw_items:
         if isinstance(item, dict):
             uid = _resolve_unit_id(workspace, year, str(item.get("unit_id") or ""))
-            out.append({**item, "unit_id": uid, "impact": str(item.get("impact") or "")})
+            out.append({
+                **item,
+                "unit_id": uid,
+                "impact": str(item.get("impact") or ""),
+                "direction": str(item.get("direction") or ""),
+            })
         elif str(item or "").strip():
             uid = _resolve_unit_id(workspace, year, str(item))
-            out.append({"unit_id": uid, "impact": ""})
+            out.append({"unit_id": uid, "impact": "", "direction": ""})
     return out
 
 
@@ -979,7 +984,7 @@ def register_all(registry: ActionRegistry) -> None:
     )
     _add(
         "add_top_down_driver",
-        "Add a top-down risk driver (area, risk_factors, assessment, indicators as [{metric, prior, current, note, source}], impacted_units as [{unit_id, impact}], workspace document sources, and external_sources as [{title, url, publisher?, published_date?, retrieved_at?}]). Refused unless it cites a fetched page or an uploaded document; each indicator's figures must appear in its source as stated.",
+        "Add a top-down risk driver (area, risk_factors, assessment, indicators as [{metric, prior, current, note, source}], impacted_units as [{unit_id, impact, direction}] where direction is increased, decreased or unchanged (the unit's inherent risk), workspace document sources, and external_sources as [{title, url, publisher?, published_date?, retrieved_at?}]). Refused unless it cites a fetched page or an uploaded document; each indicator's figures must appear in its source as stated.",
         "create",
         _exec_add_top_down_driver,
         required=("area",),

@@ -7,6 +7,7 @@ import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
 import MultiSelect from 'primevue/multiselect'
 import Select from 'primevue/select'
+import SelectButton from 'primevue/selectbutton'
 import Textarea from 'primevue/textarea'
 
 import { api } from '../../api'
@@ -17,6 +18,8 @@ import type {
   PlanDriverIndicator,
 } from '../../planTypes'
 import { ratingTones, toneStyle } from './planTones'
+import { DIRECTION_OPTIONS } from './planDirections'
+import PlanDirectionBadge from './PlanDirectionBadge.vue'
 
 const props = defineProps<{
   workspaceId: string
@@ -163,7 +166,7 @@ function removeIndicator(idx: number) {
 
 async function addImpact(unitId: string | null) {
   if (!unitId) return
-  form.value.impacted_units.push({ unit_id: unitId, impact: '' })
+  form.value.impacted_units.push({ unit_id: unitId, impact: '', direction: '' })
   unitToAdd.value = null
   await nextTick()
   const field = impactFields.get(unitId)
@@ -324,6 +327,7 @@ function deleteDriver(drv: PlanDriver) {
           <div class="section-label">Impacted units ({{ drv.impacted_units.length }})</div>
           <ul class="impact-list">
             <li v-for="imp in drv.impacted_units" :key="imp.unit_id">
+              <PlanDirectionBadge :direction="imp.direction" />
               <strong>{{ unitNameById[imp.unit_id] || imp.unit_id }}</strong>
               <span v-if="imp.impact"> — {{ imp.impact }}</span>
             </li>
@@ -488,6 +492,17 @@ function deleteDriver(drv: PlanDriver) {
                   @click="removeImpact(idx)"
                 />
               </div>
+              <div class="impact-row__direction">
+                <span class="impact-row__direction-label">Inherent risk</span>
+                <SelectButton
+                  v-model="imp.direction"
+                  :options="DIRECTION_OPTIONS"
+                  option-label="label"
+                  option-value="value"
+                  size="small"
+                  :aria-label="`Risk direction for ${unitNameById[imp.unit_id] || imp.unit_id}`"
+                />
+              </div>
               <Textarea
                 :ref="el => setImpactField(imp.unit_id, el)"
                 v-model="imp.impact"
@@ -621,8 +636,29 @@ function deleteDriver(drv: PlanDriver) {
 
 .impact-list {
   margin: 0;
-  padding-left: 1.1rem;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
   font-size: var(--aw-text-sm);
+}
+
+.impact-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.impact-row__direction {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--aw-text-sm);
+}
+
+.impact-row__direction-label {
+  color: var(--aw-ink-soft);
 }
 
 .driver-sources {

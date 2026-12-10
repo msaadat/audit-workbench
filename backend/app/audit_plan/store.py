@@ -1739,6 +1739,26 @@ def _normalize_indicators(raw_indicators: Any) -> list[dict]:
     return out
 
 
+#: Which way a top-down driver moves a unit's risk. Empty means not stated
+#: (drivers written before the field existed).
+IMPACT_DIRECTIONS = ("increased", "decreased", "unchanged")
+_DIRECTION_ALIASES = {
+    "increase": "increased", "up": "increased", "higher": "increased",
+    "decrease": "decreased", "down": "decreased", "lower": "decreased",
+    "same": "unchanged", "no change": "unchanged", "stable": "unchanged", "none": "unchanged",
+}
+
+
+def normalize_direction(raw: Any) -> str:
+    value = str(raw or "").strip().lower()
+    value = _DIRECTION_ALIASES.get(value, value)
+    if value and value not in IMPACT_DIRECTIONS:
+        raise WorkspaceError(
+            f"Impact direction '{raw}' is not one of: {', '.join(IMPACT_DIRECTIONS)}."
+        )
+    return value
+
+
 def _normalize_impacted_units(raw_impacted: Any, unit_ids: set[str]) -> list[dict]:
     if not raw_impacted:
         return []
@@ -1760,6 +1780,7 @@ def _normalize_impacted_units(raw_impacted: Any, unit_ids: set[str]) -> list[dic
         out.append({
             "unit_id": uid,
             "impact": str(item.get("impact") or "").strip(),
+            "direction": normalize_direction(item.get("direction")),
         })
     return out
 
