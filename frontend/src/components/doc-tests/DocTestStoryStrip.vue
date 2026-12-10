@@ -3,8 +3,7 @@ import { computed } from 'vue'
 
 /**
  * Three-step visual architecture strip for Document Tests (Cycle Vouching,
- * Population Q&A, and Cited Q&A) — the document-evidence counterpart to
- * `UiExecutionStory.vue`:
+ * Population Q&A, and Cited Q&A):
  *
  *   1. Authored Rule    — AI (purple) or auditor defined the assertions / question
  *   2. Evidence Reading — AI vouched extracted fields across documents with page citations

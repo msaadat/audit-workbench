@@ -95,6 +95,13 @@ describe('UiReviewBar chips', () => {
     expect(chipText(wrapper).some(text => text.includes('Blocked'))).toBe(true)
   })
 
+  it('does not draw a chip counting every row, unless it is in force', () => {
+    // It narrows nothing: `All` already is that list.
+    expect(chipText(mountBar({ total: 29 })).some(text => text.includes('Agent-set'))).toBe(false)
+    expect(chipText(mountBar({ total: 29, filter: ['agent_concluded'] }))
+      .some(text => text.includes('Agent-set'))).toBe(true)
+  })
+
   it('takes the chip’s own name over the menu’s where the view gives one', () => {
     // The menu names an axis member; the bar states a fact about the page.
     expect(chipText(mountBar())).toContain('10Exceptions open')

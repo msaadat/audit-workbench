@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
+import Select from 'primevue/select'
 import InputText from 'primevue/inputtext'
 
 import { api, ApiError } from '../../api'
@@ -20,7 +21,6 @@ import FrameTable from '../FrameTable.vue'
 import AnalysisFooter from './AnalysisFooter.vue'
 import AnalysisHead from './AnalysisHead.vue'
 import AnalysisVerdict from './AnalysisVerdict.vue'
-import UiExecutionStory from '../ui/UiExecutionStory.vue'
 import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
 
 // A saved Python analysis (AI-written or hand-written): editable Polars that
@@ -59,67 +59,6 @@ const scopeLabel = computed(() => {
     return hops.length ? `${props.analysis.alignment.root} → ${hops.join(' → ')}` : props.analysis.alignment.root
   }
   return props.analysis.table || 'Workspace tables'
-})
-const humanStory = computed(() => {
-  const a = props.analysis
-  const res = effectiveResult.value
-  if (a.promotion?.state === 'promoted') {
-    return {
-      title: `Promoted to ${a.promotion.test_id || 'Data Test'}`,
-      detail: a.promotion.rcm_id
-        ? `Carried forward into formal testing for ${a.promotion.rcm_id}.`
-        : 'Carried forward into formal RCM Data Tests.',
-      tone: 'ok' as const,
-      badge: 'Auditor decided',
-    }
-  }
-  if (a.promotion?.state === 'declined') {
-    return {
-      title: 'Reviewed — not promoted',
-      detail: a.promotion.reason || 'Auditor recorded why no formal control test is needed.',
-      tone: 'neutral' as const,
-      badge: 'Auditor decided',
-    }
-  }
-  if (!res) {
-    return {
-      title: 'Awaiting local run',
-      detail: 'Click Run above to execute this Polars script over the full local table.',
-      tone: 'neutral' as const,
-      badge: 'Human review',
-    }
-  }
-  if (res.error) {
-    return {
-      title: 'Needs auditor review',
-      detail: 'Inspect the Polars code below or ask the assistant to revise the procedure.',
-      tone: 'bad' as const,
-      badge: 'Action needed',
-    }
-  }
-  if (policy.value === 'exception_rows') {
-    const exc = res.exception_count ?? 0
-    if (exc > 0) {
-      return {
-        title: `${exc.toLocaleString()} exception${exc === 1 ? '' : 's'} to assess`,
-        detail: 'Inspect flagged rows below, or carry into formal RCM Data Tests.',
-        tone: 'warn' as const,
-        badge: 'Human review',
-      }
-    }
-    return {
-      title: 'Verified — 0 exceptions',
-      detail: 'Local execution found no breaches across the evaluated population.',
-      tone: 'ok' as const,
-      badge: 'Clean result',
-    }
-  }
-  return {
-    title: 'Informational context',
-    detail: 'Returned rows inform audit planning and risk assessment (not exception-flagged).',
-    tone: 'neutral' as const,
-    badge: 'Planning context',
-  }
 })
 
 // What returned rows mean. The auditor declares it, because only the auditor
@@ -300,7 +239,15 @@ function fail(summary: string, error: unknown) {
 }
 
 /** Everything that is not this procedure's next act. */
+const POLICY_OPTIONS = [
+  { label: 'Exceptions', value: 'exception_rows' },
+  { label: 'Informational', value: 'informational' },
+]
+
 const menuItems = computed(() => [
+  ...(frame.value
+    ? [{ label: 'Export to Excel', icon: 'aw-icon aw-icon-file-spreadsheet', disabled: exporting.value, command: () => void exportExcel() }]
+    : []),
   {
     label: 'Delete procedure',
     icon: 'aw-icon aw-icon-trash-2',
@@ -323,15 +270,15 @@ async function openRun(runId: string) {
   <AnalysisHead :analysis="analysis">
     <template #actions>
       <Button
-        label="Save"
-        icon="aw-icon aw-icon-save"
+        label="Run"
+        icon="aw-icon aw-icon-play"
         size="small"
-        :severity="dirty ? undefined : 'secondary'"
-        :outlined="!dirty"
-        :loading="saving"
-        @click="save"
+        outlined
+        severity="secondary"
+        :loading="running"
+        @click="run"
       />
-      <Button v-if="frame" label="Export" icon="aw-icon aw-icon-file-spreadsheet" severity="secondary" size="small" outlined :loading="exporting" @click="exportExcel" />
+      <Button v-if="dirty" label="Save" icon="aw-icon aw-icon-save" size="small" :loading="saving" @click="save" />
       <UiOverflowMenu :items="menuItems" tooltip="More procedure actions" />
     </template>
   </AnalysisHead>
@@ -340,29 +287,11 @@ async function openRun(runId: string) {
     :classification="effectiveClassification"
     :state="detail?.state ?? analysis.state"
     :result="effectiveResult"
-    :policy="policy"
-    :busy="running"
+    :note="analysis.note"
+    :scope="scopeLabel"
+    :method="policy === 'exception_rows' ? 'Polars script, rows returned are exceptions' : 'Polars script, informational'"
+    :aiAuthored="analysis.source === 'ai'"
     @openRun="openRun"
-    @run="run"
-    @update:policy="policy = $event"
-  />
-
-  <UiExecutionStory
-    :ai-authored="analysis.source === 'ai'"
-    engine-label="Polars Python"
-    :rule-title="policy === 'exception_rows' ? 'Custom exception rule' : 'Custom analytical profile'"
-    :scope-label="scopeLabel"
-    :ran="Boolean(effectiveResult)"
-    :population="effectiveResult?.population ?? null"
-    :tested="effectiveResult?.tested ?? null"
-    :exceptions="effectiveResult?.exception_count ?? 0"
-    :tracks-exceptions="policy === 'exception_rows'"
-    :verdict-text="effectiveResult?.verdict_text ?? null"
-    :execution-error="effectiveResult?.error ?? runError"
-    :human-title="humanStory.title"
-    :human-detail="humanStory.detail"
-    :human-tone="humanStory.tone"
-    :human-badge="humanStory.badge"
   />
 
   <p v-if="dirty" class="dirty-note">
@@ -418,9 +347,7 @@ async function openRun(runId: string) {
     <div class="code-disclosure-head">
       <button type="button" class="section-toggle" :aria-expanded="codeOpen || dirty || Boolean(runError)" @click="codeOpen = !codeOpen">
         <i :class="(codeOpen || dirty || Boolean(runError)) ? 'aw-icon aw-icon-chevron-down' : 'aw-icon aw-icon-chevron-right'" />
-        <i class="aw-icon aw-icon-code" aria-hidden="true" />
-        <span>Polars script {{ analysis.source === 'ai' ? 'written by AI' : '' }}</span>
-        <span class="hint">· runs in the local sandbox</span>
+        <span>Definition and code</span>
       </button>
       <span class="grow" />
       <Button v-if="codeOpen || dirty" label="Preview" icon="aw-icon aw-icon-eye" size="small" text :loading="previewing" @click="preview" />
@@ -438,6 +365,16 @@ async function openRun(runId: string) {
           {{ hop.left_on.join(', ') }} → {{ hop.right }}.{{ hop.right_on.join(', ') }}.
         </span>
       </p>
+      <label class="policy-field">
+        <span>Rows it returns are</span>
+        <Select
+          v-model="policy"
+          :options="POLICY_OPTIONS"
+          optionLabel="label"
+          optionValue="value"
+          size="small"
+        />
+      </label>
       <CodeEditor v-model="code" />
       <pre v-if="stdout" class="analysis-stdout">{{ stdout }}</pre>
     </div>
@@ -494,11 +431,7 @@ async function openRun(runId: string) {
   display: flex;
   flex-direction: column;
   flex: none;
-  gap: .65rem;
-  padding: .65rem .85rem;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-control);
-  background: var(--aw-canvas);
+  gap: .75rem;
 }
 .code-disclosure-head { display: flex; align-items: center; gap: .5rem; }
 .code-disclosure-head .grow { flex: 1; }
@@ -509,12 +442,13 @@ async function openRun(runId: string) {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--aw-ink-strong);
+  color: var(--aw-ink-soft);
   font: inherit;
   font-size: var(--aw-text-sm);
-  font-weight: 600;
+  font-weight: 400;
   cursor: pointer;
 }
 .section-toggle:hover { color: var(--aw-teal); }
 .section-toggle .hint { color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 500; }
+.policy-field { display: inline-flex; align-items: center; gap: .5rem; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
 </style>

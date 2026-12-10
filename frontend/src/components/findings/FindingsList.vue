@@ -6,16 +6,15 @@ import type { AuditFinding, FindingSeverity } from '../../types'
 import { SEVERITY_ORDER, openItems } from './findingsStatus'
 
 /**
- * The register in severity order, one line of title and one of fact per row.
+ * The register in severity order: the list the test pages draw, with
+ * severity as the group.
  *
- * Severity was a `Tag` on every row — a coloured word repeated eighteen times
- * down a 300px column, which said nothing about any one finding that its
- * neighbours did not also say. As a group heading it is stated once and
- * orders the list, which is the only thing severity is for on arrival.
- *
- * What the row spends its second line on instead is what the finding still
- * owes. `F-0571DE · no risk · cause pending` distinguishes it from the
- * seventeen findings beside it; `Agent` did not.
+ * A row is its title, on two lines like a test's, and at most one fact. The
+ * id is gone — the detail does not show it either — and so is anything every
+ * finding shares: on a register where all eighteen still owe a response,
+ * `cause pending` on every row told none of them apart. What is left is
+ * what this finding owes that its neighbours do not, whether it is still a
+ * draft, or what it was absorbed into.
  */
 
 const props = defineProps<{
@@ -42,20 +41,44 @@ const groups = computed(() => SEVERITY_ORDER
     items: props.findings.filter(item => item.severity === severity),
   }))
   .filter(group => group.items.length))
+
+/** What every finding in view owes: true of all of them, so said of none. */
+const shared = computed(() => {
+  if (props.findings.length < 2) return new Set<string>()
+  const [first, ...rest] = props.findings.map(item => new Set(openItems(item).map(owed => owed.key)))
+  return new Set([...first].filter(key => rest.every(keys => keys.has(key))))
+})
+
+function note(item: AuditFinding): { text: string; tone?: string } | null {
+  if (item.consolidation?.role === 'absorbed') return { text: `Absorbed into ${item.consolidation.into}` }
+  if (!item.auditor_confirmed) return { text: 'Draft' }
+  const owed = openItems(item).find(entry => !shared.value.has(entry.key))
+  return owed ? { text: sentenceCase(owed.short), tone: owed.tone } : null
+}
+function ready(item: AuditFinding): boolean {
+  return item.auditor_confirmed && item.consolidation?.role !== 'absorbed' && !openItems(item).length
+}
+function merged(item: AuditFinding): number {
+  if (item.consolidation?.role !== 'lead') return 0
+  return (item.consolidation.members?.length ?? 0) + (item.consolidation.observations?.length ?? 0)
+}
 </script>
 
 <template>
   <div class="list">
-    <section v-for="group in groups" :key="group.severity">
+    <section v-for="group in groups" :key="group.severity" class="group">
       <button
         type="button"
-        class="group"
+        class="group-head"
         :aria-expanded="!collapsed.has(group.severity)"
         @click="toggle(group.severity)"
       >
         <i class="aw-icon" :class="collapsed.has(group.severity) ? 'aw-icon-chevron-right' : 'aw-icon-chevron-down'" aria-hidden="true" />
-        <span class="severity" :data-tone="TONES[group.severity]">{{ sentenceCase(group.severity) }}</span>
-        <span class="count aw-figure">{{ group.items.length }}</span>
+        <span class="group-name">
+          <span class="dot" :data-tone="TONES[group.severity]" aria-hidden="true" />
+          <span class="severity">{{ sentenceCase(group.severity) }}</span>
+          <span class="count aw-figure">{{ group.items.length }}</span>
+        </span>
       </button>
       <template v-if="!collapsed.has(group.severity)">
         <button
@@ -66,34 +89,16 @@ const groups = computed(() => SEVERITY_ORDER
           :class="{ active: item.id === selectedId }"
           @click="$emit('select', item)"
         >
-          <span class="dot" :data-tone="TONES[item.severity]" aria-hidden="true" />
           <span class="copy">
             <span class="title">{{ item.title }}</span>
-            <!-- The id, and the first thing the finding owes. Listing all of
-                 them put the same four words on all eighteen rows; the verdict
-                 bar states them in full for the one finding being read, and
-                 the chips above count each of them across the register. -->
-            <span class="meta aw-figure">
-              <span class="id">{{ item.id }}</span>
-              <template v-if="item.consolidation?.role === 'absorbed'">
-                · <span class="draft">absorbed into {{ item.consolidation.into }}</span>
-              </template>
-              <template v-else-if="item.consolidation?.role === 'lead'">
-                · <span class="lead">merged ({{ (item.consolidation.members?.length ?? 0) + (item.consolidation.observations?.length ?? 0) }})</span>
-                <template v-if="!item.auditor_confirmed"> · <span class="draft">draft</span></template>
-              </template>
-              <template v-else-if="!item.auditor_confirmed"> · <span class="draft">draft</span></template>
-              <template v-else-if="openItems(item)[0]">
-                · <span :data-tone="openItems(item)[0].tone">{{ openItems(item)[0].short }}</span>
-              </template>
-            </span>
+            <span v-if="note(item)" class="meta" :data-tone="note(item)!.tone">{{ note(item)!.text }}</span>
           </span>
-          <i
-            v-if="item.auditor_confirmed && item.consolidation?.role !== 'absorbed' && !openItems(item).length"
-            class="aw-icon aw-icon-circle-check ready-mark"
-            title="Confirmed for reporting"
-            aria-hidden="true"
-          />
+          <span class="marks">
+            <span v-if="merged(item)" class="mark" :title="`Consolidates ${merged(item)}`">
+              <i class="aw-icon aw-icon-columns-3" aria-hidden="true" />{{ merged(item) }}
+            </span>
+            <i v-if="ready(item)" class="aw-icon aw-icon-circle-check done" title="In the report" aria-hidden="true" />
+          </span>
         </button>
       </template>
     </section>
@@ -102,55 +107,45 @@ const groups = computed(() => SEVERITY_ORDER
 </template>
 
 <style scoped>
-.list { display: flex; flex-direction: column; min-width: 0; }
-
-.group {
-  display: flex; align-items: center; gap: .4rem;
-  width: 100%; min-width: 0;
-  padding: .5rem .75rem .375rem;
-  border: 0; border-top: 1px solid var(--aw-border);
-  background: none; font: inherit; text-align: left; cursor: pointer;
+.list { display: flex; flex-direction: column; min-width: 0; padding: 0 .375rem .75rem; }
+.group + .group { margin-top: .25rem; }
+.group-head {
+  display: grid; grid-template-columns: .875rem minmax(0, 1fr); align-items: center; column-gap: .375rem;
+  width: 100%; margin: 0; padding: .75rem .5rem .3rem;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.group:first-child, section:first-child .group { border-top: 0; }
-.group:hover { background: var(--aw-raised); }
-.group:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
-.group .aw-icon { color: var(--aw-muted); font-size: .625rem; }
-.severity {
-  color: var(--aw-ink-strong); font-size: var(--aw-text-xs); font-weight: 700;
-}
-.severity[data-tone='critical'] { color: var(--aw-danger-ink); }
-.severity[data-tone='high'] { color: var(--aw-danger); }
-.severity[data-tone='medium'] { color: var(--aw-warn-ink); }
-.severity[data-tone='low'] { color: var(--aw-low-ink); }
-.count { color: var(--aw-muted); font-size: var(--aw-text-xs); }
-
-.row {
-  display: flex; align-items: center; gap: .625rem;
-  width: 100%; min-width: 0;
-  padding: .5rem .75rem;
-  border: 0; border-left: 3px solid transparent;
-  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
-}
-.row:hover:not(.active) { background: var(--aw-raised); }
-.row:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
-.row.active { border-left-color: var(--aw-teal); background: var(--aw-teal-soft); }
-
-.dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--aw-border-strong); }
+.group-head .aw-icon { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+.group-head:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; border-radius: var(--aw-radius-control); }
+.group-name { display: inline-flex; align-items: center; gap: .4rem; color: var(--aw-ink-strong); font-size: var(--aw-text-sm); font-weight: 600; }
+.count { color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 500; }
+.dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--aw-border-strong); }
 .dot[data-tone='critical'] { background: var(--aw-danger-ink); }
 .dot[data-tone='high'] { background: var(--aw-danger); }
 .dot[data-tone='medium'] { background: var(--aw-warn); }
 .dot[data-tone='low'] { background: var(--aw-low); }
 
-.copy { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.title { overflow: hidden; color: var(--aw-ink); font-size: var(--aw-text-base); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem;
+  width: 100%; min-width: 0; padding: .5rem .625rem .5rem 1.375rem;
+  border: 0; border-radius: var(--aw-radius-control);
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.row:hover:not(.active) { background: var(--aw-raised); }
+.row:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
+.row.active { background: var(--aw-teal-soft); box-shadow: inset 0 0 0 1px var(--aw-teal-line); }
+.copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.title {
+  display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.35;
+}
 .row.active .title { color: var(--aw-ink-strong); font-weight: 600; }
-.meta { overflow: hidden; color: var(--aw-muted); font-size: var(--aw-text-xs); text-overflow: ellipsis; white-space: nowrap; }
-.meta .id { font-family: var(--aw-font-mono); }
-.meta [data-tone='bad'] { color: var(--aw-danger); }
-.meta [data-tone='warn'] { color: var(--aw-warn-ink); }
-.meta .draft { color: var(--aw-muted); }
-.meta .lead { color: var(--aw-teal); }
-.ready-mark { flex: none; color: var(--aw-ok); font-size: var(--aw-text-sm); opacity: .85; }
+.meta { overflow: hidden; color: var(--aw-muted); font-size: var(--aw-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
+.meta[data-tone='bad'] { color: var(--aw-danger); }
+.meta[data-tone='warn'] { color: var(--aw-warn-ink); }
+.marks { display: inline-flex; align-items: center; gap: .3rem; }
+.mark { display: inline-flex; align-items: center; gap: .2rem; padding: .05rem .35rem; border-radius: 6px; color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
+.mark .aw-icon { font-size: var(--aw-text-2xs); }
+.done { color: var(--aw-ok); font-size: var(--aw-text-sm); }
 
 .empty { padding: 1rem .75rem; color: var(--aw-muted); font-size: var(--aw-text-sm); text-align: center; }
 </style>

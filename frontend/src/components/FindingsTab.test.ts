@@ -126,11 +126,23 @@ describe('FindingsTab', () => {
 
     expect(wrapper.findAll('.group .severity').map(node => node.text()))
       .toEqual(['Critical', 'High'])
-    const rows = wrapper.findAll('.row .meta')
-    // The id and the first thing owed — not all four, on all eighteen rows.
-    expect(rows[0].text().replace(/\s+/g, ' ').trim()).toBe('F-1 · no risk')
-    // A finding owing nothing says only its id.
-    expect(rows[1].text().replace(/\s+/g, ' ').trim()).toBe('F-2')
+    const rows = wrapper.findAll('.list-body .row')
+    // The first thing owed, and no id.
+    expect(rows[0].find('.meta').text()).toBe('No risk')
+    // A finding owing nothing says nothing, and is marked ready.
+    expect(rows[1].find('.meta').exists()).toBe(false)
+    expect(rows[1].find('.done').exists()).toBe(true)
+  })
+
+  it('does not repeat on every row what every finding owes', async () => {
+    const wrapper = await mountTab([
+      finding('F-1', { management_response: '', rcm_refs: [] }),
+      finding('F-2', { management_response: '' }),
+    ])
+
+    const metas = wrapper.findAll('.list-body .row').map(row => row.find('.meta'))
+    expect(metas[0].text()).toBe('No risk')
+    expect(metas[1].exists()).toBe(false)
   })
 
   it('renders the narrative as the document the report copies, not an editor', async () => {
@@ -152,13 +164,15 @@ describe('FindingsTab', () => {
     expect(wrapper.findComponent({ name: 'MarkdownEditor' }).exists()).toBe(true)
   })
 
-  it('says once, on the verdict bar, what keeps a confirmed finding out of the report', async () => {
+  it('marks a confirmed finding on its title, and says once what keeps it out of the report', async () => {
     const wrapper = await mountTab([finding('F-1', { rcm_refs: [], cause_pending: true })])
 
-    const recorded = wrapper.find('.verdict-bar .recorded').text()
-    expect(recorded).toContain('Left out of the report until it is supported')
-    expect(recorded).toContain('not linked to a risk')
-    expect(recorded).toContain('root cause pending')
+    expect(wrapper.find('.detail-title .confirmed-mark').attributes('data-ready')).toBe('false')
+    const held = wrapper.find('[data-testid="held-out"]').text()
+    expect(held).toContain('no risk')
+    expect(held).toContain('cause pending')
+    // No reporting bar of its own.
+    expect(wrapper.find('.decision').exists()).toBe(false)
     // The checkboxes the confirmation used to live in are gone.
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
   })
@@ -167,9 +181,9 @@ describe('FindingsTab', () => {
     const patch = vi.spyOn(api, 'patch').mockResolvedValue(finding('F-1'))
     const wrapper = await mountTab([finding('F-1', { auditor_confirmed: false })])
 
-    expect(wrapper.find('.verdict-bar .found').text()).toBe('Not confirmed for reporting')
-    const confirmButton = wrapper.findAll('.verdict-bar button')
-      .find(node => node.text().includes('Confirm for reporting'))
+    expect(wrapper.find('.confirmed-mark').exists()).toBe(false)
+    const confirmButton = wrapper.findAll('.detail-head button')
+      .find(node => node.text() === 'Confirm')
     await confirmButton?.trigger('click')
     await flushPromises()
 
@@ -193,9 +207,10 @@ describe('FindingsTab', () => {
       }],
     })
 
-    expect(wrapper.find('.rail .card-id').text()).toBe('RCM-2')
-    expect(wrapper.find('.rail .card-tag').text()).toBe('Payments')
-    expect(wrapper.find('.rail .missing').exists()).toBe(false)
+    const link = wrapper.find('.detail-meta .quiet-link')
+    expect(link.text()).toBe('For risk RCM-2')
+    expect(link.attributes('title')).toBe('Payments released alone')
+    expect(wrapper.find('.missing-link').exists()).toBe(false)
   })
 
   it('offers the re-affirm beside the drift it settles, and re-pins the anchor', async () => {
@@ -204,11 +219,11 @@ describe('FindingsTab', () => {
       evidence_warnings: ["Evidence source 'datatest:DAT-1' has changed since this finding was drafted."],
     })])
 
-    expect(wrapper.find('.verdict-bar .stale').text())
+    expect(wrapper.find('.detail > .stale').text())
       .toContain('changed since drafting')
-    expect(wrapper.find('.card-row .pill').text()).toBe('Changed')
+    expect(wrapper.find('.support .pill').text()).toBe('Changed')
 
-    const reaffirm = wrapper.findAll('.verdict-bar button')
+    const reaffirm = wrapper.findAll('.detail > .stale button')
       .find(node => node.text().includes('Re-affirm'))
     await reaffirm?.trigger('click')
     await flushPromises()
@@ -218,12 +233,11 @@ describe('FindingsTab', () => {
 
   it('names the missing risk where the link is made', async () => {
     const linked = await mountTab([finding('F-1')])
-    expect(linked.find('.rail .card-id').text()).toBe('RCM-1')
-    expect(linked.find('.rail .missing').exists()).toBe(false)
+    expect(linked.find('.detail-meta .quiet-link').text()).toBe('For risk RCM-1')
+    expect(linked.find('.missing-link').exists()).toBe(false)
 
     const unlinked = await mountTab([finding('F-1', { rcm_refs: [] })])
-    expect(unlinked.find('.rail .missing').text())
-      .toContain('Not linked to an RCM risk')
+    expect(unlinked.find('.missing-link').text()).toBe('Not linked to a risk')
   })
 
   it('offers a redraft for a lead whose narrative is still pending', async () => {
@@ -269,22 +283,23 @@ describe('FindingsTab', () => {
 
     // The register carries the lead and the ordinary draft; the absorbed one
     // is reported under its lead and stays behind the toggle.
-    expect(wrapper.findAll('.row .meta .id').map(node => node.text())).toEqual(['F-1', 'F-3'])
+    const titles = () => wrapper.findAll('.list-body .row .title').map(node => node.text())
+    expect(titles()).toEqual(['Finding F-1', 'Finding F-3'])
     expect(wrapper.find('.absorbed-toggle').text()).toBe('Show absorbed (1)')
-    expect(wrapper.find('[data-testid="lead-badge"]').text()).toContain('Consolidated: 1 procedure')
+    expect(wrapper.find('[data-testid="lead-badge"]').text()).toContain('Consolidates 1 procedure')
     expect(wrapper.find('[data-testid="narrative-pending"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="lead-members"]').text()).toContain('Inactive vendor paid')
     // Confirm-all counts the register, never the absorbed: one draft is owed.
     expect(wrapper.find('.page-head').text()).toContain('Confirm 1')
 
     await wrapper.find('.absorbed-toggle').trigger('click')
-    expect(wrapper.findAll('.row .meta .id').map(node => node.text())).toEqual(['F-1', 'F-2', 'F-3'])
+    expect(titles()).toEqual(['Finding F-1', 'Inactive vendor paid', 'Finding F-3'])
     await wrapper.findAll('.list-body .row')[1].trigger('click')
     await flushPromises()
     const bar = wrapper.find('[data-testid="absorbed-into"]')
-    expect(bar.text()).toContain('F-1')
+    expect(bar.text()).toContain('Finding F-1')
     expect(wrapper.findAll('button').some(node => node.text() === 'Restore')).toBe(true)
-    expect(wrapper.findAll('button').some(node => node.text() === 'Confirm for reporting')).toBe(false)
+    expect(wrapper.findAll('.detail-head button').some(node => node.text() === 'Confirm')).toBe(false)
   })
 
   it('lists the observations a group drafted once reports, and separates one on request', async () => {
@@ -296,7 +311,7 @@ describe('FindingsTab', () => {
     ])
     const post = vi.spyOn(api, 'post').mockResolvedValue({})
 
-    expect(wrapper.find('[data-testid="lead-badge"]').text()).toContain('Consolidated: 1 procedure')
+    expect(wrapper.find('[data-testid="lead-badge"]').text()).toContain('Consolidates 1 procedure')
     const member = wrapper.find('[data-testid="lead-member-observation"]')
     expect(member.text()).toContain('OBS-2')
     await member.findAll('button').find(node => node.text() === 'Separate')!.trigger('click')
@@ -305,17 +320,31 @@ describe('FindingsTab', () => {
     expect(post).toHaveBeenCalledWith('/api/workspaces/WS-1/findings/consolidation/observations/OBS-2/ungroup')
   })
 
-  it('opens in read-first mode with severity & AI badges and reveals title/severity editors on Edit', async () => {
+  it('opens read-first, keeps ids and authorship under More, and edits title and severity from the menu', async () => {
     const patch = vi.spyOn(api, 'patch').mockResolvedValue(finding('F-1', { severity: 'critical' }))
-    const wrapper = await mountTab([finding('F-1')])
+    const wrapper = await mountTab([finding('F-1')], {
+      data_tests: [{ id: 'DAT-1', title: 'Approval limit check' }],
+    } as unknown as Partial<FindingsPayload>)
 
     expect(wrapper.find('.detail-title').text()).toBe('Finding F-1')
-    expect(wrapper.find('.sev-pill').text()).toBe('High')
-    expect(wrapper.find('.source-pill').text()).toContain('AI drafted')
+    expect(wrapper.find('.detail-meta .sev').text()).toBe('High')
+    expect(wrapper.find('.detail-meta').text()).not.toContain('F-1')
+    expect(wrapper.find('.detail-head').text()).not.toContain('AI drafted')
     expect(wrapper.find('.head-edit').exists()).toBe(false)
-    expect(wrapper.find('.rail').text()).toContain('Data test · DAT-1')
+    // The test it cites, by name, once: the anchor folds into the test's line.
+    const support = wrapper.findAll('.support li')
+    expect(support).toHaveLength(1)
+    expect(support[0].text()).toContain('Approval limit check')
+    expect(support[0].text()).toContain('cited')
 
-    await wrapper.find('.detail-head button').trigger('click')
+    await wrapper.find('.more .disclosure-link').trigger('click')
+    expect(wrapper.find('.more .about').text()).toContain('F-1 · AI drafted')
+
+    const menu = wrapper.findAllComponents({ name: 'UiOverflowMenu' })
+      .find(node => node.props('tooltip') === 'Finding actions')!
+    const items = menu.props('items') as Array<{ label: string; command: () => void }>
+    items.find(item => item.label === 'Edit title and severity')!.command()
+    await flushPromises()
     expect(wrapper.find('.head-edit').exists()).toBe(true)
 
     await wrapper.find('.head-edit .select-stub').trigger('click')
@@ -330,7 +359,7 @@ describe('FindingsTab', () => {
     expect(wrapper.find('.head-edit').exists()).toBe(false)
   })
 
-  it('collapses pending consolidation suggestions into a 1-line banner that opens a slide-over drawer', async () => {
+  it('offers pending consolidation suggestions as one header button that opens a slide-over drawer', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/findings/consolidation')) {
         return {
@@ -384,11 +413,11 @@ describe('FindingsTab', () => {
 
     const banner = wrapper.find('[data-testid="consolidation-banner"]')
     expect(banner.exists()).toBe(true)
-    expect(banner.text()).toContain('1 consolidation suggestion (2 observations)')
+    expect(banner.text()).toBe('Review 1 consolidation')
+    expect(banner.attributes('title')).toBe('1 consolidation suggestion (2 observations)')
     expect(wrapper.find('[data-testid="consolidation-group"]').exists()).toBe(false)
 
-    const reviewBtn = banner.findAll('button').find(btn => btn.text().includes('Review (1)'))
-    await reviewBtn?.trigger('click')
+    await banner.trigger('click')
     await flushPromises()
 
     expect(wrapper.find('.drawer-stub[data-header="Finding consolidations"]').exists()).toBe(true)

@@ -30,7 +30,6 @@ import FindingsList from './findings/FindingsList.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
 import UiReviewBar from './ui/UiReviewBar.vue'
-import UiVerdictBar from './ui/UiVerdictBar.vue'
 import {
   FINDING_CHIPS, SEVERITY_ORDER, filterFindings, findingCriteria, findingsStatus, openItems,
 } from './findings/findingsStatus'
@@ -66,6 +65,8 @@ const editingHeader = ref(false)
 const editingNarrative = ref(false)
 /** Management's own words are recorded, not drafted, so the box opens on ask. */
 const editingResponse = ref(false)
+/** Ids, authorship and sources: asked about once, never on the way to reporting. */
+const moreOpen = ref(false)
 const riskPicker = ref<InstanceType<typeof Popover> | null>(null)
 const testPicker = ref<InstanceType<typeof Popover> | null>(null)
 const evidencePicker = ref<InstanceType<typeof Popover> | null>(null)
@@ -93,7 +94,7 @@ const consolidationBanner = computed(() => {
       tone: 'warn' as const,
       title: `${plural(count, 'consolidation suggestion')} (${plural(members, 'observation')})`,
       detail: '',
-      action: `Review (${count})`,
+      action: `Review ${plural(count, 'consolidation')}`,
       openDrawer: true,
     }
   }
@@ -104,7 +105,7 @@ const consolidationBanner = computed(() => {
         ? 'Exceptions changed since last consolidation review'
         : 'Exceptions not reviewed for consolidation',
       detail: '',
-      action: 'Refresh suggestions',
+      action: 'Check consolidations',
       openDrawer: false,
     }
   }
@@ -553,10 +554,7 @@ function copyMarkdown() {
 }
 
 const menuItems = computed(() => [
-  ...(unconfirmed.value.length
-    ? [{ label: 'Add finding', icon: 'aw-icon aw-icon-plus', command: () => void addManual() }]
-    : []),
-  ...((consolidation.value?.candidates ?? 0) >= 2
+  ...((consolidation.value?.candidates ?? 0) >= 2 && !consolidationBanner.value
     ? [{
         label: undecidedConsolidations.value.length
           ? `Review consolidations (${undecidedConsolidations.value.length})`
@@ -572,26 +570,21 @@ const menuItems = computed(() => [
     disabled: statusBusy.value || items.value.length < 2,
     command: () => { manualConsolidation.value = true; consolidationOpen.value = true },
   },
-  {
-    label: showAbsorbed.value ? 'Hide absorbed findings' : `Show absorbed (${absorbed.value.length})`,
-    icon: 'aw-icon aw-icon-eye',
-    disabled: !absorbed.value.length,
-    command: () => { showAbsorbed.value = !showAbsorbed.value },
-  },
   { label: 'Finding template', icon: 'aw-icon aw-icon-file-pen', command: () => void openTemplate() },
-  {
-    label: 'Copy Markdown',
-    icon: 'aw-icon aw-icon-copy',
-    disabled: !selected.value,
-    command: copyMarkdown,
-  },
-  {
-    label: 'Remove finding',
-    icon: 'aw-icon aw-icon-trash-2',
-    disabled: !selected.value,
-    command: remove,
-  },
 ])
+
+/** What is done to the one finding open, rather than to the register. */
+const detailMenu = computed(() => [
+  { label: 'Edit title and severity', icon: 'aw-icon aw-icon-pencil', command: () => { editingHeader.value = true } },
+  ...(selected.value?.auditor_confirmed && !absorbedInto.value
+    ? [{ label: 'Withdraw confirmation', icon: 'aw-icon aw-icon-undo-2', command: () => void setConfirmed(false) }]
+    : []),
+  { label: 'Copy Markdown', icon: 'aw-icon aw-icon-copy', command: copyMarkdown },
+  { label: 'Remove finding', icon: 'aw-icon aw-icon-trash-2', command: remove },
+])
+
+/** What keeps the finding out of the report, in short words. */
+const owedText = computed(() => owed.value.map(item => item.short).join(', '))
 
 /** The cause is recorded in the narrative, so recording it opens the editor. */
 function recordCause() { editingNarrative.value = true }
@@ -613,12 +606,17 @@ async function addEvidence(value: EvidenceRef) {
   evidencePicker.value?.hide()
   await save({ evidence_refs: [...selected.value.evidence_refs, value] })
 }
-async function removeEvidence(id: string) {
+async function removeEvidence(ids: string | string[]) {
   if (!selected.value) return
-  await save({ evidence_refs: selected.value.evidence_refs.filter(item => item.id !== id) })
+  const gone = new Set(Array.isArray(ids) ? ids : [ids])
+  await save({ evidence_refs: selected.value.evidence_refs.filter(item => !gone.has(item.id)) })
 }
 function openPlanning(rcmId: string) {
   void nav.replace('rcm', { rcm: rcmId })
+}
+function openCriterion(link: { kind: string; id: string }) {
+  if (link.kind === 'rcm') openPlanning(link.id)
+  else if (link.kind === 'requirement') void nav.replace('registers', { register: link.id.split('/')[0] })
 }
 /**
  * A test link resolved against the tests this payload already carries. The id
@@ -663,6 +661,25 @@ const EVIDENCE_KIND_LABELS: Record<string, string> = {
 function evidenceKindLabel(kind: string): string {
   return EVIDENCE_KIND_LABELS[kind] ?? sentenceCase(kind.replaceAll('_', ' '))
 }
+/** An anchor named by what it points at, not by its ids. */
+function evidenceLabel(value: EvidenceRef): string {
+  if (value.source_kind === 'datatest' || value.source_kind === 'doctest') {
+    const test = resolveTest(value.source_id.split(':')[0])
+    if (test) return test.title
+  }
+  return value.source_id
+}
+/** Test anchors, keyed by test: cited on the test's own line, not twice. */
+function anchoredTest(value: EvidenceRef): string | null {
+  return value.source_kind === 'datatest' || value.source_kind === 'doctest' ? value.source_id.split(':')[0] : null
+}
+function anchorsFor(testId: string): EvidenceRef[] {
+  return (selected.value?.evidence_refs ?? []).filter(value => anchoredTest(value) === testId)
+}
+const looseEvidence = computed(() => (selected.value?.evidence_refs ?? []).filter(value => {
+  const test = anchoredTest(value)
+  return !test || !testLinks.value.some(link => link.id === test)
+}))
 const testLinks = computed(() => (selected.value?.test_refs ?? [])
   .map(resolveTest)
   .filter((link): link is TestLink => link !== null))
@@ -711,18 +728,43 @@ const staleSentence = computed(() => {
     <!-- One title, one count sentence, at most one primary. What is
          outstanding takes the primary slot when anything is. -->
     <header class="page-head">
-      <div class="head-copy">
-        <h1>Findings</h1>
-      </div>
-      <span class="grow" />
+      <h1>Findings</h1>
+      <UiReviewBar
+        inline
+        v-if="items.length"
+        :lanes="status.lanes"
+        :chips="FINDING_CHIPS"
+        :filters="status.filters"
+        allLabel="All findings"
+        :total="items.length"
+        :filter="statusFilter"
+        @filter="statusFilter = ($event as FindingsFilter[])"
+      />
+      <span v-else class="grow" />
+      <Button v-if="items.length" label="New finding" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="addManual" />
       <Button
-        label="Draft from the RCM"
+        label="Draft findings"
         icon="aw-icon aw-icon-sparkles"
         size="small"
         outlined
         severity="secondary"
         :disabled="statusBusy || agentBusy"
         @click="draftFromRcm"
+      />
+      <!-- Consolidation is owed before the findings it would merge are
+           confirmed, so it sits beside the confirmation rather than in a
+           strip of its own. -->
+      <Button
+        v-if="consolidationBanner"
+        :label="consolidationBanner.action"
+        icon="aw-icon aw-icon-columns-3"
+        size="small"
+        outlined
+        severity="secondary"
+        data-testid="consolidation-banner"
+        :title="consolidationBanner.title"
+        :disabled="consolidating || (!consolidationBanner.openDrawer && agentBusy)"
+        @click="consolidationBanner.openDrawer ? (manualConsolidation = false, consolidationOpen = true) : refreshConsolidation()"
       />
       <Button
         v-if="unconfirmed.length"
@@ -733,45 +775,9 @@ const staleSentence = computed(() => {
         :disabled="statusBusy"
         @click="confirmAll"
       />
-      <!-- An empty register's empty state offers this; the header does not
-           say it twice. -->
-      <Button v-else-if="items.length" label="Add finding" icon="aw-icon aw-icon-plus" size="small" @click="addManual" />
       <UiOverflowMenu :items="menuItems" tooltip="More findings actions" />
     </header>
 
-    <UiReviewBar
-      v-if="items.length"
-      :lanes="status.lanes"
-      :chips="FINDING_CHIPS"
-      :filters="status.filters"
-      allLabel="All findings"
-      :total="items.length"
-      :filter="statusFilter"
-      @filter="statusFilter = ($event as FindingsFilter[])"
-    />
-
-    <section
-      v-if="consolidationBanner"
-      class="consolidation-bar"
-      :data-tone="consolidationBanner.tone"
-      data-testid="consolidation-banner"
-    >
-      <i class="aw-icon aw-icon-sparkles bar-icon" aria-hidden="true" />
-      <span class="bar-copy">
-        <strong>{{ consolidationBanner.title }}</strong>
-        <span v-if="consolidationBanner.detail" class="bar-detail">{{ consolidationBanner.detail }}</span>
-      </span>
-      <span class="grow" />
-      <Button
-        :label="consolidationBanner.action"
-        :icon="consolidationBanner.openDrawer ? 'aw-icon aw-icon-columns-3' : 'aw-icon aw-icon-sparkles'"
-        size="small"
-        outlined
-        severity="secondary"
-        :disabled="consolidating || (!consolidationBanner.openDrawer && agentBusy)"
-        @click="consolidationBanner.openDrawer ? (manualConsolidation = false, consolidationOpen = true) : refreshConsolidation()"
-      />
-    </section>
 
     <div v-if="allItems.length" class="layout">
       <section class="list-panel">
@@ -794,25 +800,14 @@ const staleSentence = computed(() => {
         </div>
       </section>
 
+      <!-- The finding read as the tests are: its title, what it is for and
+           whether it is confirmed (a mark on the title), then the body. The audit
+           trail rail that took a third of the width is the "Supported by"
+           part; ids, authorship and dates are under "More about this
+           finding". -->
       <section v-if="selected" class="detail">
         <header class="detail-head">
           <div class="detail-copy">
-            <div class="detail-meta">
-              <span class="sev-pill" :data-tone="selected.severity">
-                <span class="sev-dot" aria-hidden="true" />{{ sentenceCase(selected.severity) }}
-              </span>
-              <span class="finding-id">{{ selected.id }}</span>
-              <span class="source-pill" :data-agent="selected.source === 'agent'">
-                <i
-                  class="aw-icon"
-                  :class="selected.source === 'agent' ? 'aw-icon-sparkles' : 'aw-icon-user-pen'"
-                  aria-hidden="true"
-                />
-                {{ authorship }}
-              </span>
-              <span v-if="when(selected.created)" class="created-at aw-figure">{{ when(selected.created) }}</span>
-            </div>
-
             <div v-if="editingHeader" class="head-edit">
               <InputText v-model="selected.title" class="title-field" aria-label="Finding title" />
               <Select
@@ -826,329 +821,214 @@ const staleSentence = computed(() => {
               <Button label="Save" icon="aw-icon aw-icon-check" size="small" :loading="saving" @click="doneEditingHeader" />
               <Button label="Cancel" size="small" text severity="secondary" @click="editingHeader = false" />
             </div>
-            <h2 v-else class="detail-title">{{ selected.title }}</h2>
+            <h2 v-else class="detail-title">
+              {{ selected.title }}
+              <!-- Confirmation is a mark on the title, not a bar of its own:
+                   the one thing it adds is whether a person has agreed it. -->
+              <i
+                v-if="selected.auditor_confirmed && !absorbedInto"
+                class="aw-icon aw-icon-circle-check confirmed-mark"
+                :data-ready="!owed.length"
+                role="img"
+                :aria-label="owed.length ? 'Confirmed, held out of the report' : 'Confirmed, in the report'"
+                :title="owed.length ? 'Confirmed — held out of the report until the items below are settled' : 'Confirmed — in the report'"
+              />
+            </h2>
+            <p class="detail-meta">
+              <span class="sev" :data-tone="selected.severity">
+                <span class="sev-dot" aria-hidden="true" />{{ sentenceCase(selected.severity) }}
+              </span>
+              <button
+                v-for="link in riskLinks"
+                :key="link.ref"
+                type="button"
+                class="quiet-link"
+                :title="link.risk"
+                @click="openCriterion(link)"
+              >
+                For {{ link.kind === 'rcm' ? 'risk' : 'requirement' }} {{ link.id }}<i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
+              </button>
+              <button v-if="!riskLinks.length" type="button" class="quiet-link missing-link" @click="riskPicker?.toggle($event)">
+                Not linked to a risk
+              </button>
+              <span v-if="absorbedInto" class="held" data-testid="absorbed-into">
+                Absorbed into
+                <button type="button" class="quiet-link" @click="selectedId = absorbedInto.id">{{ absorbedInto.title }}</button>
+              </span>
+              <!-- What keeps it out of the report, said once, where the
+                   finding is named. Each item is settled in the body below. -->
+              <span v-else-if="owedText" class="held" data-testid="held-out">Not in report: {{ owedText }}</span>
+              <span v-if="selected.consolidation?.role === 'lead' && selected.consolidation?.narrative_pending" class="pill warn" data-testid="narrative-pending">
+                Narrative pending redraft
+              </span>
+            </p>
           </div>
           <Button
-            v-if="!editingHeader"
-            label="Edit"
-            icon="aw-icon aw-icon-pencil"
+            v-if="absorbedInto"
+            label="Restore"
+            icon="aw-icon aw-icon-undo-2"
             size="small"
-            text
+            outlined
             severity="secondary"
-            @click="editingHeader = true"
+            :loading="consolidating"
+            @click="restoreFinding(selected)"
           />
+          <!-- The redraft is queued automatically when a consolidation is
+               accepted. A run that never landed leaves the lead reading as one
+               member's draft with no way back to it, so the pending state
+               carries its own way to ask again. -->
+          <Button
+            v-if="selected.consolidation?.role === 'lead' && selected.consolidation?.narrative_pending"
+            label="Redraft narrative"
+            icon="aw-icon aw-icon-sparkles"
+            size="small"
+            outlined
+            severity="secondary"
+            data-testid="redraft-lead"
+            :loading="redrafting"
+            @click="redraftLead(selected)"
+          />
+          <Button
+            v-if="!absorbedInto && !selected.auditor_confirmed"
+            label="Confirm"
+            icon="aw-icon aw-icon-check"
+            size="small"
+            :loading="saving"
+            @click="setConfirmed(true)"
+          />
+          <UiOverflowMenu :items="detailMenu" tooltip="Finding actions" />
         </header>
+        <p v-if="staleSentence" class="stale">
+          <i class="aw-icon aw-icon-history" aria-hidden="true" />{{ staleSentence }}
+          <button type="button" class="link" :disabled="reaffirming" @click="reaffirmEvidence">Re-affirm</button>
+        </p>
 
-        <!-- Human-in-the-loop sign-off & report eligibility bar. -->
-        <UiVerdictBar
-          :tone="absorbedInto ? 'neutral' : selected.auditor_confirmed && !owed.length ? 'ok' : 'warn'"
-          :stale="staleSentence"
-        >
-          <template #found>
-            <template v-if="absorbedInto">
-              <span class="absorbed-note" data-testid="absorbed-into">
-                Absorbed into
-                <button type="button" class="link" @click="selectedId = absorbedInto.id">{{ absorbedInto.id }}</button>
-                · {{ absorbedInto.title }}
-              </span>
-            </template>
-            <template v-else-if="selected.auditor_confirmed">
-              <span>Confirmed for reporting</span>
-              <span class="meta aw-figure">· {{ when(selected.updated) }}</span>
-            </template>
-            <span v-else>Not confirmed for reporting</span>
-            <span v-if="selected.consolidation?.role === 'lead'" class="pill lead" data-testid="lead-badge">
-              Consolidated: {{ plural(memberLinks.length + memberObservations.length, 'procedure') }}
-            </span>
-            <span v-if="selected.consolidation?.role === 'lead' && selected.consolidation?.narrative_pending" class="pill warn" data-testid="narrative-pending">
-              Narrative pending redraft
-            </span>
-          </template>
-
-          <template #recorded>
-            <template v-if="absorbedInto">
-              Reported under its lead as a supporting procedure; kept here as the record of what its control showed.
-            </template>
-            <template v-else-if="!owed.length">In the report.</template>
-            <template v-else>
-              Left out of the report until it is supported:
-              <template v-for="(item, index) in owed" :key="item.key">
-                <span v-if="index" aria-hidden="true"> · </span>
-                <span :data-tone="item.tone">{{ item.label }}</span>
-              </template>
-            </template>
-          </template>
-
-          <template #actions>
-            <Button
-              v-if="absorbedInto"
-              label="Restore"
-              icon="aw-icon aw-icon-undo-2"
-              size="small"
-              severity="secondary"
-              :loading="consolidating"
-              @click="restoreFinding(selected)"
-            />
-            <!-- The redraft is queued automatically when a consolidation is
-                 accepted. A run that never landed leaves the lead reading as
-                 one member's draft with no way back to it, so the pending
-                 state carries its own way to ask again. -->
-            <Button
-              v-if="selected.consolidation?.role === 'lead' && selected.consolidation?.narrative_pending"
-              label="Redraft narrative"
-              icon="aw-icon aw-icon-sparkles"
-              size="small"
-              severity="secondary"
-              outlined
-              data-testid="redraft-lead"
-              :loading="redrafting"
-              @click="redraftLead(selected)"
-            />
-            <Button
-              v-if="selected.evidence_warnings?.length"
-              label="Re-affirm"
-              icon="aw-icon aw-icon-badge-check"
-              size="small"
-              severity="secondary"
-              outlined
-              :loading="reaffirming"
-              @click="reaffirmEvidence"
-            />
-            <Button
-              v-if="!linkedCriteria.length"
-              label="Link to a risk"
-              icon="aw-icon aw-icon-map"
-              iconPos="left"
-              size="small"
-              @click="riskPicker?.toggle($event)"
-            />
-            <Button
-              v-if="!absorbedInto && selected.auditor_confirmed"
-              label="Withdraw confirmation"
-              size="small"
-              text
-              severity="secondary"
-              :loading="saving"
-              @click="setConfirmed(false)"
-            />
-            <Button
-              v-else-if="!absorbedInto"
-              label="Confirm for reporting"
-              icon="aw-icon aw-icon-check"
-              size="small"
-              :loading="saving"
-              @click="setConfirmed(true)"
-            />
-          </template>
-        </UiVerdictBar>
-
-        <!-- A lead lists what it absorbed, so the reader sees each control
-             that observed the issue without the issue reported once per control. -->
-        <section v-if="memberLinks.length || memberObservations.length" class="members" data-testid="lead-members">
-          <h3 class="aw-label">Consolidated procedures</h3>
-          <button
-            v-for="member in memberLinks"
-            :key="member.id"
-            type="button"
-            class="card"
-            @click="showAbsorbed = true; selectedId = member.id"
-          >
-            <span class="card-id">{{ member.id }}</span>
-            <span class="clamp">{{ member.title }}</span>
-          </button>
-          <!-- Grouped before drafting: no finding of its own to open, so the
-               way back is to separate it and have it drafted on its own. -->
-          <div v-for="member in memberObservations" :key="member.id" class="card-row" data-testid="lead-member-observation">
-            <span class="card static">
-              <span class="card-id">{{ member.id }}</span>
-              <span class="clamp">{{ member.title }}</span>
-            </span>
-            <Button
-              label="Separate"
-              size="small"
-              text
-              severity="secondary"
-              :loading="consolidating"
-              @click="separateObservation(member.id)"
-            />
-          </div>
-        </section>
-
-        <div class="body">
-          <div class="main">
-            <section>
-              <div class="section-head">
-                <h3 class="aw-label">Narrative</h3>
-                <Button
-                  :label="editingNarrative ? 'Done' : 'Edit'"
-                  :icon="editingNarrative ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-pencil'"
-                  size="small"
-                  text
-                  severity="secondary"
-                  :loading="saving"
-                  @click="editingNarrative ? doneEditingNarrative() : (editingNarrative = true)"
-                />
-              </div>
-              <div v-if="editingNarrative" class="narrative-editor">
-                <MarkdownEditor v-model="selected.narrative" />
-                <label class="cause-flag">
-                  <input v-model="selected.cause_pending" type="checkbox" />
-                  Root cause pending
-                </label>
-              </div>
-              <FindingNarrative
-                v-else
-                :markdown="selected.narrative"
-                :causePending="selected.cause_pending"
-                @recordCause="recordCause"
-              />
-            </section>
-
-            <section>
-              <div class="section-head">
-                <h3 class="aw-label">Management response</h3>
-                <Button
-                  v-if="!editingResponse"
-                  :label="selected.management_response.trim() ? 'Edit' : 'Add response'"
-                  icon="aw-icon aw-icon-pencil"
-                  size="small"
-                  text
-                  severity="secondary"
-                  @click="editingResponse = true"
-                />
-                <Button
-                  v-else
-                  label="Done"
-                  icon="aw-icon aw-icon-check"
-                  size="small"
-                  text
-                  severity="secondary"
-                  :loading="saving"
-                  @click="doneEditingResponse"
-                />
-              </div>
-              <Textarea
-                v-if="editingResponse"
-                v-model="selected.management_response"
-                rows="4"
-                autoResize
-                class="response-editor"
-                placeholder="Management response…"
-              />
-              <p v-else class="response" :class="{ none: !selected.management_response.trim() }">
-                {{ selected.management_response.trim() || 'None received.' }}
-              </p>
-            </section>
-          </div>
-
-          <aside class="rail" aria-label="Audit trail and evidence">
-            <p class="rail-heading">Audit trail</p>
-
-            <section class="trace-step">
-              <div class="section-head">
-                <h3 class="aw-label"><span class="step-num" aria-hidden="true">1</span>Control &amp; risk</h3>
-                <Button
-                  v-if="riskLinks.length"
-                  label="Change"
-                  size="small"
-                  text
-                  severity="secondary"
-                  @click="riskPicker?.toggle($event)"
-                />
-              </div>
-              <template v-if="riskLinks.length">
-                <button
-                  v-for="link in riskLinks"
-                  :key="link.ref"
-                  type="button"
-                  class="card"
-                  @click="link.kind === 'rcm' && openPlanning(link.id)"
-                >
-                  <span class="card-top">
-                    <span class="card-id">{{ link.id }}</span>
-                    <span v-if="link.process" class="card-tag">{{ link.process }}</span>
-                  </span>
-                  <span class="clamp">{{ link.risk }}</span>
-                </button>
-              </template>
-              <!-- The one gap the report cannot write around, said where the
-                   link is made rather than as a lane count. -->
-              <div v-else class="missing">
-                <p>Not linked to an RCM risk.</p>
-                <Button label="Link risk" size="small" @click="riskPicker?.toggle($event)" />
-              </div>
-            </section>
-
-            <section class="trace-step">
-              <div class="section-head">
-                <h3 class="aw-label"><span class="step-num" aria-hidden="true">2</span>Tests executed</h3>
-                <Button label="Add" icon="aw-icon aw-icon-plus" size="small" text severity="secondary" @click="testPicker?.toggle($event)" />
-              </div>
+        <div class="detail-body">
+          <section class="part" aria-label="Narrative">
+            <div class="part-bar">
+              <p class="part-label">Narrative</p>
               <button
-                v-for="link in testLinks"
-                :key="link.id"
+                v-if="!editingNarrative"
                 type="button"
-                class="card"
-                @click="openTest(link.id)"
-              >
-                <span class="card-top">
-                  <span class="card-id"><i :class="link.icon" aria-hidden="true" />{{ link.id }}</span>
-                  <span class="card-badges">
-                    <span class="engine-pill" :data-engine="link.destination">{{ link.engine }}</span>
-                    <span v-if="link.exceptions" class="pill warn aw-figure">{{ plural(link.exceptions, 'exception') }}</span>
-                  </span>
-                </span>
-                <span class="clamp">{{ link.title }}</span>
+                class="link quiet"
+                @click="editingNarrative = true"
+              >Edit</button>
+              <button v-else type="button" class="link" :disabled="saving" @click="doneEditingNarrative">Done</button>
+            </div>
+            <div v-if="editingNarrative" class="narrative-editor">
+              <MarkdownEditor v-model="selected.narrative" />
+              <label class="cause-flag">
+                <input v-model="selected.cause_pending" type="checkbox" />
+                Root cause pending
+              </label>
+            </div>
+            <FindingNarrative
+              v-else
+              :markdown="selected.narrative"
+              :causePending="selected.cause_pending"
+              @recordCause="recordCause"
+            />
+          </section>
+
+          <section class="part" aria-label="Management response">
+            <div class="part-bar">
+              <p class="part-label">Management response</p>
+              <button v-if="!editingResponse" type="button" class="link quiet" @click="editingResponse = true">
+                {{ selected.management_response.trim() ? 'Edit' : 'Add' }}
               </button>
-              <p v-if="!testLinks.length" class="none">No test linked.</p>
-            </section>
+              <button v-else type="button" class="link" :disabled="saving" @click="doneEditingResponse">Done</button>
+            </div>
+            <Textarea
+              v-if="editingResponse"
+              v-model="selected.management_response"
+              rows="4"
+              autoResize
+              class="response-editor"
+              placeholder="Management response…"
+            />
+            <p v-else class="response" :class="{ none: !selected.management_response.trim() }">
+              {{ selected.management_response.trim() || 'None received.' }}
+            </p>
+          </section>
 
-            <section class="trace-step">
-              <div class="section-head">
-                <h3 class="aw-label"><span class="step-num" aria-hidden="true">3</span>Evidence anchors</h3>
-                <Button
-                  label="Add"
-                  icon="aw-icon aw-icon-plus"
-                  size="small"
-                  text
-                  severity="secondary"
-                  :disabled="!availableEvidence.length"
-                  @click="evidencePicker?.toggle($event)"
-                />
-              </div>
-              <div v-for="value in selected.evidence_refs" :key="value.id" class="card-row">
+          <section class="part" aria-label="Supported by">
+            <div class="part-bar">
+              <p class="part-label">Supported by</p>
+            </div>
+            <ul class="support">
+              <li v-for="link in testLinks" :key="`test:${link.id}`">
+                <i :class="link.icon" aria-hidden="true" />
+                <button type="button" class="support-name" @click="openTest(link.id)">{{ link.title }}</button>
+                <small>
+                  {{ link.engine }}<template v-if="link.exceptions"> · <span data-tone="bad">{{ plural(link.exceptions, 'exception') }}</span></template><template v-if="anchorsFor(link.id).length"> · cited</template>
+                  <span v-if="anchorsFor(link.id).some(anchorMoved)" class="pill warn">Changed</span>
+                </small>
                 <button
+                  v-if="anchorsFor(link.id).length"
                   type="button"
-                  class="card"
-                  @click="openEvidence(value)"
-                >
-                  <span class="card-top">
-                    <span class="card-id">{{ value.id }}</span>
-                    <span v-if="anchorMoved(value)" class="pill warn">Changed</span>
-                  </span>
-                  <span class="clamp">{{ evidenceKindLabel(value.source_kind) }} · {{ value.source_id }}</span>
-                </button>
-                <Button
-                  class="remove-ev"
-                  icon="aw-icon aw-icon-x"
-                  text
-                  rounded
-                  severity="danger"
-                  size="small"
+                  class="remove"
                   aria-label="Remove evidence link"
-                  @click="removeEvidence(value.id)"
-                />
-              </div>
-              <p v-if="!selected.evidence_refs.length" class="none">No evidence anchored.</p>
-            </section>
+                  @click="removeEvidence(anchorsFor(link.id).map(value => value.id))"
+                >
+                  <i class="aw-icon aw-icon-x" aria-hidden="true" />
+                </button>
+              </li>
+              <li v-for="value in looseEvidence" :key="`ev:${value.id}`" class="evidence">
+                <i class="aw-icon aw-icon-paperclip" aria-hidden="true" />
+                <button type="button" class="support-name" @click="openEvidence(value)">{{ evidenceLabel(value) }}</button>
+                <small>
+                  {{ evidenceKindLabel(value.source_kind) }}
+                  <span v-if="anchorMoved(value)" class="pill warn">Changed</span>
+                </small>
+                <button type="button" class="remove" aria-label="Remove evidence link" @click="removeEvidence(value.id)">
+                  <i class="aw-icon aw-icon-x" aria-hidden="true" />
+                </button>
+              </li>
+              <li v-if="!testLinks.length && !selected.evidence_refs.length" class="none">No test or evidence linked.</li>
+            </ul>
+            <span class="part-links">
+              <button type="button" class="link quiet" @click="riskPicker?.toggle($event)">{{ riskLinks.length ? 'Change risk' : 'Link a risk' }}</button>
+              <button type="button" class="link quiet" @click="testPicker?.toggle($event)">Link a test</button>
+              <button type="button" class="link quiet" :disabled="!availableEvidence.length" @click="evidencePicker?.toggle($event)">Add evidence</button>
+            </span>
+          </section>
 
-            <section class="provenance">
-              <details>
-                <summary>Sources</summary>
-                <ProvenanceRail :key="selected.id" :workspaceId="workspace.id" :artifactRef="`finding:${selected.id}`" />
-              </details>
-            </section>
-          </aside>
+          <!-- A lead names what it absorbed, so the reader sees each control
+               that observed the issue without the issue reported once per
+               control. -->
+          <section v-if="memberLinks.length || memberObservations.length" class="part" aria-label="Consolidates" data-testid="lead-members">
+            <div class="part-bar">
+              <p class="part-label" data-testid="lead-badge">Consolidates {{ plural(memberLinks.length + memberObservations.length, 'procedure') }}</p>
+            </div>
+            <ul class="support">
+              <li v-for="member in memberLinks" :key="member.id">
+                <i class="aw-icon aw-icon-flag" aria-hidden="true" />
+                <button type="button" class="support-name" @click="showAbsorbed = true; selectedId = member.id">{{ member.title }}</button>
+                <small>Absorbed finding</small>
+              </li>
+              <!-- Grouped before drafting: no finding of its own to open, so
+                   the way back is to separate it and have it drafted alone. -->
+              <li v-for="member in memberObservations" :key="member.id" data-testid="lead-member-observation">
+                <i class="aw-icon aw-icon-eye" aria-hidden="true" />
+                <span class="support-name static">{{ member.title }}</span>
+                <small>Observation</small>
+                <button type="button" class="link quiet" :disabled="consolidating" @click="separateObservation(member.id)">Separate</button>
+              </li>
+            </ul>
+          </section>
+
+          <div class="more">
+            <button type="button" class="disclosure-link" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
+              <i class="aw-icon" :class="moreOpen ? 'aw-icon-chevron-down' : 'aw-icon-chevron-right'" aria-hidden="true" />More about this finding
+            </button>
+            <template v-if="moreOpen">
+              <p class="about aw-figure">
+                {{ selected.id }} · {{ authorship }}<template v-if="when(selected.created)"> · {{ when(selected.created) }}</template>
+              </p>
+              <p class="aw-label">Sources</p>
+              <ProvenanceRail :key="selected.id" :workspaceId="workspace.id" :artifactRef="`finding:${selected.id}`" />
+            </template>
+          </div>
         </div>
       </section>
       <UiEmptyState v-else icon="aw-icon aw-icon-flag" title="No finding selected" description="Select a finding or add one." />
@@ -1242,200 +1122,115 @@ const staleSentence = computed(() => {
 
 <style scoped>
 .findings { display: flex; flex-direction: column; gap: .75rem; min-width: 0; max-width: 100%; min-height: 0; height: 100%; }
-
-.head-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; min-width: 0; }
-.head-sub { color: var(--aw-muted); font-size: var(--aw-text-xs); font-variant-numeric: tabular-nums; }
 .grow { flex: 1; }
-
-.consolidation-bar {
-  display: flex; align-items: center; gap: .625rem; flex-wrap: wrap;
-  padding: .45rem .75rem;
-  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control);
-  background: var(--aw-panel);
-  font-size: var(--aw-text-sm);
-}
-.consolidation-bar[data-tone='warn'] {
-  border-color: var(--aw-warn-line);
-  background: color-mix(in srgb, var(--aw-warn-soft) 70%, var(--aw-panel));
-}
-.consolidation-bar .bar-icon { flex: none; color: var(--aw-accent); font-size: var(--aw-text-sm); }
-.consolidation-bar[data-tone='warn'] .bar-icon { color: var(--aw-warn-ink); }
-.bar-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .5rem; min-width: 0; }
-.bar-copy strong { color: var(--aw-ink-strong); font-weight: 600; }
-.consolidation-bar[data-tone='warn'] .bar-copy strong { color: var(--aw-warn-ink); }
-.bar-detail { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
 
 .layout { display: grid; grid-template-columns: 18.75rem minmax(0, 1fr); gap: .875rem; flex: 1; min-height: 12rem; }
 
 .list-panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
 .list-head { display: flex; flex-direction: column; gap: .5rem; padding: .625rem .75rem; border-bottom: 1px solid var(--aw-border); }
 .list-head :deep(.p-iconfield), .list-head :deep(.p-inputtext) { width: 100%; }
+.list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .absorbed-toggle {
   align-self: flex-start; padding: 0; border: 0; background: none;
   color: var(--aw-teal); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
 }
-.absorbed-note { display: inline-flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
-.link { padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-weight: 600; cursor: pointer; }
-.pill.lead { background: var(--aw-teal-soft); color: var(--aw-teal); margin-left: .5rem; }
-.members { display: flex; flex-direction: column; gap: .4rem; }
-.list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
+/* The finding, then its body, which scrolls — the frame the test pages use. */
 .detail {
-  display: flex; flex-direction: column; gap: 1rem;
-  min-width: 0; max-width: 100%; min-height: 100%;
-  padding: 1.125rem 1.375rem;
+  display: flex; flex-direction: column;
+  min-width: 0; max-width: 100%; min-height: 0;
   border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
   background: var(--aw-panel);
   container: master-detail-content / inline-size;
-  overflow-y: auto;
+  overflow: hidden;
 }
-/* The column scrolls; nothing in it is squeezed to fit the viewport. Without
-   this the verdict bar — a flex child with no intrinsic minimum — collapsed to
-   a 2px line under a long narrative. */
-.detail > * { flex: none; }
-.detail-head { display: flex; align-items: flex-start; gap: .75rem; min-width: 0; }
-.detail-copy { display: flex; flex-direction: column; gap: .4rem; flex: 1; min-width: 0; }
-.detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .55rem; }
-
-.sev-pill {
-  display: inline-flex; align-items: center; gap: .3rem;
-  padding: .1rem .5rem; border-radius: var(--aw-radius-pill);
-  border: 1px solid var(--aw-border); background: var(--aw-raised);
-  color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 700;
-}
-.sev-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.sev-pill[data-tone='critical'] { border-color: var(--aw-danger-line); background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
-.sev-pill[data-tone='high'] { border-color: var(--aw-danger-line); background: var(--aw-danger-soft); color: var(--aw-danger); }
-.sev-pill[data-tone='medium'] { border-color: var(--aw-warn-line); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
-.sev-pill[data-tone='low'] { border-color: var(--aw-low); background: var(--aw-low-soft); color: var(--aw-low-ink); }
-
-.finding-id {
-  color: var(--aw-muted); font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); font-weight: 600;
-}
-.source-pill {
+.detail-head { display: flex; align-items: flex-start; gap: .625rem; min-width: 0; padding: 1.125rem 1.375rem .5rem; }
+.detail-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 0; }
+.detail-title { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; letter-spacing: -0.01em; }
+.detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .75rem; margin: 0; }
+.sev { display: inline-flex; align-items: center; gap: .3rem; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 600; }
+.sev-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--aw-border-strong); }
+.sev[data-tone='critical'] { color: var(--aw-danger-ink); }
+.sev[data-tone='critical'] .sev-dot { background: var(--aw-danger-ink); }
+.sev[data-tone='high'] { color: var(--aw-danger); }
+.sev[data-tone='high'] .sev-dot { background: var(--aw-danger); }
+.sev[data-tone='medium'] { color: var(--aw-warn-ink); }
+.sev[data-tone='medium'] .sev-dot { background: var(--aw-warn); }
+.sev[data-tone='low'] { color: var(--aw-low-ink); }
+.sev[data-tone='low'] .sev-dot { background: var(--aw-low); }
+.quiet-link {
   display: inline-flex; align-items: center; gap: .25rem;
-  padding: .1rem .45rem; border-radius: var(--aw-radius-pill);
-  border: 1px solid var(--aw-border); background: var(--aw-raised);
-  color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 600;
+  padding: 0; border: 0; background: none; color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-xs); cursor: pointer;
 }
-.source-pill .aw-icon { font-size: var(--aw-text-2xs); }
-.source-pill[data-agent='true'] {
-  border-color: var(--aw-accent-line); background: var(--aw-accent-soft); color: var(--aw-accent);
-}
-.created-at { color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.quiet-link:hover { color: var(--aw-teal-strong); text-decoration: underline; }
+.quiet-link .aw-icon { font-size: var(--aw-text-2xs); }
+.quiet-link.missing-link { color: var(--aw-danger); }
 
-.detail-title {
-  margin: 0; color: var(--aw-ink-strong);
-  font-size: var(--aw-text-xl); font-weight: var(--aw-weight-title);
-  letter-spacing: -.015em; line-height: 1.25;
-}
 .head-edit { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.title-field {
-  flex: 1; min-width: 14rem;
-  color: var(--aw-ink-strong); font-size: var(--aw-text-md); font-weight: 600;
-}
-
+.title-field { flex: 1; min-width: 14rem; color: var(--aw-ink-strong); font-size: var(--aw-text-md); font-weight: 600; }
 .severity-select :deep(.p-select-label) { font-weight: 600; text-transform: capitalize; }
-.severity-select[data-tone='critical'] { border-color: var(--aw-danger-line); color: var(--aw-danger-ink); }
-.severity-select[data-tone='high'] { border-color: var(--aw-danger-line); color: var(--aw-danger); }
-.severity-select[data-tone='medium'] { border-color: var(--aw-warn-line); color: var(--aw-warn-ink); }
-.severity-select[data-tone='low'] { border-color: var(--aw-low); color: var(--aw-low-ink); }
 
-.meta { color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 500; }
-[data-tone='bad'] { color: var(--aw-danger); }
-[data-tone='warn'] { color: var(--aw-warn-ink); }
+.stale { display: flex; align-items: center; gap: .4rem; margin: 0 1.375rem; padding: .4rem .625rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font-size: var(--aw-text-sm); }
+.detail-body { display: flex; flex-direction: column; gap: 1.25rem; flex: 1; min-height: 0; overflow-y: auto; padding: .75rem 1.375rem 1.25rem; }
 
-.body { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: 1.375rem; min-width: 0; }
-.main { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
-.section-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 1.75rem; }
-.section-head h3 { margin: 0; }
+.part { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+.part-bar { display: flex; align-items: center; gap: .75rem; }
+.part-label { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.part-links { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+
+.link { padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-size: var(--aw-text-sm); font-weight: 600; cursor: pointer; }
+.link.quiet { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 500; }
+.link.quiet:hover { color: var(--aw-teal-strong); text-decoration: underline; }
+.link:disabled { opacity: .5; cursor: default; text-decoration: none; }
 
 .narrative-editor { display: flex; flex-direction: column; gap: .6rem; }
 .narrative-editor :deep(.markdown-editor) { min-height: 24rem; }
 .cause-flag { display: flex; align-items: center; gap: .4rem; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
-.response-editor { width: 100%; font-size: var(--aw-text-sm); }
-.response {
-  margin: 0; padding: .625rem .75rem;
-  border-radius: var(--aw-radius-control); background: var(--aw-raised);
-  color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.5; white-space: pre-wrap;
-}
-.response.none, .none { color: var(--aw-muted); }
-.none { margin: 0; font-size: var(--aw-text-sm); }
+.response-editor { width: 100%; max-width: var(--aw-measure); font-size: var(--aw-text-sm); }
+.response { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink); font-size: var(--aw-text-base); line-height: 1.55; white-space: pre-wrap; }
+.response.none { color: var(--aw-muted); font-size: var(--aw-text-sm); }
 
-.rail {
-  display: flex; flex-direction: column; gap: 1rem; min-width: 0;
-  padding: .875rem;
-  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
-  background: color-mix(in srgb, var(--aw-raised) 45%, var(--aw-panel));
-  align-self: start;
+/* What stands behind the finding, one line each: the procedure or the
+   evidence by name, then what kind it is. */
+.support { display: flex; flex-direction: column; gap: .125rem; margin: 0; padding: 0; list-style: none; }
+.support li {
+  display: grid; grid-template-columns: 1rem minmax(0, auto) 1fr auto; align-items: baseline; gap: .5rem;
+  padding: .3rem 0; font-size: var(--aw-text-sm);
 }
-.rail-heading {
-  margin: 0; padding-bottom: .45rem; border-bottom: 1px solid var(--aw-border);
-  color: var(--aw-ink-strong); font-size: var(--aw-text-xs); font-weight: 700;
-  text-transform: uppercase; letter-spacing: .04em;
+.support li > .aw-icon { color: var(--aw-muted); font-size: var(--aw-text-sm); align-self: center; }
+.support-name {
+  overflow: hidden; padding: 0; border: 0; background: none;
+  color: var(--aw-ink); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
 }
-.rail section { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
-.trace-step .section-head h3 { display: inline-flex; align-items: center; gap: .4rem; }
-.step-num {
-  display: inline-grid; place-items: center; flex: none;
-  width: 1.1rem; height: 1.1rem; border-radius: 50%;
-  background: var(--aw-teal-soft); color: var(--aw-teal-strong);
-  font-family: var(--aw-font-mono); font-size: var(--aw-text-2xs); font-weight: 700;
+button.support-name:hover { color: var(--aw-teal-strong); text-decoration: underline; }
+.support-name.static { cursor: default; }
+.support small { color: var(--aw-muted); font-size: var(--aw-text-xs); white-space: nowrap; }
+.support .remove {
+  padding: 0 .2rem; border: 0; background: none; color: var(--aw-muted); cursor: pointer; opacity: 0;
 }
-.card {
-  display: flex; flex-direction: column; gap: .25rem;
-  width: 100%; min-width: 0;
-  padding: .55rem .65rem;
-  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control);
-  background: var(--aw-panel); color: var(--aw-ink);
-  font: inherit; font-size: var(--aw-text-sm); text-align: left; cursor: pointer;
-  transition: border-color .12s ease, background-color .12s ease;
-}
-.card:hover { border-color: var(--aw-teal-line); background: var(--aw-teal-soft); }
-.card:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
-.card-top { display: flex; align-items: center; justify-content: space-between; gap: .4rem; flex-wrap: wrap; }
-.card-id { display: inline-flex; align-items: center; gap: .3rem; color: var(--aw-teal-strong); font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); font-weight: 700; }
-.card-tag {
-  max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: .05rem .4rem; border-radius: var(--aw-radius-pill);
-  background: var(--aw-raised); color: var(--aw-ink-soft);
-  font-size: var(--aw-text-2xs); font-weight: 600;
-}
-.card-badges { display: inline-flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
-.engine-pill {
-  padding: .05rem .4rem; border-radius: var(--aw-radius-pill);
-  border: 1px solid var(--aw-border); background: var(--aw-raised); color: var(--aw-ink-soft);
-  font-size: var(--aw-text-2xs); font-weight: 600; white-space: nowrap;
-}
-.engine-pill[data-engine='data-tests'] {
-  border-color: var(--aw-teal-line); background: var(--aw-teal-soft); color: var(--aw-teal-strong);
-}
-.card-row { display: flex; align-items: flex-start; gap: .2rem; }
-.card-row .card { flex: 1; }
-.remove-ev { opacity: .45; transition: opacity .12s ease; }
-.card-row:hover .remove-ev, .remove-ev:focus-visible { opacity: 1; }
-/* A member with nothing to open: the same card, without the affordance. */
-.card.static { cursor: default; }
-.card.static:hover { border-color: var(--aw-border); background: var(--aw-panel); }
-.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; color: var(--aw-ink-soft); line-height: 1.4; }
-.pill {
-  flex: none; padding: .05rem .4rem;
-  border-radius: var(--aw-radius-pill);
-  font-size: var(--aw-text-2xs); font-weight: 700;
-}
+.support li:hover .remove, .support .remove:focus-visible { opacity: 1; }
+.support .remove:hover { color: var(--aw-danger); }
+.support li.none { display: block; color: var(--aw-muted); }
+.pill { margin-left: .3rem; padding: .05rem .4rem; border-radius: var(--aw-radius-pill); font-size: var(--aw-text-2xs); font-weight: 700; }
 .pill.warn { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
+[data-tone='bad'] { color: var(--aw-danger); }
+[data-tone='warn'] { color: var(--aw-warn-ink); }
 
-.missing {
-  display: flex; flex-direction: column; align-items: flex-start; gap: .5rem;
-  padding: .625rem .75rem;
-  border: 1px dashed var(--aw-danger-line); border-radius: var(--aw-radius-control);
-  background: var(--aw-danger-soft);
+.more { display: flex; flex-direction: column; gap: .5rem; }
+.disclosure-link {
+  display: inline-flex; align-items: center; gap: .35rem; align-self: flex-start;
+  padding: 0; border: 0; background: none; color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-sm); cursor: pointer;
 }
-.missing p { margin: 0; color: var(--aw-danger-ink); font-size: var(--aw-text-sm); line-height: 1.45; }
+.disclosure-link:hover { color: var(--aw-teal-strong); }
+.about { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 
-.provenance summary { color: var(--aw-teal); font-size: var(--aw-text-sm); font-weight: 600; cursor: pointer; }
-.provenance :deep(.provenance-rail) { margin-top: .5rem; }
-.run-id { margin: .4rem 0 0; color: var(--aw-muted); font-size: var(--aw-text-xs); font-family: var(--aw-font-mono); }
+.confirmed-mark { margin-left: .4rem; color: var(--aw-warn); font-size: var(--aw-text-md); vertical-align: -.1em; }
+.confirmed-mark[data-ready='true'] { color: var(--aw-ok); }
+.held { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); }
+.held .quiet-link { color: var(--aw-teal); }
+.stale .link { margin-left: auto; color: var(--aw-warn-ink); }
 
 .picker { width: min(26rem, 80vw); }
 .picker :deep(.p-listbox-list-container) { max-height: 18rem; }
@@ -1447,6 +1242,7 @@ const staleSentence = computed(() => {
   text-align: left; cursor: pointer;
 }
 .evidence-picker button:hover { background: var(--aw-raised); }
+.none { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-sm); }
 
 .template-note { margin: 0 0 .6rem; color: var(--aw-muted); font-size: var(--aw-text-sm); line-height: 1.5; }
 .template-editor { width: 100%; font-family: var(--aw-font-mono); font-size: var(--aw-text-sm); }
@@ -1455,8 +1251,5 @@ const staleSentence = computed(() => {
 @container workspace-panel (max-width: 60rem) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .list-body { max-height: 18rem; }
-}
-@container master-detail-content (max-width: 46rem) {
-  .body { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

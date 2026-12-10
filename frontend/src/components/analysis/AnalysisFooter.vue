@@ -30,59 +30,47 @@ const owed = computed(() => holdsExceptions(props.analysis) && !disposition.valu
 </script>
 
 <template>
-  <div v-if="disposition || owed" class="footer-row">
-    <p class="aw-label">Disposition</p>
-
-    <template v-if="disposition?.state === 'promoted'">
-      <button
-        v-if="disposition.test_id"
-        type="button"
-        class="chip"
-        @click="nav.push('data-tests', { test: disposition.test_id })"
-      >
-        <i class="aw-icon aw-icon-shield" aria-hidden="true" />
-        <span class="id">{{ disposition.test_id }}</span>
-      </button>
-      <button
-        v-if="disposition.rcm_id"
-        type="button"
-        class="chip"
-        @click="nav.push('rcm-row', { rcm: disposition.rcm_id })"
-      >
-        <i class="aw-icon aw-icon-map" aria-hidden="true" />
-        <span class="id">{{ disposition.rcm_id }}</span>
-      </button>
-      <span class="note">Promoted to data test.</span>
-    </template>
-
-    <template v-else-if="disposition?.state === 'declined'">
-      <span class="note">
-        Not promoted<template v-if="disposition.reason">: {{ disposition.reason }}</template>
-      </span>
-    </template>
-
-    <template v-else-if="owed">
-      <span class="note owed">
-        Not yet promoted to a data test.
-      </span>
-    </template>
-  </div>
+  <!-- The decision bar the test pages close on: what was decided about this
+       result, held at the foot of the panel while the body scrolls. -->
+  <footer v-if="disposition || owed" class="decision">
+    <div class="decision-copy">
+      <p class="decision-label">Disposition</p>
+      <p class="decision-state">
+        <template v-if="disposition?.state === 'promoted'">
+          <i class="aw-icon aw-icon-circle-check ok" aria-hidden="true" /><b>Promoted</b> to
+          <button
+            v-if="disposition.test_id"
+            type="button"
+            class="link"
+            @click="nav.push('data-tests', { test: disposition.test_id })"
+          >a data test</button>
+          <template v-else>a data test</template>
+        </template>
+        <template v-else-if="disposition?.state === 'declined'">
+          <b>Not promoted</b><template v-if="disposition.reason"> · {{ disposition.reason }}</template>
+        </template>
+        <template v-else-if="owed">
+          <b class="owed">Not yet promoted</b> · its flagged rows support no finding until a data test carries them
+        </template>
+      </p>
+    </div>
+  </footer>
 </template>
 
 <style scoped>
-.footer-row {
-  display: flex; align-items: center; gap: .625rem; flex-wrap: wrap;
-  margin-top: auto; padding-top: .875rem; border-top: 1px solid var(--aw-border);
+.decision {
+  position: sticky; bottom: -1.125rem; z-index: 1;
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .625rem;
+  margin: auto -1.375rem -1.125rem; padding: .75rem 1.375rem;
+  border-top: 1px solid var(--aw-border); background: var(--aw-canvas);
 }
-.chip {
-  display: inline-flex; align-items: center; gap: .375rem;
-  padding: .2rem .5rem;
-  border: 1px solid var(--aw-teal-line); border-radius: var(--aw-radius-control);
-  background: var(--aw-panel); color: var(--aw-teal);
-  font: inherit; cursor: pointer;
-}
-.chip:hover { background: var(--aw-teal-soft); }
-.chip .id { font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); font-weight: 600; }
-.note { min-width: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.45; }
-.note.owed { color: var(--aw-warn-ink); }
+.decision-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1 1 20rem; min-width: 0; }
+.decision-label { margin: 0 0 .125rem; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.decision-state { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.45; }
+.decision-state b { color: var(--aw-ink-strong); font-weight: 600; }
+.decision-state b.owed { color: var(--aw-warn-ink); }
+.decision-state .aw-icon { margin-right: .35rem; font-size: var(--aw-text-sm); vertical-align: -.1em; }
+.decision-state .aw-icon.ok { color: var(--aw-ok); }
+.link { padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-weight: 600; cursor: pointer; }
+.link:hover { text-decoration: underline; }
 </style>

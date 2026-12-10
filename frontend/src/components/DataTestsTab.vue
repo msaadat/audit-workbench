@@ -677,7 +677,18 @@ onUnmounted(unsubscribe)
          ordinary next act takes the slot. -->
     <header class="page-head">
       <h1>Data tests</h1>
-      <span class="grow" />
+      <UiReviewBar
+        inline
+        v-if="tests.length"
+        :lanes="status.lanes"
+        :chips="BAR_CHIPS"
+        :filters="status.filters"
+        allLabel="All tests"
+        :total="tests.length"
+        :filter="statusFilter"
+        @filter="statusFilter = ($event as DataTestFilter[])"
+      />
+      <span v-else class="grow" />
       <!-- With no tests the empty state offers the first one, and there is
            nothing to run; the header holds back both. -->
       <Button v-if="tests.length" label="New test" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openNewDefinition" />
@@ -715,17 +726,6 @@ onUnmounted(unsubscribe)
       />
       <UiOverflowMenu :items="menuItems" tooltip="More data test actions" />
     </header>
-
-    <UiReviewBar
-      v-if="tests.length"
-      :lanes="status.lanes"
-      :chips="BAR_CHIPS"
-      :filters="status.filters"
-      allLabel="All tests"
-      :total="tests.length"
-      :filter="statusFilter"
-      @filter="statusFilter = ($event as DataTestFilter[])"
-    />
 
     <div v-if="tests.length" class="layout">
       <section class="list-panel">

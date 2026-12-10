@@ -349,14 +349,22 @@ function fail(summaryText: string, error: unknown) {
 
 <template>
   <div class="analysis">
-    <!-- The title and the controls, nothing else. The review bar below states
-         every count this page has, so a sentence beside the title would
-         restate numbers the reader is about to be shown. -->
+    <!-- The title, the review bar's counts (on the procedures view, the one
+         they narrow) and the controls, in one row. -->
     <header class="page-head">
-      <div class="head-copy">
-        <h1>Analysis</h1>
-      </div>
-      <span class="grow" />
+      <h1>Analysis</h1>
+      <UiReviewBar
+        v-if="analyses.length && view !== 'summary'"
+        inline
+        :lanes="status.lanes"
+        :chips="ANALYSIS_CHIPS"
+        :filters="status.filters"
+        allLabel="All procedures"
+        :total="analyses.length"
+        :filter="filters"
+        @filter="pickFilters($event as AnalysisFilter[])"
+      />
+      <span v-else class="grow" />
       <template v-if="analyses.length">
         <SplitButton
           label="New procedure"
@@ -429,17 +437,6 @@ function fail(summaryText: string, error: unknown) {
     />
 
     <template v-else-if="analyses.length || creating">
-      <UiReviewBar
-        v-if="analyses.length"
-        :lanes="status.lanes"
-        :chips="ANALYSIS_CHIPS"
-        :filters="status.filters"
-        allLabel="All procedures"
-        :total="analyses.length"
-        :filter="filters"
-        @filter="pickFilters($event as AnalysisFilter[])"
-      />
-
       <div class="layout">
         <section class="list-panel">
           <div class="list-head">
@@ -516,7 +513,6 @@ function fail(summaryText: string, error: unknown) {
 }
 
 .grow { flex: 1; }
-.head-copy { display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; min-width: 0; }
 .ai-corpus-pill {
   display: inline-flex; align-items: center; gap: .35rem;
   padding: .15rem .6rem;

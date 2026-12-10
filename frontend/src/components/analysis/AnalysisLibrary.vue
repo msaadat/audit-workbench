@@ -26,7 +26,6 @@ import FrameTable from '../FrameTable.vue'
 import AnalysisFooter from './AnalysisFooter.vue'
 import AnalysisHead from './AnalysisHead.vue'
 import AnalysisVerdict from './AnalysisVerdict.vue'
-import UiExecutionStory from '../ui/UiExecutionStory.vue'
 import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
 
 // A library analysis: pick a predefined audit test, configure it, and save it as
@@ -67,80 +66,12 @@ const paramsOpen = ref(true)
 const definitionOpen = ref(!props.analysis)
 
 const effectiveResult = computed(() => detail.value?.last_result ?? props.analysis?.last_result ?? null)
-const effectiveClassification = computed(() => detail.value?.classification ?? props.analysis?.classification)
 const scopeLabel = computed(() => {
   if (props.analysis?.alignment?.root) {
     const hops = props.analysis.alignment.joins.map(hop => hop.right).filter(Boolean)
     return hops.length ? `${props.analysis.alignment.root} → ${hops.join(' → ')}` : props.analysis.alignment.root
   }
   return props.analysis?.table || table.value || 'Workspace table'
-})
-const tracksExceptions = computed(() => {
-  const res = effectiveResult.value
-  if (effectiveClassification.value === 'exception') return true
-  if ((res?.exception_count ?? 0) > 0) return true
-  return res?.verdict !== 'info'
-})
-const humanStory = computed(() => {
-  const a = props.analysis
-  const res = effectiveResult.value
-  if (a?.promotion?.state === 'promoted') {
-    return {
-      title: `Promoted to ${a.promotion.test_id || 'Data Test'}`,
-      detail: a.promotion.rcm_id
-        ? `Carried forward into formal testing for ${a.promotion.rcm_id}.`
-        : 'Carried forward into formal RCM Data Tests.',
-      tone: 'ok' as const,
-      badge: 'Auditor decided',
-    }
-  }
-  if (a?.promotion?.state === 'declined') {
-    return {
-      title: 'Reviewed — not promoted',
-      detail: a.promotion.reason || 'Auditor recorded why no formal control test is needed.',
-      tone: 'neutral' as const,
-      badge: 'Auditor decided',
-    }
-  }
-  if (!res) {
-    return {
-      title: 'Awaiting local run',
-      detail: 'Click Run above to execute this test over the full local table.',
-      tone: 'neutral' as const,
-      badge: 'Human review',
-    }
-  }
-  if (res.error) {
-    return {
-      title: 'Needs auditor review',
-      detail: 'Check the test parameters below or rerun after fixing the input table.',
-      tone: 'bad' as const,
-      badge: 'Action needed',
-    }
-  }
-  if (tracksExceptions.value) {
-    const exc = res.exception_count ?? 0
-    if (exc > 0) {
-      return {
-        title: `${exc.toLocaleString()} exception${exc === 1 ? '' : 's'} to assess`,
-        detail: 'Review the flagged rows below and decide whether to promote into an RCM Data Test.',
-        tone: 'warn' as const,
-        badge: 'Human review',
-      }
-    }
-    return {
-      title: 'Verified — 0 exceptions',
-      detail: 'Deterministic local check found no breaches across the evaluated population.',
-      tone: 'ok' as const,
-      badge: 'Clean result',
-    }
-  }
-  return {
-    title: 'Informational context',
-    detail: 'Statistical profile used to guide audit planning and risk assessment.',
-    tone: 'neutral' as const,
-    badge: 'Planning context',
-  }
 })
 
 const tableOptions = computed(() => [...new Set([
@@ -338,6 +269,9 @@ async function save(): Promise<boolean> {
 
 /** Everything that is not this procedure's next act. */
 const menuItems = computed(() => [
+  ...(result.value || detail.value
+    ? [{ label: 'Export to Excel', icon: 'aw-icon aw-icon-file-spreadsheet', disabled: exporting.value, command: () => void exportExcel() }]
+    : []),
   { label: 'Delete procedure', icon: 'aw-icon aw-icon-trash-2', command: () => confirmDelete() },
 ])
 
@@ -490,16 +424,24 @@ watch(table, () => {
   <AnalysisHead :analysis="analysis" placeholder="New library test">
     <template #actions>
       <Button
+        v-if="analysis"
+        label="Run"
+        icon="aw-icon aw-icon-play"
+        size="small"
+        outlined
+        severity="secondary"
+        :loading="running"
+        @click="run"
+      />
+      <Button
+        v-if="!analysis || dirty"
         label="Save"
         icon="aw-icon aw-icon-save"
         size="small"
-        :severity="analysis && !dirty ? 'secondary' : undefined"
-        :outlined="Boolean(analysis) && !dirty"
         :disabled="!ready"
         :loading="saving"
         @click="save"
       />
-      <Button v-if="result || detail" label="Export" icon="aw-icon aw-icon-file-spreadsheet" severity="secondary" size="small" outlined :loading="exporting" @click="exportExcel" />
       <UiOverflowMenu v-if="analysis" :items="menuItems" tooltip="More procedure actions" />
     </template>
   </AnalysisHead>
@@ -510,28 +452,11 @@ watch(table, () => {
     :classification="detail?.classification ?? analysis.classification"
     :state="detail?.state ?? analysis.state"
     :result="effectiveResult"
-    :busy="running"
+    :note="analysis.note"
+    :scope="scopeLabel"
+    :method="selected ? `Library test: ${selected.label}` : 'Library test'"
+    :aiAuthored="analysis.source === 'ai'"
     @openRun="openRun"
-    @run="run"
-  />
-
-  <UiExecutionStory
-    v-if="analysis"
-    :ai-authored="analysis.source === 'ai'"
-    engine-label="Library test"
-    :rule-title="selected?.label || 'Predefined audit test'"
-    :scope-label="scopeLabel"
-    :ran="Boolean(effectiveResult)"
-    :population="effectiveResult?.population ?? null"
-    :tested="effectiveResult?.tested ?? null"
-    :exceptions="effectiveResult?.exception_count ?? 0"
-    :tracks-exceptions="tracksExceptions"
-    :verdict-text="effectiveResult?.verdict_text ?? null"
-    :execution-error="effectiveResult?.error ?? detail?.error ?? null"
-    :human-title="humanStory.title"
-    :human-detail="humanStory.detail"
-    :human-tone="humanStory.tone"
-    :human-badge="humanStory.badge"
   />
 
   <p v-if="analysis && dirty" class="dirty-note">
@@ -610,9 +535,7 @@ watch(table, () => {
         @click="definitionOpen = !definitionOpen"
       >
         <i :class="(definitionOpen || pickerOpen || dirty) ? 'aw-icon aw-icon-chevron-down' : 'aw-icon aw-icon-chevron-right'" />
-        <i class="aw-icon aw-icon-sliders-horizontal" aria-hidden="true" />
-        <span>Test definition &amp; parameters</span>
-        <span v-if="selected" class="hint">· {{ selected.label }}</span>
+        <span>Definition and parameters</span>
       </button>
     </div>
 
@@ -790,10 +713,6 @@ watch(table, () => {
   flex-direction: column;
   flex: none;
   gap: .75rem;
-  padding: .65rem .85rem;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-control);
-  background: var(--aw-canvas);
 }
 .definition-disclosure-head { display: flex; align-items: center; gap: .5rem; }
 .definition-body { display: flex; flex-direction: column; }
@@ -898,7 +817,7 @@ watch(table, () => {
   padding: 0;
   font: inherit;
   font-size: var(--aw-text-sm);
-  font-weight: 600;
+  font-weight: 400;
   color: var(--aw-ink-soft);
   cursor: pointer;
 }

@@ -141,25 +141,22 @@ function openAnchor(item: CriterionRef) {
 
 <template>
   <div v-if="data" class="chain-view">
-    <!-- The title and nothing else: this page files nothing, so it has no
-         primary, and the lede that explained what a chain was is what the
-         three lanes below now say in figures. -->
+    <!-- The title and the spine's three questions, asked of the whole
+         matrix, in one row. This page files nothing, so it has no primary. -->
     <header class="page-head">
       <h1>Chain</h1>
-      <span class="grow" />
+      <UiReviewBar
+        v-if="rows.length"
+        inline
+        :lanes="status.lanes"
+        :chips="CHAIN_CHIPS"
+        :filters="status.filters"
+        allLabel="All risks"
+        :total="rows.length"
+        :filter="filters"
+        @filter="pickFilters($event as ChainFilter[])"
+      />
     </header>
-
-    <!-- The spine's three questions, asked of the whole matrix. -->
-    <UiReviewBar
-      v-if="rows.length"
-      :lanes="status.lanes"
-      :chips="CHAIN_CHIPS"
-      :filters="status.filters"
-      allLabel="All risks"
-      :total="rows.length"
-      :filter="filters"
-      @filter="pickFilters($event as ChainFilter[])"
-    />
 
     <div v-if="rows.length" class="layout">
       <section class="list-panel">

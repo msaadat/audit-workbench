@@ -1,56 +1,47 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import Button from 'primevue/button'
-import Select from 'primevue/select'
 
 import type {
   AnalysisLastResult, AnalysisResultState, AnalysisSummaryClassification,
 } from '../../types'
 import { isManualResult } from '../../types'
-import UiVerdictBar from '../ui/UiVerdictBar.vue'
 import { formatExecutedAt } from './classification'
 import { classificationTone } from './analysisStatus'
 
 /**
- * What this procedure found, and what is recorded about it.
+ * What this procedure tested and what it found, drawn as the test pages draw
+ * a test: a labelled "What was tested", then the result as one headline and
+ * one line saying where it came from.
  *
- * It replaces `AnalysisOutcome`, which stated one of those and restated the
- * classification the list had already shown. The two facts are different in
- * kind — the first is about the data, the second about the file — and the page
- * that gets them confused is the one where a green result and an unread
- * unattended conclusion look the same.
+ * It replaces the verdict card and the three-card execution story under it,
+ * which said the same run three ways — a figure, a "1 · 2 · 3" strip
+ * restating the engine, the figure and the disposition, and the disposition
+ * again in the footer. The disposition is the footer's alone now.
  *
- * Staleness is the strip under the card rather than a replacement for the
- * verdict. A definition edited since the run does not un-find three breaches;
- * it means nobody has checked whether they are still there.
+ * Staleness is a strip under the headline rather than a replacement for it.
+ * A definition edited since the run does not un-find three breaches; it means
+ * nobody has checked whether they are still there.
  */
 
 const props = defineProps<{
   classification: AnalysisSummaryClassification
   state: AnalysisResultState
   result?: AnalysisLastResult | null
-  /**
-   * How returned rows are read. Only a Polars procedure has one — an analytics
-   * test carries its own verdict — so the control is absent for the rest
-   * rather than offering a choice that decides nothing.
-   */
-  policy?: 'exception_rows' | 'informational' | null
-  busy?: boolean
+  /** What the procedure is for, in the author's words. */
+  note?: string | null
+  /** The population it ran over: a table, or a root and its joins. */
+  scope?: string
+  /** How it tests: `Library test: Compare two columns`, `Polars script`. */
+  method?: string
+  aiAuthored?: boolean
 }>()
-const emit = defineEmits<{
-  openRun: [runId: string]
-  run: []
-  'update:policy': [value: 'exception_rows' | 'informational']
-}>()
+const emit = defineEmits<{ openRun: [runId: string] }>()
 
-const POLICY_OPTIONS = [
-  { label: 'Exceptions', value: 'exception_rows' },
-  { label: 'Informational', value: 'informational' },
-]
+const tone = computed(() => {
+  const value = classificationTone(props.classification)
+  return value === 'bad' || value === 'warn' || value === 'ok' ? value : 'neutral'
+})
 
-const tone = computed(() => classificationTone(props.classification))
-
-/** What the run found: the figures first, then when it ran. */
 const failed = computed(() => props.result?.exception_count ?? 0)
 const population = computed(() => props.result?.population ?? null)
 const tested = computed(() => props.result?.tested ?? null)
@@ -66,90 +57,71 @@ const notComparable = computed(() => {
 })
 const ranAt = computed(() => formatExecutedAt(props.result?.executed_at))
 
+const headline = computed(() => {
+  const res = props.result
+  if (!res) return 'Not run yet'
+  if (res.error) return 'Could not run'
+  if (failed.value) {
+    const noun = failed.value === 1 && !population.value ? 'row' : 'rows'
+    const verb = props.classification === 'exception' ? 'failed' : 'flagged'
+    return `${failed.value.toLocaleString()}${population.value ? ` of ${population.value.toLocaleString()}` : ''} ${noun} ${verb}`
+  }
+  if (props.classification === 'informational') return 'Informational result'
+  return tested.value
+    ? `No exceptions in ${tested.value.toLocaleString()} of ${(population.value ?? tested.value).toLocaleString()}`
+    : 'No exceptions'
+})
+
 /** An agent run is inspectable; a manual execution is not a run at all. */
 const agentRunId = computed(() =>
   props.result && !isManualResult(props.result) ? props.result.run_id : null,
 )
-
-const STALE = 'Stale — definition or source data changed since the last run.'
+const sourceLine = computed(() => [
+  props.aiAuthored ? 'AI authored' : '',
+  props.method ?? '',
+  ranAt.value ? `run ${ranAt.value}${props.result && isManualResult(props.result) ? ' by hand' : ''}` : '',
+].filter(Boolean).join(' · '))
 </script>
 
 <template>
-  <UiVerdictBar :tone="tone" :stale="state === 'stale' ? STALE : ''">
-    <template #found>
-      <template v-if="!result">
-        <span>Not run yet.</span>
-      </template>
-      <template v-else-if="result.error">
-        <span class="failed">Could not run</span>
-        <code class="error">{{ result.error }}</code>
-      </template>
-      <template v-else-if="failed">
-        <span class="aw-figure">
-          {{ failed }}<template v-if="population"> of {{ population }}</template>
-          {{ failed === 1 && !population ? 'row' : 'rows' }}
-          {{ classification === 'exception' ? 'failed' : 'flagged' }}
-        </span>
-        <span v-if="rate" class="rate aw-figure" :data-heavy="(result.exception_rate ?? 0) >= 0.1">{{ rate }}</span>
-      </template>
-      <template v-else>
-        <span class="aw-figure">
-          No exceptions<template v-if="tested"> · {{ tested }} of {{ population ?? tested }} compared</template>
-        </span>
-      </template>
-      <span v-if="ranAt" class="meta aw-figure">· run {{ ranAt }}</span>
-    </template>
+  <section v-if="note || scope" class="part" aria-label="What was tested">
+    <p class="part-label">What was tested</p>
+    <p v-if="note" class="objective">{{ note }}</p>
+    <p v-if="scope" class="scope">On {{ scope }}</p>
+  </section>
 
-    <template #recorded>
-      <template v-if="!result">
-        No recorded result.
-      </template>
-      <template v-else>
-        <template v-if="isManualResult(result)">Run manually.</template>
-        <template v-else>
-          Assistant run.
-          <button v-if="agentRunId" type="button" class="run-link" @click="emit('openRun', agentRunId)">
-            View run
-          </button>
-        </template>
-        <span v-if="notComparable" class="meta">
-          {{ notComparable }} rows not comparable.
-        </span>
-      </template>
-    </template>
-
-    <template #actions>
-      <Select
-        v-if="policy"
-        :modelValue="policy"
-        :options="POLICY_OPTIONS"
-        optionLabel="label"
-        optionValue="value"
-        size="small"
-        aria-label="How returned rows are read"
-        @update:modelValue="emit('update:policy', $event)"
-      />
-      <Button
-        label="Run"
-        icon="aw-icon aw-icon-play"
-        size="small"
-        :loading="busy"
-        v-tooltip.bottom="'Execute this procedure and record what it concludes'"
-        @click="emit('run')"
-      />
-    </template>
-  </UiVerdictBar>
+  <section class="part" aria-label="Result">
+    <p class="part-label">Result</p>
+    <p class="headline" :data-tone="result?.error ? 'bad' : tone">
+      {{ headline }}<span v-if="rate && failed" class="rate aw-figure">{{ rate }}</span>
+    </p>
+    <code v-if="result?.error" class="error">{{ result.error }}</code>
+    <p v-if="sourceLine || agentRunId || notComparable" class="source-line">
+      <i v-if="aiAuthored" class="aw-icon aw-icon-sparkles" aria-hidden="true" />
+      <span>
+        {{ sourceLine }}<template v-if="notComparable"> · {{ notComparable.toLocaleString() }} rows not comparable</template>
+        <button v-if="agentRunId" type="button" class="link" @click="emit('openRun', agentRunId)">View run</button>
+      </span>
+    </p>
+    <p v-if="state === 'stale'" class="stale">
+      <i class="aw-icon aw-icon-history" aria-hidden="true" />The definition or source data changed since this run.
+    </p>
+  </section>
 </template>
 
 <style scoped>
-.failed { color: var(--aw-danger); }
-.error { font-family: var(--aw-font-mono); font-size: var(--aw-text-sm); font-weight: 500; }
-.rate { color: var(--aw-muted); font-weight: 700; }
-.rate[data-heavy='true'] { color: var(--aw-danger); }
-.meta { color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 500; }
-.run-link {
-  padding: 0; border: 0; background: none;
-  color: var(--aw-teal); font: inherit; font-weight: 600; cursor: pointer;
-}
-.run-link:hover { text-decoration: underline; }
+.part { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+.part-label { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.objective { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink); font-size: var(--aw-text-base); line-height: 1.55; }
+.scope { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
+.headline { display: flex; align-items: baseline; gap: .6rem; margin: -.25rem 0 0; color: var(--aw-ink-strong); font-size: var(--aw-text-xl); font-weight: 600; line-height: 1.25; }
+.headline[data-tone='bad'] { color: var(--aw-danger); }
+.headline[data-tone='warn'] { color: var(--aw-warn-ink); }
+.headline[data-tone='ok'] { color: var(--aw-ok); }
+.rate { color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 600; }
+.source-line { display: flex; gap: .4rem; margin: -.25rem 0 0; max-width: var(--aw-measure); color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.5; }
+.source-line .aw-icon { flex: none; margin-top: .2rem; color: var(--aw-accent); font-size: var(--aw-text-sm); }
+.link { margin-left: .5rem; padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-weight: 600; cursor: pointer; }
+.error { display: block; padding: .4rem .6rem; border-radius: var(--aw-radius-control); background: var(--aw-danger-soft); color: var(--aw-danger-ink); font-size: var(--aw-text-xs); white-space: pre-wrap; }
+.stale { display: flex; align-items: center; gap: .4rem; margin: 0; padding: .4rem .625rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font-size: var(--aw-text-sm); }
 </style>

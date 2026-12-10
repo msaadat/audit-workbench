@@ -15,6 +15,7 @@ import Textarea from 'primevue/textarea'
 import { api } from '../../api'
 import type { PlanAssessment, PlanComputedUnit, PlanFactor } from '../../planTypes'
 import PlanUniverseGlance from './PlanUniverseGlance.vue'
+import PlanOverview from './PlanOverview.vue'
 import { ratingTones, toneStyle } from './planTones'
 import { impactsByUnit, netDirection, type UnitDriverImpact } from './planDirections'
 import PlanDirectionBadge from './PlanDirectionBadge.vue'
@@ -31,8 +32,9 @@ const emit = defineEmits<{
 
 const toast = useToast()
 
-// View mode: editable table vs executive BOD-style Universe at a Glance
-const viewMode = ref<'table' | 'glance'>('table')
+// View mode: the editable table, the overview (coverage of the highest risks,
+// what is left out, what moved), or the board slide's universe at a glance.
+const viewMode = ref<'table' | 'overview' | 'glance'>('table')
 
 // Filters (table view)
 const search = ref('')
@@ -518,6 +520,17 @@ async function deleteUnit(unit: PlanComputedUnit) {
           <button
             type="button"
             role="tab"
+            :aria-selected="viewMode === 'overview'"
+            class="view-switch__btn"
+            :class="{ 'view-switch__btn--active': viewMode === 'overview' }"
+            @click="viewMode = 'overview'"
+          >
+            <i class="aw-icon aw-icon-layout-dashboard" />
+            <span>Overview</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             :aria-selected="viewMode === 'glance'"
             class="view-switch__btn"
             :class="{ 'view-switch__btn--active': viewMode === 'glance' }"
@@ -540,9 +553,15 @@ async function deleteUnit(unit: PlanComputedUnit) {
       </div>
     </div>
 
+    <PlanOverview
+      v-if="viewMode === 'overview'"
+      :assessment="assessment"
+      @select-unit="openUnitDrawer"
+    />
+
     <!-- Executive BOD-style Universe at a Glance -->
     <PlanUniverseGlance
-      v-if="viewMode === 'glance'"
+      v-else-if="viewMode === 'glance'"
       :assessment="assessment"
       @select-unit="openUnitDrawer"
     />

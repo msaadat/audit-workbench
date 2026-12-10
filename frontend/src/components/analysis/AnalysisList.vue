@@ -44,16 +44,10 @@ function displayTable(item: SavedAnalysis): string {
       <span class="dot" :data-tone="classificationTone(item.classification)" aria-hidden="true" />
       <span class="copy">
         <span class="title">{{ item.title }}</span>
-        <span class="meta aw-figure">
+        <span class="meta">
           {{ foundSummary(item) }}<template v-if="displayTable(item)"> · {{ displayTable(item) }}</template>
         </span>
       </span>
-      <i
-        v-if="item.source === 'ai'"
-        class="ai-mark aw-icon aw-icon-sparkles"
-        aria-hidden="true"
-        v-tooltip.left="'AI authored'"
-      />
       <i
         v-if="freshnessMeta(item.state)"
         class="mark"
@@ -88,11 +82,13 @@ function displayTable(item: SavedAnalysis): string {
 .dot[data-tone='bad'] { background: var(--aw-danger); }
 
 .copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.title { overflow: hidden; color: var(--aw-ink); font-size: var(--aw-text-base); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.title {
+  display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.35;
+}
 .row.active .title { color: var(--aw-ink-strong); font-weight: 600; }
 .meta { overflow: hidden; color: var(--aw-muted); font-size: var(--aw-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 
-.ai-mark { flex: none; color: var(--aw-accent); font-size: var(--aw-text-xs); opacity: .75; }
 .mark { flex: none; color: var(--aw-warn); font-size: var(--aw-text-sm); }
 
 .sr-only {

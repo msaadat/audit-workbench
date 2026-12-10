@@ -455,3 +455,38 @@ def test_download_blank_import_template_and_round_trip():
     assert "conduct_reputational_legal" in units_cols
     assert "prior_ia_results" in units_cols
 
+
+
+def test_assessment_carries_last_years_ratings_for_the_overview():
+    client = TestClient(main.create_app())
+    ws_id, first = _setup_workspace_and_2026(client)
+    assert first["prior_year"] is None
+
+    for unit in (
+        {"id": "u_reg", "business_group": "Finance", "name": "Regulatory Reporting", "engagement": "Finance Audit"},
+        {"id": "u_qa", "business_group": "Compliance", "name": "Quality Assurance", "engagement": "Quality Assurance"},
+    ):
+        assert client.post(f"/api/plan/{ws_id}/assessments/2026/units", json=unit).status_code == 200
+    assert client.patch(
+        f"/api/plan/{ws_id}/assessments/2026/scores",
+        json={"updates": [
+            {"unit_id": "u_reg", "factors": _ir_cr_factors(46, 10)},
+            {"unit_id": "u_qa", "factors": _ir_cr_factors(30, 6)},
+        ]},
+    ).status_code == 200
+
+    created = client.post(
+        f"/api/plan/{ws_id}/assessments",
+        json={"year": 2027, "carry_forward_from": 2026},
+    )
+    assert created.status_code == 200
+    raised = client.patch(
+        f"/api/plan/{ws_id}/assessments/2027/scores",
+        json={"updates": [{"unit_id": "u_reg", "factors": _ir_cr_factors(72, 12)}]},
+    ).json()
+
+    prior = raised["prior_year"]
+    assert prior["year"] == 2026
+    assert prior["ratings"] == {"u_reg": "M", "u_qa": "L"}
+    now = {u["id"]: u["final_rating"] for u in raised["units"]}
+    assert now == {"u_reg": "H", "u_qa": "L"}

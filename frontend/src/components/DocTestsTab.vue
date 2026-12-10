@@ -892,10 +892,19 @@ function onRulesetApproved(): void {
          and a delete icon this row used to carry are a split button, a
          secondary and a kebab. -->
     <header class="page-head">
-      <div class="head-copy">
-        <h1>Document tests</h1>
-      </div>
-      <span class="grow" />
+      <h1>Document tests</h1>
+      <UiReviewBar
+        inline
+        v-if="hasTests"
+        :lanes="status.lanes"
+        :chips="DOC_TEST_CHIPS"
+        :filters="status.filters"
+        allLabel="All items"
+        :total="summary?.entries.length ?? 0"
+        :filter="statusFilter"
+        @filter="pickStatusFilter($event as DocTestFilter[])"
+      />
+      <span v-else class="grow" />
       <Button label="New test" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openCreate" />
       <SplitButton
         v-if="hasTests"
@@ -936,17 +945,6 @@ function onRulesetApproved(): void {
       />
       <UiOverflowMenu :items="menuItems" tooltip="More document test actions" />
     </header>
-
-    <UiReviewBar
-      v-if="hasTests"
-      :lanes="status.lanes"
-      :chips="DOC_TEST_CHIPS"
-      :filters="status.filters"
-      allLabel="All items"
-      :total="summary?.entries.length ?? 0"
-      :filter="statusFilter"
-      @filter="pickStatusFilter($event as DocTestFilter[])"
-    />
 
     <template v-if="hasTests">
       <div v-if="legacy && selectedCycleTestId" class="cycle-review">
@@ -1152,7 +1150,6 @@ function onRulesetApproved(): void {
 .doc-tests { display: flex; flex-direction: column; gap: .75rem; min-width: 0; min-height: 0; height: 100%; }
 
 .grow { flex: 1; }
-.head-copy { display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; min-width: 0; }
 .head-count { color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
 
 .layout { display: grid; grid-template-columns: 18.75rem minmax(0, 1fr); gap: .875rem; flex: 1; min-height: 12rem; }

@@ -36,6 +36,13 @@ const props = defineProps<{
   total: number
   /** The narrowings in force, at most one per axis. */
   filter: string[]
+  /**
+   * Drawn inside the page's `.page-head`, between the title and the actions,
+   * rather than as a panel of its own under it. The title row and the status
+   * row were two bands answering "where is this page" and "how far has it
+   * got"; on a page whose content is the point, one band is enough.
+   */
+  inline?: boolean
 }>()
 const emit = defineEmits<{ filter: [string[]] }>()
 
@@ -75,6 +82,10 @@ const visible = computed(() => {
     const option = options.value.get(chip.filter)
     if (!option) continue
     if (!option.value && !props.filter.includes(chip.filter)) continue
+    // A chip counting every row narrows nothing — `All` already shows that
+    // list — and on a register where every finding still owes a response it
+    // was three chips repeating the total.
+    if (option.value === props.total && !props.filter.includes(chip.filter)) continue
     named.push({
       key: chip.filter,
       label: chip.label ?? option.label,
@@ -126,7 +137,7 @@ const meters = computed(() => props.lanes.map(lane => ({
 </script>
 
 <template>
-  <section class="review-bar">
+  <section class="review-bar" :data-inline="inline || undefined">
     <div class="chips" role="group" aria-label="Narrow the list">
       <button
         v-for="chip in visible"
@@ -191,6 +202,9 @@ const meters = computed(() => props.lanes.map(lane => ({
   padding: .625rem .875rem;
   border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
   background: var(--aw-panel);
+}
+.review-bar[data-inline] {
+  flex: 1 1 auto; padding: 0; border: 0; border-radius: 0; background: none;
 }
 .chips { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; flex: 1; min-width: 0; }
 
