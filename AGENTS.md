@@ -299,6 +299,23 @@ backend/app/
 |                                workspace's recorded calls (exact request,
 |                                else same step and refs), serving only the
 |                                answer a run kept; never opens a connection
+|- mcp_connectors.py           - MVP connector to MCP servers (tools only; stdio
+|                                and streamable-HTTP, stdlib). Servers are
+|                                admin-owned entries in settings.json
+|                                (``mcp_servers``, ``${ENV}`` refs for secrets);
+|                                their tools are offered to the loop as
+|                                ``mcp__<server>__<tool>`` through
+|                                ``assistant_tools`` and results are bounded in
+|                                ``_shape_result``, the one place for any
+|                                policy on what reaches the model. An Ask is
+|                                offered only tools annotated
+|                                ``readOnlyHint``; no ContextPrivacy yet.
+|                                At most ``MAX_TOTAL_TOOLS`` offered, and a
+|                                listing failure never reaches the loop. Env
+|                                refs name only ``MCP_*`` variables; a stdio
+|                                child gets a minimal env, not the server's,
+|                                and on a multi-user server the API cannot
+|                                add or change a stdio entry
 |- sandbox.py                  - guarded local Python/Polars execution
 |- intake.py                   - staged mixed file/document intake
 |- documents.py                - document inventory, versions, extraction,

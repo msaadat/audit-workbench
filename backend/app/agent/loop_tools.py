@@ -1654,9 +1654,10 @@ def describe_tool_call(name: str, args: dict) -> str:
     if name in _RETIRED_TOOLS or (name == "run_outcomes" and args.get("plan_only")):
         label = "Working out what this would run"
     if label is None:
+        from .. import mcp_connectors
         from ..assistant_tools import TOOL_LABELS as READ_LABELS
 
-        label = READ_LABELS.get(name)
+        label = READ_LABELS.get(name) or mcp_connectors.label(name)
     if label is None:
         try:
             label = action_catalog.REGISTRY.get(name).description

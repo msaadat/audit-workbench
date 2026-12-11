@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import web_research
+from . import mcp_connectors, web_research
 from .audit_plan import assistant_read as plan_read
 from .workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace
 
@@ -120,7 +120,8 @@ def loop_tool_schemas(*, workspace_kind: str = "audit", chat: bool = False) -> l
             "Loop read tools name schemas that are not registered: "
             + ", ".join(missing)
         )
-    return [available[name] for name in wanted]
+    # Tools of any configured MCP servers, whose schemas are the servers' own.
+    return [*(available[name] for name in wanted), *mcp_connectors.tool_schemas()]
 
 
 class ReadToolSession:
@@ -150,6 +151,8 @@ class ReadToolSession:
         )
         if chat and names is None and getattr(workspace, "kind", "audit") != AUDIT_PLAN_WORKSPACE_KIND:
             default_names = (*default_names, *CHAT_READ_TOOL_NAMES)
+        if names is None:
+            default_names = (*default_names, *mcp_connectors.tool_names())
         self.names = tuple(names if names is not None else default_names)
         # A chat turn keeps what it computed as chat artifacts it may show;
         # elsewhere a result is a preview the model reads and nothing more.
@@ -183,6 +186,8 @@ class ReadToolSession:
 
         if name not in self.names:
             raise LookupError(f"Unknown read tool '{name}'.")
+        if mcp_connectors.owns(name):
+            return mcp_connectors.call(name, args), None
         if name in plan_read.PLAN_READ_TOOL_NAMES:
             return plan_read.dispatch_plan_read(self.workspace, name, args), None
         if name in assistant.READ_TOOL_REGISTRY and name not in ARTIFACT_READ_TOOL_NAMES:

@@ -205,6 +205,22 @@ def load_web_research_enabled() -> bool:
     return True
 
 
+def load_mcp_servers() -> object:
+    """The raw ``mcp_servers`` entries (validated by :mod:`app.mcp_connectors`)."""
+    return _stored_document().get("mcp_servers")
+
+
+def store_mcp_servers(servers: list[dict]) -> None:
+    """Replace the stored MCP server list, leaving the rest of the document."""
+    stored = _stored_document()
+    if servers:
+        stored["mcp_servers"] = servers
+    else:
+        stored.pop("mcp_servers", None)
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(json.dumps(stored, indent=2), encoding="utf-8")
+
+
 def _default_model(provider: str) -> str:
     return str(PROVIDERS[provider]["default_model"])
 

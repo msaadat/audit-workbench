@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import time
 
-from .. import chat_conversation, chat_results, llm, web_research
+from .. import chat_conversation, chat_results, llm, mcp_connectors, web_research
 from ..workspaces import Workspace, WorkspaceError, write_json_atomic
 from . import loop_tools, narration, prompts, store
 from ..assistant_tools import ReadToolSession, loop_tool_schemas
@@ -184,6 +184,15 @@ class AgentLoop(BaseRunner):
         if self._read_only:
             # An Ask: the auditor was promised the workspace will not change, so
             # the turn is handed reads and ``finish``, and nothing that acts.
+            # A connector tool reaches outside the workspace and may change
+            # what it reaches, so only one that declares itself read-only
+            # (``readOnlyHint``) is a read here.
+            read_schemas = [
+                schema
+                for schema in read_schemas
+                if not mcp_connectors.owns(schema["function"]["name"])
+                or mcp_connectors.read_only(schema["function"]["name"])
+            ]
             self._tool_schemas = [
                 *read_schemas,
                 *[schema for schema in own if schema["function"]["name"] in READ_ONLY_OWN_TOOLS],
@@ -207,6 +216,7 @@ class AgentLoop(BaseRunner):
         # turn and tool-call budgets still cap it.
         self._read_only_turn_names = (
             self._read_names - {"run_python", "web_search", "fetch_webpage"}
+            - {name for name in self._read_names if mcp_connectors.owns(name)}
         ) | {"describe_action"}
         self._finish: dict | None = None
         # Consecutive turns whose every tool call was a read. Reading is the

@@ -2,6 +2,8 @@
 
   GET  /api/assistant/status                        is the LLM configured?
   PATCH /api/assistant/settings                     update provider/model
+  GET   /api/assistant/mcp-servers                  configured MCP servers + tools (admin)
+  PUT   /api/assistant/mcp-servers                  replace the server list (admin)
   POST /api/workspaces/{id}/run-python              execute an edited snippet
 
 Computations are local and model-facing result previews are bounded.
@@ -11,7 +13,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, Request
 
-from .. import assistant, auth, llm, workspaces
+from .. import assistant, auth, llm, mcp_connectors, workspaces
 
 WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api", tags=["assistant"])
@@ -39,6 +41,40 @@ def assistant_settings(payload: dict = Body(...), request: Request = None):
         raise auth.AuthError("This request has no authenticated user.")
     auth.require_admin(principal)
     return llm.update_settings(payload)
+
+
+def _admin(request: Request | None) -> None:
+    principal = getattr(getattr(request, "state", None), "principal", None)
+    if principal is None:
+        raise auth.AuthError("This request has no authenticated user.")
+    auth.require_admin(principal)
+
+
+@router.get("/assistant/mcp-servers")
+def mcp_servers(refresh: bool = False, request: Request = None):
+    """Administrator-only: what is configured and which tools each server lists.
+
+    Never returns a server's ``env`` or ``headers``, which may name secrets.
+    """
+    _admin(request)
+    return mcp_connectors.status(refresh=refresh)
+
+
+@router.put("/assistant/mcp-servers")
+def put_mcp_servers(payload: dict = Body(...), request: Request = None):
+    """Administrator-only: replace the MCP server list (``{"servers": [...]}``).
+
+    Like the provider settings this is one document shared by everyone on the
+    server. A ``stdio`` entry starts a process on this machine, so on a
+    multi-user server, where an app administrator is not the host's operator,
+    this route may keep, remove or switch one on and off but not add or change
+    it: that is done in ``settings.json``.
+    """
+    _admin(request)
+    mcp_connectors.save_servers(
+        payload.get("servers"), allow_stdio_changes=auth.single_user_mode()
+    )
+    return mcp_connectors.status(refresh=True)
 
 
 @router.post("/workspaces/{workspace_id}/run-python")
