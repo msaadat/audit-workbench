@@ -66,6 +66,7 @@ CAPABILITY_IDS: tuple[str, ...] = (
     "documents.analysis_reviewed",
     "documents.requirements_registered",
     "documents.requirements_mapped",
+    "documents.checklist_scoped",
 )
 
 # The subset the audit graph also declares. Auditor review is excluded: an audit
@@ -2678,6 +2679,21 @@ def _checklist_state(workspace: Workspace, source_id: str) -> tuple[str, str, di
 
 
 def _registered_scope_state(workspace: Workspace, scope: dict) -> tuple[str, str, dict]:
+    if scope.get("checklist") and not scope.get("gap_assessment"):
+        # Scoping a checklist from a register: the register is the source,
+        # and there is nothing to make — not a coverage column for whatever
+        # documents happen to be in scope.
+        register_id, error = _named_register(scope)
+        if error:
+            return "blocked", error, {}
+        if register_id:
+            record = requirement_registers.find(workspace, register_id)
+            if record is None:
+                return "blocked", f"Requirement register '{register_id}' not found.", {}
+            details = {"register_id": register_id, "checklist_register": True}
+            if not requirement_registers.answer_columns(record):
+                return "owed", "The register has no column to answer its requirements in yet", details
+            return "ready", "", details
     source = checklist_source(workspace, scope)
     if source is not None:
         return _checklist_state(workspace, source)
@@ -2701,6 +2717,17 @@ def _requirements_registered_units(workspace: Workspace, scope: dict) -> list[Un
     state, _reason, details = _registered_scope_state(workspace, scope)
     if state != "owed":
         return []
+    if details.get("checklist_register"):
+        register_id = str(details["register_id"])
+        return [
+            UnitSpec(
+                semantic_unit_id("requirement_register", register_id, "checklist"),
+                "requirement_register_prepared",
+                "Make the register a checklist",
+                (f"requirement_register:{register_id}",),
+                {"register_id": register_id, "checklist_register": True},
+            )
+        ]
     if details.get("checklist"):
         source = str(details["source_document_id"])
         return [
@@ -2898,6 +2925,177 @@ def _documents_requirements_mapped() -> Capability:
     )
 
 
+# ---------------------------------------------- documents.checklist_scoped
+#
+# A checklist is a register answered per instance; this scopes it. Under the
+# auditor's instruction, each requirement of the register is judged checkable
+# against one instance (a question and what to inspect) or entity-wide (left
+# out, with the reason), into the register's scope column
+# (``requirement_registers.SCOPE_KIND``). The register is the one named, or
+# the one ``documents.requirements_registered`` makes from the named document
+# — any format the document pipeline reads — so a checklist is that stage and
+# this one, as a gap assessment is that stage and ``requirements_mapped``.
+# The register's items are cut into fixed batches
+# (``requirement_registers.SCOPE_BATCH_SIZE``), one model turn each.
+def resolve_checklist_scope(
+    workspace: Workspace, scope: dict
+) -> tuple[dict | None, str, str | None, str | None]:
+    """``(register, instruction, error, pending)``: ``error`` when the scope
+    cannot be scoped at all, ``pending`` when the register is still to be made
+    from the named document."""
+
+    register_id, error = _named_register(scope)
+    if error:
+        return None, "", error, None
+    if register_id:
+        register = requirement_registers.find(workspace, register_id)
+        if register is None:
+            return None, "", f"Requirement register '{register_id}' not found.", None
+    else:
+        source_id = checklist_source(workspace, {**scope, "gap_assessment": False})
+        if not source_id:
+            return None, "", (
+                "Name the requirement register, or the one document, to scope a checklist from."
+            ), None
+        register = requirement_registers.document_register(workspace, source_id)
+        if register is None:
+            state, reason, _details = _checklist_state(workspace, source_id)
+            if state in {"blocked", "nothing"}:
+                return None, "", reason, None
+            return None, "", None, (
+                "The checklist's register has not been made from the document yet"
+            )
+    if not requirement_registers.items(register):
+        return None, "", f"Register '{register.get('title')}' holds no requirements to scope.", None
+    instruction = requirement_registers.scope_instruction(register, scope.get("instruction"))
+    return register, instruction, None, None
+
+
+def _checklist_scoped_ready(workspace: Workspace, scope: dict) -> Readiness:
+    register, instruction, error, pending = resolve_checklist_scope(workspace, scope)
+    if error:
+        return Readiness("blocked", (error,))
+    if register is None:
+        return Readiness("missing", (pending or "The checklist's register is not there yet",))
+    total = len(requirement_registers.items(register))
+    owed = requirement_registers.items_to_scope(register, instruction)
+    details = {
+        "register_id": register["id"],
+        "total_requirements": total,
+        "scoped": total - len(owed),
+        "pending": len(owed),
+    }
+    if not owed:
+        return Readiness("satisfied", details=details)
+    return Readiness(
+        "missing",
+        (
+            f"{counted(len(owed), 'requirement')} of {total} "
+            f"{verb(len(owed), 'has', 'have')} not been scoped for the checklist",
+        ),
+        details=details,
+    )
+
+
+def checklist_batch_for_unit(
+    workspace: Workspace, unit: dict
+) -> tuple[dict, list[tuple[int, dict]]] | None:
+    """``(register, [(position, item)])`` a scope unit was expanded for, or
+    ``None`` when the register or the batch's bounds are gone.
+
+    The id is ``checklist_scope:<register>:<first item>:<last item>``,
+    slugified, and a unit's input payload never reaches its binder, so the
+    batch is found again by its bounds in the register's item list.
+    """
+    parts = str(unit.get("id") or "").split(":")
+    if len(parts) != 4:
+        return None
+    _kind, register_slug, first_slug, last_slug = parts
+    register = next(
+        (
+            record for record in requirement_registers.registers(workspace)
+            if slugify(str(record.get("id"))) == register_slug
+        ),
+        None,
+    )
+    if register is None:
+        return None
+    for batch in requirement_registers.scope_batches(register):
+        if (
+            slugify(str(batch[0][1].get("id"))) == first_slug
+            and slugify(str(batch[-1][1].get("id"))) == last_slug
+        ):
+            return register, batch
+    return None
+
+
+def _checklist_scoped_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
+    register, instruction, error, _pending = resolve_checklist_scope(workspace, scope)
+    if error or register is None:
+        return []
+    owed = {
+        str(item["id"])
+        for _index, item, _basis in requirement_registers.items_to_scope(
+            register, instruction, force=_forced(scope)
+        )
+    }
+    units: list[UnitSpec] = []
+    for batch in requirement_registers.scope_batches(register):
+        if not any(str(item["id"]) in owed for _index, item in batch):
+            continue
+        first, last = str(batch[0][1]["id"]), str(batch[-1][1]["id"])
+        units.append(
+            UnitSpec(
+                semantic_unit_id("checklist_scope", register["id"], first, last),
+                "checklist_scope_batch",
+                f"Scope requirements {first}–{last} for the checklist",
+                (f"requirement_register:{register['id']}",),
+                {
+                    "register_id": register["id"],
+                    "item_ids": [str(item["id"]) for _index, item in batch],
+                    "pending": [str(item["id"]) for _index, item in batch if str(item["id"]) in owed],
+                    "instruction": instruction,
+                },
+            )
+        )
+    return units
+
+
+def checklist_scope_model_turns(workspace: Workspace, scope: dict) -> int:
+    """Estimated model turns (1 draft + up to 1 repair) per owed batch. A
+    register still to be made from a document is counted from the
+    requirements its analysis extracted."""
+    register, _instruction, error, pending = resolve_checklist_scope(workspace, scope)
+    if error:
+        return 0
+    if register is None:
+        source_id = checklist_source(workspace, {**scope, "gap_assessment": False})
+        count = (
+            len(document_requirements.requirements_from_section_notes(workspace, source_id))
+            if source_id
+            else 0
+        )
+        batches = -(-count // requirement_registers.SCOPE_BATCH_SIZE)
+        return 2 * max(1, batches) if pending else 0
+    return 2 * len(_checklist_scoped_units(workspace, scope))
+
+
+def _documents_checklist_scoped() -> Capability:
+    return Capability(
+        "documents.checklist_scoped",
+        "checklist_scope",
+        "Checklist scope",
+        "checklist_scope_batch",
+        documents_workflow.dependencies("documents.checklist_scoped"),
+        _checklist_scoped_ready,
+        _checklist_scoped_units,
+        context={"checklist_scope_batch": "documents.checklist_scope"},
+        barrier="all_settled_parallel",
+        produces=("requirement_register",),
+        accepts_refs=("document", "requirement_register"),
+    )
+
+
 _BUILDERS = {
     "documents.text_ready": _documents_text_ready,
     "documents.pages_transcribed": _documents_pages_transcribed,
@@ -2913,6 +3111,7 @@ _BUILDERS = {
     "documents.analysis_reviewed": _documents_analysis_reviewed,
     "documents.requirements_registered": _documents_requirements_registered,
     "documents.requirements_mapped": _documents_requirements_mapped,
+    "documents.checklist_scoped": _documents_checklist_scoped,
 }
 
 

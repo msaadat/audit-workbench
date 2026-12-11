@@ -304,6 +304,8 @@ _FILED_UNDER = {
     # A gap assessment fills a register's column: its account belongs on the
     # registers' row, not on a row of its own among the document reading.
     "documents.requirements_mapped": "documents.requirements_registered",
+    # A checklist's scope is a column of the register, as a gap assessment is.
+    "documents.checklist_scoped": "documents.requirements_registered",
 }
 
 # Part of drafting, not a step of its own. Finding consolidation runs ahead of

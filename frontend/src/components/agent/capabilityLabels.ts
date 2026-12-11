@@ -25,6 +25,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   'documents.analysis_generated': 'Document analysis',
   'documents.requirements_registered': 'Requirement register',
   'documents.requirements_mapped': 'Gap assessment',
+  'documents.checklist_scoped': 'Checklist scope',
   'data.relationships_inferred': 'Table relationships',
   'data.join_utility_ready': 'Join utility selection',
   'data.joins_ready': 'Materialized joins',

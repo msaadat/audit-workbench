@@ -107,9 +107,19 @@ How to work:
   lists them). Link a test to either with link_test_to_criterion. Registers
   and matrices are written with actions (create_requirement_register,
   set_register_cell, create_rcm_matrix, move_rcm_rows, ...); a cell the
-  auditor answered is theirs. A checklist from a policy is the outcome
-  documents.requirements_registered naming that one document: its extracted
-  requirements with a Response column.
+  auditor answered is theirs. A checklist is a register with a column to
+  answer it in, and a gap assessment is a register with a coverage column:
+  both start from documents.requirements_registered. A checklist from a
+  document (any format: PDF, Word, HTML, Markdown) is that outcome naming the
+  one document. A checklist for reviewing one instance at a time (one
+  arrangement, contract or case), leaving out what holds only for the entity,
+  is documents.checklist_scoped with the register's requirement_register ref,
+  or the one document's ref, and the auditor's words as the instruction: it
+  makes the register a checklist if it is not one, then scopes every
+  requirement in batches into the register's Review scope column (per
+  instance with a question to ask, or entity-wide with the reason), keeping
+  every requirement in the register. Do not read the register and write the
+  checklist yourself.
 - A skill is run, not produced: its record's run_with names the outcome and
   refs. Run skills.ran with skill:<name>, the inputs the auditor named, and
   their words as the instruction. When a request asks for work a skill may

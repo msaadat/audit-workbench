@@ -2137,6 +2137,180 @@ REQUIREMENT_MAPPING_EXECUTOR = ExecutorDefinition(
 EXECUTORS.register(REQUIREMENT_MAPPING_EXECUTOR)
 
 
+# --------------------------------------------------------------------------- #
+# documents.checklist_scope: one batch of a register's requirements scoped for
+# the checklist, committed into the register's review scope column.
+# --------------------------------------------------------------------------- #
+CHECKLIST_SCOPE_EXECUTOR_ID = "documents.checklist_scope"
+
+
+@dataclass
+class ChecklistScopeExecutorTarget:
+    """Mutable target for committing one batch of scope decisions."""
+
+    workspace: Workspace
+    run_id: str
+    register_id: str
+    #: Each requirement this batch decides, in register order, with the basis
+    #: it was decided on — the requirement as worded and the instruction.
+    bases: Mapping[str, str]
+    instruction: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workspace, Workspace):
+            raise ValueError("Checklist scope target requires a Workspace.")
+        if not str(self.run_id or "").strip():
+            raise ValueError("Checklist scope target requires a run_id.")
+        if not self.register_id or not self.bases:
+            raise ValueError("Checklist scope target requires a register and its requirements.")
+
+
+def _validated_checklist_scope(
+    request: ExecutorRequest, raw_target: object
+) -> tuple[ChecklistScopeExecutorTarget, list[dict]]:
+    if not isinstance(raw_target, ChecklistScopeExecutorTarget):
+        raise WorkspaceError("Checklist scope executor requires a ChecklistScopeExecutorTarget.")
+    if set(request.expected_parents) != {f"requirement_register:{raw_target.register_id}"}:
+        raise WorkspaceError("Checklist scope executor requires the register's parent hash.")
+    decisions = [
+        dict(entry) for entry in request.proposal.get("items") or [] if isinstance(entry, Mapping)
+    ]
+    decided = {str(entry.get("item_id") or "") for entry in decisions}
+    if decided != set(raw_target.bases):
+        raise WorkspaceError("A checklist scope batch must decide exactly the requirements it was given.")
+    for entry in decisions:
+        if entry.get("decision") not in ("include", "exclude"):
+            raise WorkspaceError(f"Unsupported checklist decision '{entry.get('decision')}'.")
+    return raw_target, decisions
+
+
+def _checklist_scope_result(
+    request: ExecutorRequest,
+    workspace: Workspace,
+    target: ChecklistScopeExecutorTarget,
+    *,
+    revision_before: int,
+    counts: Mapping[str, int],
+) -> ExecutorResult:
+    ref = f"requirement_register:{target.register_id}"
+    digest = hashlib.sha1(
+        (
+            f"{target.register_id}:{','.join(target.bases)}:"
+            f"{counts.get('per_instance')}:{counts.get('entity_wide')}:{counts.get('kept')}"
+        ).encode("utf-8")
+    ).hexdigest()
+    return ExecutorResult(
+        executor_id=request.executor_id,
+        capability_id=request.capability_id,
+        unit_id=request.unit_id,
+        workspace_revision_before=revision_before,
+        workspace_revision_after=workspace.revision,
+        artifact_refs=[ref],
+        applied_parents=dict(request.expected_parents),
+        postcondition_hashes={ref: digest},
+        output={
+            "register_id": target.register_id,
+            "per_instance": int(counts.get("per_instance") or 0),
+            "entity_wide": int(counts.get("entity_wide") or 0),
+            # A person set the cell first, so it stands.
+            "kept": int(counts.get("kept") or 0),
+        },
+    )
+
+
+def execute_checklist_scope(request: ExecutorRequest, raw_target: object) -> ExecutorResult:
+    """Commit one batch's scope decisions into the register's scope column."""
+    target, decisions = _validated_checklist_scope(request, raw_target)
+    state: dict[str, object] = {}
+
+    def commit(fresh: Workspace) -> dict:
+        state["revision_before"] = fresh.revision
+        record = requirement_registers.get(fresh, target.register_id)
+        requirement_registers.ensure_scope_column(record, target.instruction)
+        counts = {"per_instance": 0, "entity_wide": 0, "kept": 0}
+        for entry in decisions:
+            item_id = str(entry["item_id"])
+            outcome = requirement_registers.record_scope(
+                record,
+                item_id,
+                entry,
+                basis=target.bases[item_id],
+                run_id=target.run_id,
+                unit_id=str(request.unit_id or ""),
+            )
+            if outcome == "kept":
+                counts["kept"] += 1
+            elif entry.get("decision") == "include":
+                counts["per_instance"] += 1
+            else:
+                counts["entity_wide"] += 1
+        record["updated"] = requirement_registers.utcnow()
+        state["counts"] = counts
+        return counts
+
+    # Guarded on the register: a requirement reworded while the batch was
+    # decided fails the batch, and it is owed again. Its scope column is
+    # outside the register's material hash, so the batches beside it do not.
+    committed = mutate(target.workspace, commit, expected_parents=request.expected_parents)
+    target.workspace = committed.workspace
+    return _checklist_scope_result(
+        request,
+        committed.workspace,
+        target,
+        revision_before=int(state["revision_before"]),
+        counts=dict(state["counts"]),
+    )
+
+
+def reconcile_checklist_scope(
+    request: ExecutorRequest, raw_target: object
+) -> ExecutorReconciliation:
+    """Prove whether this batch's decisions already landed for this run."""
+    target, _decisions = _validated_checklist_scope(request, raw_target)
+    current = Workspace(target.workspace.root)
+    record = requirement_registers.find(current, target.register_id)
+    column = requirement_registers.scope_column(record) if record else None
+    if record is None or column is None:
+        return ExecutorReconciliation("not_applied")
+    cells = {
+        str(item.get("id")): dict(item.get("cells") or {}).get(column["id"]) or {}
+        for item in requirement_registers.items(record)
+    }
+    landed = [cells.get(item_id) or {} for item_id in target.bases]
+    if all(
+        str((cell.get("detail") or {}).get("agent_run_id") or "") == target.run_id
+        and str((cell.get("detail") or {}).get("unit_id") or "") == str(request.unit_id or "")
+        for cell in landed
+    ):
+        target.workspace = current
+        return ExecutorReconciliation(
+            "already_applied",
+            result=_checklist_scope_result(
+                request,
+                current,
+                target,
+                revision_before=current.revision,
+                counts={
+                    "per_instance": sum(cell.get("value") == "per_instance" for cell in landed),
+                    "entity_wide": sum(cell.get("value") == "entity_wide" for cell in landed),
+                    "kept": 0,
+                },
+            ),
+            reason="This batch's scope already landed in the register.",
+        )
+    return ExecutorReconciliation("not_applied")
+
+
+CHECKLIST_SCOPE_EXECUTOR = ExecutorDefinition(
+    executor_id=CHECKLIST_SCOPE_EXECUTOR_ID,
+    concurrency=ExecutorConcurrency("parent_hashes"),
+    implementation=execute_checklist_scope,
+    reconciler=reconcile_checklist_scope,
+)
+
+EXECUTORS.register(CHECKLIST_SCOPE_EXECUTOR)
+
+
 SEGMENT_EXECUTOR_ID = "documents.segment"
 
 
@@ -2303,6 +2477,9 @@ __all__ = [
     "REQUIREMENT_MAPPING_EXECUTOR",
     "REQUIREMENT_MAPPING_EXECUTOR_ID",
     "DocumentRequirementMappingExecutorTarget",
+    "CHECKLIST_SCOPE_EXECUTOR",
+    "CHECKLIST_SCOPE_EXECUTOR_ID",
+    "ChecklistScopeExecutorTarget",
     "TRANSCRIPT_EXECUTOR",
     "TRANSCRIPT_EXECUTOR_ID",
     "DocumentTranscriptExecutorTarget",

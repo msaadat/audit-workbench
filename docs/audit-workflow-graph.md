@@ -988,6 +988,42 @@ the register (`Files/Requirement registers/`), and answered requirements feed
 `planning.rcm` through its optional `requirement_mappings` source
 (`requirement_registers.planning_summary`).
 
+A checklist and a gap assessment are the same register and a different second
+column. `documents.requirements_registered` is the first stage of both: from a
+document (any format the pipeline reads — PDF, Word, Markdown, text, HTML,
+scans — through the requirements its analysis extracted) it makes the register,
+and asked for a checklist it gives the register a Response column to answer in,
+whether the register was made from a document or named directly
+(`requirement_registers.make_checklist`; no model call). The gap assessment's
+second stage is `documents.requirements_mapped`; a checklist's, when the auditor
+asks for one that reviews one instance at a time, is
+`documents.checklist_scoped`, also requested and off every template. Routing
+marks such a run `checklist` and `narrow_upstream`, so stage one never adds a
+coverage column and only the named document is analysed on the way.
+
+`documents.checklist_scoped` fills the register's *Review scope* column
+(`requirement_registers.SCOPE_KIND`, scale `scope`): each requirement is
+`per_instance` — checkable from one arrangement's, contract's or case's own
+records, the cell's note the question to ask and its detail the evidence to
+inspect — or `entity_wide`, the note saying why. Units are fixed batches of
+`SCOPE_BATCH_SIZE` (20) over the register's whole item list —
+`checklist_scope:<register>:<first>:<last>` — never over what is owed, so a
+batch that commits does not renumber the rest. Each runs worker
+`documents.checklist_scope` on context preset `documents.checklist_scope` (the
+register, the batch's requirements each with any design verdict and gap in a
+sentence but never the rationale or citations, and the auditor's instruction)
+and commits through executor `documents.checklist_scope` (`parent_hashes` over
+the register). That guard holds side by side because the scope column is
+outside the register's `material`: it is how the register is read, not what it
+asserts, so scoping stales nothing and leaves a sign-off standing, while a
+requirement reworded mid-run still fails its batch. Each cell records its basis
+— the requirement as worded and the instruction, which the column keeps — so a
+run naming no instruction reuses it, an unchanged rerun makes zero model
+calls, a reworded requirement is scoped again with only its batch, and a cell a
+person set is never overwritten. A scope value stands for no state: it is never
+an answer, a design verdict or an exception, and the gap assessment still
+judges every requirement.
+
 ### The exploratory analysis branch
 
 The audit graph schedules `data.relationships_inferred` →

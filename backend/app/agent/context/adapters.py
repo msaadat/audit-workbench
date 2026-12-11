@@ -1220,6 +1220,99 @@ def document_requirement_mapping_scope(
     )
 
 
+CHECKLIST_SCOPE_REGISTER_SOURCE_ID = "register"
+CHECKLIST_SCOPE_REQUIREMENTS_SOURCE_ID = "requirements"
+#: A requirement's text as the scope turn reads it. Register fields are
+#: capped at 20,000 characters on write; a batch of twenty must still fit its
+#: budget whole, because a requirement truncated out of the bundle is one the
+#: turn cannot decide and the stage would report it owed for no reason.
+_SCOPE_FIELD_CHARS = {
+    "requirement": 1_200,
+    "actor": 200,
+    "timing": 300,
+    "threshold": 300,
+    "evidence_expected": 400,
+    "section": 300,
+    "citation": 120,
+}
+_SCOPE_GAP_CHARS = 400
+
+
+def checklist_scope_context(
+    register: Mapping[str, object],
+    batch: Iterable[tuple[int, Mapping[str, object]]],
+    instruction: str | None,
+) -> ContextScope:
+    """The local candidates for one checklist-scope batch: the register, each
+    requirement in the batch, and what the auditor asked.
+
+    A requirement carries its own fields and, where a gap assessment has
+    judged it, the design verdict and the gap in a sentence — never the
+    rationale or the citations behind them, which run to kilobytes per item
+    and decide nothing about whether it can be checked per instance.
+    """
+    from ... import requirement_registers
+
+    register_id = str(register.get("id") or "")
+    gap_columns = requirement_registers.gap_columns(register)
+    source = dict(register.get("source") or {})
+    register_payload = {
+        "register_id": register_id,
+        "title": str(register.get("title") or ""),
+        "description": str(register.get("description") or "")[:1_000],
+        "requirements": len(requirement_registers.items(register)),
+        **({"drawn_from": str(source.get("title"))[:300]} if source.get("title") else {}),
+    }
+    candidates: list[ContextCandidate] = []
+    for position, item in batch:
+        item_id = str(item.get("id") or "")
+        payload: dict[str, object] = {"item_id": item_id, "position": int(position)}
+        for key, limit in _SCOPE_FIELD_CHARS.items():
+            value = str(item.get(key) or "").strip()
+            if value:
+                payload[key] = value[:limit]
+        cells = dict(item.get("cells") or {})
+        design = [
+            {
+                "column": str(column.get("title") or ""),
+                "verdict": str((cells.get(column["id"]) or {}).get("value") or ""),
+                **(
+                    {"gap": str((cells.get(column["id"]) or {}).get("note") or "")[:_SCOPE_GAP_CHARS]}
+                    if (cells.get(column["id"]) or {}).get("note")
+                    else {}
+                ),
+            }
+            for column in gap_columns
+            if (cells.get(column["id"]) or {}).get("value")
+        ]
+        if design:
+            payload["design_coverage"] = design
+        candidates.append(
+            ContextCandidate(
+                # Zero-padded so source-ref order is the register's order.
+                source_ref=f"requirement:{register_id}/{int(position):05d}:{item_id}",
+                source=payload,
+                representations={"current_artifact": payload},
+                metadata={"register_id": register_id, "item_id": item_id},
+            )
+        )
+    return ContextScope(
+        candidates={
+            CHECKLIST_SCOPE_REGISTER_SOURCE_ID: (
+                ContextCandidate(
+                    source_ref=f"requirement_register:{register_id}",
+                    source=register_payload,
+                    representations={"current_artifact": register_payload},
+                    metadata={"register_id": register_id},
+                ),
+            ),
+            CHECKLIST_SCOPE_REQUIREMENTS_SOURCE_ID: tuple(candidates),
+            INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
+        },
+        selector_context={"register_id": register_id},
+    )
+
+
 def rcm_current_row_candidates(
     workspace: Workspace, matrix: str = "default"
 ) -> tuple[ContextCandidate, ...]:

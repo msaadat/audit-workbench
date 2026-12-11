@@ -28,7 +28,7 @@ IMPORTS_DIRNAME = "Imports"
 INDEX_FILENAME = "index.json"
 TABLE_SUFFIXES = frozenset(loader.SUPPORTED_SUFFIXES)
 DOCUMENT_SUFFIXES = frozenset(
-    {".pdf", ".txt", ".md", ".markdown", ".docx", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+    {".pdf", ".txt", ".md", ".markdown", ".docx", ".html", ".htm", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 )
 SUPPORTED_SUFFIXES = TABLE_SUFFIXES | DOCUMENT_SUFFIXES
 #: What a document is *to this engagement*. Five values, read from page one by
@@ -441,9 +441,11 @@ def inspect_staged_file(path: Path, relative_path: str) -> dict:
             return {**base, "route": "table", "parse_ok": False, "error": str(error)}
     if suffix in DOCUMENT_SUFFIXES:
         meta = {**base, "route": "document", "parse_ok": True}
-        if suffix in (".txt", ".md", ".markdown"):
+        if suffix in (".txt", ".md", ".markdown", ".html", ".htm"):
             try:
-                meta["text_characters"] = len(path.read_text(encoding="utf-8", errors="replace").strip())
+                from . import documents
+
+                meta["text_characters"] = int(documents.text_page(path)["characters"])
             except OSError as error:
                 meta.update(parse_ok=False, error=str(error))
         elif suffix == ".docx":

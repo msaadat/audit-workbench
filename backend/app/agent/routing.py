@@ -768,6 +768,16 @@ def resolution_scope(
             )
             scope["document_ids"] = combined_ids
         requested_outcomes = list(resolution.get("requested_outcomes") or [])
+        if (
+            "documents.checklist_scoped" in requested_outcomes
+            and "documents.requirements_mapped" not in requested_outcomes
+        ):
+            # A checklist is about its source. Named targets keep the run to
+            # it: the named document is analysed if it has not been, and no
+            # other document is — scoping one register must not analyse the
+            # rest of the engagement on the way.
+            scope["checklist"] = True
+            scope["narrow_upstream"] = True
         if "documents.requirements_mapped" in requested_outcomes:
             from .workers.documents import REQUIREMENT_MAPPING_WORKER
 

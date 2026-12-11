@@ -2784,6 +2784,50 @@ PRESETS.register(
 )
 
 
+# One checklist-scope batch: the register being scoped, its requirements in the
+# batch (``requirement_registers.SCOPE_BATCH_SIZE`` of them, each capped by the
+# adapter so the batch arrives whole), and the auditor's instruction, which
+# says what an instance is and what to leave out.
+PRESETS.register(
+    ContextPreset(
+        preset_id="documents.checklist_scope",
+        spec=ContextSpec(
+            sources=(
+                ContextSource(
+                    id="register",
+                    source_type="artifacts",
+                    required=True,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("current_artifact"),),
+                    budget=ContextBudget(max_items=1, max_characters=2_000),
+                ),
+                ContextSource(
+                    id="requirements",
+                    source_type="artifacts",
+                    required=True,
+                    selector=ContextSelector(selector_id="artifacts.current"),
+                    representations=(ContextRepresentation("current_artifact"),),
+                    budget=ContextBudget(max_items=20, max_characters=72_000),
+                ),
+                ContextSource(
+                    id="instruction",
+                    source_type="instructions",
+                    required=False,
+                    selector=ContextSelector(selector_id="instructions.current"),
+                    representations=(ContextRepresentation("auditor_instruction"),),
+                    budget=ContextBudget(max_items=1, max_characters=4_000),
+                ),
+            ),
+            budget=ContextBudget(max_items=22, max_characters=78_000),
+            privacy=ContextPrivacy(
+                allow_document_text=True,
+                allow_auditor_instruction=True,
+            ),
+        ),
+    )
+)
+
+
 PRESETS.register(
     ContextPreset(
         preset_id="risk.universe",

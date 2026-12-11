@@ -394,7 +394,21 @@ backend/app/
 |                                Response column (``checklist_from_document``),
 |                                made by ``documents.requirements_registered``
 |                                asked for one document with nothing to assess
-|                                it against; no model call
+|                                it against; no model call (a register named
+|                                for a checklist gets the same column,
+|                                ``make_checklist``). A checklist and a gap
+|                                assessment are one register and a second
+|                                column: the gap's coverage, or the checklist's
+|                                *review scope* (``SCOPE_KIND``,
+|                                ``documents.checklist_scoped``) — per
+|                                instance (the note the question, the detail
+|                                what to inspect) or entity-wide (the note
+|                                why), filled in batches of
+|                                ``SCOPE_BATCH_SIZE`` under the auditor's
+|                                instruction. A scope value stands for no
+|                                state, and the scope column is outside
+|                                ``material``: it is how the register is read,
+|                                so scoping stales nothing
 |- rcm_files.py                - several risk and control matrices (framework
 |                                4f): the default needs no record (a row with
 |                                no ``file_id`` is in it); another is a native

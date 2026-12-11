@@ -126,14 +126,14 @@ export function valueLabel(register: Pick<RegisterPayload, 'scales'>, column: Re
   return register.scales[column.scale]?.find(option => option.value === value)?.label ?? value
 }
 
-/** The state a scale value stands for. */
+/** The state a scale value stands for; none for a review scope value. */
 export function valueState(
   register: Pick<RegisterPayload, 'scales'>,
   column: RegisterColumn,
   value: string,
 ): CriterionState | undefined {
   if (column.type !== 'result' || !column.scale) return undefined
-  return register.scales[column.scale]?.find(option => option.value === value)?.state
+  return register.scales[column.scale]?.find(option => option.value === value)?.state || undefined
 }
 
 /** One heading per run of requirements sharing a section, in register order. */

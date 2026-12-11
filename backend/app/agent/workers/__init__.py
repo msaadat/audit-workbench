@@ -27,6 +27,7 @@ from . import documents as documents  # noqa: F401
 from . import fieldwork as fieldwork  # noqa: F401
 from . import intake as intake  # noqa: F401
 from . import reporting as reporting  # noqa: F401
+from . import checklist_scope as checklist_scope  # noqa: F401
 from . import risk_revision as risk_revision  # noqa: F401
 from . import skills as skills  # noqa: F401
 from . import tests as tests  # noqa: F401

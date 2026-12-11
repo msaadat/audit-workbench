@@ -79,6 +79,12 @@ DEPENDENCIES: dict[str, tuple[str, ...]] = {
     # requirement against clauses retrieved from those policies and fills it.
     "documents.requirements_registered": ("documents.analysis_chunks_ready",),
     "documents.requirements_mapped": ("documents.requirements_registered",),
+    # A checklist is two stages as a gap assessment is: the register made
+    # from the source, then a column filled over it. Here the column is the
+    # review scope — which requirements are checked per instance — so a
+    # checklist runs ``requirements_registered`` and this, never
+    # ``requirements_mapped``. Requested, off every template.
+    "documents.checklist_scoped": ("documents.requirements_registered",),
 }
 
 # The capabilities the audit graph also declares. Auditor review is deliberately

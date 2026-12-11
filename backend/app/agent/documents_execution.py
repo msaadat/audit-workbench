@@ -19,6 +19,7 @@ proposals its siblings already paid for.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import hashlib
 import uuid
 
 from .. import (
@@ -63,6 +64,9 @@ from .capabilities.documents import (
     requirement_mapping_model_turns,
     requirement_mapping_unit_ceiling,
     resolve_requirement_mapping_scope,
+    resolve_checklist_scope,
+    checklist_batch_for_unit,
+    checklist_scope_model_turns,
     section_note_completion_allowance,
     preparation_model_turns,
     read_over_window,
@@ -84,6 +88,7 @@ from .context import (
     document_reduction_scope,
     document_requirement_mapping_scope,
     document_visual_page_scope,
+    checklist_scope_context,
     plan_document_groups,
 )
 from .executors import EXECUTORS
@@ -97,6 +102,8 @@ from .executors.documents import (
     DocumentStampExecutorTarget,
     DocumentTranscriptExecutorTarget,
     REQUIREMENT_MAPPING_EXECUTOR_ID,
+    CHECKLIST_SCOPE_EXECUTOR_ID,
+    ChecklistScopeExecutorTarget,
     SECTION_NOTE_EXECUTOR_ID,
     SEGMENT_EXECUTOR_ID,
     TRANSCRIPT_EXECUTOR_ID,
@@ -135,6 +142,7 @@ from .runtime import (
     unsettled_capabilities,
 )
 from .workers import WORKERS
+from .workers.checklist_scope import CHECKLIST_SCOPE_WORKER_ID
 from .workers.documents import (
     CATEGORY_WORKER_ID,
     CLASSIFY_WORKER_ID,
@@ -244,9 +252,16 @@ class DocumentWorkflowExecution(BaseRunner):
             if "documents.requirements_mapped" in requested_outcomes
             else 0
         )
+        # A batch of twenty requirements is a larger prompt than one gap
+        # judgment, so it is counted on its own allowance below.
+        checklist_turns = (
+            checklist_scope_model_turns(self.ws, scope)
+            if "documents.checklist_scoped" in requested_outcomes
+            else 0
+        )
         calculated = 4 + len(specs) + planned_groups + 2 * max(
             1, len(document_scope.document_ids)
-        ) + preparation + req_turns
+        ) + preparation + req_turns + checklist_turns
         prompt_allowance = (
             4 * 12_000
             + text_units * 12_000
@@ -255,6 +270,7 @@ class DocumentWorkflowExecution(BaseRunner):
             + max(1, len(document_scope.document_ids)) * 12_000
             + preparation * 12_000
             + req_turns * 8_000
+            + checklist_turns * 24_000
         )
         self.update_limits(
             {
@@ -3077,6 +3093,26 @@ class DocumentWorkflowExecution(BaseRunner):
             "requirement_register", "workflow:requirement_register", "Requirement register"
         )
         self.task_status(task, "running")
+        if scope.get("checklist") and not scope.get("gap_assessment"):
+            register_id, _error = document_capabilities._named_register(scope)
+            if register_id:
+                # A register named for a checklist: it is the checklist once
+                # it has a column to answer its requirements in.
+                try:
+                    register = requirement_registers.make_checklist(self.ws, register_id)
+                except WorkspaceError as error:
+                    self.task_detail(task, str(error))
+                    self.task_status(task, "completed")
+                    return DeterministicUnitResult("skipped", (), str(error))
+                self.ws = self.ws.reload()
+                answer = requirement_registers.answer_columns(register)[0]
+                self.task_detail(
+                    task, f"{register.get('title')}: to be answered in '{answer['title']}'."
+                )
+                self.task_status(task, "completed")
+                return DeterministicUnitResult(
+                    "succeeded", (f"requirement_register:{register['id']}",)
+                )
         checklist = document_capabilities.checklist_source(self.ws, scope)
         if checklist is not None:
             # One document and nothing to assess it against: a checklist.
@@ -3306,6 +3342,137 @@ class DocumentWorkflowExecution(BaseRunner):
             on_committed=on_committed,
         )
 
+    # --------------------------------------------- documents.checklist_scoped
+    def _bind_checklist_scope(
+        self,
+        subject: Workspace,
+        run: dict,
+        capability: workflow.Capability,
+        stage: dict,
+        unit: dict,
+    ) -> BoundUnitPipeline | DeterministicUnitResult:
+        """Bind one batch of a register's requirements to a scope turn."""
+        self.ws = subject
+        scope = workflow_scope(self.run)
+        _register, instruction, err, _pending = resolve_checklist_scope(self.ws, scope)
+        if err:
+            return DeterministicUnitResult("blocked", (), err)
+        found = checklist_batch_for_unit(self.ws, unit)
+        if found is None:
+            return DeterministicUnitResult(
+                "skipped", (), "These requirements are no longer in the register."
+            )
+        register, batch = found
+        register_ref = f"requirement_register:{register['id']}"
+        first, last = str(batch[0][1]["id"]), str(batch[-1][1]["id"])
+        task = self.add_task(
+            "checklist_scope", "workflow:checklist_scope", "Checklist scope"
+        )
+        target = ChecklistScopeExecutorTarget(
+            workspace=self.ws,
+            run_id=self.run["id"],
+            register_id=str(register["id"]),
+            bases={
+                str(item["id"]): requirement_registers.scope_basis(item, instruction)
+                for _index, item in batch
+            },
+            instruction=instruction,
+        )
+
+        def context_provider():
+            return resolve_context(
+                self,
+                self.context_resolver,
+                capability,
+                unit,
+                checklist_scope_context(register, batch, instruction),
+            )
+
+        def on_committed(_stage, _unit, outcome) -> DeterministicUnitResult:
+            self.ws = target.workspace
+            output = (outcome.receipt.output if outcome and outcome.receipt else {}) or {}
+            kept = int(output.get("kept") or 0)
+            self.task_detail(
+                task,
+                f"Requirements {first}–{last}: "
+                f"{int(output.get('per_instance') or 0)} checked per instance, "
+                f"{int(output.get('entity_wide') or 0)} entity-wide"
+                + (f", {kept} set by a person and kept" if kept else "")
+                + ".",
+            )
+            self.task_status(task, "completed")
+            return DeterministicUnitResult("succeeded", (register_ref,))
+
+        return BoundUnitPipeline(
+            request=UnitPipelineRequest(
+                capability_id=capability.id,
+                unit_id=unit["id"],
+                worker_id=CHECKLIST_SCOPE_WORKER_ID,
+                executor_id=CHECKLIST_SCOPE_EXECUTOR_ID,
+                unit_input={
+                    "kind": unit.get("kind"),
+                    "input_sha1": unit.get("input_sha1"),
+                    "parent_refs": list(unit.get("parent_refs") or []),
+                    "register_id": register["id"],
+                    # The bases name each requirement as worded and the
+                    # instruction, so a proposal for other wording is not reused.
+                    "bases": dict(target.bases),
+                },
+                activity={
+                    "artifact_refs": [register_ref],
+                    "task_id": task["id"],
+                },
+                expected_revision=self.ws.revision,
+                expected_parents=parent_hashes(self.ws, [register_ref]),
+                capability_definition_hash=workflow.capability_definition_hash(capability),
+                approval_kind=None,
+                proposal_reference=unit.get("proposal_sidecar"),
+                receipt_reference=unit.get("receipt_sidecar"),
+                model_profile_hash=str(
+                    ((self.run.get("model_profiles") or {}).get("text") or {}).get("profile_hash")
+                    or ""
+                ) or None,
+            ),
+            context_provider=context_provider,
+            context_identity_provider=lambda manifest: self.context_resolver.execution_identity(
+                capability, manifest
+            ),
+            target=target,
+            approval_provider=None,
+            readiness_provider=None,
+            on_committed=on_committed,
+        )
+
+    def _checklist_summary(self, subject: Workspace, failed: int) -> str:
+        """What a checklist run left: the register, what a reviewer is asked
+        per instance and what was left out, or why there is none. A
+        document-analysis summary said nothing about either, and a blocked
+        request read as a completed one."""
+        register, instruction, error, pending = resolve_checklist_scope(
+            subject, workflow_scope(self.run)
+        )
+        if error or register is None:
+            return narration.summary_markdown(
+                "Checklist", [], f"No checklist was scoped: {error or pending}."
+            )
+        held = requirement_registers.scope_summary(register)
+        owed = requirement_registers.items_to_scope(register, instruction)
+        left_out = list(held.get("entity_wide") or [])
+        return narration.summary_markdown(
+            "Checklist",
+            [
+                ("Register", register.get("title")),
+                ("Requirements checked per instance", held.get("per_instance")),
+                ("Requirements left out as entity-wide", len(left_out)),
+                ("Left out", [entry["item_id"] for entry in left_out]),
+                ("Requirements not yet scoped", len(owed)),
+                ("Failed or conflicting batches", failed),
+            ],
+            "The register keeps every requirement: its Review scope column says "
+            "which are asked per instance, each with its question, and why the "
+            "rest were left out. A person may change any of them.",
+        )
+
     # ---------------------------------------------------------------- finish
     def _finish_projection(
         self,
@@ -3360,6 +3527,9 @@ class DocumentWorkflowExecution(BaseRunner):
             "Generated content is awaiting auditor review and is not evidence that "
             "controls operated.",
         )
+        requested = set((self.run.get("workflow") or {}).get("requested_outcomes") or [])
+        if requested == {"documents.checklist_scoped"}:
+            summary = self._checklist_summary(subject, failed)
         return FinishProjection(
             next_outcomes=tuple(dict.fromkeys(next_outcomes)),
             summary_markdown=summary,
@@ -3416,6 +3586,9 @@ _PARTIAL_DEPENDENCIES = {
     "documents.analysis_reviewed": {"documents.analysis_generated"},
     "documents.requirements_registered": {"documents.analysis_chunks_ready"},
     "documents.requirements_mapped": {"documents.requirements_registered"},
+    # Partial like the gap assessment's edge: a register stage one could not
+    # make is reported by this stage's own readiness, which names it.
+    "documents.checklist_scoped": {"documents.requirements_registered"},
 }
 
 _PIPELINE_BINDERS = {
@@ -3466,6 +3639,13 @@ _PIPELINE_BINDERS = {
         {
             "worker": REQUIREMENT_MAPPING_WORKER_ID,
             "executor": REQUIREMENT_MAPPING_EXECUTOR_ID,
+        },
+    ),
+    "documents.checklist_scoped": (
+        "_bind_checklist_scope",
+        {
+            "worker": CHECKLIST_SCOPE_WORKER_ID,
+            "executor": CHECKLIST_SCOPE_EXECUTOR_ID,
         },
     ),
 }

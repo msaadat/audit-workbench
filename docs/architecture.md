@@ -261,7 +261,7 @@ The backend defines **5 declared workflow graphs**. `documents_workflow_v1` (11 
 | Workflow ID | Capabilities | Purpose |
 |---|---:|---|
 | `audit_workflow_v3` | **37** | Full end-to-end audit lifecycle (sources -> documents -> EDA -> planning -> tests -> fieldwork -> roll-up -> findings -> working papers -> report -> verify). |
-| `documents_workflow_v1` | **14** | Standalone document pipeline (11 audit-composed stages + auditor `documents.analysis_reviewed` + on-request `documents.requirements_registered` & `documents.requirements_mapped`). |
+| `documents_workflow_v1` | **15** | Standalone document pipeline (11 audit-composed stages + auditor `documents.analysis_reviewed` + on-request `documents.requirements_registered`, `documents.requirements_mapped` & `documents.checklist_scoped`). |
 | `analysis_workflow_v1` | **9** | Standalone EDA pipeline (8 audit-composed stages + `analysis.inputs_ready` alignment validation). |
 | `doc_tests_workflow_v2` | **3** | Standalone Document Test execution (`definitions_ready` -> `executed` -> auditor `dispositioned`). |
 | `skills_workflow_v1` | **1** | Auditor-authored skill execution (`skills.ran` in `single`, `script`, or `over_notes` mode). |
@@ -373,6 +373,9 @@ After extraction, optional vision transcription, and opening-page categorization
          |     * documents.requirements_mapped                    |
          |       (per-requirement regulatory gap                  v
          |        verdicts against target policies)         documents.schemas_stamped
+         |     * documents.checklist_scoped
+         |       (per-instance review scope column on the
+         |        register, batches of 20 requirements)
          |                                                  - Freezes one schema per doc type
          v                                                  - Guards single-doc/cross-type spikes
   documents.analysis_groups_merged (Level-1 outline merge)    in held_fields for auditor review

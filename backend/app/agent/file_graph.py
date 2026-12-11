@@ -100,7 +100,8 @@ def _register_plan(workspace: Workspace, register_id: str) -> FilePlan | str:
     if record is None:
         raise WorkspaceError(f"Requirement register '{register_id}' was not found.")
     gaps = requirement_registers.gap_columns(record)
-    if not gaps:
+    scoped = requirement_registers.scope_column(record) is not None
+    if not gaps and not scoped:
         return (
             f"'{record.get('title')}' is filled by hand: nothing in a workflow brings "
             "it up to date."
@@ -110,17 +111,24 @@ def _register_plan(workspace: Workspace, register_id: str) -> FilePlan | str:
             f"'{record.get('title')}' has {len(gaps)} gap assessments; bring each up "
             "to date from the register's page."
         )
-    targets = list((gaps[0].get("assessment") or {}).get("target_document_ids") or [])
-    source = str((record.get("source") or {}).get("document_id") or "")
-    return FilePlan(
-        documents_workflow.WORKFLOW_ID,
-        ("documents.requirements_mapped",),
-        {
-            "register_id": record["id"],
+    outcomes: list[str] = []
+    context: dict = {"register_id": record["id"]}
+    if gaps:
+        targets = list((gaps[0].get("assessment") or {}).get("target_document_ids") or [])
+        source = str((record.get("source") or {}).get("document_id") or "")
+        outcomes.append("documents.requirements_mapped")
+        context.update({
             "target_document_ids": targets,
             "document_ids": [*([source] if source else []), *targets],
             **({"source_document_id": source} if source else {}),
-        },
+        })
+    if scoped:
+        # Scoped again under the instruction its scope column records.
+        outcomes.append("documents.checklist_scoped")
+    return FilePlan(
+        documents_workflow.WORKFLOW_ID,
+        tuple(outcomes),
+        context,
         (f"requirement_register:{record['id']}",),
     )
 

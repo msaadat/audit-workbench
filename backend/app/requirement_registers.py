@@ -88,10 +88,18 @@ SCALES: dict[str, dict[str, str]] = {
         "not_found": "not_met",
         "n/a": "not_applicable",
     },
+    # Whether a requirement is checked against one instance or holds for the
+    # entity as a whole. Not a result: its values stand for no state, so it
+    # never reads as an answer, a design verdict or an exception.
+    "scope": {
+        "per_instance": "",
+        "entity_wide": "",
+    },
 }
 VALUE_LABELS = {
     "yes": "Yes", "partly": "Partly", "no": "No", "n/a": "N/A",
     "covered": "Covered", "partly_covered": "Partly covered", "not_found": "Not found",
+    "per_instance": "Per instance", "entity_wide": "Entity-wide",
 }
 #: What a person or a workbook may write for each value.
 _SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -115,6 +123,10 @@ _SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "not_found": ("not found", "not_found", "not covered", "missing", "gap", "not addressed"),
         "n/a": ("n/a", "na", "not applicable", "n.a.", "n.a", "-", "—"),
+    },
+    "scope": {
+        "per_instance": ("per instance", "per_instance", "per-instance", "instance", "in scope"),
+        "entity_wide": ("entity wide", "entity_wide", "entity-wide", "entity", "out of scope"),
     },
 }
 #: Who filled a cell.
@@ -388,7 +400,9 @@ def _cell(
             raise WorkspaceError(f"'{raw_value}' is not a value of column '{column['title']}' ({allowed}).")
         if value:
             cell["value"] = value
-            cell["state"] = SCALES[str(column["scale"])][value]
+            state = SCALES[str(column["scale"])][value]
+            if state:
+                cell["state"] = state
     else:
         value = _text(raw_value)
         if value:
@@ -814,6 +828,17 @@ def answer_columns(record: Mapping) -> list[dict]:
     return [column for column in columns(record) if not column.get("assessment")]
 
 
+def make_checklist(workspace: Workspace, register_id: str) -> dict:
+    """A register made a checklist: given a Response column to answer its
+    requirements in, if it has no answer column yet."""
+
+    record = get(workspace, register_id)
+    if not answer_columns(record):
+        add_column(workspace, register_id, DEFAULT_COLUMNS[0])
+        record = get(workspace, register_id)
+    return record
+
+
 def checklist_from_document(workspace: Workspace, document_id: str) -> dict:
     """A checklist from a policy: the register of the document's extracted
     requirements, with a Response column to answer them in.
@@ -825,11 +850,7 @@ def checklist_from_document(workspace: Workspace, document_id: str) -> dict:
     requirements are the ones the document analysis already extracted.
     """
 
-    record = from_document(workspace, document_id)
-    if not answer_columns(record):
-        add_column(workspace, record["id"], DEFAULT_COLUMNS[0])
-        record = get(workspace, record["id"])
-    return record
+    return make_checklist(workspace, from_document(workspace, document_id)["id"])
 
 
 # -- answers as procedures ------------------------------------------------------
@@ -1178,6 +1199,178 @@ def assessment_summary(workspace: Workspace, record: Mapping, column: Mapping) -
         # Every answer stands against the documents as they are now.
         "current": digest is not None and states["stale"] == 0,
         "counts": counts,
+    }
+
+
+# -- checklist scope --------------------------------------------------------------
+#
+# A checklist is a register answered one instance at a time — one outsourcing
+# arrangement, one contract, one case. Not every requirement of a regulation
+# can be: "the board approves an outsourcing policy" holds for the entity,
+# not for any one arrangement. The scope column says which, the way a gap
+# assessment's coverage column says what the policies cover: the model fills
+# it (``documents.checklist_scoped``), in batches, under the auditor's
+# instruction; a per-instance cell's note is the question the reviewer asks of
+# the instance and its detail what to inspect, an entity-wide cell's note the
+# reason it is left out. Each cell records what it was judged on — the
+# requirement as worded and the instruction — so a reworded requirement or a
+# new instruction is judged again and nothing else is, and a cell a person
+# set is never overwritten. The register keeps every requirement: the scope
+# narrows what the reviewer is shown, never what a gap assessment judges.
+
+SCOPE_KIND = "review_scope"
+SCOPE_COLUMN_TITLE = "Review scope"
+SCOPE_VALUES = ("per_instance", "entity_wide")
+#: Requirements per model turn. Fixed over the register's whole item list,
+#: never over what is still owed: a batch numbered by what was left would
+#: renumber as earlier batches committed and re-expand as a second,
+#: already-billed unit.
+SCOPE_BATCH_SIZE = 20
+
+
+def is_scope_column(column: Mapping) -> bool:
+    return (column.get("assessment") or {}).get("kind") == SCOPE_KIND
+
+
+def scope_column(record: Mapping) -> dict | None:
+    return next((column for column in columns(record) if is_scope_column(column)), None)
+
+
+def _instruction_text(value: object) -> str:
+    return " ".join(str(value or "").split())[:4_000]
+
+
+def scope_instruction(record: Mapping | None, requested: object = None) -> str:
+    """The instruction a register is scoped under: the one asked for now,
+    else the one its scope column was last filled under. What an instance is
+    belongs to the checklist, so a later run that says nothing keeps it."""
+
+    text = _instruction_text(requested)
+    if text or record is None:
+        return text
+    column = scope_column(record)
+    return _instruction_text(((column or {}).get("assessment") or {}).get("instruction"))
+
+
+def scope_basis(item: Mapping, instruction: str) -> str:
+    """What one scope cell is judged on: the requirement as worded and the
+    instruction."""
+
+    import hashlib
+    import json
+
+    payload = {
+        "instruction": _instruction_text(instruction),
+        "requirement": {key: " ".join(str(item.get(key) or "").split()) for key in _ASSESSED_FIELDS},
+    }
+    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def scope_batches(record: Mapping) -> list[list[tuple[int, dict]]]:
+    """The register's items as fixed batches of ``(position, item)``."""
+
+    entries = list(enumerate(items(record), start=1))
+    return [entries[start:start + SCOPE_BATCH_SIZE] for start in range(0, len(entries), SCOPE_BATCH_SIZE)]
+
+
+def items_to_scope(
+    record: Mapping, instruction: str, *, force: bool = False
+) -> list[tuple[int, dict, str]]:
+    """``(position, item, basis)`` for every requirement the scope owes:
+    open or stale cells, or every model cell when ``force``. A person's
+    cell is never in it."""
+
+    column = scope_column(record)
+    owed = []
+    for index, item in enumerate(items(record), start=1):
+        basis = scope_basis(item, instruction)
+        state = cell_state(item, column["id"], basis) if column else "open"
+        if state in {"open", "stale"} or (force and state == "current"):
+            owed.append((index, item, basis))
+    return owed
+
+
+def ensure_scope_column(record: dict, instruction: str) -> dict:
+    """The register's scope column, added in memory (the caller's save
+    commits it), with the instruction it is filled under recorded on it. The
+    answer columns are the checklist's own, given when the register is made a
+    checklist (``documents.requirements_registered``)."""
+
+    entries = content(record).setdefault("columns", [])
+    column = scope_column(record)
+    if column is None:
+        taken = {str(value.get("id")) for value in entries}
+        column = _column(
+            {
+                "title": SCOPE_COLUMN_TITLE if SCOPE_COLUMN_TITLE not in {
+                    str(value.get("title")) for value in entries
+                } else f"{SCOPE_COLUMN_TITLE} (checklist)",
+                "type": "result",
+                "scale": "scope",
+                "assessment": {"kind": SCOPE_KIND},
+            },
+            taken,
+        )
+        entries.append(column)
+    column.setdefault("assessment", {})["instruction"] = _instruction_text(instruction)
+    return column
+
+
+def record_scope(
+    record: dict,
+    item_id: str,
+    decision: Mapping,
+    *,
+    basis: str,
+    run_id: str,
+    unit_id: str,
+) -> str:
+    """Write one scope decision into the item's scope cell, in memory:
+    ``recorded``, or ``kept`` when a person set the cell first."""
+
+    column = scope_column(record)
+    if column is None:
+        raise WorkspaceError("The register has no review scope column.")
+    included = str(decision.get("decision") or "") == "include"
+    detail = {"basis": basis, "agent_run_id": run_id, "unit_id": unit_id}
+    if included:
+        detail["evidence"] = _text(decision.get("evidence"), limit=2_000)
+    return record_assessment(
+        record,
+        item_id,
+        column["id"],
+        verdict="per_instance" if included else "entity_wide",
+        note=str(decision.get("question") if included else decision.get("reason") or ""),
+        support=[],
+        detail=detail,
+    )
+
+
+def scope_summary(record: Mapping) -> dict:
+    """What the scope holds: how many requirements are checked per instance,
+    and the ones left out with why, in the register's order."""
+
+    column = scope_column(record)
+    if column is None:
+        return {"column_id": None, "instruction": "", "per_instance": 0, "entity_wide": [], "open": 0}
+    per_instance = 0
+    left_out: list[dict] = []
+    open_count = 0
+    for item in items(record):
+        cell = dict(item.get("cells") or {}).get(column["id"]) or {}
+        value = cell.get("value")
+        if value == "per_instance":
+            per_instance += 1
+        elif value == "entity_wide":
+            left_out.append({"item_id": str(item.get("id")), "reason": str(cell.get("note") or "")})
+        else:
+            open_count += 1
+    return {
+        "column_id": column["id"],
+        "instruction": scope_instruction(record),
+        "per_instance": per_instance,
+        "entity_wide": left_out,
+        "open": open_count,
     }
 
 
@@ -1587,11 +1780,24 @@ def material(record: Mapping) -> dict:
     """What a register asserts, for hashing: its requirements and the answers
     given, never the roll-up of its tests (derived) or who touched it last."""
 
+    # The review scope is how the register is read — which requirements a
+    # reviewer is shown for one instance — not what it asserts, so scoping it
+    # stales nothing and leaves a sign-off standing (as moving a file to
+    # another folder does). It is also what lets its batches commit side by
+    # side, each guarded on the register they scope.
+    scoped = {column["id"] for column in columns(record) if is_scope_column(column)}
     return {
         "title": record.get("title"),
-        "columns": columns(record),
+        "columns": [column for column in columns(record) if column["id"] not in scoped],
         "items": [
-            {key: value for key, value in item.items() if key != "execution_rollup"}
+            {
+                **{key: value for key, value in item.items() if key not in {"execution_rollup", "cells"}},
+                "cells": {
+                    column_id: cell
+                    for column_id, cell in dict(item.get("cells") or {}).items()
+                    if column_id not in scoped
+                },
+            }
             for item in items(record)
         ],
     }

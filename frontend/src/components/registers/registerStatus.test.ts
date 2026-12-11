@@ -85,6 +85,7 @@ describe('registerStatus', () => {
     const scales = {
       response: [{ value: 'yes', label: 'Yes', state: 'met' as const }],
       coverage: [{ value: 'not_found', label: 'Not found', state: 'not_met' as const }],
+      scope: [],
     }
     expect(valueLabel({ scales }, coverage, 'not_found')).toBe('Not found')
     expect(valueLabel({ scales }, { id: 'n', title: 'Notes', type: 'text', scale: null }, 'free')).toBe('free')

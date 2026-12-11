@@ -745,7 +745,7 @@ function cycleGrouping() {
 const current = computed(() => previewPages.value.find(page => page.page === currentPage.value) || previewPages.value[0])
 /** The page's structured Markdown, or '' when the extraction has none (older or scanned pages). */
 /** A Markdown file (an uploaded note, a research brief) is its own Markdown: its text is drawn formatted. */
-const isMarkdownFile = computed(() => !!selected.value && /\.(md|markdown)$/i.test(selected.value.file || selected.value.source || ''))
+const isMarkdownFile = computed(() => !!selected.value && /\.(md|markdown|html?)$/i.test(selected.value.file || selected.value.source || ''))
 const currentMarkdown = computed(() => (current.value?.markdown || (isMarkdownFile.value ? current.value?.text : '') || '').trim())
 const isPdf = computed(() => !!selected.value && /\.pdf$/i.test(selected.value.file))
 const isDocx = computed(() => !!selected.value && /\.docx$/i.test(selected.value.file))

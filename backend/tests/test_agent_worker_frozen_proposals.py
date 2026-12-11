@@ -966,6 +966,44 @@ def _documents_requirement_mapping(_fixture):
     return proposal, request
 
 
+@builds("documents.checklist_scope")
+def _documents_checklist_scope(_fixture):
+    request = _documents_request(
+        "documents.checklist_scope",
+        "documents.checklist_scoped",
+        (
+            "register",
+            "requirement_register:REG-1",
+            "current_artifact",
+            {"register_id": "REG-1", "title": "Outsourcing Circular", "requirements": 2},
+        ),
+        (
+            "requirements",
+            "requirement:REG-1/00001:R-1",
+            "current_artifact",
+            {"item_id": "R-1", "position": 1, "requirement": "Approve the policy annually."},
+        ),
+        (
+            "requirements",
+            "requirement:REG-1/00002:R-2",
+            "current_artifact",
+            {"item_id": "R-2", "position": 2, "requirement": "Include a right-to-audit clause."},
+        ),
+    )
+    proposal = {
+        "items": [
+            {"item_id": "R-1", "decision": "exclude", "reason": "About the entity's policy."},
+            {
+                "item_id": "R-2",
+                "decision": "include",
+                "question": "Does the agreement give the bank a right to audit?",
+                "evidence": "The signed agreement.",
+            },
+        ]
+    }
+    return proposal, request
+
+
 @builds("risk.revision")
 def _risk_revision(getfixture):
     from app.agent.context.risk_scope import (

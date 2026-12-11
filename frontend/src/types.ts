@@ -2091,7 +2091,7 @@ export interface CriteriaItem {
  * columns that answer them on the right. Filled by hand it is a checklist; a
  * gap assessment has the model fill a coverage column against named policies.
  */
-export type RegisterScale = 'response' | 'coverage'
+export type RegisterScale = 'response' | 'coverage' | 'scope'
 
 export interface RegisterColumn {
   id: string
@@ -2207,7 +2207,8 @@ export interface CriteriaSourcesPayload {
 export interface RegisterPayload extends RegisterSummary {
   content: { columns: RegisterColumn[]; items: RegisterItem[] }
   assessments: Record<string, RegisterAssessment>
-  scales: Record<RegisterScale, Array<{ value: string; label: string; state: CriterionState }>>
+  /** A scope value stands for no state (``''``): it says how the register is read, not a result. */
+  scales: Record<RegisterScale, Array<{ value: string; label: string; state: CriterionState | '' }>>
 }
 
 export interface FindingRollups {

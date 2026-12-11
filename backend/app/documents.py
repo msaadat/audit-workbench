@@ -27,7 +27,7 @@ from .workspaces import Workspace, WorkspaceError, write_json_atomic
 _log = logging.getLogger(__name__)
 
 DOCUMENT_SUFFIXES = {
-    ".pdf", ".txt", ".md", ".markdown", ".docx",
+    ".pdf", ".txt", ".md", ".markdown", ".docx", ".html", ".htm",
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp",
 }
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
@@ -1152,6 +1152,105 @@ def ensure_structure(workspace: Workspace, doc_id: str) -> dict | None:
 ensure_layout = ensure_structure
 
 
+#: Read as text a person wrote: one page, its Markdown the text.
+TEXT_SUFFIXES = {".txt", ".md", ".markdown"}
+HTML_SUFFIXES = {".html", ".htm"}
+
+
+def html_to_markdown(source: str) -> str:
+    """An HTML page as Markdown: headings as ``#`` lines, paragraphs, list
+    items, table rows as ``|`` rows; scripts, styles and navigation chrome
+    dropped. Standard library only, so a saved regulation or an intranet
+    policy page reads like any other document, its headings outlined."""
+
+    from html.parser import HTMLParser
+
+    blocks = {"p", "div", "section", "article", "br", "tr", "li", "dd", "dt",
+              "blockquote", "pre", "table", "ul", "ol", "dl", "main", "header", "footer"}
+    skipped = {"script", "style", "noscript", "template", "svg", "nav", "head"}
+
+    class _Reader(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.lines: list[str] = []
+            self.current: list[str] = []
+            self.prefix = ""
+            self.skip = 0
+            self.cells: list[str] | None = None
+
+        def flush(self) -> None:
+            text = " ".join("".join(self.current).split())
+            if text:
+                self.lines.append(self.prefix + text)
+            self.current, self.prefix = [], ""
+
+        def handle_starttag(self, tag, attrs):
+            if tag in skipped:
+                self.skip += 1
+                return
+            if self.skip:
+                return
+            if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                self.flush()
+                self.prefix = "#" * int(tag[1]) + " "
+            elif tag == "li":
+                self.flush()
+                self.prefix = "- "
+            elif tag == "tr":
+                self.flush()
+                self.cells = []
+            elif tag in {"td", "th"} and self.cells is not None:
+                self.current = []
+            elif tag in blocks:
+                self.flush()
+
+        def handle_endtag(self, tag):
+            if tag in skipped:
+                self.skip = max(0, self.skip - 1)
+                return
+            if self.skip:
+                return
+            if tag in {"td", "th"} and self.cells is not None:
+                self.cells.append(" ".join("".join(self.current).split()))
+                self.current = []
+            elif tag == "tr" and self.cells is not None:
+                if any(self.cells):
+                    self.lines.append("| " + " | ".join(self.cells) + " |")
+                self.cells, self.current = None, []
+            elif tag in blocks or tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                self.flush()
+
+        def handle_data(self, data):
+            if not self.skip:
+                self.current.append(data)
+
+    reader = _Reader()
+    reader.feed(source)
+    reader.close()
+    reader.flush()
+    out: list[str] = []
+    for line in reader.lines:
+        table_row = line.startswith("| ")
+        continues = table_row and bool(out) and out[-1].startswith("| ")
+        if out and not continues:
+            out.append("")
+        elif continues and (len(out) < 2 or not out[-2].startswith("| ")):
+            # The first row is the table's head, as Markdown needs it.
+            out.append("|" + " --- |" * out[-1].count(" | ") + " --- |")
+        out.append(line)
+    return "\n".join(out).strip()
+
+
+def text_page(path: Path) -> dict:
+    """The one page of a text-born document: plain text, Markdown or HTML."""
+
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if path.suffix.lower() in HTML_SUFFIXES:
+        text = html_to_markdown(text)
+    return {"page": 1, "text": text, "characters": len(text.strip()),
+            "embedded_images": 0, "image_only": False}
+
+
 def _docx_page(path: Path) -> list[dict]:
     with zipfile.ZipFile(path) as archive:
         root = ElementTree.fromstring(archive.read("word/document.xml"))
@@ -1212,9 +1311,8 @@ def extract_document(workspace: Workspace, doc_id: str, *, force: bool = False) 
     try:
         if suffix == ".pdf":
             pages = _pdf_pages(path)
-        elif suffix in {".txt", ".md", ".markdown"}:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            pages = [{"page": 1, "text": text, "characters": len(text.strip()), "embedded_images": 0, "image_only": False}]
+        elif suffix in TEXT_SUFFIXES | HTML_SUFFIXES:
+            pages = [text_page(path)]
         elif suffix == ".docx":
             pages = _docx_page(path)
         elif suffix in IMAGE_SUFFIXES:
@@ -1382,9 +1480,8 @@ def prompt_content(
         suffix = path.suffix.lower()
         if suffix == ".pdf": selected = _select_pages({"pages": _pdf_pages(path)}, pages)
         elif suffix == ".docx": selected = _select_pages({"pages": _docx_page(path)}, pages)
-        elif suffix in {".txt", ".md", ".markdown"}:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            selected = _select_pages({"pages": [{"page": 1, "text": text, "characters": len(text), "embedded_images": 0, "image_only": False}]}, pages)
+        elif suffix in TEXT_SUFFIXES | HTML_SUFFIXES:
+            selected = _select_pages({"pages": [text_page(path)]}, pages)
         else:
             selected = _select_pages({"pages": [{"page": 1, "text": "", "characters": 0, "embedded_images": 1, "image_only": True}]}, pages)
         doc = temp_doc

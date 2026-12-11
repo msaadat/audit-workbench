@@ -262,14 +262,16 @@ FILE_TYPES: tuple[FileType, ...] = (
         "requirement_register",
         provides=("criteria",),
         produced_by=("documents.requirements_registered",),
-        revised_by=("documents.requirements_mapped",),
+        revised_by=("documents.requirements_mapped", "documents.checklist_scoped"),
         imported=True,
         authored=True,
         note=(
-            "Requirements and the columns answering them: filled by hand it is "
-            "a checklist; a gap assessment fills a coverage column against the "
-            "policies named. Made from a regulation's extracted requirements, "
-            "imported from a workbook, or written by hand."
+            "Requirements and the columns answering them: answered per "
+            "instance it is a checklist, whose review scope column (filled by "
+            "documents.checklist_scoped) says which requirements a reviewer "
+            "asks of one instance; a gap assessment fills a coverage column "
+            "against the policies named. Made from a document's extracted "
+            "requirements, imported from a workbook, or written by hand."
         ),
     ),
     # ------------------------------------------------------- skills, free files
