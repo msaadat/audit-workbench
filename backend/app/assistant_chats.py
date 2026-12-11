@@ -34,7 +34,10 @@ PENDING_RECOVERY_GRACE_SECONDS = 15 * 60
 _SUPERSEDED_PROGRESS_LINES = (
     re.compile(r"Still .+ — this is taking longer than usual\.", re.S),
     re.compile(r"[^\n]+ is done(?:, with [^\n]+ needing you)? — now working on [^\n]+\."),
-    re.compile(r"Reading [^\n]+\."),
+    re.compile(
+        r"Reading [^\n]+ for [^\n]+\."
+        r"(?: (?:Also|Holding back|Leaving out) [^\n]+\.| [^\n]+ (?:was|were) not available\.)*"
+    ),
 )
 
 
@@ -2249,9 +2252,11 @@ def _run_projection(run: dict) -> dict:
         "acted": acted,
     })
     # Drawn as its closing message alone. Anything still owed — a question,
-    # an approval, a blocker — keeps the card, which is where it is answered.
+    # an approval, a blocker — or a multi-step plan the agent wrote keeps the
+    # turn's activity block so the checklist and attention items stay visible.
     summary["reply_only"] = bool(
-        conversational and not acted and status in _REPLY_STATUSES
+        conversational and not acted and not summary["plan_steps"]
+        and status in _REPLY_STATUSES
         and not summary["pending_attention"]
     )
     return summary
@@ -2471,18 +2476,22 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
         if run is None:
             continue
         # A reply's steps travel on the reply.
-        reply_index = (
-            max(
-                (index for index, message in enumerate(run.get("messages") or [])
-                 if message.get("role") == "agent"),
-                default=None,
-            )
-            if projection.get("reply_only") else None
+        last_agent_index = max(
+            (index for index, message in enumerate(run.get("messages") or [])
+             if message.get("role") == "agent"),
+            default=None,
         )
+        reply_index = last_agent_index if projection.get("reply_only") else None
+        is_agent_run = run.get("engine") == store.AGENT_ENGINE
         for index, message in enumerate(run.get("messages") or []):
             if message.get("role") == "user" and str(message.get("content") or "") in steered_user_text:
                 continue
-            if message.get("role") == "agent" and _superseded_progress_line(message.get("content")):
+            # Never swallow the final closing answer of an agent loop turn.
+            if (
+                message.get("role") == "agent"
+                and not (is_agent_run and index == last_agent_index)
+                and _superseded_progress_line(message.get("content"))
+            ):
                 continue
             transcript.append({
                 "id": f"run:{run['id']}:message:{index}", "type": "message", "derived": True,

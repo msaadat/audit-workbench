@@ -80,16 +80,21 @@ function parts(step: ExecutionStep): ExecutionStepUnit[] {
   return [...runs, ...actions]
 }
 
+const isGraph = computed(() => props.plan?.source === 'graph')
+
 const rows = computed(() => steps.value.map(step => {
   const units = parts(step)
   const attention = units.filter(unit =>
     ['failed', 'blocked', 'awaiting_input', 'awaiting_confirmation', 'conflict'].includes(unit.status)).length
+  const state = STATE_BY_STATUS[step.status] ?? 'queued'
   const waitingOn = step.waiting_on ?? []
+  const expandable = Boolean(units.length || (isGraph.value && state === 'queued'))
   return {
     id: step.id,
     title: step.title,
-    state: STATE_BY_STATUS[step.status] ?? 'queued',
+    state,
     units,
+    expandable,
     count: step.detail ?? '',
     attention,
     elapsed: elapsed(step),
@@ -110,9 +115,11 @@ const overrides = ref<Record<string, boolean>>({})
 // override into a different run would open a stage nobody opened.
 watch(() => props.resetKey, () => { overrides.value = {} })
 function isOpen(row: SpineRow) {
+  if (!row.expandable) return false
   return overrides.value[row.id] ?? (row.state === 'running' || row.attention > 0)
 }
 function toggle(row: SpineRow) {
+  if (!row.expandable) return
   overrides.value = { ...overrides.value, [row.id]: !isOpen(row) }
 }
 
@@ -121,13 +128,18 @@ function toggle(row: SpineRow) {
 <template>
     <ol v-if="rows.length" class="spine">
       <li v-for="row in rows" :key="row.id" class="spine-row" :data-state="row.state" :class="{ open: isOpen(row) }">
-        <button class="row-head" :aria-expanded="isOpen(row)" @click="toggle(row)">
+        <button v-if="row.expandable" class="row-head" :aria-expanded="isOpen(row)" @click="toggle(row)">
           <i class="dot" aria-hidden="true" />
           <span class="cap" :title="row.title">{{ row.title }}</span>
           <span v-if="row.attention" class="attention" :title="`${plural(row.attention, 'item')} ${verb(row.attention)} attention`">{{ row.attention }}</span>
           <span v-else-if="row.count" class="n">{{ row.count }}</span>
           <i class="chevron" :class="isOpen(row) ? 'aw-icon aw-icon-chevron-up' : 'aw-icon aw-icon-chevron-down'" aria-hidden="true" />
         </button>
+        <div v-else class="row-head static">
+          <i class="dot" aria-hidden="true" />
+          <span class="cap" :title="row.title">{{ row.title }}</span>
+          <span v-if="row.count || row.elapsed" class="n">{{ row.count || row.elapsed }}</span>
+        </div>
         <p v-if="row.waitingOn" class="detail">Waiting on {{ row.waitingOn }}.</p>
         <p v-else-if="row.reason" class="detail">{{ row.reason }}</p>
 
@@ -142,7 +154,7 @@ function toggle(row: SpineRow) {
               <small v-if="unit.error" class="error">{{ unit.error }}</small>
             </span>
           </div>
-          <p v-if="!row.units.length" class="unit-note">Waiting on prerequisites.</p>
+          <p v-if="!row.units.length && isGraph && row.state === 'queued'" class="unit-note">Waiting on prerequisites.</p>
           <p v-if="row.elapsed" class="unit-meta">
             <span>{{ row.elapsed }}</span>
           </p>
@@ -189,6 +201,7 @@ function toggle(row: SpineRow) {
   text-align: left;
   cursor: pointer;
 }
+.row-head.static { cursor: default; }
 .dot {
   position: absolute;
   left: 0.3rem;

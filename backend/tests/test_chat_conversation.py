@@ -343,6 +343,31 @@ def test_a_turn_that_acted_keeps_its_card():
     assert assistant_chats._conversational_turn(run) == (False, False)
 
 
+def test_a_planned_turn_is_not_reply_only():
+    run = {
+        "id": "20261211-000000-pppppp", "workspace_id": "ws-1", "mode": "auto",
+        "created": "2026-12-11T00:00:00+00:00",
+        "engine": store.AGENT_ENGINE, "status": "completed",
+        "context": {"chat_conversation": True},
+        "agent_plan": {"steps": [{"id": "step-1", "title": "Research macro", "status": "completed", "windows": []}]},
+    }
+    projection = assistant_chats._run_projection(run)
+    assert projection["plan_steps"] == {"source": "agent", "count": 1}
+    assert projection["reply_only"] is False
+
+
+def test_superseded_progress_filter_keeps_real_reading_answers():
+    assert assistant_chats._superseded_progress_line(
+        "Reading the methodology pack, 73 universes, and your instruction for Risk assessment revision."
+    ) is True
+    assert assistant_chats._superseded_progress_line(
+        "Reading 1 document for Requirement mapping. Also 4 retrieval candidates."
+    ) is True
+    assert assistant_chats._superseded_progress_line(
+        "Reading the outsourcing policy confirms Board approval is required."
+    ) is False
+
+
 # --------------------------------------------------------------------------- #
 # Reading, the way a coding agent reads
 # --------------------------------------------------------------------------- #

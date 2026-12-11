@@ -237,7 +237,6 @@ async function loadMentions() {
 }
 function searchMentions(query: string) {
   if (mentionQueryTimer) window.clearTimeout(mentionQueryTimer)
-  if (transcriptTimer !== undefined) window.clearTimeout(transcriptTimer)
   const trimmed = query.trim()
   const seq = ++mentionSearchSeq
   if (!trimmed) {

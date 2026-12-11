@@ -1618,6 +1618,14 @@ def _joined_names(names: list[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _action_label(action_type: str) -> str:
+    """Short human label for one action call — never its multi-sentence model description."""
+    words = narration.humanize(action_type)
+    if not words:
+        return "Running an action"
+    return words[:1].upper() + words[1:]
+
+
 def describe_tool_call(name: str, args: dict) -> str:
     """A short, safe activity label for one tool call."""
 
@@ -1636,10 +1644,7 @@ def describe_tool_call(name: str, args: dict) -> str:
     if name == "run_action":
         action_type = str(args.get("action_type") or "").strip()
         if action_type:
-            try:
-                return action_catalog.REGISTRY.get(action_type).description
-            except WorkspaceError:
-                pass
+            return _action_label(action_type)
     if name == "describe_action":
         wanted = _string_list(args.get("action_types"))
         if wanted:
@@ -1660,7 +1665,8 @@ def describe_tool_call(name: str, args: dict) -> str:
         label = READ_LABELS.get(name) or mcp_connectors.label(name)
     if label is None:
         try:
-            label = action_catalog.REGISTRY.get(name).description
+            action_catalog.REGISTRY.get(name)
+            label = _action_label(name)
         except WorkspaceError:
             label = "Working"
     outcomes = _string_list(args.get("requested_outcomes"))

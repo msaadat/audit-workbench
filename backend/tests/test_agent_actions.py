@@ -1115,3 +1115,5 @@ def test_describe_action_step_names_the_action_not_its_description():
         "describe_action", {"action_types": ["a_one", "b_two", "c_three", "d_four"]}
     )
     assert many == "Checking how to a one, b two, c three and 1 more"
+    assert loop_tools.describe_tool_call("run_action", {"action_type": "create_file"}) == "Create file"
+    assert loop_tools.describe_tool_call("edit_document_text", {}) == "Edit document text"

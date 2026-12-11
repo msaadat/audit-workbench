@@ -276,7 +276,7 @@ function messageTime(value: string) {
         :workspaceId="workspaceId"
         :turn="turn"
         :working="workingIn(turn)"
-        :stream="workingIn(turn) ? liveStream : null"
+        :stream="workingIn(turn) && !(replyTurn && replyText && workingIn(turn)?.run_id === replyTurn.run_id) ? liveStream : null"
         :progress="workingIn(turn) ? liveProgress : null"
         @changed="emit('changed')"
         @command="emit('command', $event)"
@@ -327,10 +327,12 @@ function messageTime(value: string) {
     </section>
 
     <!-- Timed from the model call when there is one, so a long provider round
-         trip is what the counter actually reflects. -->
-    <div v-if="replyTurn" class="message assistant">
+         trip is what the counter actually reflects. Once TurnActivity owns the
+         turn (acted or planned), this bubble appears only for the streaming
+         answer itself so steps and spinners are never drawn twice. -->
+    <div v-if="replyTurn && (asReply(replyTurn) || replyText)" class="message assistant">
       <div class="bubble typing live-turn">
-        <div v-if="replyTurn.tool_trace?.length" class="live-steps">
+        <div v-if="asReply(replyTurn) && replyTurn.tool_trace?.length" class="live-steps">
           <div v-for="(step, index) in replyTurn.tool_trace" :key="index" class="trace-row" :class="{ failed: !step.ok }">
             <i :class="step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
             <span class="trace-label">{{ step.label || step.tool }}</span>
@@ -339,7 +341,7 @@ function messageTime(value: string) {
         </div>
         <MarkdownView v-if="replyText" class="bubble-markdown" :markdown="replyText" linkRefs :documents="documents" />
         <AgentThinking
-          v-else
+          v-else-if="asReply(replyTurn)"
           :label="replyTurn.current_activity"
           :startedAt="replyTurn.activity?.model_started_at ?? replyTurn.activity?.started_at ?? replyTurn.started"
         />

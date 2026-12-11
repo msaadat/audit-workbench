@@ -1,9 +1,12 @@
+import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
 import { answerSegments } from './chatAnswer'
 import { groupTurns, receiptLine } from './chatTurns'
 import type { TranscriptItem } from './chatTurns'
+import PlanSteps from './PlanSteps.vue'
 import { linkRefsInHtml, refTarget } from './refLinks'
+import { isReplyTurn } from './replyTurn'
 
 const user = (id: string): TranscriptItem => ({
   id, turn_id: id, type: 'message', derived: false, role: 'user', kind: 'text',
@@ -94,5 +97,31 @@ describe('refs in the agent’s prose', () => {
     expect(linked).toContain('<a class="ref-link" href="/to/outsourcing_policy.pdf"')
     expect(linked).toContain('<a href="x">F-0696E9</a>')
     expect(linked).toContain('<pre><code>FILE-AA2D179DFF</code></pre>')
+  })
+})
+
+describe('plan visibility and empty agent steps', () => {
+  it('treats a conversational turn with an agent plan as a job, not a reply-only turn', () => {
+    expect(isReplyTurn({ conversational: true, acted: false, plan_steps: null })).toBe(true)
+    expect(isReplyTurn({ conversational: true, acted: false, plan_steps: { source: 'agent', count: 3 } })).toBe(false)
+  })
+
+  it('keeps empty running agent steps collapsed without a waiting-on-prerequisites note', () => {
+    const wrapper = mount(PlanSteps, {
+      props: {
+        plan: {
+          source: 'agent',
+          summary: 'Research macro landscape',
+          reused: [],
+          reused_summary: '',
+          steps: [
+            { id: 'step-1', title: 'Research SBP policy', status: 'running', detail: '', reason: '', started_at: null, duration_ms: null, artifacts: [] },
+          ],
+        },
+      },
+    })
+    expect(wrapper.text()).toContain('Research SBP policy')
+    expect(wrapper.text()).not.toContain('Waiting on prerequisites')
+    expect(wrapper.find('.units').exists()).toBe(false)
   })
 })
