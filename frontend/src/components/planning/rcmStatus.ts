@@ -128,7 +128,7 @@ function findingsFor(rollups: FindingRollups | undefined, id: string) {
  * it here offered a "Draft finding" that could only finish with nothing done.
  * A finding written against it anyway still counts as covering it.
  */
-function owesFinding(row: RcmRow, rollups: FindingRollups | undefined): boolean {
+export function owesFinding(row: RcmRow, rollups: FindingRollups | undefined): boolean {
   const conclusion = conclusionOf(row)
   if (!ADVERSE.has(conclusion)) return false
   if (conclusion !== 'partially_effective') return true

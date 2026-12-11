@@ -14,7 +14,7 @@ import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type { CycleShape, CycleVouchMetadata, DocumentSchemaCatalogEntry, FindingSummary, PlanningPayload, RcmCompletion, RcmMatrix, RcmRow, TestRollup, WorkspaceSummary } from '../types'
-import { RCM_CHIPS, filterRows, rcmStatus } from './planning/rcmStatus'
+import { RCM_CHIPS, filterRows, owesFinding, rcmStatus } from './planning/rcmStatus'
 import type { RcmFilter } from './planning/rcmStatus'
 import RcmCycleMap from './planning/RcmCycleMap.vue'
 import RcmGrid from './planning/RcmGrid.vue'
@@ -154,8 +154,7 @@ const aiRcmSummary = computed(() => {
   let adverseCovered = 0
   for (const row of rows) {
     testsRun += row.execution_rollup.completed ?? 0
-    const conclusion = String(row.execution_rollup.control_conclusion ?? '')
-    if (conclusion === 'ineffective' || conclusion === 'partially_effective' || conclusion === 'no_control') {
+    if (owesFinding(row, data.value?.finding_rollups)) {
       adverse += 1
       if (data.value?.finding_rollups.by_rcm[row.id]?.length) adverseCovered += 1
     }
@@ -656,11 +655,10 @@ const rcmBusy = computed(() => isActive.value
  * page that is both outstanding and closable from here. With none, the page's
  * ordinary next act — adding a risk — takes the slot.
  */
-const findingsPending = computed(() => matrixRows.value.filter(row => {
-  const conclusion = String(row.execution_rollup.control_conclusion ?? '')
-  return (conclusion === 'ineffective' || conclusion === 'partially_effective' || conclusion === 'no_control')
-    && !(data.value?.finding_rollups.by_rcm[row.id]?.length)
-}))
+const findingsPending = computed(() => matrixRows.value.filter(row =>
+  owesFinding(row, data.value?.finding_rollups)
+  && !(data.value?.finding_rollups.by_rcm[row.id]?.length),
+))
 /** Running is one act with three scopes, so it is one split button. */
 const runOptions = computed(() => [
   {

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 
 import type { FindingRollups, FindingSummary, RcmRow, TestRollup } from '../../types'
 import { plural, sentenceCase } from '../../format'
+import { owesFinding } from './rcmStatus'
 
 /**
  * The matrix as a matrix: the risk, the control that answers it, the tests run
@@ -41,7 +42,6 @@ const CONCLUSIONS: Record<string, { label: string; tone: string; icon: string }>
   no_control: { label: 'No control', tone: 'bad', icon: 'aw-icon-circle-alert' },
   not_applicable: { label: 'Not applicable', tone: 'neutral', icon: 'aw-icon-circle-minus' },
 }
-const ADVERSE = new Set(['ineffective', 'partially_effective', 'no_control'])
 const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 }
 
 const collapsed = ref<Set<string>>(new Set())
@@ -178,8 +178,8 @@ function flagSeverity(findings: FindingSummary[]): string {
 function flagTitle(findings: FindingSummary[]): string {
   return findings.map(item => `${sentenceCase(item.severity)}: ${item.title || item.id}`).join('\n')
 }
-function owesFinding(row: RcmRow): boolean {
-  return ADVERSE.has(conclusion(row)) && !findingsFor(row).length
+function rowOwesFinding(row: RcmRow): boolean {
+  return owesFinding(row, props.findingRollups) && !findingsFor(row).length
 }
 </script>
 
@@ -281,7 +281,7 @@ function owesFinding(row: RcmRow): boolean {
               <i class="aw-icon aw-icon-flag" aria-hidden="true" />
               {{ findingsFor(row).length === 1 ? 'Finding' : `${findingsFor(row).length} findings` }}
             </button>
-            <span v-else-if="owesFinding(row)" class="finding-owed" title="Adverse conclusion with no finding">
+            <span v-else-if="rowOwesFinding(row)" class="finding-owed" title="Adverse conclusion with no finding">
               Not drafted
             </span>
           </span>
