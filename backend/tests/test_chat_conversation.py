@@ -158,12 +158,17 @@ def test_an_explicit_ask_still_goes_to_the_read_only_coordinator(monkeypatch, wo
     assert not chat_conversation.exists(ws, chat["id"])
 
 
-def test_with_the_setting_off_nothing_changes(monkeypatch, workspace_with_data):
-    monkeypatch.delenv("ASSISTANT_SINGLE_AGENT", raising=False)
+def test_one_agent_chat_is_the_default_and_can_be_turned_off(monkeypatch):
     from app import assistant_settings
 
+    monkeypatch.delenv("ASSISTANT_SINGLE_AGENT", raising=False)
     monkeypatch.setattr(assistant_settings, "_stored_document", lambda: {})
+    assert assistant_settings.load_single_agent_chat() is True
+    monkeypatch.setattr(assistant_settings, "_stored_document", lambda: {"single_agent_chat": False})
     assert assistant_settings.load_single_agent_chat() is False
+    # The environment wins over what is stored.
+    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "on")
+    assert assistant_settings.load_single_agent_chat() is True
 
 
 def test_an_answer_in_prose_is_stored_once(monkeypatch, workspace_with_data):
@@ -182,3 +187,52 @@ def test_an_answer_in_prose_is_stored_once(monkeypatch, workspace_with_data):
     stored = chat_conversation.load(ws, chat["id"])
     assert [m["role"] for m in stored] == ["user", "assistant"]
     assert stored[-1]["content"] == "Two tables, nothing open."
+
+
+def _read_then_finish(summary):
+    turns = iter([
+        {"content": "", "tool_calls": [{
+            "id": "call_read", "type": "function",
+            "function": {"name": "list_artifacts", "arguments": "{}"},
+        }]},
+        _finish(summary),
+    ])
+    return lambda _user: next(turns)
+
+
+def test_a_turn_that_only_read_is_drawn_as_its_reply(monkeypatch, workspace_with_data):
+    ws = workspace_with_data
+    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "on")
+    fake = FakeAgentLLM({"agent:loop": _read_then_finish("Two tables are loaded.")})
+    monkeypatch.setattr(llm, "chat", fake)
+    monkeypatch.setattr(llm, "status", lambda: {"configured": True, "backend": "fake", "model": "fake"})
+    monkeypatch.setattr(llm, "agent_status", lambda: {"configured": True, "backend": "fake", "model": "fake"})
+    chat = assistant_chats.create_chat(ws)
+
+    outcome = _send(ws, chat["id"], "What is loaded?", "request-reply")["outcome"]
+    wait_run(ws, outcome["run_id"])
+    transcript = assistant_chats.get_chat(ws, chat["id"])["transcript"]
+
+    card = next(item for item in transcript if item.get("type") == "run")
+    assert card["conversational"] is True and card["acted"] is False
+    assert card["reply_only"] is True
+    reply = next(
+        item for item in transcript
+        if item.get("type") == "message" and item.get("run_id") == outcome["run_id"]
+        and item["role"] == "assistant"
+    )
+    assert reply["content"] == "Two tables are loaded."
+    # Its steps travel on it, and the finish call is the reply, not a step.
+    assert [step["tool"] for step in reply["tool_trace"]] == ["list_artifacts"]
+
+
+def test_a_turn_that_acted_keeps_its_card():
+    run = {
+        "id": "20261211-000000-aaaaaa", "engine": store.AGENT_ENGINE, "status": "completed",
+        "context": {"chat_conversation": True}, "children": ["20261211-000001-bbbbbb"],
+    }
+    assert assistant_chats._conversational_turn(run) == (True, True)
+    run.update(children=[], actions=[{"type": "edit_document_text", "status": "succeeded"}])
+    assert assistant_chats._conversational_turn(run) == (True, True)
+    run.update(actions=[], context={})
+    assert assistant_chats._conversational_turn(run) == (False, False)

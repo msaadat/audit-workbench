@@ -2322,10 +2322,39 @@ def _chat_suggestions(
     return suggestions[:MAX_CHAT_SUGGESTIONS]
 
 
+#: Statuses a chat agent's turn can end in and still read as a plain reply.
+_REPLY_STATUSES = frozenset({"completed", "completed_with_open_items"})
+
+
+def _visible_trace(run: dict) -> list[dict]:
+    """The loop's tool calls as the chat shows them: ``finish`` is the reply."""
+    return [
+        dict(item) for item in run.get("loop_trace") or []
+        if str(item.get("tool") or "") != "finish"
+    ][-30:]
+
+
+def _conversational_turn(run: dict) -> tuple[bool, bool]:
+    """Whether ``run`` is a turn of the chat's agent, and whether it acted.
+
+    A turn that only read and answered is a reply, not a job: it has no
+    stages, no children and no actions, and a run card around it says only
+    "Done". A turn that started a child run or took an action did work, and
+    keeps its card from the moment it did.
+    """
+    conversational = bool(
+        (run.get("context") or {}).get("chat_conversation")
+        and run.get("engine") == store.AGENT_ENGINE
+    )
+    acted = bool(run.get("children") or run.get("actions"))
+    return conversational, acted
+
+
 def _run_projection(run: dict) -> dict:
     summary = store.run_summary(run)
     open_items = narration.blockers(run)
     status = str(run.get("status") or "")
+    conversational, acted = _conversational_turn(run)
     summary.update({
         "type": "run", "derived": True, "run_id": run["id"],
         "id": f"run:{run['id']}", "created_at": run.get("created"),
@@ -2353,8 +2382,16 @@ def _run_projection(run: dict) -> dict:
         # unexplained runs that appeared at the same time.
         "children": list(run.get("children") or []),
         "suggestions": list(run.get("suggestions") or []),
-        "tool_trace": list(run.get("loop_trace") or [])[-30:],
+        "tool_trace": _visible_trace(run),
+        "conversational": conversational,
+        "acted": acted,
     })
+    # Drawn as its closing message alone. Anything still owed — a question,
+    # an approval, a blocker — keeps the card, which is where it is answered.
+    summary["reply_only"] = bool(
+        conversational and not acted and status in _REPLY_STATUSES
+        and not summary["pending_attention"]
+    )
     return summary
 
 
@@ -2564,6 +2601,15 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
         run = linked_runs.get(projection["run_id"])
         if run is None:
             continue
+        # A reply's steps travel on the reply, as a coordinator answer's do.
+        reply_index = (
+            max(
+                (index for index, message in enumerate(run.get("messages") or [])
+                 if message.get("role") == "agent"),
+                default=None,
+            )
+            if projection.get("reply_only") else None
+        )
         for index, message in enumerate(run.get("messages") or []):
             if message.get("role") == "user" and str(message.get("content") or "") in steered_user_text:
                 continue
@@ -2577,6 +2623,7 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
                 "requested_intent": None, "resolved_intent": "interaction_response",
                 "reply_to_id": None, "artifact_ids": [], "outcome": None, "error": None,
                 "run_id": run["id"],
+                **({"tool_trace": projection["tool_trace"]} if index == reply_index and projection["tool_trace"] else {}),
             })
         for index, item in enumerate(_coalesced_context_reads(run.get("context_reads") or [])):
             transcript.append({

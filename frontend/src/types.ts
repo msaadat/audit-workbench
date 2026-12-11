@@ -2865,6 +2865,8 @@ export interface AssistantStatus {
   web_research_enabled?: boolean
   web_research_active?: boolean
   web_research_provider?: string
+  /** Typed chat messages go to the agent loop, one conversation per chat. */
+  single_agent_chat?: boolean
   error?: string
 }
 
@@ -3228,6 +3230,12 @@ export interface AssistantRunProjection extends AgentRunSummary {
   suggestions?: AssistantRunSuggestion[]
   /** Bounded tool calls made by a steering-loop run. */
   tool_trace?: AssistantStep[]
+  /** A turn of the chat's own agent (a typed message, with the one-agent chat on). */
+  conversational?: boolean
+  /** Whether that turn started a run or took an action: work, not just a reply. */
+  acted?: boolean
+  /** A turn that only read and answered: drawn as its reply, with no card. */
+  reply_only?: boolean
   /** Set when this card is a request waiting on another run, not a run. */
   queued_command?: AssistantQueuedCommand
 }

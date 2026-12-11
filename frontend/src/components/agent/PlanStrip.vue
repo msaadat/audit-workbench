@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { useAgentRun } from '../../composables/useAgentRun'
 import { useAssistantChat } from '../../composables/useAssistantChat'
 import PlanSpine from './PlanSpine.vue'
+import { isReplyTurn } from './replyTurn'
 
 /**
  * One line of plan while a run works, and the whole plan when you ask for it.
@@ -29,7 +30,8 @@ const ACTIVE = new Set([
 
 /** The run this chat is watching, which is the working one where there is one. */
 const working = computed(() => {
-  const runs = chats.state.chat?.runs ?? []
+  // A reply turn says what it is doing in its own bubble; it has no plan.
+  const runs = (chats.state.chat?.runs ?? []).filter(item => !isReplyTurn(item))
   return runs.find(item => ACTIVE.has(item.status)) ?? null
 })
 /** The live record when the store is streaming it, else the chat's projection. */

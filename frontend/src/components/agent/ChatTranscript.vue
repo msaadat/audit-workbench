@@ -14,6 +14,7 @@ import AgentContextCard from './AgentContextCard.vue'
 import AgentThinking from './AgentThinking.vue'
 import ChatArtifactCard from './ChatArtifactCard.vue'
 import ChatRunCard from './ChatRunCard.vue'
+import { isReplyTurn } from './replyTurn'
 import { plural } from '../../format'
 
 const props = defineProps<{ workspaceId: string; chat: AssistantChat; documents: AuditDocument[]; actionBusy?: boolean; busy?: boolean; liveTurn?: LiveTurnState | null; needsSources?: boolean; hideNextSteps?: boolean }>()
@@ -143,6 +144,39 @@ const liveStream = computed(() => {
     || Boolean(agent.state.run?.children?.includes(activeRunId))
   ) ? stream.text : null
 })
+/**
+ * A turn of the chat's own agent that has, so far, only read.
+ *
+ * It is a reply being written, not a job, so it is drawn as one: its steps
+ * and its answer in an assistant bubble, with no run card. The card appears
+ * the moment the turn starts a run or takes an action, and stays for one
+ * that ends owing something (a question, an approval, a blocker).
+ */
+function asReply(item: AssistantRunProjection): boolean {
+  return Boolean(item.reply_only || (isReplyTurn(item) && isRunWorking(item)))
+}
+const replyTurn = computed<AssistantRunProjection | null>(() => {
+  const item = working.value
+  return item && isReplyTurn(item) ? item : null
+})
+const liveReply = computed(() => {
+  const stream = agent.state.stream
+  const turn = replyTurn.value
+  if (!stream || !turn) return ''
+  return stream.runId === turn.run_id || agent.state.run?.id === turn.run_id ? stream.reply : ''
+})
+// The stream is dropped when the run settles, a moment before the refresh that
+// brings the saved reply lands; holding the last text keeps the bubble from
+// blinking back to "Thinking" in between.
+const heldReply = ref<{ runId: string; text: string } | null>(null)
+watch(liveReply, (text) => {
+  if (text && replyTurn.value) heldReply.value = { runId: replyTurn.value.run_id, text }
+})
+const replyText = computed(() => {
+  const turn = replyTurn.value
+  if (!turn) return ''
+  return liveReply.value || (heldReply.value?.runId === turn.run_id ? heldReply.value.text : '')
+})
 // Same attribution rule as liveStream: a structured progress read belongs to
 // the run this transcript is showing, and only while that run is the one
 // working.
@@ -247,7 +281,7 @@ function messageTime(value: string) {
              run went on to do rather than being dragged down beside the
              finished receipt. A run owned by another chat is context, not
              this conversation's work: it stays a compact receipt here. -->
-        <div :class="{ 'loop-child': isLoopChild(item) }">
+        <div v-if="!asReply(item)" :class="{ 'loop-child': isLoopChild(item) }">
           <ChatRunCard :workspaceId="workspaceId" :projection="item" :showAttention="item.foreign === true" @changed="emit('changed')" @command="emit('command', $event)" />
         </div>
       </template>
@@ -286,7 +320,24 @@ function messageTime(value: string) {
 
     <!-- Timed from the model call when there is one, so a long provider round
          trip is what the counter actually reflects. -->
-    <div v-if="working" class="run-log">
+    <div v-if="replyTurn" class="message assistant">
+      <div class="bubble typing live-turn">
+        <div v-if="replyTurn.tool_trace?.length" class="live-steps">
+          <div v-for="(step, index) in replyTurn.tool_trace" :key="index" class="trace-row" :class="{ failed: !step.ok }">
+            <i :class="step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
+            <span class="trace-label">{{ step.label || step.tool }}</span>
+            <small v-if="stepMeta(step)" class="trace-meta aw-figure">{{ stepMeta(step) }}</small>
+          </div>
+        </div>
+        <MarkdownView v-if="replyText" class="bubble-markdown" :markdown="replyText" />
+        <AgentThinking
+          v-else
+          :label="replyTurn.current_activity"
+          :startedAt="replyTurn.activity?.model_started_at ?? replyTurn.activity?.started_at ?? replyTurn.started"
+        />
+      </div>
+    </div>
+    <div v-else-if="working" class="run-log">
       <AgentThinking
         :label="working.current_activity"
         :startedAt="working.activity?.model_started_at ?? working.activity?.started_at ?? working.started"

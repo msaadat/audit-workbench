@@ -20,6 +20,8 @@ const provider = ref('')
 const model = ref('')
 const webResearchEnabled = ref(true)
 const savingWebResearch = ref(false)
+const singleAgentChat = ref(false)
+const savingSingleAgent = ref(false)
 
 const providerOptions = computed(() => settingsStatus.value?.providers || [])
 const selectedProvider = computed<AssistantProvider | undefined>(() =>
@@ -46,6 +48,7 @@ async function loadStatus() {
     const matched = (status.providers || []).find(item => item.id === provider.value)
     model.value = current?.model || matched?.vision_model || matched?.default_model || ''
     webResearchEnabled.value = status.web_research_enabled !== false
+    singleAgentChat.value = status.single_agent_chat === true
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Could not load vision settings', detail: String(error), life: 5000 })
   } finally {
@@ -88,6 +91,33 @@ async function save() {
     toast.add({ severity: 'error', summary: 'Vision profile not saved', detail: String(error), life: 5000 })
   } finally {
     busy.value = false
+  }
+}
+
+async function toggleSingleAgent(enabled: boolean) {
+  savingSingleAgent.value = true
+  try {
+    const updated = await api.patch<AssistantStatus>('/api/assistant/settings', {
+      single_agent_chat: enabled,
+    })
+    settingsStatus.value = updated
+    singleAgentChat.value = updated.single_agent_chat === true
+    emit('saved', updated)
+    // The environment overrides the stored setting; say so rather than
+    // showing a box that silently did nothing.
+    const held = singleAgentChat.value !== enabled
+    toast.add({
+      severity: held ? 'warn' : 'success',
+      summary: held
+        ? 'Set by the server environment (ASSISTANT_SINGLE_AGENT)'
+        : singleAgentChat.value ? 'One-agent chat on' : 'One-agent chat off',
+      life: held ? 5000 : 2500,
+    })
+  } catch (error) {
+    singleAgentChat.value = !enabled
+    toast.add({ severity: 'error', summary: 'Could not update the chat setting', detail: String(error), life: 5000 })
+  } finally {
+    savingSingleAgent.value = false
   }
 }
 
@@ -225,6 +255,27 @@ async function resetToDefault() {
             @update:modelValue="val => toggleWebResearch(Boolean(val))"
           />
           <span>Allow external web search and webpage reading</span>
+        </label>
+      </div>
+
+      <div class="web-research-section">
+        <div class="web-research-section__head">
+          <strong>One-agent chat</strong>
+          <span class="vision-summary__state" :data-configured="singleAgentChat ? 'yes' : 'no'">
+            {{ singleAgentChat ? 'On' : 'Off' }}
+          </span>
+        </div>
+        <p class="web-research-section__hint">
+          Each typed message is answered by the agent itself, which keeps one conversation per chat and can act when the message asks it to. Off: a read-only assistant answers and hands work to the agent. Ask mode always stays read-only.
+        </p>
+        <label class="web-research-toggle">
+          <Checkbox
+            :modelValue="singleAgentChat"
+            binary
+            :disabled="loading || savingSingleAgent"
+            @update:modelValue="val => toggleSingleAgent(Boolean(val))"
+          />
+          <span>Send typed messages straight to the agent</span>
         </label>
       </div>
     </div>

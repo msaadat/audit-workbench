@@ -8,6 +8,7 @@ import type { AgentRun, WorkflowStage, WorkflowUnit, WorkflowUnitStatus } from '
 import AgentActionList from './AgentActionList.vue'
 import AgentTaskList from './AgentTaskList.vue'
 import { capabilityClause } from './capabilityLabels'
+import { isReplyTurn } from './replyTurn'
 import { plural, verb } from '../../format'
 
 /**
@@ -54,8 +55,10 @@ const ACTIVE_STATUSES = new Set([
 
 // The chat's own runs, newest first. A run still working outranks a newer one
 // that has already ended: that is the one the auditor is watching.
+// A reply turn of the chat's agent has no plan, and showing one for it put a
+// "Choosing next steps" card beside a question that was only being answered.
 const target = computed(() => {
-  const runs = chats.state.chat?.runs ?? []
+  const runs = (chats.state.chat?.runs ?? []).filter(item => !isReplyTurn(item))
   return runs.find(item => ACTIVE_STATUSES.has(item.status)) ?? runs[0] ?? null
 })
 
@@ -260,7 +263,9 @@ const note = computed(() => {
 </script>
 
 <template>
-  <aside class="plan-spine" :class="{ overlay, card }">
+  <!-- As a rail card, nothing to plan is no card: "No plan yet" beside a chat
+       that only asked questions read as a job that had not started. -->
+  <aside v-if="!card || target" class="plan-spine" :class="{ overlay, card }">
     <!-- As a rail card it names the run it is the plan for, and how many
          stages that run has — the count is here because this is what holds
          the stages. -->

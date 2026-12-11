@@ -1200,6 +1200,8 @@ def test_a_resumed_loop_continues_its_own_conversation(monkeypatch, workspace_wi
 def test_the_coordinator_is_lent_take_action_and_seeds_the_loop(
     monkeypatch, workspace_with_data
 ):
+    # The coordinator path, which a typed message takes with the one-agent chat off.
+    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
     ws = workspace_with_data
     chat = assistant_chats.create_chat(ws)
     assistant_chats.send_message(
@@ -1295,6 +1297,8 @@ def test_the_coordinator_is_lent_take_action_and_seeds_the_loop(
 def test_take_action_carries_coordinator_findings_and_skips_extra_ack_turn(
     monkeypatch, workspace_with_data
 ):
+    # The coordinator path, which a typed message takes with the one-agent chat off.
+    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
     ws = workspace_with_data
     chat = assistant_chats.create_chat(ws)
     script = LoopScript(finish_turn("Used prior Polars findings."))

@@ -46,7 +46,11 @@ interface AgentState {
    * part of the run record, is dropped when the call ends, and exists only so a
    * long generation shows movement instead of a frozen label.
    */
-  stream: { runId: string; callId: string; stage: string; label: string; text: string } | null
+  stream: {
+    runId: string; callId: string; stage: string; label: string; text: string
+    /** The same call's text, whole up to `STREAM_REPLY_CHARS`: a reply being written, read in full. */
+    reply: string
+  } | null
   /**
    * Structured read of the same call — headings drafted so far, rows drafted
    * so far — for a response whose raw text (JSON, mostly) is not worth
@@ -64,6 +68,9 @@ export interface AgentProgressItem {
 // Enough of the tail to show the model is producing sense, bounded so a long
 // generation cannot grow this without limit.
 const STREAM_TAIL_CHARS = 480
+// A chat agent's answer streams into its reply bubble, which shows all of it;
+// past this the start scrolls off, the same bound a long answer would hit.
+const STREAM_REPLY_CHARS = 24_000
 
 type ChangeListener = (change: WorkspaceChange) => void
 type InvalidationListener = () => void
@@ -370,13 +377,16 @@ function connect(workspaceId: string, runId: string) {
       }
       // Accumulate within one call only. A new call id starts a new tail, so
       // two calls of the same stage never run together into one block.
-      const current = store.stream?.callId === callId ? store.stream.text : ''
+      const same = store.stream?.callId === callId
+      const current = same ? store.stream!.text : ''
+      const reply = same ? store.stream!.reply : ''
       store.stream = {
         runId: childRunId || runId,
         callId,
         stage,
         label,
         text: (current + text).slice(-STREAM_TAIL_CHARS),
+        reply: (reply + text).slice(-STREAM_REPLY_CHARS),
       }
     } catch {
       /* malformed frame — the next one replaces it */

@@ -208,24 +208,25 @@ def load_web_research_enabled() -> bool:
 def load_single_agent_chat() -> bool:
     """Whether a typed chat message goes straight to the steering loop.
 
-    Off by default while the one-agent chat is being built: with it off, the
-    read-only coordinator answers and hands work to the loop as before. The
-    environment (``ASSISTANT_SINGLE_AGENT``) wins over the stored document, and
-    an unreadable value leaves it off rather than failing the request.
+    On by default. Off, the read-only coordinator answers and hands work to
+    the loop, as before the one-agent chat; that path stays until it is
+    deleted. The environment (``ASSISTANT_SINGLE_AGENT``) wins over the stored
+    document, and an unreadable value falls back to the default rather than
+    failing the request.
     """
     override = (os.environ.get("ASSISTANT_SINGLE_AGENT") or "").strip()
     if override:
         try:
-            return _clean_bool(override, default=False, name="ASSISTANT_SINGLE_AGENT")
+            return _clean_bool(override, default=True, name="ASSISTANT_SINGLE_AGENT")
         except SettingsError:
-            return False
+            return True
     stored = _stored_document()
     if "single_agent_chat" in stored:
         try:
-            return _clean_bool(stored.get("single_agent_chat"), default=False, name="single_agent_chat")
+            return _clean_bool(stored.get("single_agent_chat"), default=True, name="single_agent_chat")
         except SettingsError:
-            return False
-    return False
+            return True
+    return True
 
 
 def _default_model(provider: str) -> str:
@@ -340,7 +341,7 @@ def save(changes: dict) -> dict:
         )
     if "single_agent_chat" in changes:
         stored["single_agent_chat"] = _clean_bool(
-            changes.get("single_agent_chat"), default=False, name="single_agent_chat"
+            changes.get("single_agent_chat"), default=True, name="single_agent_chat"
         )
     if "vision_profile" in changes or "agent_vision" in changes:
         profile = changes.get("vision_profile", changes.get("agent_vision"))

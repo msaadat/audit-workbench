@@ -72,6 +72,8 @@ def test_q_and_a_is_durable_idempotent_and_uses_bounded_history(workspace_with_d
 def test_auto_question_reaches_the_coordinator_with_chat_context_and_command_tools(
     workspace_with_data, monkeypatch,
 ):
+    # The coordinator path, which a typed message takes with the one-agent chat off.
+    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
     ws = workspace_with_data
     configured(monkeypatch)
     captured = {}
@@ -663,6 +665,8 @@ def test_exact_command_phrase_starts_a_run_without_a_model_turn(workspace_with_d
 def test_text_merely_mentioning_a_command_is_coordinated_not_launched(workspace_with_data, monkeypatch):
     """The phrase table is whole-message, so a question about an artifact is
     still a question."""
+    # The coordinator path, which a typed message takes with the one-agent chat off.
+    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
 
     ws = workspace_with_data
     configured(monkeypatch)
@@ -694,6 +698,8 @@ def test_text_merely_mentioning_a_command_is_coordinated_not_launched(workspace_
 
 
 def test_coordinator_starting_a_run_is_recorded_as_an_action(workspace_with_data, monkeypatch):
+    # The coordinator path, which a typed message takes with the one-agent chat off.
+    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
     ws = workspace_with_data
     configured(monkeypatch)
     launched = {}
