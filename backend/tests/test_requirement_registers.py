@@ -98,6 +98,61 @@ def test_columns_are_added_and_cells_answer_on_their_scale(workspace_with_data):
     assert comment["type"] == "text" and comment["scale"] is None and design["scale"] == "coverage"
 
 
+def test_a_model_reads_a_register_gaps_first_with_counts(workspace_with_data):
+    """The whole record cut at a character count showed column definitions and
+    no verdicts; the view states the counts and puts the gaps first."""
+
+    from app.agent.action_tools import ActionToolSession
+
+    ws = workspace_with_data
+    rid = registers.create(ws, title="Treasury policy", items=[
+        *POLICY,
+        {"id": "4.4", "requirement": "Cheques are signed by two officers.", "section": "Cash"},
+    ])["id"]
+    registers.add_column(ws, rid, {"title": "Design coverage", "type": "result", "scale": "coverage"})
+    registers.set_cell(ws, rid, "4.1", "design_coverage", {"value": "covered"})
+    registers.set_cell(ws, rid, "4.2", "design_coverage", {"value": "partly covered", "note": "No yearly cycle stated."})
+    registers.set_cell(ws, rid, "4.3", "design_coverage", {"value": "not found", "note": "Silent on petty cash."})
+
+    record = ActionToolSession(ws, [], include_operations=False).dispatch(
+        "get_artifact", {"ref": f"requirement_register:{rid}"}
+    )["record"]
+
+    column = next(item for item in record["columns"] if item["id"] == "design_coverage")
+    assert column["counts"] == {"covered": 1, "partly_covered": 1, "not_found": 1}
+    assert column["unanswered"] == 1
+    assert [item["id"] for item in record["items"]] == ["4.3", "4.2", "4.1", "4.4"]
+    assert record["items"][0]["cells"]["design_coverage"] == {
+        "value": "not_found", "why": "Silent on petty cash.", "by": "auditor",
+    }
+    assert record["items"][0]["ref"] == f"requirement:{rid}/4.3"
+
+    # Narrowed to one value, written as a person would, and paged.
+    narrowed = registers.model_view(
+        registers.get(ws, rid), column="design_coverage", value="Partly covered",
+    )
+    assert [item["id"] for item in narrowed["items"]] == ["4.2"]
+    paged = registers.model_view(registers.get(ws, rid), budget=1)
+    assert paged["items_shown"] == 1 and paged["items_withheld"] == 3
+    assert paged["next_offset"] == 1
+    assert registers.model_view(registers.get(ws, rid), offset=3)["items"][0]["id"] == "4.4"
+    with pytest.raises(workspaces.WorkspaceError, match="Its columns: .*design_coverage"):
+        registers.model_view(registers.get(ws, rid), column="coverage")
+
+
+def test_a_gap_assessment_reason_is_read_from_where_it_is_written():
+    """The assessment writes its reason into ``detail``; reading only the note
+    gave the matrix's drafting (planning_summary) no gap text at all."""
+
+    assessed = {"value": "partly_covered", "state": "partly_met", "by": "model",
+                "detail": {"gap": "No deadline stated.", "rationale": "Mostly covered."}}
+    assert registers.cell_reason(assessed) == "No deadline stated."
+    assert registers.cell_reason({**assessed, "note": "Auditor: see 4.2"}) == "Auditor: see 4.2"
+    covered = {"value": "covered", "detail": {"gap": "", "rationale": "Stated in 5.3."}}
+    assert registers.cell_reason(covered) == "Stated in 5.3."
+    assert registers.cell_reason(covered, gaps_only=True) == ""
+
+
 @pytest.mark.parametrize(
     ("states", "answer"),
     [

@@ -303,6 +303,183 @@ def summary(record: Mapping) -> dict:
     }
 
 
+#: How bad an item's answer is, for putting the gaps first.
+_SEVERITY = {"not_met": 0, "partly_met": 1, "met": 2, "not_applicable": 3}
+#: Characters of a requirement, or of a cell's note, a model is shown.
+MODEL_TEXT_CHARS = 260
+
+
+def cell_reason(cell: Mapping, *, limit: int = MODEL_TEXT_CHARS, gaps_only: bool = False) -> str:
+    """Why a cell holds its value: the person's note, else the assessment's
+    stated gap, else its rationale. A gap assessment writes its reason into
+    ``detail``, not ``note``, so reading the note alone found none.
+    ``gaps_only`` leaves out the rationale, which explains a ``covered`` too."""
+
+    detail = cell.get("detail") if isinstance(cell.get("detail"), Mapping) else {}
+    reasons = (cell.get("note"), detail.get("gap"))
+    if not gaps_only:
+        reasons = (*reasons, detail.get("rationale"))
+    return next((_text(text, limit=limit) for text in reasons if str(text or "").strip()), "")
+
+
+def _cell_view(column: Mapping, cell: Mapping, *, stale: bool = False) -> dict:
+    """One cell as a model reads it: the value, who set it, and why."""
+
+    view: dict = {"value": cell.get("value")}
+    if column.get("type") == "text":
+        view["value"] = _text(cell.get("value"), limit=MODEL_TEXT_CHARS)
+    why = cell_reason(cell)
+    if why:
+        view["why"] = why
+    view["by"] = "auditor" if cell.get("user") else str(cell.get("by") or "")
+    if stale:
+        # The documents it was judged against, or the requirement's wording,
+        # changed since: planning_summary leaves such a verdict out.
+        view["stale"] = True
+    return view
+
+
+def model_view(
+    record: Mapping,
+    *,
+    workspace: Workspace | None = None,
+    column: object = None,
+    value: object = None,
+    offset: object = 0,
+    budget: int = 10_000,
+) -> dict:
+    """A register as a model can read it, within ``budget`` characters.
+
+    The register whole is far past any read (a gap assessment of a hundred
+    requirements with the model's citations runs to megabytes), and cut at a
+    character count it showed the column definitions and one item's
+    metadata, so a question about its gaps had no gaps to read. This states
+    every column's counts, then the items worst answer first — what a
+    question about a register is almost always about — each with its
+    requirement and every cell's value and reason, as many as fit. A
+    ``column`` and ``value`` keep only the items holding it; ``offset``
+    pages. What was left out is counted, never silently dropped.
+
+    The same order and reasons as :func:`planning_summary`, which feeds the
+    matrix's drafting across every register; this reads one, whole, on
+    request. Given the ``workspace``, a model's verdict that no longer stands
+    against today's documents is kept and marked ``stale`` rather than left
+    out: asked about the register, the reader is told what it holds.
+    """
+
+    import json
+
+    cols = columns(record)
+    by_id = {str(item.get("id")): item for item in cols}
+    entries = items(record)
+    wanted_column = str(column or "").strip()
+    wanted_value = str(value or "").strip()
+    if wanted_column and wanted_column not in by_id:
+        raise WorkspaceError(
+            f"Column '{wanted_column}' not found in register '{record.get('id')}'. "
+            f"Its columns: {', '.join(by_id)}."
+        )
+    if wanted_value and not wanted_column:
+        raise WorkspaceError("Name the column whose value to keep items by.")
+
+    column_views = []
+    for spec in cols:
+        counts: dict[str, int] = {}
+        for item in entries:
+            cell = (item.get("cells") or {}).get(spec.get("id"))
+            if isinstance(cell, Mapping) and str(cell.get("value") or "").strip():
+                key = str(cell.get("value")) if spec.get("type") != "text" else "filled"
+                counts[key] = counts.get(key, 0) + 1
+        entry = {
+            key: spec.get(key) for key in ("id", "title", "type", "scale") if spec.get(key)
+        }
+        assessment = spec.get("assessment")
+        if isinstance(assessment, Mapping):
+            entry["assessment"] = {
+                key: assessment.get(key)
+                for key in ("kind", "target_titles", "instruction")
+                if assessment.get(key)
+            }
+        entry["counts"] = counts
+        entry["unanswered"] = len(entries) - sum(counts.values())
+        column_views.append(entry)
+
+    def matches(item: Mapping) -> bool:
+        if not wanted_column:
+            return True
+        cell = (item.get("cells") or {}).get(wanted_column)
+        held = str(cell.get("value") or "") if isinstance(cell, Mapping) else ""
+        if not wanted_value:
+            return bool(held.strip())
+        scale = str(by_id[wanted_column].get("scale") or "")
+        wanted = normalize_value(scale, wanted_value) if scale in SCALES else None
+        return held == (wanted or wanted_value)
+
+    kept = [item for item in entries if matches(item)]
+    # Only a column a model assesses against documents can go stale.
+    digests = {
+        str(spec["id"]): targets_digest(workspace, spec)
+        for spec in cols
+        if workspace is not None and spec.get("type") == "result"
+        and isinstance(spec.get("assessment"), Mapping)
+        and (spec.get("assessment") or {}).get("target_document_ids")
+    }
+    kept.sort(key=lambda item: _SEVERITY.get(answer_state(item) or "", 4))
+    try:
+        start = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        start = 0
+
+    view: dict = {
+        "id": record.get("id"),
+        "title": record.get("title"),
+        "description": _text(record.get("description"), limit=MODEL_TEXT_CHARS),
+        "columns": column_views,
+        "items_total": len(entries),
+        "items_matching": len(kept),
+        "order": "worst answer first (not met, partly met, met, not applicable, unanswered)",
+        "items": [],
+    }
+    if wanted_column:
+        view["filter"] = {"column": wanted_column, "value": wanted_value or "(any value)"}
+    used = len(json.dumps(view, default=str, ensure_ascii=False))
+    shown = 0
+    for item in kept[start:]:
+        section = str(item.get("section") or "").split("›")[-1].strip()
+        entry = {
+            "id": item.get("id"),
+            "ref": ref(str(record.get("id")), str(item.get("id"))),
+            "section": _text(section, limit=120),
+            "requirement": _text(item.get("requirement"), limit=MODEL_TEXT_CHARS),
+            "cells": {
+                str(key): _cell_view(
+                    by_id.get(str(key), {}), cell,
+                    stale=str(key) in digests and cell_state(
+                        item, str(key), assessment_basis(digests[str(key)], item)
+                    ) == "stale",
+                )
+                for key, cell in (item.get("cells") or {}).items()
+                if isinstance(cell, Mapping) and str(cell.get("value") or "").strip()
+            },
+        }
+        size = len(json.dumps(entry, default=str, ensure_ascii=False)) + 2
+        if shown and used + size > budget:
+            break
+        view["items"].append(entry)
+        used += size
+        shown += 1
+    view["items_shown"] = shown
+    left = len(kept) - start - shown
+    if left > 0:
+        view["items_withheld"] = left
+        view["next_offset"] = start + shown
+        view["note"] = (
+            f"{left} more matching items were left out. Read on with offset "
+            f"{start + shown}, or keep only the items you need with column and value."
+        )
+    return view
+
+
 # -- building -------------------------------------------------------------------
 
 
@@ -1505,7 +1682,6 @@ def planning_summary(workspace: Workspace, *, max_characters: int = 16_000) -> l
 
     import json
 
-    priority = {"not_met": 0, "partly_met": 1, "met": 2, "not_applicable": 3}
     summaries: list[dict] = []
     used = 0
     for record in registers(workspace):
@@ -1527,7 +1703,7 @@ def planning_summary(workspace: Workspace, *, max_characters: int = 16_000) -> l
                     continue
                 standing[column["title"]] = cell
             if standing:
-                worst = min(priority.get(str(cell["state"]), 4) for cell in standing.values())
+                worst = min(_SEVERITY.get(str(cell["state"]), 4) for cell in standing.values())
                 answered.append((worst, index, item, standing))
         if not answered:
             continue
@@ -1555,8 +1731,9 @@ def planning_summary(workspace: Workspace, *, max_characters: int = 16_000) -> l
                 "requirement": str(item.get("requirement") or "")[:320],
                 "answers": {title: str(cell.get("value")) for title, cell in standing.items()},
                 "gap": next(
-                    (str(cell.get("note"))[:240] for cell in standing.values()
-                     if cell.get("note") and cell.get("state") != "met"),
+                    (reason for cell in standing.values()
+                     if cell.get("state") != "met"
+                     and (reason := cell_reason(cell, limit=240, gaps_only=True))),
                     "",
                 ),
                 "source_pages": [f"p.{page}" for page in (item.get("origin") or {}).get("pages") or []][:3],

@@ -19,6 +19,35 @@ CATEGORY_SAMPLE_MAX = 30
 #: the one they can both import without a cycle.
 MAX_ARTIFACTS = 50
 
+#: ``get_artifact``'s parameters, shared by the two registries that define it.
+#: ``column``, ``value`` and ``offset`` narrow a requirement register only.
+GET_ARTIFACT_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "ref": {"type": "string"},
+        "column": {
+            "type": "string",
+            "description": (
+                "Requirement register only: keep the items with a value in this "
+                "column (its id, e.g. design_coverage)."
+            ),
+        },
+        "value": {
+            "type": "string",
+            "description": (
+                "Requirement register only, with column: keep the items holding "
+                "this value (e.g. partly_covered, not_found, no)."
+            ),
+        },
+        "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Requirement register only: the next_offset a previous read gave.",
+        },
+    },
+    "required": ["ref"],
+}
+
 
 def function_tool(name: str, description: str, parameters: dict) -> dict:
     """Build one OpenAI-compatible function-tool schema."""
