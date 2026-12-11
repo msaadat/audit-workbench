@@ -204,6 +204,12 @@ class AgentLoop(BaseRunner):
         # cheapest thing a model can always do next, and a request no outcome
         # can carry out gives it no reason to stop; see ``_note_read_only_turn``.
         self._read_only_turns = 0
+        # How often each exact read (tool and arguments) was made since the
+        # last thing that could change what it returns. Volume is not the sign
+        # of a stuck loop — a question may need twenty different reads — but
+        # the same read again and again is.
+        self._read_repeats: dict[str, int] = {}
+        self._repeat_nudged = False
         # Built on first use: an action tool call is the only thing that needs
         # it, and most requests never make one.
         self._action_execution = None
@@ -419,6 +425,14 @@ class AgentLoop(BaseRunner):
         One nudge at the limit, and one stop at twice it. Not prompt-only,
         because "you have read enough" is a fact about the run rather than
         advice about the work.
+
+        A chat turn is not counted. Most typed messages are questions, and for
+        a question reading *is* the work: asked for a gap assessment's most
+        significant gaps, a turn paging through 55 of them was told to decide
+        after 22. It is bounded the way a coding agent is — by its turn,
+        tool-call and token budgets — and nudged only when it makes the same
+        read a third time with nothing changed in between, which is what
+        being stuck actually looks like.
         """
 
         names = {
@@ -428,6 +442,23 @@ class AgentLoop(BaseRunner):
         }
         if not names or not names <= self._read_only_turn_names:
             self._read_only_turns = 0
+            return False
+        if self._chat_scoped:
+            if not self._repeat_nudged and max(self._read_repeats.values(), default=0) >= 3:
+                self._repeat_nudged = True
+                self._append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "You have made the same read three times and nothing "
+                            "changed in between, so it will not show you anything "
+                            "new. Decide now. If the request is a question, answer "
+                            "it with finish from what you have read — say what you "
+                            "found, and name anything you could not see. Otherwise "
+                            "act, ask the auditor, or say plainly what you cannot do."
+                        ),
+                    }
+                )
             return False
         self._read_only_turns += 1
         limit = int((self.run.get("limits") or {}).get("max_read_turns") or 4)
@@ -672,6 +703,27 @@ class AgentLoop(BaseRunner):
             raise loop_tools.ToolError(
                 f"'{name}' is not available: this is a read-only question."
             )
+        if name not in self._read_only_turn_names:
+            # Anything that is not a plain read may change what a read returns.
+            self._read_repeats.clear()
+            return self._dispatch_tool(name, args)
+        key = name + json.dumps(args, sort_keys=True, default=str)
+        self._read_repeats[key] = self._read_repeats.get(key, 0) + 1
+        result = self._dispatch_tool(name, args)
+        if self._read_repeats[key] > 1 and isinstance(result, dict):
+            # Run again, not refused: an old result may have been trimmed out
+            # of the conversation, and reads are kept repeatable for that.
+            result = {
+                "repeated": (
+                    "You made exactly this read earlier in this request and "
+                    "nothing has changed since, so this is what it returned "
+                    "then. Read something else, page on, or answer."
+                ),
+                **result,
+            }
+        return result
+
+    def _dispatch_tool(self, name: str, args: dict) -> dict:
         if name in self._read_names:
             content, artifact = self.reads.dispatch_result(name, args)
             if artifact is None:

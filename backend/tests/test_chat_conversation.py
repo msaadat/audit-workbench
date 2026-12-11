@@ -341,3 +341,48 @@ def test_a_turn_that_acted_keeps_its_card():
     assert assistant_chats._conversational_turn(run) == (True, True)
     run.update(actions=[], context={})
     assert assistant_chats._conversational_turn(run) == (False, False)
+
+
+# --------------------------------------------------------------------------- #
+# Reading, the way a coding agent reads
+# --------------------------------------------------------------------------- #
+def test_a_chat_turn_may_read_past_the_read_turn_limit(monkeypatch, workspace_with_data):
+    """A question is answered by reading: paging a 55-gap register was told to
+    decide after 22. A chat turn is bounded by its budgets, not a read count."""
+
+    ws = workspace_with_data
+    reads = [_tool("list_artifacts", {"limit": n}, f"call_{n}") for n in range(1, 8)]
+    fake = FakeAgentLLM({"agent:loop": _turns(*reads, _finish("Seven pages read."))})
+    _configure(monkeypatch, fake)
+    chat = assistant_chats.create_chat(ws)
+
+    outcome = _send(ws, chat["id"], "List everything, page by page.", "request-pages")["outcome"]
+    run = wait_run(ws, outcome["run_id"])
+
+    assert run["status"] == "completed"
+    stored = chat_conversation.load(ws, chat["id"])
+    assert stored[-1]["content"] == "Seven pages read."
+    assert not any(
+        "Decide now" in str(m.get("content")) for m in stored if m["role"] == "user"
+    )
+
+
+def test_the_same_read_again_is_marked_and_a_third_time_nudged(monkeypatch, workspace_with_data):
+    ws = workspace_with_data
+    same = [_tool("list_artifacts", {"limit": 3}, f"call_{n}") for n in range(3)]
+    fake = FakeAgentLLM({"agent:loop": _turns(*same, _finish("Nothing new there."))})
+    _configure(monkeypatch, fake)
+    chat = assistant_chats.create_chat(ws)
+
+    outcome = _send(ws, chat["id"], "What is listed?", "request-repeat")["outcome"]
+    wait_run(ws, outcome["run_id"])
+
+    stored = chat_conversation.load(ws, chat["id"])
+    results = [m["content"] for m in stored if m["role"] == "tool"]
+    assert '"repeated"' not in results[0]
+    assert results[1].startswith('{"repeated"') and results[2].startswith('{"repeated"')
+    nudges = [
+        m for m in stored
+        if m["role"] == "user" and "same read three times" in str(m.get("content"))
+    ]
+    assert len(nudges) == 1

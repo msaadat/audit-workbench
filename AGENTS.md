@@ -1085,7 +1085,15 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   the loop is told to decide; at twice it the request ends saying it found
   nothing it could carry out. Reading always looks like progress and never
   commits, so a request no outcome can satisfy would otherwise spend the whole
-  turn budget on it.
+  turn budget on it. A **chat turn is not counted**: most typed messages are
+  questions, and for a question reading is the work (paging a 55-gap register
+  was told to decide after 22). It is bounded as a coding agent is, by
+  `max_loop_turns`, `max_tool_calls` and its token budget. In every loop the
+  same read (tool and arguments) made again with nothing non-read in between
+  is run again — an old result may have been trimmed from the conversation —
+  and marked `repeated`; on a chat turn, a third such read draws one
+  decide-now nudge, since repetition, not volume, is what being stuck looks
+  like.
 - Registered actions are tools the loop calls one at a time through
   `ActionExecution` (`agent/action_execution.py`) — the same ledger, target
   resolution, optimistic precondition, approval interaction, receipt and
