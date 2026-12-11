@@ -92,6 +92,83 @@ CALL_ITEM = {
 CHAT_REPLY = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
 
 
+class _StreamReply(_Reply):
+    """A streamed ``/responses`` reply: server-sent events, one line each."""
+
+    def __init__(self, events: list[dict]):
+        self._lines = []
+        for event in events:
+            self._lines.append(f"event: {event['type']}\n".encode())
+            self._lines.append(f"data: {json.dumps(event)}\n".encode())
+            self._lines.append(b"\n")
+
+    def __iter__(self):
+        return iter(self._lines)
+
+
+def test_a_streamed_tool_turn_reports_its_text_and_returns_its_calls(monkeypatch):
+    """The steering loop streams its prose; over /responses that is typed events."""
+    monkeypatch.setenv("LLM_TOOLS_API", "responses")
+    text_item = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "Checking the matrix first."}],
+    }
+    final = _responses_reply(text_item, CALL_ITEM)
+    sent: list[dict] = []
+
+    def urlopen(request, timeout):
+        sent.append(json.loads(request.data.decode()))
+        return _StreamReply([
+            {"type": "response.created", "response": {"id": "resp_1"}},
+            {"type": "response.output_text.delta", "delta": "Checking the "},
+            {"type": "response.output_text.delta", "delta": "matrix first."},
+            {"type": "response.function_call_arguments.delta", "delta": '{"x"'},
+            {"type": "response.completed", "response": final},
+        ])
+
+    assistant_settings.save({"provider": "openrouter", "model": "vendor/model"})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+    pieces: list[str] = []
+
+    message = llm.chat(
+        [{"role": "user", "content": "Shorten the matrix."}],
+        tools=[TOOL],
+        on_delta=pieces.append,
+        stream_tools=True,
+    )
+
+    assert sent[0]["stream"] is True
+    assert "stream_options" not in sent[0]
+    assert pieces == ["Checking the ", "matrix first."]
+    assert message["content"] == "Checking the matrix first."
+    assert message["tool_calls"][0]["function"] == {"name": "submit", "arguments": '{"x":"ok"}'}
+    assert message["usage"]["prompt_tokens"] == 120
+
+
+def test_a_streamed_error_event_is_a_provider_error(monkeypatch):
+    monkeypatch.setenv("LLM_TOOLS_API", "responses")
+
+    def urlopen(request, timeout):
+        return _StreamReply([
+            {"type": "error", "code": "server_error", "message": "The model fell over."},
+        ])
+
+    assistant_settings.save({"provider": "openrouter", "model": "vendor/model"})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(llm.LLMError, match="The model fell over"):
+        llm.chat(
+            [{"role": "user", "content": "hi"}],
+            tools=[TOOL],
+            on_delta=lambda _piece: None,
+            stream_tools=True,
+        )
+
+
 def test_tool_requests_stay_on_chat_completions_by_default(monkeypatch):
     sent = _transport(monkeypatch, [CHAT_REPLY])
 
@@ -402,3 +479,69 @@ def test_agent_and_vision_profiles_honor_base_url_override(monkeypatch):
     monkeypatch.setenv("LMSTUDIO_BASE_URL", "ftp://gpu01.internal/v1")
     invalid = llm.agent_status()
     assert invalid["configured"] is False and "LMSTUDIO_BASE_URL" in invalid["error"]
+
+
+def test_a_finish_summary_streams_as_its_arguments_arrive(monkeypatch):
+    """The loop answers through ``finish(summary=…)``; that argument is its prose."""
+    monkeypatch.setenv("LLM_TOOLS_API", "responses")
+    finish_item = {
+        "id": "fc_9",
+        "type": "function_call",
+        "call_id": "call_9",
+        "name": "finish",
+        "arguments": '{"summary":"Four documents.\\nNothing \\"open\\"."}',
+    }
+    other_item = {**CALL_ITEM, "id": "fc_8"}
+
+    def urlopen(request, timeout):
+        return _StreamReply([
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {"id": "fc_8", "type": "function_call", "name": "submit", "arguments": ""}},
+            {"type": "response.function_call_arguments.delta", "item_id": "fc_8",
+             "delta": '{"summary":"not this"}'},
+            {"type": "response.output_item.added", "output_index": 1,
+             "item": {"id": "fc_9", "type": "function_call", "name": "finish", "arguments": ""}},
+            {"type": "response.function_call_arguments.delta", "item_id": "fc_9", "delta": '{"summ'},
+            {"type": "response.function_call_arguments.delta", "item_id": "fc_9", "delta": 'ary": "Four doc'},
+            {"type": "response.function_call_arguments.delta", "item_id": "fc_9", "delta": 'uments.\\'},
+            {"type": "response.function_call_arguments.delta", "item_id": "fc_9", "delta": 'nNothing \\"open'},
+            {"type": "response.function_call_arguments.delta", "item_id": "fc_9", "delta": '\\"."}'},
+            {"type": "response.completed", "response": _responses_reply(other_item, finish_item)},
+        ])
+
+    assistant_settings.save({"provider": "openrouter", "model": "vendor/model"})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+    pieces: list[str] = []
+
+    message = llm.chat(
+        [{"role": "user", "content": "What is here?"}],
+        tools=[TOOL],
+        on_delta=pieces.append,
+        stream_tools=True,
+        stream_argument=("finish", "summary"),
+    )
+
+    assert "".join(pieces) == 'Four documents.\nNothing "open".'
+    # An escape cut across two fragments is held back, never sent half-decoded.
+    assert "\\" not in "".join(pieces)
+    assert [call["function"]["name"] for call in message["tool_calls"]] == ["submit", "finish"]
+
+
+def test_a_finish_summary_streams_over_chat_completions_too():
+    chunks = [
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"finish","arguments":"{\\"summary\\":\\"Done"}}]}}]}\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \\\\u2014 two rows\\"}"}}]}}]}\n',
+        b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n',
+        b"data: [DONE]\n",
+    ]
+    pieces: list[str] = []
+
+    payload, _ = llm._read_stream(
+        iter(chunks),
+        lambda _text: None,
+        argument_stream=llm._ArgumentStream("finish", "summary", pieces.append),
+    )
+
+    assert "".join(pieces) == "Done — two rows"
+    assert payload["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "finish"

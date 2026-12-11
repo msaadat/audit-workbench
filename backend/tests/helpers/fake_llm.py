@@ -306,6 +306,8 @@ class FakeAgentLLM:
         on_delta=None,
         response_format=None,
         reasoning=None,
+        stream_tools=False,
+        stream_argument=None,
     ):
         system = messages[0]["content"]
         tag = system[1 : system.index("]")] if system.startswith("[") else ""

@@ -399,8 +399,20 @@ class BaseRunner:
         activity: dict | None = None,
         *,
         attempt: int = 1,
+        stream_text: bool = False,
+        stream_argument: tuple[str, str] | None = None,
     ) -> dict:
-        """Run one budgeted tool-capable turn and preserve its wire message."""
+        """Run one budgeted tool-capable turn and preserve its wire message.
+
+        ``stream_text`` publishes the turn's prose as it arrives (the run's
+        ``model_stream`` event); only a caller whose turns speak to the auditor
+        asks for it. ``stream_argument`` names a ``(tool, field)`` whose string
+        argument is published the same way — for an agent that says its
+        answer as a tool argument rather than as prose.
+        """
+        extra: dict = {"stream_text": True} if stream_text else {}
+        if stream_text and stream_argument:
+            extra["stream_argument"] = stream_argument
         message = self.model_gateway.complete(
             system,
             "",
@@ -409,6 +421,7 @@ class BaseRunner:
             tools=tools,
             conversation=conversation,
             return_message=True,
+            **extra,
         )
         if not isinstance(message, dict):
             raise llm.LLMError("The model gateway did not return a tool-capable message.")

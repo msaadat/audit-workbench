@@ -637,6 +637,50 @@ def test_model_gateway_does_not_stream_tool_capable_turns(
     assert not [event for event in events if event["type"] == "model_stream"]
 
 
+def test_model_gateway_streams_a_conversational_tool_turn_when_asked(
+    workspace_with_data, monkeypatch
+):
+    """The loop's turns are the agent talking; its prose streams, its calls don't."""
+    seen = {}
+
+    def fake_chat(messages, **kwargs):
+        seen.update(kwargs)
+        for piece in ("Reading the matrix ", "before I revise it."):
+            kwargs["on_delta"](piece)
+        return {
+            "content": "Reading the matrix before I revise it.",
+            "tool_calls": [{"function": {"name": "inspect", "arguments": "{}"}}],
+        }
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    monkeypatch.setattr(
+        llm,
+        "agent_status",
+        lambda: {"configured": True, "provider": "stream-test", "model": "model"},
+    )
+    active = _base_runner(workspace_with_data)
+    active.run["limits"] = {"max_model_turns": 2, "max_estimated_prompt_tokens": 10_000}
+    active.save()
+
+    message = active._llm_message(
+        "[agent:loop]\nSteer it",
+        [{"role": "user", "content": "shorten the matrix"}],
+        [{"type": "function", "function": {"name": "inspect"}}],
+        stream_text=True,
+    )
+
+    assert seen.get("stream_tools") is True
+    assert message["tool_calls"]
+    events = store.read_events(workspace_with_data, active.run["id"])
+    streamed = [event for event in events if event["type"] == "model_stream"]
+    assert "".join(event["data"]["text"] for event in streamed) == (
+        "Reading the matrix before I revise it."
+    )
+    assert streamed[0]["data"]["label"] == "Working out what to do next"
+    persisted = json.dumps(store.load_run(workspace_with_data, active.run["id"]))
+    assert "before I revise it" not in persisted
+
+
 # --------------------------------------------------------------------------- #
 # Completions that carry nothing
 # --------------------------------------------------------------------------- #

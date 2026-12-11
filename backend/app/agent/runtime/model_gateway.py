@@ -298,6 +298,8 @@ class ModelGateway(Protocol):
         tool_choice: str | dict[str, Any] | None = None,
         conversation: list[dict[str, Any]] | None = None,
         return_message: bool = False,
+        stream_text: bool = False,
+        stream_argument: tuple[str, str] | None = None,
     ) -> str | dict[str, Any]: ...
 
 
@@ -375,6 +377,8 @@ class DefaultModelGateway:
         tool_choice: str | dict[str, Any] | None = None,
         conversation: list[dict[str, Any]] | None = None,
         return_message: bool = False,
+        stream_text: bool = False,
+        stream_argument: tuple[str, str] | None = None,
     ) -> str | dict[str, Any]:
         """Execute one model turn, asking again once for an empty completion.
 
@@ -417,6 +421,8 @@ class DefaultModelGateway:
                     tool_choice=tool_choice,
                     conversation=conversation,
                     return_message=return_message,
+                    stream_text=stream_text,
+                    stream_argument=stream_argument,
                     retry_reason="unusable" if provider_try > 1 else None,
                 )
             except ModelResponseUnusable:
@@ -441,6 +447,8 @@ class DefaultModelGateway:
         tool_choice: str | dict[str, Any] | None = None,
         conversation: list[dict[str, Any]] | None = None,
         return_message: bool = False,
+        stream_text: bool = False,
+        stream_argument: tuple[str, str] | None = None,
         retry_reason: str | None = None,
     ) -> str | dict[str, Any]:
         """Execute and provenance-log one model turn."""
@@ -629,10 +637,18 @@ class DefaultModelGateway:
                             # as JSON, so the constraint is theirs to ask for
                             # and no prose caller of this gateway inherits it.
                             chat_kwargs["response_format"] = {"type": "json_object"}
-                        # A tool-capable turn returns a structured call, not
-                        # prose, so there is nothing a reader could follow.
-                        if stream is not None and not tools:
+                        # A worker's tool-capable turn returns a structured
+                        # call, not prose, so there is nothing a reader could
+                        # follow. A conversational turn (``stream_text``) is
+                        # the other way round: what it says before and instead
+                        # of its calls is the agent talking, and the only live
+                        # sign a long loop turn gives that it is working.
+                        if stream is not None and (not tools or stream_text):
                             chat_kwargs["on_delta"] = stream.feed
+                            if tools:
+                                chat_kwargs["stream_tools"] = True
+                                if stream_argument:
+                                    chat_kwargs["stream_argument"] = stream_argument
                         try:
                             message = llm.chat(provider_messages, **chat_kwargs)
                         finally:

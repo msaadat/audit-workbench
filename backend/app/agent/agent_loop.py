@@ -356,6 +356,12 @@ class AgentLoop(BaseRunner):
                 # so passing the turn number here reported a ten-turn request
                 # as nine retries of one call.
                 attempt=1,
+                # The loop is the agent talking: its prose before a call, and
+                # its answer, are worth reading as they are written.
+                stream_text=True,
+                # Most turns say nothing and call a tool; the answer itself is
+                # ``finish``'s summary, so that is what streams.
+                stream_argument=("finish", "summary"),
             )
             calls = [
                 call

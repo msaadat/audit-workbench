@@ -38,6 +38,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import json
+import re
 import os
 import base64
 import ssl
@@ -1039,6 +1040,7 @@ def chat(
     response_format: dict | None = None,
     reasoning: str | int | None = None,
     stream_tools: bool = False,
+    stream_argument: tuple[str, str] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict:
     """One chat/completions round-trip. Returns the assistant message dict.
@@ -1051,9 +1053,11 @@ def chat(
 
     Passing ``on_delta`` requests a streamed response and calls it with each
     text fragment as it arrives. The return value is unchanged, so a caller that
-    only wants progress reporting needs no other adjustment. Streaming is
-    text-only: a request carrying ``tools`` ignores ``on_delta``, because a
-    partial tool call is not something a reader can be shown.
+    only wants progress reporting needs no other adjustment. A request carrying
+    ``tools`` streams only with ``stream_tools``, on either API: its prose
+    reaches ``on_delta`` and a partial tool call never does — except the one
+    string argument ``stream_argument`` names as ``(tool, field)``, for an
+    agent that says its answer as a tool argument.
 
     ``temperature`` left as ``None`` defers to the configured setting, and to
     the model's own default where nothing is configured — the parameter is then
@@ -1063,7 +1067,7 @@ def chat(
     token count — and overrides ``LLM_REASONING`` except where that is ``off``.
     """
     use_responses = bool(tools) and _tools_api() == "responses"
-    streaming = on_delta is not None and (not tools or (stream_tools and not use_responses))
+    streaming = on_delta is not None and (not tools or stream_tools)
     call_started = time.monotonic()
     try:
         settings = _settings(profile)
@@ -1140,6 +1144,8 @@ def chat(
 
     endpoint = f"{settings.base_url}/{'responses' if use_responses else 'chat/completions'}"
     wire_body = _responses_request(body) if use_responses else body
+    if use_responses and streaming:
+        wire_body["stream"] = True
 
     def build_request(payload: dict) -> tuple[bytes, urllib.request.Request]:
         data = json.dumps(payload).encode("utf-8")
@@ -1193,8 +1199,16 @@ def chat(
                 response_headers = getattr(response, "headers", {})
                 if streaming:
                     assert on_delta is not None
-                    payload, raw_body = _read_stream(
-                        response, on_delta, cancel_event=cancel_event
+                    reader = _read_responses_stream if use_responses else _read_stream
+                    payload, raw_body = reader(
+                        response,
+                        on_delta,
+                        cancel_event=cancel_event,
+                        argument_stream=(
+                            _ArgumentStream(*stream_argument, on_delta)
+                            if stream_argument and tools
+                            else None
+                        ),
                     )
                 else:
                     raw_body = response.read()
@@ -1516,11 +1530,140 @@ def _response_error(payload: object) -> tuple[object | None, str] | None:
     return None, str(error or "unknown provider error")
 
 
+class _ArgumentStream:
+    """Reports one string argument of one tool as its call streams in.
+
+    A conversational agent often says its answer as a tool argument — the
+    steering loop's ``finish(summary=…)`` — rather than as prose, so a reader
+    following a streamed turn would otherwise see nothing until it ended. The
+    arguments arrive as JSON fragments; this decodes the named string field's
+    prefix as far as it has arrived and passes only what is new to ``on_delta``.
+    Only the first call to the tool is followed.
+    """
+
+    def __init__(self, tool: str, field: str, on_delta: Callable[[str], None]):
+        self.tool = tool
+        self.on_delta = on_delta
+        self._opening = re.compile(r'"%s"\s*:\s*"' % re.escape(field))
+        self._key: object = None
+        self._sent = 0
+
+    def update(self, key: object, name: str, arguments: str) -> None:
+        if name != self.tool or (self._key is not None and key != self._key):
+            return
+        self._key = key
+        value = self._prefix(arguments)
+        if value is not None and len(value) > self._sent:
+            self.on_delta(value[self._sent:])
+            self._sent = len(value)
+
+    def _prefix(self, arguments: str) -> str | None:
+        match = self._opening.search(arguments)
+        if match is None:
+            return None
+        out: list[str] = []
+        index = match.end()
+        while index < len(arguments):
+            character = arguments[index]
+            if character == '"':
+                break
+            if character != "\\":
+                out.append(character)
+                index += 1
+                continue
+            if index + 1 >= len(arguments):
+                break  # an escape cut in half: wait for the rest
+            escaped = arguments[index + 1]
+            if escaped == "u":
+                digits = arguments[index + 2:index + 6]
+                if len(digits) < 4:
+                    break
+                try:
+                    out.append(chr(int(digits, 16)))
+                except ValueError:
+                    break
+                index += 6
+                continue
+            out.append(_JSON_ESCAPES.get(escaped, escaped))
+            index += 2
+        return "".join(out)
+
+
+_JSON_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
+
+
+def _read_responses_stream(
+    response: Any,
+    on_delta: Callable[[str], None],
+    *,
+    cancel_event: threading.Event | None = None,
+    argument_stream: _ArgumentStream | None = None,
+) -> tuple[dict, bytes]:
+    """Consume a streamed ``/responses`` reply, reporting text as it arrives.
+
+    The Responses API streams typed events. Only ``response.output_text.delta``
+    carries prose a reader can follow; tool calls and reasoning arrive whole in
+    the terminal event (``response.completed``, ``.incomplete`` or ``.failed``),
+    whose ``response`` is exactly what a non-streamed call returns — so the
+    caller converts it with ``_chat_payload_from_responses`` as before. An
+    ``error`` event becomes an ``{"error": …}`` payload for the in-band error
+    path. A malformed frame is skipped, as in ``_read_stream``.
+    """
+    transcript: list[str] = []
+    final: dict | None = None
+    calls: dict[str, dict] = {}
+    for raw_line in response:
+        if cancel_event is not None and cancel_event.is_set():
+            raise LLMCancelledError("LLM request cancelled.")
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            event = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("type") or "")
+        if kind == "response.output_text.delta":
+            piece = event.get("delta")
+            if isinstance(piece, str) and piece:
+                transcript.append(piece)
+                on_delta(piece)
+        elif kind == "response.output_item.added" and argument_stream is not None:
+            item = event.get("item") if isinstance(event.get("item"), dict) else {}
+            if item.get("type") == "function_call":
+                calls[str(item.get("id") or event.get("output_index"))] = {
+                    "name": str(item.get("name") or ""),
+                    "arguments": str(item.get("arguments") or ""),
+                }
+        elif kind == "response.function_call_arguments.delta" and argument_stream is not None:
+            key = str(event.get("item_id") or event.get("output_index"))
+            call = calls.setdefault(key, {"name": "", "arguments": ""})
+            call["arguments"] += str(event.get("delta") or "")
+            argument_stream.update(key, call["name"], call["arguments"])
+        elif kind in {"response.completed", "response.incomplete", "response.failed"}:
+            if isinstance(event.get("response"), dict):
+                final = event["response"]
+        elif kind == "error":
+            final = {"error": {
+                key: event[key] for key in ("message", "code", "param") if event.get(key)
+            } or {"message": "The provider reported an error mid-stream."}}
+    if final is None:
+        raise json.JSONDecodeError("The /responses stream ended without a final response.", "", 0)
+    raw_body = json.dumps(final).encode("utf-8")
+    return final, raw_body
+
+
 def _read_stream(
     response: Any,
     on_delta: Callable[[str], None],
     *,
     cancel_event: threading.Event | None = None,
+    argument_stream: _ArgumentStream | None = None,
 ) -> tuple[dict, bytes]:
     """Consume a streamed completion, reporting text as it arrives.
 
@@ -1614,6 +1757,10 @@ def _read_stream(
                         entry["function"]["name"] += name_piece
                 if fn.get("arguments"):
                     entry["function"]["arguments"] += str(fn["arguments"])
+                if argument_stream is not None:
+                    argument_stream.update(
+                        idx, entry["function"]["name"], entry["function"]["arguments"]
+                    )
             # Reasoning streams on its own delta field. Kept apart from the text
             # twice over: it never reaches ``on_delta``, because a reader
             # following the turn is owed the answer and not the deliberation;
