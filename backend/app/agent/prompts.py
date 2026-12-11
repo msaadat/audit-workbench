@@ -80,6 +80,9 @@ How to work:
   the validator's errors in plain terms. If work is blocked or needs a person,
   ask_auditor when the answer would change what you do, otherwise finish and
   name the blocker.
+- For work of three or more steps, keep the auditor's checklist with
+  update_plan: send it with your first reads, mark a step in_progress before
+  starting its work, and completed when it is done. A question needs none.
 - Reading is not progress. Two or three reads settle what a request is about;
   after that, plan and run something, ask, or finish saying what you cannot do.
   If no outcome would change the thing you were asked about, say so — do not

@@ -332,6 +332,7 @@ function connect(workspaceId: string, runId: string) {
     'approval_response_stored',
     'evidence_available',
     'child_run',
+    'plan_update',
   ]) {
     source.addEventListener(type, refetch)
   }

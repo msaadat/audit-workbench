@@ -987,6 +987,21 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   cap, the question cap — are code, not prompt. Its conversation with the model
   is persisted beside the run as `conversation.json`, so a crash resumes the
   request at its next turn.
+- **A run's plan is one shape**, `execution_plan` (`agent/execution_plan.py`),
+  projected on read and served by `GET /agent/runs/{id}`, never stored. A
+  workflow run's plan is its stages, scheduler-owned, with current
+  prerequisites collapsed into `reused` and a stage that could not run shown
+  `blocked` with its readiness reason. The loop keeps its own checklist with
+  `update_plan`, as coding agents do (the whole list each time, one step in
+  progress; not offered to an Ask); the child runs and actions it starts bind
+  to the step in progress by time, and a bound step's status is the ledger's:
+  `done` only if its work committed. Work started with no step in progress is
+  shown as an unplanned step, and `finish` with steps left open is refused
+  once. The chat groups its transcript into **turns**: `get_chat` stamps every
+  item with the `turn_id` of the typed message it answers (a run belongs to
+  the messages that started or steered it, a child to its parent's) and sorts
+  by turn first. `run["plan"]`, the task projection executors write through
+  `add_task`, still exists beside it.
 - A loop's closing message is the model's summary followed by
   `loop_tools.run_account`'s reading of what its runs actually committed —
   which capabilities settled units, what those units produced, and which stages

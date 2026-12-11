@@ -2966,6 +2966,8 @@ export interface AssistantChatSummary {
 }
 
 export interface AssistantChatMessage {
+  /** The message the auditor typed that this item answers (`AssistantTurn.id`). */
+  turn_id?: string | null
   id: string
   ordinal: number
   type: 'message'
@@ -3205,6 +3207,8 @@ export interface AgentBlocker {
 }
 
 export interface AssistantRunProjection extends AgentRunSummary {
+  /** The message the auditor typed that this item answers (`AssistantTurn.id`). */
+  turn_id?: string | null
   id: string
   type: 'run'
   derived: true
@@ -3259,6 +3263,8 @@ export interface AssistantRunSuggestion {
 }
 
 export interface AssistantInteractionProjection {
+  /** The message the auditor typed that this item answers (`AssistantTurn.id`). */
+  turn_id?: string | null
   id: string
   type: 'interaction'
   derived: true
@@ -3268,6 +3274,8 @@ export interface AssistantInteractionProjection {
 }
 
 export interface AssistantApprovalProjection {
+  /** The message the auditor typed that this item answers (`AssistantTurn.id`). */
+  turn_id?: string | null
   id: string
   type: 'approval'
   derived: true
@@ -3313,6 +3321,8 @@ export interface ContextRead {
 }
 
 export interface AssistantContextProjection {
+  /** The message the auditor typed that this item answers (`AssistantTurn.id`). */
+  turn_id?: string | null
   id: string
   type: 'context'
   derived: true
@@ -3322,6 +3332,8 @@ export interface AssistantContextProjection {
 }
 
 export interface AssistantMilestoneProjection {
+  /** The message the auditor typed that this item answers (`AssistantTurn.id`). */
+  turn_id?: string | null
   id: string
   type: 'milestone'
   derived: true
@@ -3355,6 +3367,8 @@ export interface AssistantChat extends Omit<AssistantChatSummary, 'message_count
   artifacts: Record<string, AssistantArtifact>
   artifact_errors: Array<{ id: string; error: string }>
   runs: AssistantRunProjection[]
+  /** One per message the auditor typed; every transcript item names its turn. */
+  turns?: AssistantTurn[]
   missing_document_ids: string[]
   capabilities: AssistantCapabilities
   /** What this engagement actually needs next, from workspace readiness. */
@@ -3666,6 +3680,54 @@ export interface AgentAuditOutcome {
   open_gate_count: number
 }
 
+export type ExecutionStepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'blocked' | 'failed'
+
+export interface ExecutionStepUnit {
+  id: string
+  title: string
+  status: WorkflowUnitStatus
+  attempts?: number | null
+  error?: string | null
+}
+
+export interface ExecutionStep {
+  id: string
+  title: string
+  status: ExecutionStepStatus
+  detail?: string
+  reason?: string
+  started_at?: string | null
+  duration_ms?: number | null
+  artifacts?: string[]
+  /** Graph steps: the capability and its units. */
+  capability?: string
+  units?: ExecutionStepUnit[]
+  waiting_on?: string[]
+  scheduled_because?: 'named' | 'parent_rescheduled'
+  scheduled_because_refs?: string[]
+  /** Agent steps: the runs and actions bound to the step, by time. */
+  child_run_id?: string | null
+  runs?: Array<{ run_id: string; title: string; status: string; steps: ExecutionStep[] }>
+  actions?: Array<{ action_id: string; type: string; title: string; status: string; error?: string | null }>
+  /** Work started while no step was in progress. */
+  unplanned?: boolean
+  removed?: boolean
+}
+
+export interface ExecutionPlan {
+  source: 'graph' | 'agent'
+  summary: string
+  steps: ExecutionStep[]
+  reused: string[]
+  reused_summary: string
+}
+
+export interface AssistantTurn {
+  id: string
+  message_id: string
+  run_ids: string[]
+}
+
 export interface AgentRun {
   schema_version?: number
   // Null only while a command run's route is still pending; dispatch requires a
@@ -3751,6 +3813,12 @@ export interface AgentRun {
   target_adjustments?: Record<string, unknown>[]
   interactions?: AgentInteraction[]
   workflow?: AgentWorkflow
+  /**
+   * The run's plan in one shape, projected on read: a workflow's stages
+   * (`graph`), or the agent's own checklist with the ledger deciding any
+   * step that bound work (`agent`). Absent for a run with nothing to show.
+   */
+  execution_plan?: ExecutionPlan | null
   workflow_explanation?: string
   pending_commands?: AgentCommand[]
   interview?: {

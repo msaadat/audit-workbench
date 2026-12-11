@@ -1726,6 +1726,84 @@ _STATUS_LABELS = {
 }
 
 
+def _assign_turns(transcript: list[dict], linked_runs: dict[str, dict]) -> list[dict]:
+    """Stamp each transcript item with the turn it answers; return the turns.
+
+    A turn is one message the auditor typed and everything it brought about:
+    the reply, the runs it started, what those runs said and asked. Item
+    timestamps alone could not say that: a run still talking when the next
+    message arrived interleaved its output into the next turn. Ownership is
+    read from the records — a run belongs to the messages that started or
+    steered it (a child to its parent's), a reply to the message it answers —
+    and time decides only between the messages that fed one run, so a
+    steering message's consequences sit under the steering message.
+    """
+
+    starters = sorted(
+        (
+            item for item in transcript
+            if item.get("type") == "message" and not item.get("derived") and item.get("role") == "user"
+        ),
+        key=lambda item: (float(item.get("ordinal") or 0), str(item.get("created_at") or "")),
+    )
+    position = {item["id"]: index for index, item in enumerate(starters)}
+    created = {item["id"]: str(item.get("created_at") or "") for item in starters}
+    fed: dict[str, list[str]] = {}
+    for item in starters:
+        outcome = item.get("outcome") or {}
+        # A queued command waits on the run ahead; it does not steer it.
+        if outcome.get("run_id") and outcome.get("kind") != "command_queued":
+            fed.setdefault(str(outcome["run_id"]), []).append(item["id"])
+    for run in linked_runs.values():
+        source = str(run.get("source_message_id") or "")
+        if source in position and source not in fed.get(run["id"], []):
+            fed.setdefault(run["id"], []).append(source)
+
+    def run_turns(run_id: str) -> list[str]:
+        seen: set[str] = set()
+        while run_id and run_id not in seen:
+            seen.add(run_id)
+            if fed.get(run_id):
+                return sorted(fed[run_id], key=position.__getitem__)
+            run_id = str((linked_runs.get(run_id) or {}).get("parent_run_id") or "")
+        return []
+
+    def at_or_before(candidates: list[str], at: str) -> str | None:
+        chosen = None
+        for candidate in candidates:
+            if created[candidate] <= at:
+                chosen = candidate
+        return chosen or (candidates[0] if candidates else None)
+
+    every = [item["id"] for item in starters]
+    members: dict[str, list[dict]] = {turn: [] for turn in every}
+    for item in transcript:
+        at = str(item.get("created_at") or "")
+        if item.get("id") in position:
+            turn = item["id"]
+        elif ":command:" in str(item.get("id") or "") and item.get("source_message_id") in position:
+            turn = item["source_message_id"]
+        elif item.get("run_id"):
+            turn = at_or_before(run_turns(str(item["run_id"])), at) or at_or_before(every, at)
+        elif item.get("reply_to_id") in position:
+            turn = item["reply_to_id"]
+        else:
+            turn = at_or_before(every, at)
+        item["turn_id"] = turn
+        if turn is not None:
+            members[turn].append(item)
+    return [
+        {
+            "id": turn,
+            "message_id": turn,
+            "run_ids": list(dict.fromkeys(
+                str(item["run_id"]) for item in members[turn] if item.get("run_id")
+            )),
+        }
+        for turn in every
+    ]
+
+
 def _run_card_anchor(run: dict, fallback_created_at: object) -> str:
     """Where a run's card sorts: after everything it has said or asked, so far.
 
@@ -2389,13 +2467,20 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
                 "derived": True, "run_id": run["id"], "created_at": approval.get("created") or run.get("created"),
                 "approval": approval,
             })
-    # A run's card sorts by RUN_CARD_ORDINAL at its chased timestamp (see
-    # _run_card_anchor); a still-queued placeholder keeps the fractional
-    # anchor (source ordinal + 0.5) it needs to sit right under the message
-    # that queued it; derived items without an ordinal sort after every chat
-    # message sharing their timestamp — all of this floating-point precision
-    # would be destroyed by an int() truncation.
+    turns = _assign_turns(transcript, linked_runs)
+    turn_position = {turn["id"]: index for index, turn in enumerate(turns)}
+    # Turn first, so a run's later output never lands inside a later turn
+    # because its clock happened to pass that turn's message. Within a turn:
+    # the message that opened it, then time. A run's card sorts by
+    # RUN_CARD_ORDINAL at its chased timestamp (see _run_card_anchor); a
+    # still-queued placeholder keeps the fractional anchor (source ordinal +
+    # 0.5) it needs to sit right under the message that queued it; derived
+    # items without an ordinal sort after every chat message sharing their
+    # timestamp — all of this floating-point precision would be destroyed by
+    # an int() truncation.
     transcript.sort(key=lambda item: (
+        turn_position.get(item.get("turn_id"), -1),
+        0 if item.get("id") == item.get("turn_id") else 1,
         str(item.get("created_at") or ""),
         float(item.get("ordinal") if item.get("ordinal") is not None else DERIVED_ORDINAL),
         str(item.get("id") or ""),
@@ -2429,7 +2514,7 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
     result = dict(record)
     result.update({
         "transcript": transcript, "artifacts": artifacts, "artifact_errors": artifact_errors,
-        "runs": linked, "missing_document_ids": missing,
+        "runs": linked, "turns": turns, "missing_document_ids": missing,
         "capabilities": capabilities(workspace_kind=ws_kind),
         "suggestions": suggestions,
         "guided_workflows": guided_workflows,

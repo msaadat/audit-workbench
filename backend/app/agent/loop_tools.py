@@ -31,7 +31,7 @@ from .. import planning_delta
 from ..workspaces import Workspace, WorkspaceError
 from . import actions as action_catalog
 from . import capabilities as audit_capabilities
-from . import file_graph, ledger, narration, routing, store, workflow
+from . import execution_plan, file_graph, ledger, narration, routing, store, workflow
 from .runtime.unit_pipeline import UnitSidecarStore, UnitSidecarValidationError
 
 #: How much of a rejected response the loop is shown. Enough to see the shape
@@ -476,6 +476,37 @@ def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
             },
         ),
         _function(
+            "update_plan",
+            "Keep the auditor's checklist for this request. Send the whole "
+            "list each time: a few outcome-level steps (not tool calls), each "
+            "pending, in_progress or completed, one in progress at a time. "
+            "Use it for work of three or more steps, sent with your first "
+            "reads; skip it for a question or one quick step. Runs and actions "
+            "you start belong to the step in progress, and that step shows "
+            "done only if they committed something, so mark a step in progress "
+            "before starting its work.",
+            {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string"},
+                                "status": {
+                                    "type": "string",
+                                    "enum": list(execution_plan.MODEL_STATUSES),
+                                },
+                            },
+                            "required": ["title", "status"],
+                        },
+                    },
+                },
+                "required": ["steps"],
+            },
+        ),
+        _function(
             "finish",
             "End the request. The summary is what the auditor reads: name what "
             "was produced, what was left, and why.",
@@ -612,6 +643,7 @@ TOOL_LABELS = {
     "describe_action": "Checking available actions",
     "run_action": "Running an action",
     "ask_auditor": "Asking you a question",
+    "update_plan": "Updating the plan",
     "finish": "Wrapping up",
 }
 
@@ -1063,6 +1095,8 @@ class LoopTools:
         except WorkspaceError as error:
             raise ToolError(str(error)) from error
         action = created[0]
+        # When it was asked for, so it belongs to the plan step in progress.
+        action["requested_at"] = store.utcnow()
         # Canonicalization runs inside gating, where a refusal settles this
         # action as failed. Running it here first raised out of the tool with
         # the action already in the ledger and still proposed — and the pump
@@ -1160,6 +1194,17 @@ class LoopTools:
         answer = self.loop.ask_auditor(question, options)
         return {"question": question, "answer": answer}
 
+    def update_plan(self, args: dict) -> dict:
+        try:
+            steps = execution_plan.write_steps(
+                self.run, args.get("steps"), now=store.utcnow()
+            )
+        except (TypeError, ValueError) as error:
+            raise ToolError(str(error)) from error
+        self.loop.save()
+        self.loop.emit("plan_update", {"steps": steps})
+        return {"plan": steps}
+
     def finish(self, args: dict) -> dict:
         summary = str(args.get("summary") or "").strip()
         if not summary:
@@ -1174,6 +1219,19 @@ class LoopTools:
             raise ToolError(
                 f"Child run '{open_children[0]}' has not finished. Wait for it "
                 "before finishing."
+            )
+        left = execution_plan.open_steps(self.run)
+        plan = self.run.get("agent_plan") or {}
+        if left and not plan.get("closeout_checked"):
+            # Once: a plan is the model's to revise, and a step it means to
+            # leave is a fact to state, not something to be argued out of.
+            plan["closeout_checked"] = True
+            self.loop.save()
+            raise ToolError(
+                "Your plan still has steps not completed: "
+                + "; ".join(left[:6])
+                + ". Finish them, mark them completed with update_plan, or "
+                "finish again and say in your summary why each was left."
             )
         suggestions = _suggestions(args.get("suggestions"))
         citations = [

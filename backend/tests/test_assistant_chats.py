@@ -1146,3 +1146,86 @@ def test_running_the_data_tests_waits_for_a_live_run(workspace_with_data, monkey
 
     assert result["outcome"]["data_tests"] == "busy"
     assert "not run" in result["chat"]["messages"][-1]["content"]
+
+
+# --------------------------------------------------------------------------- #
+# Turns
+# --------------------------------------------------------------------------- #
+def _user_message(message_id: str, ordinal: int, at: str, run_id: str, kind: str = "run_started") -> dict:
+    return {
+        "id": message_id, "ordinal": ordinal, "role": "user", "kind": "text",
+        "content": message_id, "created_at": at, "state": "complete",
+        "outcome": {"kind": kind, "run_id": run_id},
+    }
+
+
+def _talking_run(ws, chat_id: str, source: str, said: list[tuple[str, str]]) -> dict:
+    run = store.new_command_run(ws, "auto", {"source": "tab_button", "text": source})
+    run.update(chat_id=chat_id, source_message_id=source, status="completed")
+    run["messages"] = [{"role": "agent", "content": text, "at": at} for at, text in said]
+    store.save_run(ws, run)
+    return run
+
+
+def test_a_run_still_talking_after_the_next_message_stays_in_its_turn(workspace_with_data):
+    ws = workspace_with_data
+    chat = assistant_chats.create_chat(ws)
+    first = _talking_run(ws, chat["id"], "msg_first", [
+        ("2026-12-11T10:00:01", "Working on the first."),
+        # Said after the second message arrived: still the first turn's.
+        ("2026-12-11T10:00:09", "The first is done."),
+    ])
+    second = _talking_run(ws, chat["id"], "msg_second", [("2026-12-11T10:00:06", "The second is done.")])
+    path = assistant_chats._chat_path(ws, chat["id"])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["messages"] = [
+        _user_message("msg_first", 1, "2026-12-11T10:00:00", first["id"]),
+        _user_message("msg_second", 2, "2026-12-11T10:00:05", second["id"]),
+    ]
+    record["next_ordinal"] = 3
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    view = assistant_chats.get_chat(ws, chat["id"], include_suggestions=False)
+    said = [
+        (item["turn_id"], item["content"])
+        for item in view["transcript"]
+        if item["type"] == "message"
+    ]
+
+    assert said == [
+        ("msg_first", "msg_first"),
+        ("msg_first", "Working on the first."),
+        ("msg_first", "The first is done."),
+        ("msg_second", "msg_second"),
+        ("msg_second", "The second is done."),
+    ]
+    assert [(turn["id"], turn["run_ids"]) for turn in view["turns"]] == [
+        ("msg_first", [first["id"]]),
+        ("msg_second", [second["id"]]),
+    ]
+    # Each run's card closes its own turn.
+    cards = [item for item in view["transcript"] if item["type"] == "run"]
+    assert [card["turn_id"] for card in cards] == ["msg_first", "msg_second"]
+
+
+def test_what_a_run_says_after_a_steering_message_sits_under_it(workspace_with_data):
+    ws = workspace_with_data
+    chat = assistant_chats.create_chat(ws)
+    run = _talking_run(ws, chat["id"], "msg_start", [
+        ("2026-12-11T10:00:01", "Starting."),
+        ("2026-12-11T10:00:07", "Narrowed to the payables rows."),
+    ])
+    path = assistant_chats._chat_path(ws, chat["id"])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["messages"] = [
+        _user_message("msg_start", 1, "2026-12-11T10:00:00", run["id"]),
+        _user_message("msg_steer", 2, "2026-12-11T10:00:05", run["id"], kind="steered"),
+    ]
+    record["next_ordinal"] = 3
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    view = assistant_chats.get_chat(ws, chat["id"], include_suggestions=False)
+    turn_of = {item["content"]: item["turn_id"] for item in view["transcript"] if item["type"] == "message"}
+
+    assert turn_of["Starting."] == "msg_start"
+    assert turn_of["Narrowed to the payables rows."] == "msg_steer"

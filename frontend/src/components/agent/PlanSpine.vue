@@ -2,9 +2,9 @@
 import { computed, ref, watch } from 'vue'
 
 import { api } from '../../api'
-import { FAILURE_STATUSES, useAgentRun } from '../../composables/useAgentRun'
+import { useAgentRun } from '../../composables/useAgentRun'
 import { useAssistantChat } from '../../composables/useAssistantChat'
-import type { AgentRun, WorkflowStage, WorkflowUnit, WorkflowUnitStatus } from '../../types'
+import type { AgentRun, ExecutionPlan, ExecutionStep, ExecutionStepStatus, ExecutionStepUnit, WorkflowUnitStatus } from '../../types'
 import AgentActionList from './AgentActionList.vue'
 import AgentTaskList from './AgentTaskList.vue'
 import { capabilityClause } from './capabilityLabels'
@@ -14,9 +14,11 @@ import { plural, verb } from '../../format'
 /**
  * The run's capability graph, at the pace it is being worked.
  *
- * This is the real plan, not a progress bar: stages come from
- * `AgentWorkflow.stages`, which the runtime materialized from the dependency
- * closure.
+ * This is the real plan, not a progress bar. It draws the run's
+ * `execution_plan`, one shape with two producers: a workflow's stages, which
+ * the runtime materialized from the dependency closure, or the agent's own
+ * checklist (`update_plan`), where every step that started work shows the
+ * ledger's status and the stages of the runs it started.
  *
  * The plan shown is the one the open conversation asked for. The agent store
  * holds a single workspace-wide run, so reading the rail from it meant every
@@ -89,17 +91,18 @@ const run = computed<AgentRun | null>(() => {
   return fetched.value?.id === runId ? fetched.value : null
 })
 const workflow = computed(() => run.value?.workflow ?? null)
-
-const SETTLED = ['succeeded', 'skipped']
+// One shape for both producers: a workflow's stages, or the agent's own
+// checklist with the ledger deciding every step that started work.
+const plan = computed<ExecutionPlan | null>(() => run.value?.execution_plan ?? null)
+const steps = computed<ExecutionStep[]>(() => plan.value?.steps ?? [])
 
 type SpineState = 'done' | 'running' | 'gate' | 'failed' | 'queued'
 
-const STATE_BY_STATUS: Record<string, SpineState> = {
-  succeeded: 'done', skipped: 'done',
-  running: 'running',
-  blocked: 'gate', review_required: 'gate',
-  failed: 'failed', cancelled: 'failed',
-  queued: 'queued',
+const STATE_BY_STATUS: Record<ExecutionStepStatus, SpineState> = {
+  done: 'done', skipped: 'done', running: 'running', blocked: 'gate', failed: 'failed', pending: 'queued',
+}
+const UNIT_BY_STEP: Record<ExecutionStepStatus, WorkflowUnitStatus> = {
+  done: 'succeeded', skipped: 'skipped', running: 'running', blocked: 'blocked', failed: 'failed', pending: 'queued',
 }
 
 const UNIT_ICONS: Record<WorkflowUnitStatus, string> = {
@@ -110,23 +113,6 @@ const UNIT_ICONS: Record<WorkflowUnitStatus, string> = {
 }
 
 /**
- * A stage is only really running while the run is. Once the run has failed,
- * been cancelled, interrupted, or paused, a stage still marked `running`
- * stopped part-way — showing it as in-flight claims progress that is not
- * happening.
- */
-const HALTED_RUN_STATE: Record<string, SpineState> = {
-  failed: 'failed',
-  // The run finished; a stage still marked running stopped part-way with it.
-  completed_with_failures: 'failed',
-  cancelled: 'failed',
-  interrupted: 'gate',
-  paused: 'gate',
-}
-
-const stages = computed<WorkflowStage[]>(() => workflow.value?.stages ?? [])
-
-/**
  * Why a stage that was already settled is being done again.
  *
  * Only for `parent_rescheduled` and `named`: readiness said `satisfied` and so
@@ -135,75 +121,61 @@ const stages = computed<WorkflowStage[]>(() => workflow.value?.stages ?? [])
  * already speaks for itself, through the readiness reason (`missing`, `stale`)
  * or through the request (`forced`).
  */
-function rescheduledBecause(stage: WorkflowStage) {
-  if (stage.scheduled_because === 'named') {
-    const refs = stage.scheduled_because_refs ?? []
-    if (!refs.length) return ''
+function rescheduledBecause(step: ExecutionStep) {
+  const refs = step.scheduled_because_refs ?? []
+  if (!refs.length) return ''
+  if (step.scheduled_because === 'named') {
     return `redrafting ${refs.map(ref => ref.split(':').pop()).join(', ')} as asked`
   }
-  if (stage.scheduled_because !== 'parent_rescheduled') return ''
-  const producers = stage.scheduled_because_refs ?? []
-  if (!producers.length) return ''
-  return `being redone because ${capabilityClause(producers)} ${verb(producers.length, 'is', 'are')} being rewritten in this run`
+  if (step.scheduled_because !== 'parent_rescheduled') return ''
+  return `being redone because ${capabilityClause(refs)} ${verb(refs.length, 'is', 'are')} being rewritten in this run`
 }
 
-function elapsed(stage: WorkflowStage) {
-  const started = stage.started_at ? Date.parse(stage.started_at) : NaN
-  const finished = stage.finished_at ? Date.parse(stage.finished_at) : NaN
-  if (!Number.isFinite(started) || !Number.isFinite(finished)) return ''
-  const seconds = Math.max(0, Math.round((finished - started) / 1000))
+function elapsed(step: ExecutionStep) {
+  const seconds = Math.round((step.duration_ms ?? 0) / 1000)
   if (seconds < 1) return ''
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
-const rows = computed(() => {
-  const status = run.value?.status ?? ''
-  const halted = HALTED_RUN_STATE[status]
-  const runError = run.value?.error ?? null
-  return stages.value.map(stage => {
-    const mapped = STATE_BY_STATUS[stage.status] ?? 'queued'
-    const state = mapped === 'running' && halted ? halted : mapped
-    // A unit left marked `running` by a run that died never finished; saying so
-    // is the whole reason someone opens the stage.
-    //
-    // Pipeline-backed stages run their units sorted by id (workflow_runner's
-    // `_run_pipeline_units`), not in the declaration order `stage.units`
-    // arrives in. Sorting here too keeps the rail's row order matching the
-    // order units actually flip to running/succeeded.
-    const units: WorkflowUnit[] = [...stage.units]
-      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      .map(unit => {
-        if ((FAILURE_STATUSES as string[]).includes(status) && unit.status === 'running') {
-          return { ...unit, status: 'failed' as const, error: unit.error || runError }
-        }
-        if (status === 'cancelled' && unit.status === 'running') return { ...unit, status: 'cancelled' as const }
-        return unit
-      })
-    const total = units.length
-    const settled = units.filter(unit => SETTLED.includes(unit.status)).length
-    const attention = units.filter(unit =>
-      ['failed', 'blocked', 'awaiting_input', 'awaiting_confirmation', 'conflict'].includes(unit.status)).length
-    const blockingOn = stage.readiness_before?.blocking_on ?? []
-    return {
-      id: stage.id,
-      capability: stage.capability,
-      title: stage.title,
-      state,
-      units,
-      // A single-unit stage counting "1/1" is noise; only fan-out is worth a count.
-      count: total > 1 ? `${settled}/${total}` : '',
-      attention,
-      elapsed: elapsed(stage),
-      waitingOn: blockingOn.length ? capabilityClause(blockingOn) : '',
-      // Readiness is what the runtime saw *before* the stage began, so it is
-      // only current for a stage that has not started. On a stage that already
-      // ran it is stale, and it contradicts what the run went on to do.
-      reason: stage.started_at
-        ? ''
-        : stage.readiness_before?.reasons?.[0] ?? rescheduledBecause(stage),
-    }
-  })
-})
+/** What a step is made of: a stage's units, or the work an agent step started. */
+function parts(step: ExecutionStep): ExecutionStepUnit[] {
+  if (step.units) return step.units
+  const runs = (step.runs ?? []).flatMap(item => item.steps.length
+    ? item.steps.map(inner => ({
+      id: `${item.run_id}:${inner.id}`,
+      title: inner.title,
+      status: UNIT_BY_STEP[inner.status],
+      error: inner.reason || null,
+    }))
+    : [{ id: item.run_id, title: item.title, status: 'queued' as WorkflowUnitStatus, error: null }])
+  const actions = (step.actions ?? []).map(action => ({
+    id: action.action_id,
+    title: action.title,
+    status: (action.status in UNIT_ICONS ? action.status : 'queued') as WorkflowUnitStatus,
+    error: action.error ?? null,
+  }))
+  return [...runs, ...actions]
+}
+
+const rows = computed(() => steps.value.map(step => {
+  const units = parts(step)
+  const attention = units.filter(unit =>
+    ['failed', 'blocked', 'awaiting_input', 'awaiting_confirmation', 'conflict'].includes(unit.status)).length
+  const waitingOn = step.waiting_on ?? []
+  return {
+    id: step.id,
+    title: step.title,
+    state: STATE_BY_STATUS[step.status] ?? 'queued',
+    units,
+    count: step.detail ?? '',
+    attention,
+    elapsed: elapsed(step),
+    waitingOn: waitingOn.length ? capabilityClause(waitingOn) : '',
+    reason: step.reason
+      || (step.unplanned ? 'Started outside the plan.' : '')
+      || (step.started_at ? '' : rescheduledBecause(step)),
+  }
+}))
 
 type SpineRow = (typeof rows.value)[number]
 
@@ -229,7 +201,7 @@ const actions = computed(() => run.value?.actions ?? [])
 const planStages = computed(() => (run.value?.plan?.stages ?? []).filter(stage => stage.tasks.length))
 
 const reused = computed(() => {
-  const ids = workflow.value?.reused_capabilities ?? []
+  const ids = plan.value?.reused ?? []
   return ids.length ? capabilityClause(ids) : ''
 })
 
@@ -257,7 +229,7 @@ const note = computed(() => {
       ? { title: `Started ${plural(started, 'run')}`, detail: 'Each run’s stages are on its card in the chat.' }
       : null
   }
-  if (workflow.value && !stages.value.length) {
+  if (workflow.value && !steps.value.length) {
     return { title: 'Up to date', detail: 'Nothing needs to run.' }
   }
   return { title: 'No plan yet', detail: 'Waiting for plan.' }
@@ -273,7 +245,7 @@ const note = computed(() => {
          the stages. -->
     <header v-if="card">
       <h3 class="aw-label">Plan<template v-if="target?.title"> · {{ target.title }}</template></h3>
-      <span v-if="stages.length" class="count aw-figure">{{ stages.length }} stages</span>
+      <span v-if="steps.length" class="count aw-figure">{{ plural(steps.length, plan?.source === 'agent' ? 'step' : 'stage') }}</span>
     </header>
     <p v-else class="rail-label">Plan</p>
 

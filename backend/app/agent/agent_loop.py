@@ -440,7 +440,11 @@ class AgentLoop(BaseRunner):
             for call in calls
             if isinstance(call.get("function"), dict)
         }
-        if not names or not names <= self._read_only_turn_names:
+        # Writing the checklist neither reads nor acts.
+        names.discard("update_plan")
+        if not names:
+            return False
+        if not names <= self._read_only_turn_names:
             self._read_only_turns = 0
             return False
         if self._chat_scoped:
@@ -703,6 +707,9 @@ class AgentLoop(BaseRunner):
             raise loop_tools.ToolError(
                 f"'{name}' is not available: this is a read-only question."
             )
+        if name == "update_plan":
+            # The checklist changes nothing a read returns.
+            return self._dispatch_tool(name, args)
         if name not in self._read_only_turn_names:
             # Anything that is not a plain read may change what a read returns.
             self._read_repeats.clear()

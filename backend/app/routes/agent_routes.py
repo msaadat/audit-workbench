@@ -25,7 +25,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from .. import llm, workspaces
-from ..agent import actions, runner, store, suggest
+from ..agent import actions, execution_plan, runner, store, suggest
 
 WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api", tags=["agent"])
@@ -129,7 +129,10 @@ def list_runs(workspace_id: str):
 def get_run(workspace_id: str, run_id: str):
     ws = workspaces.load_workspace(workspace_id)
     runner.recover_workspace(ws)
-    return store.load_run(ws, run_id)
+    run = store.load_run(ws, run_id)
+    # Projected on read from the records that own the facts, never stored.
+    run["execution_plan"] = execution_plan.project(ws, run)
+    return run
 
 
 @router.get("/workspaces/{workspace_id}/agent/runs/{run_id}/sidecars/{sha1}")
