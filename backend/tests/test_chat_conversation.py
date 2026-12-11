@@ -386,3 +386,102 @@ def test_the_same_read_again_is_marked_and_a_third_time_nudged(monkeypatch, work
         if m["role"] == "user" and "same read three times" in str(m.get("content"))
     ]
     assert len(nudges) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Charts, and results placed in the reply
+# --------------------------------------------------------------------------- #
+def _charting_turn(monkeypatch, ws, finish_args):
+    """A turn that groups transactions by customer, then finishes as told."""
+    import re
+
+    seen: dict = {"tool_results": []}
+
+    def loop_turn(messages):
+        results = [m["content"] for m in messages if m.get("role") == "tool"]
+        seen["tool_results"] = results
+        if not results:
+            return _tool("query_table", {
+                "table": "transactions", "group_by": ["cust_id"],
+                "aggregates": [{"column": "amount", "func": "sum"}, {"column": "invoice_no", "func": "count"}],
+            }, "call_q")
+        result_id = re.search(r'"result_id": "([^"]+)"', results[0]).group(1)
+        seen["result_id"] = result_id
+        args = finish_args(result_id, len(results))
+        return _tool("finish", args, f"call_finish_{len(results)}")
+
+    fake = FakeAgentLLM({})
+
+    def chat_llm(messages, **kwargs):
+        if str(messages[0].get("content") or "").startswith("[agent:loop]"):
+            return loop_turn(messages)
+        return fake(messages, **kwargs)
+
+    _configure(monkeypatch, chat_llm)
+    chat = assistant_chats.create_chat(ws)
+    outcome = assistant_chats.send_message(ws, chat["id"], {
+        "content": "Chart value and count by customer.", "intent": "auto", "mode": "auto",
+        "request_id": "request-chart", "source": "composer",
+    })["outcome"]
+    wait_run(ws, outcome["run_id"])
+    restored = assistant_chats.get_chat(ws, chat["id"])
+    reply = next(
+        item for item in restored["transcript"]
+        if item.get("type") == "message" and item.get("run_id") == outcome["run_id"]
+        and item["role"] == "assistant"
+    )
+    return seen, restored, reply
+
+
+def test_a_result_is_charted_twice_and_placed_where_the_reply_says(monkeypatch, workspace_with_data):
+    def finish(result_id, _attempt):
+        return {
+            "summary": (
+                "C2 has the most value.\n\n```embed\nresult: " + result_id + "\n```\n\n"
+                "And the most invoices.\n\n```embed\nresult: " + result_id + "\n```"
+            ),
+            "show_results": [
+                {"result_id": result_id, "title": "Value by customer",
+                 "chart": {"type": "hbar", "x": "cust_id", "y": ["amount_sum"]}},
+                {"result_id": result_id, "title": "Invoices by customer",
+                 "chart": {"type": "hbar", "x": "cust_id", "y": ["row_count"]}},
+            ],
+        }
+
+    _, restored, reply = _charting_turn(monkeypatch, workspace_with_data, finish)
+
+    first, second = reply["artifact_ids"]
+    assert restored["artifacts"][first]["viz"] == {"type": "hbar", "x": "cust_id", "y": ["amount_sum"]}
+    assert restored["artifacts"][second]["title"] == "Invoices by customer"
+    # Each fence now names the artifact it became, in order.
+    assert f"```embed\nartifact: {first}\n```" in reply["content"]
+    assert f"```embed\nartifact: {second}\n```" in reply["content"]
+    assert reply["content"].index(first) < reply["content"].index("most invoices") < reply["content"].index(second)
+    assert "result:" not in reply["content"]
+
+
+def test_a_chart_naming_a_column_the_result_lacks_is_refused_with_its_columns(
+    monkeypatch, workspace_with_data
+):
+    def finish(result_id, attempt):
+        column = "value" if attempt == 1 else "amount_sum"
+        return {"summary": "Value by customer.", "show_results": [
+            {"result_id": result_id, "chart": {"type": "hbar", "x": "cust_id", "y": [column]}},
+        ]}
+
+    seen, restored, reply = _charting_turn(monkeypatch, workspace_with_data, finish)
+
+    refusal = seen["tool_results"][1]
+    assert "'value' is not a column" in refusal and "amount_sum" in refusal
+    [artifact_id] = reply["artifact_ids"]
+    assert restored["artifacts"][artifact_id]["viz"]["y"] == ["amount_sum"]
+
+
+def test_an_embedded_result_is_shown_even_when_not_listed(monkeypatch, workspace_with_data):
+    def finish(result_id, _attempt):
+        return {"summary": "Totals:\n\n```embed\nresult: " + result_id + "\ncaption: by customer\n```"}
+
+    _, restored, reply = _charting_turn(monkeypatch, workspace_with_data, finish)
+
+    [artifact_id] = reply["artifact_ids"]
+    assert f"```embed\nartifact: {artifact_id}\ncaption: by customer\n```" in reply["content"]

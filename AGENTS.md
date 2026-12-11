@@ -903,8 +903,15 @@ frontend/src/
   even in single-user mode, so a runaway snippet cannot wedge the workspace
   worker thread). A chat turn is also offered `query_table`, and its tables and
   charts are kept with a `result_id`: `finish(show_results=...)` writes the ones
-  it names as chat artifacts the auditor can edit and rerun, and
-  `finish(citations=...)` keeps a citation only where its excerpt is on the
+  it names as chat artifacts the auditor can edit and rerun — each with an
+  optional title and chart (`chat_results.chart_spec`: the memo's exhibit
+  forms, validated against the result's columns, so one result may be charted
+  twice) — and the reply places them with the memo's fence (```` ```embed ````
+  `result: <id>`), rewritten on commit to `artifact: <id>`; a fenced result is
+  shown even when not listed, and an unresolved fence is dropped. The chat
+  draws each where it stands (`agent/ChatAnswer.vue`), with its query or code,
+  and links the refs and document file names its prose names
+  (`agent/refLinks.ts`, `MarkdownView`'s `linkRefs`). `finish(citations=...)` keeps a citation only where its excerpt is on the
   page it names (`documents.chat_citations`). `run_analytics` remains a
   registered compute action through `run_action`.
 - `list_artifacts` and `get_artifact` reach every audit artifact the index
@@ -1000,7 +1007,13 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   once. The chat groups its transcript into **turns**: `get_chat` stamps every
   item with the `turn_id` of the typed message it answers (a run belongs to
   the messages that started or steered it, a child to its parent's) and sorts
-  by turn first. `run["plan"]`, the task projection executors write through
+  by turn first. The frontend draws a turn as the message, one activity block
+  (`agent/TurnActivity.vue`: run cards, plan, context reads, narration — open
+  while it works, one line once it settles), decisions still owed in full and
+  decided ones as one-line receipts, non-empty milestones, and the answer
+  (`agent/chatTurns.ts`). The docked plan strip is gone; while a run works,
+  workspace invalidations wait for it to settle and transcript refreshes are
+  coalesced. `run["plan"]`, the task projection executors write through
   `add_task`, still exists beside it.
 - A loop's closing message is the model's summary followed by
   `loop_tools.run_account`'s reading of what its runs actually committed —

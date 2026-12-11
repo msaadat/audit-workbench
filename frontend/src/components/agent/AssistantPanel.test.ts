@@ -65,7 +65,7 @@ function mountPanel(mode: PanelMode) {
       plugins: [PrimeVue],
       stubs: {
         ConsoleThread: { template: '<div class="thread"><slot name="head-actions" /></div>' },
-        PlanSpine: true, PlanStrip: true, EngagementState: true, Popover: true,
+        PlanSpine: true, EngagementState: true, Popover: true,
       },
     },
   })
@@ -77,23 +77,23 @@ describe('the assistant in three widths', () => {
     expect(mountPanel('closed').find('.assistant-panel').exists()).toBe(false)
   })
 
-  it('docks as a column beside the page, with the live plan strip', () => {
+  // Docked, the plan lives in the turn's own activity block: the strip that
+  // said the same thing above the thread is gone.
+  it('docks as a column beside the page', () => {
     const wrapper = mountPanel('docked')
 
     expect(wrapper.find('.assistant-panel').classes()).not.toContain('expanded')
     expect(wrapper.find('.chats-column').exists()).toBe(false)
-    expect(wrapper.findComponent({ name: 'PlanStrip' }).exists()).toBe(true)
     // The width is a preference, so the column can be resized.
     expect(wrapper.find('.resize-handle').exists()).toBe(true)
   })
 
-  it('expands to chats, thread and rail, and drops the strip for the rail card', () => {
+  it('expands to chats, thread and rail', () => {
     const wrapper = mountPanel('expanded')
 
     expect(wrapper.find('.assistant-panel').classes()).toContain('expanded')
     expect(wrapper.find('.chats-column').exists()).toBe(true)
     expect(wrapper.find('.rail-column').exists()).toBe(true)
-    expect(wrapper.findComponent({ name: 'PlanStrip' }).exists()).toBe(false)
     // Nothing to resize: it takes the workspace area.
     expect(wrapper.find('.resize-handle').exists()).toBe(false)
   })

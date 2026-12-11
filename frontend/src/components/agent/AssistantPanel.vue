@@ -14,7 +14,6 @@ import ChatList from './ChatList.vue'
 import ConsoleThread from './ConsoleThread.vue'
 import EngagementState from './EngagementState.vue'
 import PlanSpine from './PlanSpine.vue'
-import PlanStrip from './PlanStrip.vue'
 import RunContextCard from './RunContextCard.vue'
 import type { AssistantContextProjection, AssistantRunProjection } from '../../types'
 
@@ -211,7 +210,6 @@ const contextRead = computed(() => {
     </div>
 
     <div class="thread-column">
-      <PlanStrip v-if="!expanded" :workspaceId="workspace.id" />
       <ConsoleThread ref="threadRef" :workspace="workspace">
         <template #head-actions>
           <Button

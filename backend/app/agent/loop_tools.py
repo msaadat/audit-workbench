@@ -27,7 +27,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from .. import planning_delta
+from .. import chat_results, planning_delta
 from ..workspaces import Workspace, WorkspaceError
 from . import actions as action_catalog
 from . import capabilities as audit_capabilities
@@ -550,13 +550,49 @@ def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
                     },
                     "show_results": {
                         "type": "array",
-                        "items": {"type": "string"},
                         "description": (
-                            "result_id of query_table or run_python results to "
-                            "show under your summary as tables or charts the "
-                            "auditor can rerun. Only those that answer the "
-                            "question."
+                            "Results of query_table or run_python to show, as "
+                            "tables or charts the auditor can rerun (code "
+                            "included). Only those that answer the question. "
+                            "Each is shown under your summary unless the "
+                            "summary places it with a fence: ```embed\n"
+                            "result: <result_id>\n```. Never draw a chart in text."
                         ),
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "result_id": {"type": "string"},
+                                "title": {"type": "string"},
+                                "chart": {
+                                    "type": "object",
+                                    "description": (
+                                        "How to draw it, from the result's own "
+                                        "columns. type: hbar (ranked bars with "
+                                        "value labels; label adds columns after "
+                                        "the value), bar, line or lines (over "
+                                        "time), share (parts of a whole), "
+                                        "heatmap (x the columns, row the rows), "
+                                        "range, strip, bridge, pie, or table. "
+                                        "x: the category or date column; y: "
+                                        "the measures. Measures on different "
+                                        "scales are two charts of one result, "
+                                        "not one."
+                                    ),
+                                    "properties": {
+                                        "type": {"type": "string"},
+                                        "x": {"type": "string"},
+                                        "y": {"type": "array", "items": {"type": "string"}},
+                                        "row": {"type": "string"},
+                                        "label": {"type": "array", "items": {"type": "string"}},
+                                        "flag": {"type": "string"},
+                                        "unit": {"type": "string"},
+                                        "log": {"type": "boolean"},
+                                    },
+                                    "required": ["type"],
+                                },
+                            },
+                            "required": ["result_id"],
+                        },
                     },
                 },
                 "required": ["summary"],
@@ -1194,6 +1230,52 @@ class LoopTools:
         answer = self.loop.ask_auditor(question, options)
         return {"question": question, "answer": answer}
 
+    def _shown_results(self, summary: str, requested: object) -> list[dict]:
+        """The results a reply shows, each with a chart its columns can draw.
+
+        A wrong column or an id that is not a result is refused back to the
+        loop with what it could have named, rather than drawn as an empty
+        chart or dropped without a word.
+        """
+
+        results = getattr(self.loop, "_results", {}) or {}
+        shown: list[dict] = []
+        for item in (requested if isinstance(requested, list) else [])[:8]:
+            entry = item if isinstance(item, dict) else {"result_id": item}
+            result_id = str(entry.get("result_id") or "").strip()
+            if not result_id:
+                continue
+            if result_id not in results:
+                raise ToolError(
+                    f"'{result_id}' is not a result of this turn. Results: "
+                    + (", ".join(results) or "none — compute one with query_table or run_python")
+                    + "."
+                )
+            shown.append({
+                "result_id": result_id,
+                **({"title": str(entry["title"])[:120]} if entry.get("title") else {}),
+                **({"chart": self._chart(results[result_id], entry["chart"])} if entry.get("chart") else {}),
+            })
+        for fields in chat_results.embeds(summary):
+            result_id = fields.get("result") or ""
+            if result_id not in results:
+                raise ToolError(
+                    f"The embed names '{result_id}', which is not a result of this turn. "
+                    "Results: " + (", ".join(results) or "none") + "."
+                )
+            placed = sum(1 for other in chat_results.embeds(summary) if other.get("result") == result_id)
+            if sum(1 for entry in shown if entry["result_id"] == result_id) < placed:
+                shown.append({"result_id": result_id})
+        return shown
+
+    @staticmethod
+    def _chart(result: dict, chart: object) -> dict:
+        columns = list(((result.get("frame") or {}).get("columns")) or [])
+        try:
+            return chat_results.chart_spec(chart, columns)
+        except ValueError as error:
+            raise ToolError(f"{result.get('title') or 'That result'}: {error}") from error
+
     def update_plan(self, args: dict) -> dict:
         try:
             steps = execution_plan.write_steps(
@@ -1237,9 +1319,7 @@ class LoopTools:
         citations = [
             item for item in (args.get("citations") or [])[:12] if isinstance(item, dict)
         ]
-        show_results = [
-            str(item) for item in (args.get("show_results") or [])[:8] if str(item or "").strip()
-        ]
+        show_results = self._shown_results(summary, args.get("show_results"))
         self.loop.request_finish(
             summary, suggestions, citations=citations, show_results=show_results,
         )

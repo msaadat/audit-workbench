@@ -3,16 +3,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 
 import { TERMINAL_STATUSES, useAgentRun } from '../../composables/useAgentRun'
-import type { AgentDecision, AssistantApprovalProjection, AssistantChat, AssistantChatMessage, AssistantContextProjection, AssistantInteractionProjection, AssistantMilestoneProjection, AssistantRunProjection, AssistantStep, AssistantSuggestion, AuditDocument, EvidenceRef } from '../../types'
+import type { AgentDecision, AssistantApprovalProjection, AssistantChat, AssistantChatMessage, AssistantInteractionProjection, AssistantMilestoneProjection, AssistantRunProjection, AssistantStep, AssistantSuggestion, AuditDocument, EvidenceRef } from '../../types'
 import EvidenceAnchorDialog from '../EvidenceAnchorDialog.vue'
 import MarkdownView from '../MarkdownView.vue'
 import AgentApprovalCard from './AgentApprovalCard.vue'
 import AgentInteractionCard from './AgentInteractionCard.vue'
 import AgentMilestoneCard from './AgentMilestoneCard.vue'
-import AgentContextCard from './AgentContextCard.vue'
 import AgentThinking from './AgentThinking.vue'
 import ChatArtifactCard from './ChatArtifactCard.vue'
-import ChatRunCard from './ChatRunCard.vue'
+import ChatAnswer from './ChatAnswer.vue'
+import TurnActivity from './TurnActivity.vue'
+import { groupTurns, receiptLine } from './chatTurns'
+import type { ChatTurn } from './chatTurns'
 import { isReplyTurn } from './replyTurn'
 import { plural } from '../../format'
 
@@ -63,29 +65,6 @@ watch(() => props.chat.transcript.length, () => { if (stick.value) scrollBottom(
 
 type TranscriptItem = AssistantChat['transcript'][number]
 function isRun(item: TranscriptItem): item is AssistantRunProjection { return item.type === 'run' }
-function isInteraction(item: TranscriptItem): item is AssistantInteractionProjection { return item.type === 'interaction' }
-function isApproval(item: TranscriptItem): item is AssistantApprovalProjection { return item.type === 'approval' }
-function isMilestone(item: TranscriptItem): item is AssistantMilestoneProjection { return item.type === 'milestone' }
-function isContext(item: TranscriptItem): item is AssistantContextProjection { return item.type === 'context' }
-
-/**
- * A run the steering loop started for itself.
- *
- * The loop's own card is the request; the runs it drove are how it carried the
- * request out. Nesting them says so — otherwise a chat that asked one question
- * shows three unexplained runs that all appeared at once.
- */
-const loopChildIds = computed(() => {
-  const ids = new Set<string>()
-  for (const item of props.chat.transcript) {
-    if (item.type !== 'run') continue
-    for (const child of item.children ?? []) ids.add(child)
-  }
-  return ids
-})
-function isLoopChild(item: AssistantRunProjection): boolean {
-  return loopChildIds.value.has(item.run_id)
-}
 
 /**
  * A milestone that found nothing is a sentence, not a card.
@@ -109,11 +88,18 @@ function isEmptyMilestone(item: AssistantMilestoneProjection): boolean {
   })
 }
 
-/** The one line such a milestone is worth. */
-function emptyMilestoneLine(item: AssistantMilestoneProjection): string {
-  const milestone = item.milestone
-  const subject = milestone.headline.split('—')[0].trim() || milestone.capability
-  return `${subject}: nothing to report.`
+/**
+ * The transcript as turns (`chatTurns.ts`): the message, one activity block,
+ * what is owed and delivered, and the answer.
+ */
+const turns = computed(() => groupTurns(props.chat.transcript, { isReply: asReply, isEmptyMilestone }))
+function turnOf(run: AssistantRunProjection): ChatTurn | null {
+  return turns.value.find(turn => turn.runs.some(item => item.run_id === run.run_id)) ?? null
+}
+/** The working run, where it belongs to this turn's block. */
+function workingIn(turn: ChatTurn): AssistantRunProjection | null {
+  const run = working.value
+  return run && turn.runs.some(item => item.run_id === run.run_id) ? run : null
 }
 // Narrower than the card's notion of "active": a run that is paused, waiting on
 // the auditor, or interrupted is not working, and animating a phase line for it
@@ -273,32 +259,50 @@ function messageTime(value: string) {
       </section>
     </div>
 
-    <template v-for="item in chat.transcript" :key="item.id">
-      <!-- The left rail owns the plan. The transcript shows only the live
-           activity line, durable milestones, attention, and the run receipt. -->
-      <template v-if="isRun(item)">
-        <!-- The opening "here is what I'll do" line is its own transcript
-             entry anchored at the run's start (see `_plan_line_entry` in
-             assistant_chats.py), so it reads as spoken before anything the
-             run went on to do rather than being dragged down beside the
-             finished receipt. A run owned by another chat is context, not
-             this conversation's work: it stays a compact receipt here. -->
-        <div v-if="!asReply(item)" :class="{ 'loop-child': isLoopChild(item) }">
-          <ChatRunCard :workspaceId="workspaceId" :projection="item" :showAttention="item.foreign === true" @changed="emit('changed')" @command="emit('command', $event)" />
+    <section v-for="turn in turns" :key="turn.id" class="turn">
+      <div v-if="turn.message" class="message user" :class="[turn.message.kind, turn.message.state]">
+        <div class="bubble" :title="messageTime(turn.message.created_at)">
+          <i v-if="turn.message.state === 'pending'" class="aw-icon aw-icon-spin aw-icon-loader-circle" />
+          <p>{{ turn.message.content }}</p>
         </div>
+        <Button v-if="turn.message.state === 'failed'" label="Retry" icon="aw-icon aw-icon-refresh-cw" text size="small" @click="emit('retry', turn.message)" />
+      </div>
+
+      <!-- What the turn did, in one block: live while it works, a line once
+           it settles. A turn that only read has none: its steps ride on the
+           reply. -->
+      <TurnActivity
+        v-if="turn.runs.length || turn.activity.length"
+        :workspaceId="workspaceId"
+        :turn="turn"
+        :working="workingIn(turn)"
+        :stream="workingIn(turn) ? liveStream : null"
+        :progress="workingIn(turn) ? liveProgress : null"
+        @changed="emit('changed')"
+        @command="emit('command', $event)"
+      />
+
+      <p v-for="item in turn.receipts" :key="item.id" class="receipt">
+        <i class="aw-icon aw-icon-check" aria-hidden="true" /> {{ receiptLine(item) }}
+      </p>
+      <AgentMilestoneCard v-for="item in turn.milestones" :key="item.id" :milestone="item.milestone" />
+      <template v-for="item in turn.attention" :key="item.id">
+        <AgentInteractionCard v-if="item.type === 'interaction'" :interaction="item.interaction" :busy="actionBusy ?? false" :workspaceId="workspaceId" :runId="item.run_id" @respond="emit('respond', item.run_id, item.interaction, $event)" @feedback="emit('feedback', $event)" />
+        <AgentApprovalCard v-else :approval="item.approval" :busy="actionBusy ?? false" :runId="item.run_id" @decide="emit('decide', item.run_id, item.approval, $event)" @feedback="emit('feedback', $event)" />
       </template>
-      <AgentContextCard v-else-if="isContext(item)" :context="item.context" />
-      <template v-else-if="isMilestone(item)">
-        <p v-if="isEmptyMilestone(item)" class="quiet-line">{{ emptyMilestoneLine(item) }}</p>
-        <AgentMilestoneCard v-else :milestone="item.milestone" />
-      </template>
-      <AgentInteractionCard v-else-if="isInteraction(item)" :interaction="item.interaction" :busy="actionBusy ?? false" :workspaceId="workspaceId" :runId="item.run_id" @respond="emit('respond', item.run_id, item.interaction, $event)" @feedback="emit('feedback', $event)" />
-      <AgentApprovalCard v-else-if="isApproval(item)" :approval="item.approval" :busy="actionBusy ?? false" :runId="item.run_id" @decide="emit('decide', item.run_id, item.approval, $event)" @feedback="emit('feedback', $event)" />
-      <div v-else class="message" :class="[item.role, item.kind, item.state]">
+
+      <div v-for="item in turn.answers" :key="item.id" class="message" :class="[item.role, item.kind, item.state]">
         <div class="bubble" :title="messageTime(item.created_at)">
           <i v-if="item.state === 'pending'" class="aw-icon aw-icon-spin aw-icon-loader-circle" />
           <i v-else-if="item.kind === 'error'" class="aw-icon aw-icon-triangle-alert" />
-          <MarkdownView v-if="item.role === 'assistant' && item.kind === 'text'" class="bubble-markdown" :markdown="item.content" />
+          <ChatAnswer
+            v-if="item.role === 'assistant' && item.kind === 'text'"
+            :workspaceId="workspaceId"
+            :content="item.content"
+            :artifactIds="item.artifact_ids ?? []"
+            :artifacts="chat.artifacts"
+            :documents="documents"
+          />
           <p v-else>{{ item.content }}</p>
         </div>
         <Button v-if="item.state === 'failed' && item.role === 'user'" label="Retry" icon="aw-icon aw-icon-refresh-cw" text size="small" @click="emit('retry', item)" />
@@ -314,11 +318,13 @@ function messageTime(value: string) {
         <div v-if="item.citations?.length" class="citations">
           <Button v-for="citation in item.citations" :key="citation.id" :label="`${documentTitle(citation.source_id)} · p. ${citation.page}`" icon="aw-icon aw-icon-link" size="small" severity="secondary" outlined :disabled="citation.available === false || !documents.some(doc => doc.id === citation.source_id)" @click="openCitation(citation)" />
         </div>
-        <template v-for="artifactId in item.artifact_ids" :key="artifactId">
-          <ChatArtifactCard v-if="chat.artifacts[artifactId]" :workspaceId="workspaceId" :artifact="chat.artifacts[artifactId]" />
+        <template v-if="item.role !== 'assistant' || item.kind !== 'text'">
+          <template v-for="artifactId in item.artifact_ids" :key="artifactId">
+            <ChatArtifactCard v-if="chat.artifacts[artifactId]" :workspaceId="workspaceId" :artifact="chat.artifacts[artifactId]" />
+          </template>
         </template>
       </div>
-    </template>
+    </section>
 
     <!-- Timed from the model call when there is one, so a long provider round
          trip is what the counter actually reflects. -->
@@ -331,7 +337,7 @@ function messageTime(value: string) {
             <small v-if="stepMeta(step)" class="trace-meta aw-figure">{{ stepMeta(step) }}</small>
           </div>
         </div>
-        <MarkdownView v-if="replyText" class="bubble-markdown" :markdown="replyText" />
+        <MarkdownView v-if="replyText" class="bubble-markdown" :markdown="replyText" linkRefs :documents="documents" />
         <AgentThinking
           v-else
           :label="replyTurn.current_activity"
@@ -339,7 +345,7 @@ function messageTime(value: string) {
         />
       </div>
     </div>
-    <div v-else-if="working" class="run-log">
+    <div v-else-if="working && !turnOf(working)" class="run-log">
       <AgentThinking
         :label="working.current_activity"
         :startedAt="working.activity?.model_started_at ?? working.activity?.started_at ?? working.started"
@@ -373,6 +379,11 @@ function messageTime(value: string) {
 <style scoped>
 /* A stage that ran and found nothing, at the size that fact deserves. */
 .quiet-line { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); line-height: 1.5; }
+/* One turn: the message and everything it brought about. */
+.turn { display: flex; flex-direction: column; gap: .65rem; }
+/* A decision already made, at the size of the fact. */
+.receipt { display: flex; gap: .35rem; align-items: baseline; margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.receipt i { color: var(--aw-ok); font-size: var(--aw-text-2xs); }
 
 .transcript{flex:1;min-height:0;overflow:auto;container:thread / inline-size}.transcript-inner{display:flex;flex-direction:column;gap:.65rem;min-height:100%;width:100%;max-width:var(--aw-thread-width,46rem);margin-inline:auto;padding:.8rem .9rem}.empty-state{display:grid;justify-items:center;gap:.55rem;margin:auto;padding:1.5rem;text-align:center}.empty-icon{display:grid;place-items:center;width:3rem;height:3rem;border-radius:var(--aw-radius-surface);background:var(--aw-teal-soft);color:var(--aw-teal);font-size:var(--aw-text-xl)}.empty-state p{margin:0;color:var(--aw-muted);font-size:var(--aw-text-sm)}.empty-section{display:grid;justify-items:center;gap:.35rem;width:100%}.empty-section-title{font-size:var(--aw-text-xs);font-weight:700;color:var(--aw-muted)}.empty-section-note{font-size:var(--aw-text-xs);color:var(--aw-muted)}.shortcuts{display:flex;justify-content:center;flex-wrap:wrap;gap:.4rem}.suggestions{display:grid;gap:.35rem;width:100%;max-width:20rem}.suggestion{display:grid;gap:.1rem;padding:.5rem .6rem;border:1px solid var(--aw-border);border-radius:var(--aw-radius-control);background:var(--aw-panel);text-align:left;cursor:pointer;color:inherit}.suggestion:hover{border-color:var(--aw-teal);background:var(--aw-teal-soft)}.suggestion strong{font-size:var(--aw-text-sm);font-weight:500}.suggestion small{font-size:var(--aw-text-xs);color:var(--aw-muted)}.message{max-width:92%}.message.user{align-self:flex-end}.message.assistant{align-self:flex-start}.bubble{position:relative;display:flex;align-items:center;gap:.4rem;padding:.55rem .7rem;border-radius:var(--aw-radius-surface);font-size:var(--aw-text-sm);line-height:1.4}.message.user .bubble{background:var(--aw-teal);color:white;border-bottom-right-radius:3px}.message.assistant .bubble{padding:0;background:transparent;border-radius:0}.message.user.clarification .bubble{background:var(--aw-warn-soft);border:1px solid var(--aw-warn-line);color:inherit}.message.user.error .bubble,.message.user.failed .bubble{background:var(--aw-danger-soft);color:var(--aw-danger)}.bubble p{margin:0;white-space:pre-wrap}.bubble-markdown{min-width:0;font-size:var(--aw-text-sm)}.bubble-markdown :deep(> :first-child){margin-top:0}.bubble-markdown :deep(> :last-child){margin-bottom:0}.bubble-markdown :deep(h1){font-size:var(--aw-text-md);margin:.5rem 0 .3rem}.bubble-markdown :deep(h2){font-size:var(--aw-text-base);margin:.5rem 0 .25rem}.bubble-markdown :deep(h3),.bubble-markdown :deep(h4){font-size:var(--aw-text-sm);margin:.45rem 0 .2rem}.bubble-markdown :deep(table){font-size:var(--aw-text-xs);margin:.45rem 0}.bubble-markdown :deep(th),.bubble-markdown :deep(td){padding:.3rem .4rem}.bubble.typing{padding:.5rem .7rem;background:transparent}
 .empty-state p{max-width:30rem}

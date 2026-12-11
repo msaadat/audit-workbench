@@ -158,6 +158,16 @@ onMounted(async () => {
   }
 })
 
+// Mid-run ticks arrive in bursts (a stage settling emits a dozen events);
+// one transcript fetch per burst is enough to keep the thread current.
+let transcriptTimer: number | undefined
+function scheduleTranscriptRefresh() {
+  if (transcriptTimer !== undefined) return
+  transcriptTimer = window.setTimeout(() => {
+    transcriptTimer = undefined
+    void chats.refreshTranscript({ includeSuggestions: false })
+  }, 400)
+}
 // Status transitions refresh suggestions and the chat list; mid-run activity
 // ticks only refresh the open transcript without recomputing 34-capability
 // readiness or re-scanning every chat in the workspace.
@@ -178,7 +188,7 @@ watch(() => [
   agent.state.run?.messages?.length ?? 0,
 ].join(':'), () => {
   if (!opened || !chats.state.activeChatId) return
-  if (runActive.value) void chats.refreshTranscript({ includeSuggestions: false })
+  if (runActive.value) scheduleTranscriptRefresh()
   else void chats.refresh()
 })
 
@@ -186,14 +196,27 @@ watch(() => [
 // and which documents can be attached, both move on any durable change — an
 // import from the shell most of all, which brings the first sources the
 // suggestions are gated on.
-const unsubscribeInvalidated = agent.onWorkspaceInvalidated(() => {
+//
+// A run commits unit by unit, and each commit invalidates the workspace: the
+// full chat, the chat list, the documents and the mentions were all fetched
+// again for every one. While a run works, the transcript refresh above keeps
+// the thread current; the rest waits for the run to settle and runs once.
+let invalidatedWhileActive = false
+function refreshWorkspaceViews() {
+  invalidatedWhileActive = false
   if (chats.state.activeChatId) void chats.refresh()
   void loadDocuments()
   void loadMentions()
+}
+const unsubscribeInvalidated = agent.onWorkspaceInvalidated(() => {
+  if (runActive.value) invalidatedWhileActive = true
+  else refreshWorkspaceViews()
 })
+watch(runActive, active => { if (!active && invalidatedWhileActive) refreshWorkspaceViews() })
 onUnmounted(() => {
   unsubscribeInvalidated()
   if (mentionQueryTimer) window.clearTimeout(mentionQueryTimer)
+  if (transcriptTimer !== undefined) window.clearTimeout(transcriptTimer)
 })
 
 async function loadDocuments() {
@@ -211,6 +234,7 @@ async function loadMentions() {
 }
 function searchMentions(query: string) {
   if (mentionQueryTimer) window.clearTimeout(mentionQueryTimer)
+  if (transcriptTimer !== undefined) window.clearTimeout(transcriptTimer)
   const trimmed = query.trim()
   const seq = ++mentionSearchSeq
   if (!trimmed) {

@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import time
 
-from .. import chat_conversation, llm, web_research
+from .. import chat_conversation, chat_results, llm, web_research
 from ..workspaces import Workspace, WorkspaceError, write_json_atomic
 from . import loop_tools, narration, prompts, store
 from ..assistant_tools import ReadToolSession, loop_tool_schemas
@@ -56,7 +56,7 @@ OMITTED_SUMMARY_CHARS = 200
 #: An Ask turn's own tools: it reads and answers, and nothing else.
 READ_ONLY_OWN_TOOLS = frozenset({"finish"})
 #: Tables and charts one reply may carry.
-MAX_SHOWN_RESULTS = 4
+MAX_SHOWN_RESULTS = 6
 
 
 class ConversationStore:
@@ -147,6 +147,15 @@ def bounded_conversation(messages: list[dict], cap: int = MAX_CONVERSATION_CHARS
         if len(json.dumps(trimmed, default=str)) <= cap:
             break
     return trimmed
+
+
+def _take(placed: list[tuple[str, str]], result_id: str) -> str | None:
+    """The next artifact a result became, consumed so a second fence gets the next."""
+    for index, (shown_id, artifact_id) in enumerate(placed):
+        if shown_id == result_id:
+            del placed[index]
+            return artifact_id
+    return None
 
 
 class AgentLoop(BaseRunner):
@@ -877,7 +886,7 @@ class AgentLoop(BaseRunner):
 
     def request_finish(
         self, summary: str, suggestions: list[dict], *,
-        citations: list[dict] | None = None, show_results: list[str] | None = None,
+        citations: list[dict] | None = None, show_results: list[dict] | None = None,
     ) -> None:
         self._finish = {
             "summary": summary, "suggestions": list(suggestions),
@@ -906,6 +915,13 @@ class AgentLoop(BaseRunner):
         if suggestions:
             self.run["suggestions"] = suggestions
         summary = str(finish.get("summary") or "").strip()
+        attachments = self._reply_attachments(finish)
+        placed = list(attachments.pop("placed", []))
+        # Each fence names the artifact its result became; one this reply
+        # could not keep (or a turn outside a chat) is dropped, not printed.
+        summary = chat_results.rewrite_embeds(
+            summary, lambda result_id: _take(placed, result_id)
+        )
         account = self._committed_account()
         if account:
             # The model's prose, then the ledger's own account of what the runs
@@ -915,10 +931,7 @@ class AgentLoop(BaseRunner):
             # does, and it is not written by the thing being checked.
             self.run["committed_account"] = account["items"]
             summary = f"{summary}\n\n{account['text']}" if summary else account["text"]
-        self._close(
-            self._terminal_status(), note=summary,
-            attachments=self._reply_attachments(finish),
-        )
+        self._close(self._terminal_status(), note=summary, attachments=attachments)
 
     def _reply_attachments(self, finish: dict) -> dict:
         """The tables, charts and citations a chat turn's reply carries.
@@ -934,15 +947,28 @@ class AgentLoop(BaseRunner):
         try:
             from .. import documents
 
+            entries = [
+                entry if isinstance(entry, dict) else {"result_id": str(entry)}
+                for entry in finish.get("show_results") or []
+            ]
+            entries = [entry for entry in entries if entry["result_id"] in self._results]
+            entries = entries[:MAX_SHOWN_RESULTS]
             chosen = [
-                self._results[str(item)]
-                for item in dict.fromkeys(finish.get("show_results") or [])
-                if str(item) in self._results
-            ][:MAX_SHOWN_RESULTS]
+                {
+                    **self._results[entry["result_id"]],
+                    **({"title": entry["title"]} if entry.get("title") else {}),
+                    **({"viz": entry["chart"]} if entry.get("chart") else {}),
+                }
+                for entry in entries
+            ]
             if chosen:
-                out["artifact_ids"] = chat_conversation.write_artifacts(
+                ids = chat_conversation.write_artifacts(
                     self.ws, str(self.run["chat_id"]), f"run:{self.run['id']}", chosen,
                 )
+                out["artifact_ids"] = ids
+                out["placed"] = [
+                    (entry["result_id"], artifact_id) for entry, artifact_id in zip(entries, ids, strict=True)
+                ]
             citations = documents.chat_citations(self.ws, finish.get("citations") or [])
             if citations:
                 out["citations"] = citations

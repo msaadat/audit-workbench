@@ -80,6 +80,10 @@ How to work:
   the validator's errors in plain terms. If work is blocked or needs a person,
   ask_auditor when the answer would change what you do, otherwise finish and
   name the blocker.
+- Asked for a chart or table, compute it with query_table or run_python and
+  show it with finish's show_results, choosing the chart (hbar ranks
+  categories, line shows time); place it in your summary with an embed fence
+  where it belongs. Never draw a chart in text.
 - For work of three or more steps, keep the auditor's checklist with
   update_plan: send it with your first reads, mark a step in_progress before
   starting its work, and completed when it is done. A question needs none.

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
+import { workspaceRoute } from '../composables/useWorkspaceNavigation'
+import { linkRefsInHtml, refTarget } from './agent/refLinks'
+import type { LinkableDocument } from './agent/refLinks'
 import { markdownToHtml } from './ui/markdownHtml'
 import type { DocumentOptions } from './ui/markdownHtml'
 
@@ -14,15 +18,44 @@ import type { DocumentOptions } from './ui/markdownHtml'
  * the Markdown's shape asks for them. Off, it is the plain rendering chat,
  * notes and narratives use, and none of the document styles below apply.
  */
-const props = defineProps<{ markdown: string; document?: DocumentOptions | boolean }>()
+const props = defineProps<{
+  markdown: string
+  document?: DocumentOptions | boolean
+  /**
+   * Make the refs and file names the text mentions into links to their pages
+   * (`agent/refLinks.ts`). Only inside a workspace, where there is a router.
+   */
+  linkRefs?: boolean
+  documents?: LinkableDocument[]
+}>()
+
+const router = props.linkRefs ? useRouter() : null
+const route = props.linkRefs ? useRoute() : null
 
 const options = computed(() => props.document
   ? { document: props.document === true ? {} : props.document }
   : {})
-const html = computed(() => markdownToHtml(props.markdown, options.value))
+const html = computed(() => {
+  const rendered = markdownToHtml(props.markdown, options.value)
+  const workspaceId = String(route?.params?.id ?? '')
+  if (!router || !workspaceId) return rendered
+  const documents = props.documents ?? []
+  return linkRefsInHtml(rendered, token => {
+    const target = refTarget(token, documents)
+    return target ? router.resolve(workspaceRoute(workspaceId, target.destination, target.state)).href : null
+  }, documents)
+})
+
+/** A ref opens in the app, not as a page load; a modified click is the browser's. */
+function onClick(event: MouseEvent) {
+  const link = (event.target as HTMLElement | null)?.closest?.('a.ref-link')
+  if (!link || !router || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return
+  event.preventDefault()
+  void router.push(link.getAttribute('href') ?? '/')
+}
 </script>
 
-<template><div :class="['markdown-view', { doc: Boolean(document) }]" v-html="html" /></template>
+<template><div :class="['markdown-view', { doc: Boolean(document) }]" @click="onClick" v-html="html" /></template>
 
 <style scoped>
 .markdown-view { line-height: 1.55; overflow-wrap: anywhere; }
@@ -45,6 +78,9 @@ const html = computed(() => markdownToHtml(props.markdown, options.value))
 .markdown-view :deep(del) { color: var(--aw-ink-soft); }
 .markdown-view :deep(img) { max-width: 100%; height: auto; }
 .markdown-view :deep(a) { color: var(--aw-teal, var(--aw-teal)); text-decoration: underline; text-underline-offset: 2px; }
+/* A ref the agent named: a link, but quieter than prose links. */
+.markdown-view :deep(a.ref-link) { text-decoration-style: dotted; }
+.markdown-view :deep(code:has(> a.ref-link)) { padding: 0; background: none; }
 .markdown-view :deep(.table-scroll) { margin: 0.75rem 0; overflow-x: auto; }
 .markdown-view :deep(table) { width: 100%; border-collapse: collapse; font-size: var(--aw-text-sm); }
 .markdown-view:not(.doc) :deep(th), .markdown-view:not(.doc) :deep(td) { padding: 0.45rem 0.55rem; border: 1px solid var(--aw-border, var(--aw-border)); text-align: left; vertical-align: top; }
