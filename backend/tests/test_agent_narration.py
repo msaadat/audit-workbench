@@ -542,12 +542,13 @@ def test_chat_projects_durable_milestones_as_transcript_items(workspace_with_dat
     assert milestones[0]["milestone"]["headline"] == "Data analysis complete"
 
 
-def test_a_milestone_is_read_before_the_handoff_it_shares_a_timestamp_with(
+def test_a_milestone_and_the_handoff_it_shares_a_timestamp_with_are_one_turn(
     workspace_with_data,
 ):
     # Both are written in one breath, so they land in the same millisecond far
-    # more often than not. The result has to come before the sentence pointing
-    # at what is next, whichever way the clock rounds.
+    # more often than not. Which sorts first no longer matters — the client
+    # draws a turn's milestones above its answer (`agent/chatTurns.ts`) — but
+    # both must belong to the run's turn, in the same order every time.
     ws = workspace_with_data
     chat = assistant_chats.create_chat(ws)
     run = store.new_command_run(
@@ -570,9 +571,12 @@ def test_a_milestone_is_read_before_the_handoff_it_shares_a_timestamp_with(
     }]
     store.save_run(ws, run)
 
-    transcript = assistant_chats.get_chat(ws, chat["id"])["transcript"]
-    kinds = [item["type"] for item in transcript if item.get("derived")]
-    assert kinds.index("milestone") < kinds.index("message")
+    first = assistant_chats.get_chat(ws, chat["id"])["transcript"]
+    derived = [item for item in first if item.get("derived")]
+    assert {item["type"] for item in derived} >= {"milestone", "message"}
+    assert len({item.get("turn_id") for item in derived}) == 1
+    again = assistant_chats.get_chat(ws, chat["id"])["transcript"]
+    assert [item["id"] for item in again] == [item["id"] for item in first]
 
 
 def test_a_finished_transcript_leaves_out_lines_runs_no_longer_say(workspace_with_data):

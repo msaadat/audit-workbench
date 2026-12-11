@@ -952,6 +952,14 @@ frontend/src/
   and its document is named in `unread_documents`, next to the
   `missing_fields` a record does not state.
 - Chat messages can start new runs or queue commands onto the active run.
+- "What's next" under a chat's last answer is at most three cards
+  (`assistant_chats._chat_suggestions`), in the order a person should take
+  them: what they owe a sign-off (`sign_off.queue`, one card per act, opening
+  the review page — no request can sign off), the agent's own offers from its
+  last finished turn while no message has been typed since, then what
+  readiness says is missing. The workflow shortcuts (Full audit, Planning, …)
+  are starters for an empty chat only, and a stage waiting on review
+  (`review_required`) counts as done for them.
 - Assistant artifacts are revisioned and rerunnable; editable Python artifacts
   are re-executed locally through the sandbox.
 

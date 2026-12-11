@@ -1462,6 +1462,9 @@ def readiness_outcomes() -> tuple[str, ...]:
     return tuple(dict.fromkeys(outcomes))
 
 
+_DONE_STATES = frozenset({"satisfied", "review_required"})
+
+
 def guided_workflows(state: dict[str, dict] | None) -> list[dict]:
     """Return only guided workflows that still have useful work to do.
 
@@ -1471,8 +1474,10 @@ def guided_workflows(state: dict[str, dict] | None) -> list[dict]:
     workflows: list[dict] = []
     for workflow in _GUIDED_WORKFLOWS:
         outcomes = tuple(workflow["outcomes"])
+        # Done, or done and waiting on a person: either way the shortcut
+        # would only run again what has already run.
         if state is not None and all(
-            (state.get(outcome) or {}).get("state") == "satisfied"
+            (state.get(outcome) or {}).get("state") in _DONE_STATES
             for outcome in outcomes
         ):
             continue

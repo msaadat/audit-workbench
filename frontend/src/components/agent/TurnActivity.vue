@@ -104,7 +104,9 @@ const summary = computed(() => {
   const parts = [run?.status_label || (run?.status ?? '').replaceAll('_', ' ') || 'Done']
   // From the projection alone: the plan is fetched only once the block is
   // open, and a line that changed as it opened would read as a different turn.
-  if (props.turn.runs.length > 1) parts.push(plural(props.turn.runs.length, 'run'))
+  const planned = run?.plan_steps
+  if (planned?.count) parts.push(plural(planned.count, planned.source === 'agent' ? 'step' : 'stage'))
+  else if (props.turn.runs.length > 1) parts.push(plural(props.turn.runs.length, 'run'))
   if (duration.value) parts.push(duration.value)
   if (reads.value) parts.push(`${plural(reads.value, 'source')} read`)
   return parts.join(' · ')
@@ -125,8 +127,10 @@ const icon = computed(() => active.value
     </button>
 
     <div v-if="open" class="body">
+      <!-- The bar already says what it is doing; this adds only what the bar
+           cannot: the text streaming in, and progress through a batch. -->
       <AgentThinking
-        v-if="working"
+        v-if="working && (stream || progress?.length)"
         inline
         :label="working.current_activity"
         :startedAt="working.activity?.model_started_at ?? working.activity?.started_at ?? working.started"

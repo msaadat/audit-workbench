@@ -118,6 +118,23 @@ function findingsFor(rollups: FindingRollups | undefined, id: string) {
   return rollups?.by_rcm[id] ?? []
 }
 
+/**
+ * An adverse row a finding could be drafted for.
+ *
+ * Findings are drafted from failed tests (and from a risk with no control), so
+ * a row concluded *partially effective* only because of an evidence ceiling — a
+ * requirement no test names, an item left unresolved — has nothing to draft
+ * from: every test passed. The Evidence limited filter owns that row; counting
+ * it here offered a "Draft finding" that could only finish with nothing done.
+ * A finding written against it anyway still counts as covering it.
+ */
+function owesFinding(row: RcmRow, rollups: FindingRollups | undefined): boolean {
+  const conclusion = conclusionOf(row)
+  if (!ADVERSE.has(conclusion)) return false
+  if (conclusion !== 'partially_effective') return true
+  return Boolean(row.execution_rollup.exceptions) || findingsFor(rollups, row.id).length > 0
+}
+
 function tally(
   rows: RcmRow[],
   findingRollups?: FindingRollups,
@@ -180,7 +197,7 @@ function tally(
 
     const rowFindings = findingsFor(findingRollups, row.id)
     for (const finding of rowFindings) seenFindings.set(finding.id, finding.severity)
-    if (ADVERSE.has(conclusion)) {
+    if (owesFinding(row, findingRollups)) {
       counts.adverse += 1
       if (rowFindings.length) counts.adverseCovered += 1
     }
@@ -581,7 +598,7 @@ export function filterRows(
       case 'not_applicable': return conclusion === 'not_applicable'
       case 'no_conclusion': return !CONCLUDED.has(conclusion)
       case 'missing_finding':
-        return ADVERSE.has(conclusion) && !findingsFor(findingRollups, row.id).length
+        return owesFinding(row, findingRollups) && !findingsFor(findingRollups, row.id).length
       case 'has_finding': return findingsFor(findingRollups, row.id).length > 0
       case 'agent_concluded': return agentRows.has(row.id)
       case 'evidence_limit': return Boolean(rollup.evidence_ceiling)

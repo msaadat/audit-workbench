@@ -15,8 +15,8 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import assistant, chat_conversation, doc_tests, engagement_progress, llm, planning_delta
-from .agent import commands, narration, routing, runner, store
+from . import assistant, chat_conversation, doc_tests, engagement_progress, llm, planning_delta, sign_off
+from .agent import commands, execution_plan, narration, routing, runner, store
 from .agent import workflow as agent_workflow
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
 
@@ -26,20 +26,6 @@ CHAT_SCHEMA_VERSION = 1
 # in-process marker cannot be seen from other workers); older ones are
 # recovered as failed.
 PENDING_RECOVERY_GRACE_SECONDS = 15 * 60
-# Derived transcript items carry no chat ordinal; they sort after every chat
-# message that shares their timestamp.
-DERIVED_ORDINAL = 1e12
-# A milestone and the handoff line the agent says about it are written in the
-# same breath, so they routinely share a timestamp to the millisecond. The
-# result belongs above the sentence that points at what comes next, and leaving
-# that to the id tiebreak decided it alphabetically — "message" before
-# "milestone" — which is backwards, and only stable by accident.
-MILESTONE_ORDINAL = DERIVED_ORDINAL - 1
-# The run card is a receipt, not a bulletin posted the moment the run starts:
-# it belongs after everything the run has said or asked about so far, not
-# pinned to the message that launched it. Larger than the default derived
-# ordinal so it sorts after a plain message sharing its chased timestamp.
-RUN_CARD_ORDINAL = DERIVED_ORDINAL + 1
 # Lines runs no longer say, still on the records of runs that said them: the
 # slow-call heartbeat, the stage handoff, and the context note built from preset
 # source ids. Each was present tense about a moment that has passed, so a
@@ -1810,9 +1796,10 @@ def _run_card_anchor(run: dict, fallback_created_at: object) -> str:
     The card is a receipt of where the run currently stands, not a bulletin
     posted at launch. A run that keeps talking — a context note, a repair, its
     eventual close — must not leave that receipt stranded next to the message
-    that started it while the conversation visibly continues below. Paired
-    with ``RUN_CARD_ORDINAL``, which is what actually wins the tie once the
-    anchor lands on the same timestamp as the turn it chased.
+    that started it while the conversation visibly continues below. The
+    anchor is also what places a steered run in its latest turn
+    (``_assign_turns`` picks the last feeding message at or before it), so the
+    live activity block sits under the message the auditor sent last.
     """
     latest = str(fallback_created_at or "")
     for message in run.get("messages") or []:
@@ -1909,7 +1896,7 @@ def _plan_line_entry(run_id: str, plan_line: str, run: dict, fallback_created_at
 #: A finished loop's own offers come first, then deterministic readiness. The
 #: loop just did the work and knows what it left; readiness knows what the
 #: engagement needs next. Both, in that order, and no more than this many.
-MAX_CHAT_SUGGESTIONS = 5
+MAX_CHAT_SUGGESTIONS = 3
 
 
 def _loop_suggestions(run: dict) -> list[dict]:
@@ -2094,12 +2081,35 @@ def _plan_chat_suggestions(
 
 
 def _chat_suggestions(
-    workspace: Workspace, workflow_state: dict | None, linked_runs: dict[str, dict]
+    workspace: Workspace,
+    workflow_state: dict | None,
+    linked_runs: dict[str, dict],
+    record: dict | None = None,
 ) -> list[dict]:
+    """What to do next, under the chat's last answer: at most three cards.
+
+    In the order a person should take them. What they owe comes first — the
+    review queue's acts, which are concrete and cannot go stale, since a
+    signed-off record leaves the queue. Then what the agent offered when it
+    last finished, but only while that is still the newest turn: an offer
+    from three messages ago reads as the agent's current advice. Then what
+    the engagement is actually missing. A fixed menu of workflows offered the
+    same buttons whatever had been done, and kept "Full audit" on offer for an
+    audit already finished and only waiting on its review.
+    """
+
     if getattr(workspace, "kind", "audit") == "audit_plan":
         return _plan_chat_suggestions(workspace, linked_runs)
     newest = sorted(
         linked_runs.values(), key=lambda item: str(item.get("created") or ""), reverse=True
+    )
+    last_typed = max(
+        (
+            str(item.get("created_at") or "")
+            for item in (record or {}).get("messages") or []
+            if item.get("role") == "user"
+        ),
+        default="",
     )
     latest_loop = next(
         (
@@ -2109,7 +2119,9 @@ def _chat_suggestions(
         ),
         None,
     )
-    suggestions = _loop_suggestions(latest_loop or {})
+    current_loop = latest_loop if latest_loop and str(latest_loop.get("created") or "") >= last_typed else None
+    suggestions = _owed_suggestions(workspace)
+    suggestions.extend(_loop_suggestions(current_loop or {}))
     suggestions.extend(_review_suggestion(newest))
     suggestions.extend(_assessment_suggestion(workspace))
     seen = {item["label"] for item in suggestions}
@@ -2119,6 +2131,54 @@ def _chat_suggestions(
         suggestions.append(item)
         seen.add(item["label"])
     return suggestions[:MAX_CHAT_SUGGESTIONS]
+
+
+#: The review queue's acts as the thing a person does, and what it is done to.
+_OWED_ACTS: dict[str, tuple[str, str, str]] = {
+    "finding": ("Confirm", "finding", "findings"),
+    "rcm_matrix": ("Review", "matrix", "matrices"),
+    "cycle_ruleset": ("Approve", "cycle ruleset", "cycle rulesets"),
+    "file": ("Sign off", "file", "files"),
+    "skill": ("Accept", "skill", "skills"),
+}
+MAX_OWED_SUGGESTIONS = 2
+
+
+def _owed_suggestions(workspace: Workspace) -> list[dict]:
+    """The review queue, one card per act: what a person still owes a sign-off.
+
+    Opens the review page rather than asking the agent: no action signs off,
+    so the only useful thing the card can do is take the auditor there.
+    """
+
+    try:
+        queue = sign_off.queue(workspace)
+    except Exception:
+        # A suggestion strip must never be the reason a chat fails to load.
+        return []
+    cards: list[dict] = []
+    for group in queue.get("groups") or []:
+        verb, one, many = _OWED_ACTS.get(str(group.get("kind")), ("Review", "item", "items"))
+        count = int(group.get("count") or 0)
+        items = list(group.get("items") or [])
+        if not count or not items:
+            continue
+        moved = sum(1 for item in items if item.get("state") == "changed_since")
+        titles = [str(item.get("title") or item.get("id")) for item in items[:2]]
+        named = "; ".join(titles) + (f" and {count - len(titles)} more" if count > len(titles) else "")
+        cards.append({
+            "capability": "",
+            "requested_outcomes": [],
+            "target_refs": [],
+            "label": f"{verb} {count} {one if count == 1 else many}",
+            "command": "",
+            "reason": (f"{moved} changed since signed off · " if moved else "") + named,
+            "source": "review",
+            "destination": "review",
+        })
+        if len(cards) >= MAX_OWED_SUGGESTIONS:
+            break
+    return cards
 
 
 #: Statuses a chat agent's turn can end in and still read as a plain reply.
@@ -2180,6 +2240,9 @@ def _run_projection(run: dict) -> dict:
         # the loop's, so the auditor reads one request rather than a pile of
         # unexplained runs that appeared at the same time.
         "children": list(run.get("children") or []),
+        # The folded turn line's "3 stages": the plan itself is fetched only
+        # when the turn's block is opened.
+        "plan_steps": execution_plan.step_count(run),
         "suggestions": list(run.get("suggestions") or []),
         "tool_trace": _visible_trace(run),
         "conversational": conversational,
@@ -2283,7 +2346,6 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
             transcript.append(dict(
                 launched,
                 created_at=_run_card_anchor(launched_run, item.get("created_at")),
-                ordinal=RUN_CARD_ORDINAL,
                 source_message_id=item["id"],
             ))
             if launched.get("plan_line") and launched_id not in plan_line_seen:
@@ -2357,7 +2419,6 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
                     "started": None, "finished": None, "duration_ms": None,
                     "activity": None, "next_outcomes": [], "error": None,
                     "created_at": item.get("created_at"),
-                    "ordinal": float(item.get("ordinal") or 0) + 0.5,
                     "source_message_id": item["id"],
                 })
                 transcript.append(parent)
@@ -2365,7 +2426,7 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
                 pass
         elif run_id and run_id in by_run:
             anchor = _run_card_anchor(linked_runs.get(run_id) or {}, item.get("created_at"))
-            card = dict(by_run[run_id], created_at=anchor, ordinal=RUN_CARD_ORDINAL, source_message_id=item["id"])
+            card = dict(by_run[run_id], created_at=anchor, source_message_id=item["id"])
             transcript.append(card)
             if card.get("plan_line") and run_id not in plan_line_seen:
                 plan_line_seen.add(run_id)
@@ -2386,7 +2447,6 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
         transcript.append(dict(
             item,
             created_at=_run_card_anchor(linked_runs.get(run_id) or {}, item.get("created_at")),
-            ordinal=RUN_CARD_ORDINAL,
         ))
         if item.get("plan_line") and run_id not in plan_line_seen:
             plan_line_seen.add(run_id)
@@ -2452,7 +2512,6 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
                 "derived": True,
                 "run_id": run["id"],
                 "created_at": item.get("created_at") or run.get("created"),
-                "ordinal": MILESTONE_ORDINAL,
                 "milestone": dict(item),
             })
         for interaction in run.get("interactions") or []:
@@ -2471,18 +2530,17 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
     turn_position = {turn["id"]: index for index, turn in enumerate(turns)}
     # Turn first, so a run's later output never lands inside a later turn
     # because its clock happened to pass that turn's message. Within a turn:
-    # the message that opened it, then time. A run's card sorts by
-    # RUN_CARD_ORDINAL at its chased timestamp (see _run_card_anchor); a
-    # still-queued placeholder keeps the fractional anchor (source ordinal +
-    # 0.5) it needs to sit right under the message that queued it; derived
-    # items without an ordinal sort after every chat message sharing their
-    # timestamp — all of this floating-point precision would be destroyed by
-    # an int() truncation.
+    # the message that opened it, then time, the chat's own messages before
+    # what runs derived at the same instant. Nothing finer is needed: the
+    # client draws a turn by kind (its activity block, decisions, milestones,
+    # answer), not as one timeline, so which of two derived items sharing a
+    # millisecond comes first no longer decides where anything is drawn.
     transcript.sort(key=lambda item: (
         turn_position.get(item.get("turn_id"), -1),
         0 if item.get("id") == item.get("turn_id") else 1,
         str(item.get("created_at") or ""),
-        float(item.get("ordinal") if item.get("ordinal") is not None else DERIVED_ORDINAL),
+        1 if item.get("derived") else 0,
+        float(item.get("ordinal") or 0),
         str(item.get("id") or ""),
     ))
 
@@ -2508,8 +2566,13 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
             except Exception:
                 # Recommendation UI must not make an otherwise durable chat unreadable.
                 workflow_state = None
-            suggestions = _chat_suggestions(workspace, workflow_state, linked_runs)
-            guided_workflows = narration.guided_workflows(workflow_state)
+            suggestions = _chat_suggestions(workspace, workflow_state, linked_runs, record)
+            # Starters for an empty chat. Once a conversation is under way the
+            # composer's commands and the agent cover them, and the cards
+            # above say what is actually next.
+            guided_workflows = (
+                [] if record.get("messages") else narration.guided_workflows(workflow_state)
+            )
 
     result = dict(record)
     result.update({

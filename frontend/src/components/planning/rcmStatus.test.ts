@@ -179,6 +179,35 @@ describe('findings lane', () => {
     ])
   })
 
+  it('does not ask for a finding on a partial conclusion that rests only on an evidence limit', () => {
+    const rows = [
+      row('R2', { control_conclusion: 'ineffective', test_rollups: [test({ test_id: 'T2' })] }),
+      row('R8', {
+        control_conclusion: 'partially_effective',
+        evidence_ceiling: 'No executed test names the subject of 1 control requirement: receipt_status.',
+        test_rollups: [test({ test_id: 'T8' })],
+      }),
+    ]
+    const status = rcmStatus(rows, rollups)
+    const lane = lanes(status).findings
+
+    // R8 passed every test: there is nothing to draft, so it is not owed.
+    expect(lane.state).toBe('done')
+    expect(lane.actions).toEqual([])
+    expect(filterRows(rows, 'missing_finding', rollups).map(item => item.id)).toEqual([])
+    // It stays reachable through the evidence filter.
+    expect(filterRows(rows, 'evidence_limit', rollups).map(item => item.id)).toEqual(['R8'])
+  })
+
+  it('still asks for a finding on a partial conclusion that has exceptions', () => {
+    const rows = [
+      row('R9', { control_conclusion: 'partially_effective', exceptions: 2, test_rollups: [test({ test_id: 'T9' })] }),
+    ]
+    const lane = lanes(rcmStatus(rows, rollups)).findings
+    expect(lane.state).toBe('alarm')
+    expect(lane.actions[0]).toMatchObject({ key: 'draft_findings', label: 'Draft 1 finding' })
+  })
+
   it('says nothing is owed before any conclusion is adverse', () => {
     const lane = lanes(rcmStatus([row('R1', { control_conclusion: 'effective' })])).findings
     expect(lane.state).toBe('idle')

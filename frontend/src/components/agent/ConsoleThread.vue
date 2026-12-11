@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
@@ -17,6 +17,7 @@ import ChatComposer from './ChatComposer.vue'
 import ChatTranscript from './ChatTranscript.vue'
 import DocumentContextPicker from './DocumentContextPicker.vue'
 import { workspaceContextKey } from '../../composables/useWorkspaceContext'
+import { workspaceRoute } from '../../composables/useWorkspaceNavigation'
 
 /**
  * The assistant thread, independent of the frame around it. `AssistantPanel`
@@ -202,9 +203,9 @@ watch(() => [
 // again for every one. While a run works, the transcript refresh above keeps
 // the thread current; the rest waits for the run to settle and runs once.
 let invalidatedWhileActive = false
-function refreshWorkspaceViews() {
+function refreshWorkspaceViews({ chat = true } = {}) {
   invalidatedWhileActive = false
-  if (chats.state.activeChatId) void chats.refresh()
+  if (chat && chats.state.activeChatId) void chats.refresh()
   void loadDocuments()
   void loadMentions()
 }
@@ -212,7 +213,9 @@ const unsubscribeInvalidated = agent.onWorkspaceInvalidated(() => {
   if (runActive.value) invalidatedWhileActive = true
   else refreshWorkspaceViews()
 })
-watch(runActive, active => { if (!active && invalidatedWhileActive) refreshWorkspaceViews() })
+// The run's settling already refreshes the chat (the status watch above);
+// what waited is the rest.
+watch(runActive, active => { if (!active && invalidatedWhileActive) refreshWorkspaceViews({ chat: false }) })
 onUnmounted(() => {
   unsubscribeInvalidated()
   if (mentionQueryTimer) window.clearTimeout(mentionQueryTimer)
@@ -285,7 +288,14 @@ function stopAction() {
   }
   stopRun()
 }
+const router = useRouter()
 function nextStep(suggestion: AssistantSuggestion) {
+  // A sign-off is a person's act and no request can make it: the card opens
+  // the page where it is made.
+  if (suggestion.destination) {
+    void router.push(workspaceRoute(props.workspace.id, suggestion.destination, {}))
+    return
+  }
   // An offer the agent left as a question goes back as a question: it has no
   // outcomes to run, and forcing it through 'act' would ask the workspace to
   // change when the auditor asked to be told something.

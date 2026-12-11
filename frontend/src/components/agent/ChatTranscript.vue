@@ -244,8 +244,8 @@ function messageTime(value: string) {
       <p>Ask a question or pick a next step.</p>
       <section class="empty-section">
         <div v-if="chat.suggestions?.length" class="suggestions">
-          <button v-for="item in chat.suggestions" :key="item.capability || item.label" class="suggestion" @click="emit('suggestion', item)">
-            <strong>{{ item.label }}</strong>
+          <button v-for="item in chat.suggestions" :key="item.capability || item.label" class="suggestion" :class="{ owed: item.source === 'review' }" @click="emit('suggestion', item)">
+            <strong><i v-if="item.source === 'review'" class="aw-icon aw-icon-clipboard-check" aria-hidden="true" /> {{ item.label }}</strong>
             <small v-if="item.reason">{{ item.reason }}</small>
           </button>
         </div>
@@ -362,8 +362,8 @@ function messageTime(value: string) {
     <div v-else-if="canOfferNextStep" class="next-steps">
       <span class="next-steps-label">What's next?</span>
       <div v-if="chat.suggestions?.length" class="suggestions">
-        <button v-for="item in chat.suggestions" :key="item.capability || item.label" class="suggestion" @click="emit('suggestion', item)">
-          <strong>{{ item.label }}</strong>
+        <button v-for="item in chat.suggestions" :key="item.capability || item.label" class="suggestion" :class="{ owed: item.source === 'review' }" @click="emit('suggestion', item)">
+          <strong><i v-if="item.source === 'review'" class="aw-icon aw-icon-clipboard-check" aria-hidden="true" /> {{ item.label }}</strong>
           <small v-if="item.reason">{{ item.reason }}</small>
         </button>
       </div>
@@ -392,6 +392,9 @@ function messageTime(value: string) {
 .next-steps{display:grid;gap:.4rem;max-width:92%;align-self:flex-start;padding:.3rem 0}
 .next-steps-label{font-size:var(--aw-text-xs);font-weight:700;color:var(--aw-muted)}
 .next-steps .suggestions{max-width:100%}
+/* Owed to a person: opens the review page rather than asking the agent. */
+.suggestion.owed strong{display:flex;align-items:center;gap:.35rem}
+.suggestion.owed i{color:var(--aw-warn);font-size:var(--aw-text-xs)}
 .next-steps .shortcuts{justify-content:flex-start}
 /* A run the loop drove for itself, shown as part of the request above it. */
 .loop-child{padding-left:.9rem;border-left:2px solid var(--aw-border)}

@@ -69,6 +69,21 @@ def project(workspace: Any, run: dict) -> dict | None:
     return None
 
 
+def step_count(run: dict) -> dict | None:
+    """How many steps the plan has, from the record alone.
+
+    For the chat's folded turn line, which is drawn for every turn of every
+    chat and so cannot afford ``project``'s reads of the child runs. Counts
+    what was planned: a stage, or a step the agent wrote and did not drop.
+    """
+
+    if run.get("engine") == "agent":
+        count = sum(1 for step in (run.get("agent_plan") or {}).get("steps") or [] if not step.get("removed"))
+        return {"source": "agent", "count": count} if count else None
+    stages = (run.get("workflow") or {}).get("stages")
+    return {"source": "graph", "count": len(stages)} if stages else None
+
+
 # --------------------------------------------------------------------------- #
 # The capability graph
 # --------------------------------------------------------------------------- #

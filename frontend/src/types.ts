@@ -3229,6 +3229,8 @@ export interface AssistantRunProjection extends AgentRunSummary {
   foreign?: boolean
   /** Child run ids, for a steering-loop run: the runs it drove itself. */
   children?: string[]
+  /** How many steps the run planned, for the folded turn line. */
+  plan_steps?: { source: 'graph' | 'agent'; count: number } | null
   /** Next steps the loop offered when it finished. */
   suggestions?: AssistantRunSuggestion[]
   /** Bounded tool calls made by a steering-loop run. */
@@ -3388,8 +3390,10 @@ export interface AssistantSuggestion {
   target_refs?: string[]
   /** Set when the offer is a message to send rather than outcomes to run. */
   message?: string
-  /** 'agent' for a finished loop's own offer; absent for readiness. */
+  /** 'agent' for a finished loop's own offer, 'review' for a sign-off owed; absent for readiness. */
   source?: string
+  /** A page to open instead of a request to send: the review queue. */
+  destination?: 'review'
 }
 
 export interface AssistantGuidedWorkflow {

@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 
 import { useWorkspaceNav, type WorkspaceDestination } from '../../composables/useWorkspaceNavigation'
 import type { AgentMilestone } from '../../types'
+import MarkdownView from '../MarkdownView.vue'
 
 const props = defineProps<{ milestone: AgentMilestone }>()
 const nav = useWorkspaceNav()
@@ -81,7 +82,9 @@ const links = computed(() => {
     </span>
     <div class="body">
       <strong>{{ props.milestone.headline }}</strong>
-      <p>{{ props.milestone.summary }}</p>
+      <!-- Summaries and details are written in Markdown (a document's name in
+           bold, a ref in code): drawn as text they showed their asterisks. -->
+      <MarkdownView class="summary" :markdown="props.milestone.summary" linkRefs />
       <dl v-if="props.milestone.metrics.length" class="metrics">
         <div v-for="item in props.milestone.metrics" :key="item.label">
           <dt>{{ item.label }}</dt>
@@ -91,7 +94,7 @@ const links = computed(() => {
       <ul v-if="props.milestone.highlights.length" class="highlights">
         <li v-for="item in props.milestone.highlights" :key="`${item.label}:${item.detail}`" :data-severity="item.severity">
           <i :class="item.severity === 'error' ? 'aw-icon aw-icon-circle-x' : 'aw-icon aw-icon-triangle-alert'" />
-          <span><b>{{ item.label }}</b><small>{{ item.detail }}</small></span>
+          <span><b>{{ item.label }}</b><MarkdownView class="detail" :markdown="item.detail" linkRefs /></span>
         </li>
       </ul>
       <nav v-if="links.length" class="artifact-links" aria-label="Related work products">
@@ -122,7 +125,7 @@ const links = computed(() => {
 .milestone[data-status='completed_with_issues'] .icon,.milestone[data-status='needs_review'] .icon{background:var(--aw-warn-soft);color:var(--aw-warn)}
 .body{display:grid;gap:.4rem;min-width:0}
 .body>strong{font-size:var(--aw-text-lg);font-weight:600;line-height:1.25;letter-spacing:-.01em;color:var(--aw-ink-strong);text-wrap:balance}
-.body>p{margin:0;color:var(--aw-ink-soft);font-size:var(--aw-text-md);line-height:1.5;max-width:62ch}
+.body>.summary{margin:0;color:var(--aw-ink-soft);font-size:var(--aw-text-md);line-height:1.5;max-width:62ch}
 .metrics{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;margin:.15rem 0 0}.metrics div{display:flex;align-items:baseline;gap:.35rem;font-size:var(--aw-text-xs)}.metrics dt{color:var(--aw-muted)}.metrics dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;color:var(--aw-ink-strong)}
 /* Severity carries the weight; the text stays at reading size. */
 .highlights{display:grid;gap:.45rem;margin:.35rem 0 0;padding:.6rem 0 0;border-top:1px solid var(--aw-border);list-style:none}
@@ -131,7 +134,8 @@ const links = computed(() => {
 .highlights i{padding-top:.2rem;font-size:var(--aw-text-xs)}
 .highlights span{display:grid;gap:.1rem;min-width:0}
 .highlights b{font-weight:600;line-height:1.35}
-.highlights small{color:var(--aw-ink-soft);font-size:var(--aw-text-sm);line-height:1.45;max-width:60ch}
+.highlights .detail{color:var(--aw-ink-soft);font-size:var(--aw-text-sm);line-height:1.45;max-width:60ch}
+.summary :deep(p),.detail :deep(p){margin:0}
 .artifact-links{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.3rem}.artifact-link{display:inline-flex;align-items:center;gap:.3rem;padding:.3rem .45rem;border:1px solid var(--aw-border);border-radius:var(--aw-radius-control);background:var(--aw-panel);color:var(--aw-teal);font-size:var(--aw-text-xs);font-weight:600;text-decoration:none}.artifact-link:hover{border-color:var(--aw-teal);background:var(--aw-teal-soft)}.artifact-link:focus-visible{outline:2px solid var(--aw-teal);outline-offset:1px}.artifact-link>i:last-child{font-size:var(--aw-text-2xs);color:var(--aw-muted)}
 
 @container thread (min-width: 44rem) {

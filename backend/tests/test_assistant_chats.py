@@ -1229,3 +1229,78 @@ def test_what_a_run_says_after_a_steering_message_sits_under_it(workspace_with_d
 
     assert turn_of["Starting."] == "msg_start"
     assert turn_of["Narrowed to the payables rows."] == "msg_steer"
+
+
+def _suggestion_stubs(monkeypatch, *, queue, steps):
+    from app import sign_off
+    from app.agent import narration
+
+    monkeypatch.setattr(sign_off, "queue", lambda workspace: queue)
+    monkeypatch.setattr(narration, "next_steps", lambda workspace, state=None: steps)
+
+
+def test_what_a_person_owes_comes_first_and_opens_the_review_page(workspace_with_data, monkeypatch):
+    _suggestion_stubs(
+        monkeypatch,
+        queue={"count": 3, "groups": [
+            {"kind": "finding", "count": 2, "items": [
+                {"title": "Split requisitions", "state": "changed_since"},
+                {"title": "Self-approval", "state": "open"},
+            ]},
+            {"kind": "file", "count": 1, "items": [{"title": "Notes", "state": "open"}]},
+        ]},
+        steps=[
+            {"label": "Run document tests", "reason": "4 unchecked", "capability": "doc_tests.executed",
+             "requested_outcomes": ["doc_tests.executed"], "command": "run_document_tests"},
+            {"label": "Draft findings", "reason": "", "capability": "findings.drafted",
+             "requested_outcomes": ["findings.drafted"], "command": "draft_findings"},
+        ],
+    )
+
+    cards = assistant_chats._chat_suggestions(workspace_with_data, {}, {}, {"messages": []})
+
+    assert [card["label"] for card in cards] == ["Confirm 2 findings", "Sign off 1 file", "Run document tests"]
+    assert cards[0]["destination"] == "review" and cards[0]["source"] == "review"
+    assert cards[0]["reason"] == "1 changed since signed off · Split requisitions; Self-approval"
+
+
+def test_the_agents_offers_last_only_until_the_next_message(workspace_with_data, monkeypatch):
+    _suggestion_stubs(monkeypatch, queue={"count": 0, "groups": []}, steps=[])
+    loop = {
+        "id": "20261211-000000-aaaaaa", "engine": store.AGENT_ENGINE, "status": "completed",
+        "created": "2026-12-11T10:00:00+00:00",
+        "suggestions": [{"label": "Draft the matrix next", "requested_outcomes": ["planning.rcm_ready"]}],
+    }
+    asked_before = {"messages": [{"role": "user", "created_at": "2026-12-11T09:59:59+00:00"}]}
+    asked_since = {"messages": [{"role": "user", "created_at": "2026-12-11T10:05:00+00:00"}]}
+
+    offered = assistant_chats._chat_suggestions(workspace_with_data, {}, {loop["id"]: loop}, asked_before)
+    later = assistant_chats._chat_suggestions(workspace_with_data, {}, {loop["id"]: loop}, asked_since)
+
+    assert [card["label"] for card in offered] == ["Draft the matrix next"]
+    assert later == []
+
+
+def test_workflow_shortcuts_are_starters_and_skip_work_awaiting_review(workspace_with_data, monkeypatch):
+    from app.agent import narration
+
+    done = {"state": "satisfied"}
+    state = {
+        "analysis.summarized": done, "findings.drafted": done, "working_papers.generated": done,
+        "report.working_draft": done, "audit.verified": {"state": "review_required"},
+        "planning.apm_ready": done, "planning.rcm_ready": done, "tests.specified": done,
+        "doc_tests.executed": {"state": "blocked"},
+    }
+    assert [item["label"] for item in narration.guided_workflows(state)] == ["Document tests"]
+
+    ws = workspace_with_data
+    chat = assistant_chats.create_chat(ws)
+    record = assistant_chats._read(ws, chat["id"])
+    record["messages"].append({
+        "id": "msg_typed", "ordinal": 1, "role": "user", "kind": "text", "content": "hi",
+        "created_at": "2026-12-11T10:00:00+00:00", "state": "complete",
+    })
+    from app.workspaces import write_json_atomic
+    write_json_atomic(assistant_chats._chat_path(ws, chat["id"]), record)
+
+    assert assistant_chats.get_chat(ws, chat["id"])["guided_workflows"] == []
