@@ -832,6 +832,7 @@ def completion_note(capability_id: str, proposal: Mapping) -> str:
 _BLOCKERS: dict[str, dict] = {
     "document_has_no_extractable_text": {
         "message": "{subject} has no text I can read — it is most likely a scan or an image.",
+        "group_message": "{subjects} have no text I can read — they are most likely scans or images.",
         "fallback_subject": "One document",
         "suggestions": [
             ("Skip it and continue", "Skip {subject} and continue with the remaining work."),
@@ -840,6 +841,7 @@ _BLOCKERS: dict[str, dict] = {
     },
     "generated_analysis_awaits_auditor_review": {
         "message": "I drafted the analysis for {subject}; it needs your review before it can be used as planning input.",
+        "group_message": "I drafted the analyses for {subjects}; they need your review before they can be used as planning input.",
         "fallback_subject": "these documents",
         "severity": "review",
         "where": "documents",
@@ -847,12 +849,14 @@ _BLOCKERS: dict[str, dict] = {
     },
     "analysis_coverage_is_partial": {
         "message": "Only part of {subject} reached the summary — some pages were left out.",
+        "group_message": "Only part of each of {subjects} reached its summary — some pages were left out.",
         "fallback_subject": "the document",
         "severity": "review",
         "suggestions": [("Continue anyway", "Continue with the partial analysis.")],
     },
     "document_test_definition_needs_auditor_attention": {
         "message": "The document test for {subject} needs your attention before it can run.",
+        "group_message": "The document tests for {subjects} need your attention before they can run.",
         "fallback_subject": "this test",
         "where": "doc-tests",
     },
@@ -867,6 +871,7 @@ _BLOCKERS: dict[str, dict] = {
     },
     "ambiguous_relationship_requires_confirmation": {
         "message": "More than one join looks plausible for {subject}; I won't guess which one is right.",
+        "group_message": "More than one join looks plausible for each of {subjects}; I won't guess which is right.",
         "fallback_subject": "these tables",
         "where": "data",
     },
@@ -877,6 +882,7 @@ _BLOCKERS: dict[str, dict] = {
     },
     "auditor_owned_analysis_preserved": {
         "message": "You have edited the analysis for {subject}, so I kept your version instead of overwriting it.",
+        "group_message": "You have edited the analyses for {subjects}, so I kept your versions instead of overwriting them.",
         "fallback_subject": "this document",
         "severity": "review",
     },
@@ -932,6 +938,8 @@ def _blocker(stage: dict, unit: dict) -> dict:
         "status": str(unit.get("status") or ""),
         "severity": "failed" if failed else entry.get("severity", "blocked"),
         "message": message,
+        "group_message": entry.get("group_message"),
+        "detail": detail,
         "where": entry.get("where"),
         "suggestions": suggestions,
     }
@@ -942,12 +950,20 @@ def blockers(run: dict) -> list[dict]:
 
     Units that merely failed are included too: a failure the auditor cannot see
     without expanding a card and decoding an identifier is, in practice, silent.
+
+    So is a stage that stopped before it expanded a single unit: its readiness
+    is then the whole account. Reading only units, a stage blocked on a missing
+    instruction read as nothing open, and the closing turn said "Nothing needed
+    doing" over a run that had done nothing at all.
     """
     result: list[dict] = []
     for stage in (run.get("workflow") or {}).get("stages") or []:
-        for unit in stage.get("units") or []:
+        units = stage.get("units") or []
+        for unit in units:
             if unit.get("status") in _OPEN_UNIT_STATUSES | _FAILED_UNIT_STATUSES:
                 result.append(_blocker(stage, unit))
+        if not units and stage.get("status") == "blocked" and not stage.get("blocked_by"):
+            result.append(_stage_blocker(stage))
     # One card per distinct question: twelve documents blocked on the same code
     # is one thing to decide, not twelve.
     grouped: dict[tuple[str, str], dict] = {}
@@ -961,22 +977,78 @@ def blockers(run: dict) -> list[dict]:
         if item["subject"]:
             existing["subjects"].append(item["subject"])
     for item in grouped.values():
-        if item["severity"] == "evidence" and len(item["unit_ids"]) > 1:
-            subjects = _joined(item["subjects"], "and")
-            item["message"] = (
-                f"{_count(len(item['unit_ids']), 'test is', 'tests are')} waiting for "
-                "evidence that hasn't been supplied"
-                + (f": {subjects}." if subjects and len(subjects) < 240 else ".")
-            )
-        elif len(item["unit_ids"]) > 1:
-            subjects = _joined(item["subjects"], "and")
-            item["message"] = (
-                f"{_count(len(item['unit_ids']), 'item')} stopped for the same reason"
-                + (f" ({subjects})" if subjects and len(subjects) < 120 else "")
-                + f": {item['message'][0].lower() + item['message'][1:]}"
-            )
-            item["suggestions"] = []
+        if len(item["unit_ids"]) > 1:
+            item["message"] = _group_message(item)
+            if item["severity"] != "evidence":
+                item["suggestions"] = []
+    for item in grouped.values():
+        item.pop("group_message", None)
+        item.pop("detail", None)
     return list(grouped.values())
+
+
+def _group_message(item: dict) -> str:
+    """One sentence for several units stopped for the same reason.
+
+    Written in the plural from the start. Prefixing a count onto the first
+    unit's own sentence produced "2 items stopped for the same reason (A and
+    B): only part of A reached the summary" — two subjects announced, one
+    described.
+    """
+    count = len(item["unit_ids"])
+    subjects = _joined(item["subjects"], "and")
+    if not subjects or len(subjects) > 240:
+        subjects = ""
+    if item["severity"] == "evidence":
+        return (
+            f"{_count(count, 'test is', 'tests are')} waiting for "
+            "evidence that hasn't been supplied"
+            + (f": {subjects}." if subjects else ".")
+        )
+    template = item.get("group_message")
+    if template:
+        return _sentence(template.format(subjects=subjects or f"{count} of them"))
+    detail = str(item.get("detail") or "").rstrip(".")
+    reason = f": {detail}." if detail else "."
+    return _sentence(
+        f"{_count(count, 'step')} stopped for the same reason"
+        + (f" ({subjects})" if subjects and len(subjects) < 120 else "")
+        + reason
+    )
+
+
+def stage_block_reason(stage: dict) -> str:
+    """Why a stage that expanded no unit stopped, as its readiness put it."""
+    for item in [*(stage.get("blocked_reasons") or []),
+                 *((stage.get("readiness_before") or {}).get("reasons") or [])]:
+        text = str(item).strip()
+        if text:
+            return text
+    return ""
+
+
+def _stage_blocker(stage: dict) -> dict:
+    title = str(stage.get("title") or "").strip() or "A step"
+    reason = stage_block_reason(stage)
+    message = _sentence(
+        f"{title} could not start: {reason[:1].lower() + reason[1:]}"
+        if reason
+        else f"{title} could not start."
+    )
+    if reason and not message.endswith((".", "?", "!")):
+        message += "."
+    return {
+        "unit_id": f"stage:{stage.get('id') or ''}",
+        "stage_id": str(stage.get("id") or ""),
+        "stage_title": title,
+        "subject": "",
+        "code": None,
+        "status": "blocked",
+        "severity": "blocked",
+        "message": message,
+        "where": None,
+        "suggestions": [],
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -1042,18 +1114,14 @@ def stage_settled(stage: dict) -> str:
         # not: "3 of 5 done" reads very differently from a bare failure.
         if done:
             parts.append(f"{done} of {len(units)} done")
-        # A stage that never began has no tally to account for it. Its readiness
-        # is the only account there is, and — unlike on a stage that ran and
-        # moved past it — it is still current.
-        if not stage.get("started_at"):
-            reason = next(
-                (
-                    str(item).strip()
-                    for item in (stage.get("readiness_before") or {}).get("reasons") or []
-                    if str(item).strip()
-                ),
-                "",
-            )
+        # A stage that expanded no unit has no tally to account for it. Its
+        # readiness is the only account there is, and — unlike on a stage that
+        # ran units and moved past it — it is still current. Keyed on units,
+        # not on ``started_at``: the runner stamps that on the momentary
+        # ``running`` transition before a zero-unit stage blocks, and the
+        # reason was dropped exactly where it was the whole story.
+        if not units:
+            reason = stage_block_reason(stage)
             if reason:
                 parts.append(reason)
     else:
@@ -1066,33 +1134,6 @@ def stage_settled(stage: dict) -> str:
     if elapsed:
         parts.append(elapsed)
     return " · ".join(parts)
-
-
-def stage_handoff(stage: dict, next_title: str) -> str:
-    """The line the agent says between a finished stage and the next one.
-
-    A milestone states the result; this states the movement. Together they are
-    what makes a long run read as work arriving piece by piece rather than as a
-    status block that fills itself in once, at the end.
-
-    Returns empty when nothing follows: the closing turn is the last word on a
-    run, and a handoff with nowhere to hand off to would only pre-empt it.
-    """
-    title = str(stage.get("title") or "").strip()
-    following = str(next_title or "").strip().lower()
-    if not title or not following:
-        return ""
-    unresolved = sum(
-        1
-        for unit in stage.get("units") or []
-        if unit.get("status") in _OPEN_UNIT_STATUSES | _FAILED_UNIT_STATUSES
-    )
-    done = (
-        f"{title} is done"
-        if not unresolved
-        else f"{title} is done, with {_count(unresolved, 'item')} needing you"
-    )
-    return f"{_sentence(done)} — now working on {following}."
 
 
 def _produced(run: dict) -> list[str]:
@@ -1180,6 +1221,21 @@ def instruction_account(run: dict) -> str:
         "Your instructions reached no step: none of the steps that ran "
         f"({_joined(ran, 'and')}) takes instructions."
     )
+
+
+def _outcome_title(run: dict, capability_id: str) -> str:
+    """A capability as the run's own stage list titles it.
+
+    ``humanize`` keeps only what follows the last dot, which made
+    ``risk.revised`` read "pick up with revised". The stage title is the name
+    the plan already showed the auditor.
+    """
+    for stage in (run.get("workflow") or {}).get("stages") or []:
+        if str(stage.get("capability") or "") == str(capability_id):
+            title = str(stage.get("title") or "").strip()
+            if title:
+                return title[:1].lower() + title[1:]
+    return humanize(capability_id)
 
 
 def closing_text(run: dict, status: str | None = None) -> str:
@@ -1289,7 +1345,7 @@ def closing_text(run: dict, status: str | None = None) -> str:
     ):
         lines.append(
             "Say “continue” and I'll pick up with "
-            f"{_joined([humanize(item) for item in next_outcomes], 'and')}."
+            f"{_joined([_outcome_title(run, item) for item in next_outcomes], 'and')}."
         )
     elif status == "failed":
         lines.append("Tell me how you'd like to handle it, or say “retry” to try again.")

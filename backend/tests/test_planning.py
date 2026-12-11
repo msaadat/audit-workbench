@@ -361,26 +361,11 @@ def test_planning_rerun_receives_and_updates_current_drafts(monkeypatch):
     assert milestones["planning.rcm_ready"]["headline"] == (
         "Risk and control matrix ready"
     )
-    # Each milestone is handed off in the agent's own voice, so a long run reads
-    # as work arriving piece by piece rather than as a block of cards at the end.
-    #
-    # What the memorandum hands off *to* moved again when the cycle design
-    # began proposing its own rules: they are written in the induced field
-    # vocabulary, so the evidence read stands between the memorandum and the
-    # cycle, and the matrix hands off to the approval of those rules.
+    # A finished stage is stated by its milestone, not narrated: the run says
+    # nothing between stages ("X is done — now working on Y." froze a
+    # present-tense handoff into every finished transcript).
     said = [item["content"] for item in completed["messages"] if item["role"] == "agent"]
-    assert (
-        "Audit planning memorandum is done — now working on document segmentation."
-        in said
-    )
-    assert (
-        "Risk and control matrix is done — now working on cycle rules made effective."
-        in said
-    )
-    # The last stage hands off to nothing: the closing turn is the run's last word.
-    assert not any(
-        item.startswith("Executable test specifications is done") for item in said
-    )
+    assert not any("now working on" in item for item in said)
 
 
 def test_planning_failure_preserves_valid_apm_and_rcm_checkpoints(monkeypatch):

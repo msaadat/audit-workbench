@@ -1101,3 +1101,17 @@ def test_document_test_kind_is_validated_before_execution(workspace_with_data):
             "id": "bad-test", "type": "create_document_test",
             "args": {"kind": "doctest", "title": "Invalid generic test"},
         }])
+
+
+def test_describe_action_step_names_the_action_not_its_description():
+    """A 700-character action description once filled one step of the trace."""
+    from app.agent import loop_tools
+
+    label = loop_tools.describe_tool_call(
+        "describe_action", {"action_types": ["edit_document_text", "pin_tile"]}
+    )
+    assert label == "Checking how to edit document text and pin tile"
+    many = loop_tools.describe_tool_call(
+        "describe_action", {"action_types": ["a_one", "b_two", "c_three", "d_four"]}
+    )
+    assert many == "Checking how to a one, b two, c three and 1 more"

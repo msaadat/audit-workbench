@@ -148,7 +148,107 @@ def test_units_stopped_for_one_reason_group_into_one_question():
     blockers = narration.blockers(run)
     assert len(blockers) == 1
     assert blockers[0]["unit_ids"] == ["u1", "u2"]
-    assert "2 items stopped" in blockers[0]["message"]
+    assert blockers[0]["message"] == (
+        "A and b have no text I can read — they are most likely scans or images."
+    )
+
+
+def test_a_grouped_review_describes_every_subject_not_the_first():
+    """Run ``aa7d7c`` announced two documents and then described only one."""
+    run = _run(stages=[_stage("review_required", [
+        _unit("awaiting_confirmation", "analysis_coverage_is_partial", "Consolidate analysis — Outsourcing SOP", "u1"),
+        _unit("awaiting_confirmation", "analysis_coverage_is_partial", "Consolidate analysis — Outsourcing policy", "u2"),
+    ])])
+    [blocker] = narration.blockers(run)
+
+    assert blocker["message"] == (
+        "Only part of each of Outsourcing SOP and Outsourcing policy reached its"
+        " summary — some pages were left out."
+    )
+    closing = narration.closing_text(run)
+    assert "1 item is waiting on your review" in closing
+    assert "only part of Outsourcing SOP reached" not in closing
+
+
+def test_an_uncatalogued_group_states_the_shared_reason():
+    run = _run(stages=[_stage("test_specs", [
+        _unit("failed", "schema_mismatch", "Write test — R1", "u1"),
+        _unit("failed", "schema_mismatch", "Write test — R2", "u2"),
+    ])])
+    [blocker] = narration.blockers(run)
+
+    assert blocker["message"] == "2 steps stopped for the same reason (R1 and R2): schema mismatch."
+
+
+# --------------------------------------------------------------------------- #
+# A stage that stopped before it expanded a unit
+# --------------------------------------------------------------------------- #
+def _instructionless_revision():
+    """Run ``135654-04fc91``: a suggestion chip started ``risk.revised`` with no
+    instruction, and the stage went queued → running → blocked in a millisecond."""
+    stage = {
+        "id": "risk_revised",
+        "capability": "risk.revised",
+        "title": "Risk assessment revision",
+        "status": "blocked",
+        "units": [],
+        "started_at": "2026-12-10T13:56:54+00:00",
+        "finished_at": "2026-12-10T13:56:54+00:00",
+        "readiness_before": {
+            "state": "missing",
+            "reasons": ["Provide an instruction describing what changed this year."],
+        },
+    }
+    run = _run(stages=[stage])
+    run["workflow"]["next_outcomes"] = ["risk.revised"]
+    return run, stage
+
+
+def test_a_stage_blocked_before_any_unit_is_an_open_item():
+    run, _stage_record = _instructionless_revision()
+    [blocker] = narration.blockers(run)
+
+    assert blocker["message"] == (
+        "Risk assessment revision could not start: provide an instruction"
+        " describing what changed this year."
+    )
+
+
+def test_a_stage_blocked_before_any_unit_is_not_reported_as_nothing_to_do():
+    run, _stage_record = _instructionless_revision()
+    closing = narration.closing_text(run)
+
+    assert "Nothing needed doing" not in closing
+    assert "I couldn't commit anything on this pass." in closing
+    assert "pick up with revised" not in closing
+
+
+def test_a_stage_blocked_before_any_unit_keeps_its_reason_once_started():
+    # ``started_at`` is stamped on the momentary ``running`` transition, so it
+    # cannot be what decides whether the readiness reason is shown.
+    _run_record, stage = _instructionless_revision()
+
+    assert "Provide an instruction describing what changed this year." in (
+        narration.stage_settled(stage)
+    )
+
+
+def test_a_stage_blocked_by_its_prerequisites_is_not_its_own_question():
+    run, stage = _instructionless_revision()
+    downstream = {**stage, "id": "after", "title": "Later", "blocked_by": ["risk_revised"]}
+    run["workflow"]["stages"].append(downstream)
+
+    assert [item["stage_id"] for item in narration.blockers(run)] == ["risk_revised"]
+
+
+def test_continue_names_the_stage_not_the_tail_of_its_id():
+    run = _run(stages=[{
+        "id": "risk_revised", "capability": "risk.revised",
+        "title": "Risk assessment revision", "status": "queued", "units": [],
+    }])
+    run["workflow"]["next_outcomes"] = ["risk.revised"]
+
+    assert "pick up with risk assessment revision." in narration.closing_text(run)
 
 
 # --------------------------------------------------------------------------- #
@@ -357,31 +457,6 @@ def test_a_tally_is_bounded_like_every_other_milestone_channel():
     assert len(entry["stats"]) == 6
 
 
-def test_stage_handoff_names_what_finished_and_what_is_next():
-    stage = _stage("succeeded", [_unit()], title="Audit planning memorandum")
-    assert narration.stage_handoff(stage, "Risk and control matrix") == (
-        "Audit planning memorandum is done — now working on risk and control matrix."
-    )
-
-
-def test_stage_handoff_counts_the_units_that_still_need_a_person():
-    stage = _stage(
-        "review_required",
-        [_unit(), _unit("failed", "boom", unit_id="u2")],
-        title="Executable test specifications",
-    )
-    assert narration.stage_handoff(stage, "Findings") == (
-        "Executable test specifications is done, with 1 item needing you"
-        " — now working on findings."
-    )
-
-
-def test_stage_handoff_is_silent_when_nothing_follows():
-    # The closing turn is a run's last word; a handoff with nowhere to hand off
-    # to would only pre-empt it.
-    assert narration.stage_handoff(_stage("succeeded", [_unit()]), "") == ""
-
-
 # --------------------------------------------------------------------------- #
 # Projection
 # --------------------------------------------------------------------------- #
@@ -490,7 +565,7 @@ def test_a_milestone_is_read_before_the_handoff_it_shares_a_timestamp_with(
     }]
     run["messages"] = [{
         "role": "agent",
-        "content": "Audit planning memorandum is done — now working on risk and control matrix.",
+        "content": "Revised the memorandum as asked: rewrote 2 sections.",
         "at": at,
     }]
     store.save_run(ws, run)
@@ -498,6 +573,29 @@ def test_a_milestone_is_read_before_the_handoff_it_shares_a_timestamp_with(
     transcript = assistant_chats.get_chat(ws, chat["id"])["transcript"]
     kinds = [item["type"] for item in transcript if item.get("derived")]
     assert kinds.index("milestone") < kinds.index("message")
+
+
+def test_a_finished_transcript_leaves_out_lines_runs_no_longer_say(workspace_with_data):
+    """Heartbeats, handoffs and source-id reads stay on old runs, not in the chat."""
+    ws = workspace_with_data
+    chat = assistant_chats.create_chat(ws)
+    run = store.new_command_run(
+        ws, "auto", {"source": "chat", "text": "start planning", "chat_id": chat["id"]}
+    )
+    at = "2026-07-26T00:00:30.500+00:00"
+    kept = "I couldn't commit anything on this pass."
+    run["messages"] = [
+        {"role": "agent", "at": at, "content": "Still generating RCM tests — this is taking longer than usual."},
+        {"role": "agent", "at": at, "content": "Analysis results is done — now working on analysis summary."},
+        {"role": "agent", "at": at, "content": "Reading 101 frame maps, 21 nominations, and the analytics registry for Assertion register."},
+        {"role": "agent", "at": at, "content": kept},
+    ]
+    store.save_run(ws, run)
+
+    transcript = assistant_chats.get_chat(ws, chat["id"])["transcript"]
+    said = [item["content"] for item in transcript if item.get("derived") and item["type"] == "message"]
+    assert said == [kept]
+    assert len(store.load_run(ws, run["id"])["messages"]) == 4
 
 
 def test_deleting_a_chat_stops_the_runs_it_started(workspace_with_data):
@@ -1367,23 +1465,30 @@ def _runner_on_a_stage(workspace_with_data, *, total=7):
     return active
 
 
-def test_a_stage_says_it_is_running_long_once_however_often_it_waits(
-    workspace_with_data,
-):
-    """Run ``67df8c`` opened by saying the same sentence five times."""
+def test_a_slow_call_never_speaks_in_the_transcript(workspace_with_data):
+    """Run ``67df8c`` opened by saying the same sentence five times.
+
+    Capping it at once per stage still left a present-tense "Still … — this is
+    taking longer than usual." in every finished transcript; a wait is news only
+    while it lasts.
+    """
     active = _runner_on_a_stage(workspace_with_data)
 
     for _ in range(5):
         active._emit_model_wait_heartbeat("agent:test_generate")
+    active.set_activity(
+        "workflow.findings", "Findings", current=0, total=3, task_id="workflow:findings"
+    )
+    active._emit_model_wait_heartbeat("agent:finding")
 
-    said = [item["content"] for item in active.run["messages"]]
-    assert said == ["Still generating RCM tests — this is taking longer than usual."]
+    assert active.run.get("messages") in (None, [])
 
 
-def test_a_later_wait_moves_the_live_strip_instead_of_speaking(workspace_with_data):
+def test_a_wait_moves_the_live_strip_instead(workspace_with_data):
     """"Still going" belongs somewhere that replaces itself, not somewhere that accumulates."""
     active = _runner_on_a_stage(workspace_with_data)
     active._emit_model_wait_heartbeat("agent:test_generate")
+    assert active.run["activity"]["detail"] == "running long (unit 1 of 7)"
 
     active.set_activity(
         "workflow.test_generation",
@@ -1394,21 +1499,7 @@ def test_a_later_wait_moves_the_live_strip_instead_of_speaking(workspace_with_da
     )
     active._emit_model_wait_heartbeat("agent:test_generate")
 
-    assert len(active.run["messages"]) == 1
     assert active.run["activity"]["detail"] == "running long (unit 3 of 7)"
-
-
-def test_a_second_stage_gets_its_own_sentence(workspace_with_data):
-    """The cap is per stage, not per run: a new stage running long is news."""
-    active = _runner_on_a_stage(workspace_with_data)
-    active._emit_model_wait_heartbeat("agent:test_generate")
-
-    active.set_activity(
-        "workflow.findings", "Findings", current=0, total=3, task_id="workflow:findings"
-    )
-    active._emit_model_wait_heartbeat("agent:finding")
-
-    assert len(active.run["messages"]) == 2
 
 
 def _repair_narrator(workspace_with_data):

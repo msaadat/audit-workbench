@@ -1439,6 +1439,12 @@ def _suggestions(value: object) -> list[dict]:
     return kept
 
 
+def _joined_names(names: list[str]) -> str:
+    if len(names) <= 2:
+        return " and ".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def describe_tool_call(name: str, args: dict) -> str:
     """A short, safe activity label for one tool call."""
 
@@ -1464,13 +1470,13 @@ def describe_tool_call(name: str, args: dict) -> str:
     if name == "describe_action":
         wanted = _string_list(args.get("action_types"))
         if wanted:
-            descriptions = []
-            for action_name in wanted[:3]:
-                try:
-                    descriptions.append(action_catalog.REGISTRY.get(action_name).description)
-                except WorkspaceError:
-                    descriptions.append(narration.humanize(action_name))
-            return f"Checking action details: {', '.join(descriptions)}"
+            # The action's name, not its description: a description is written
+            # for the model and runs to hundreds of characters, which put a
+            # paragraph of docstring in one step of the trace.
+            names = [narration.humanize(action_name) for action_name in wanted[:3]]
+            more = len(wanted) - len(names)
+            listed = f"{', '.join(names)} and {more} more" if more > 0 else _joined_names(names)
+            return f"Checking how to {listed}"
     label = TOOL_LABELS.get(name)
     if name in _RETIRED_TOOLS or (name == "run_outcomes" and args.get("plan_only")):
         label = "Working out what this would run"

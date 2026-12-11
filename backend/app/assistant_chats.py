@@ -40,6 +40,23 @@ MILESTONE_ORDINAL = DERIVED_ORDINAL - 1
 # pinned to the message that launched it. Larger than the default derived
 # ordinal so it sorts after a plain message sharing its chased timestamp.
 RUN_CARD_ORDINAL = DERIVED_ORDINAL + 1
+# Lines runs no longer say, still on the records of runs that said them: the
+# slow-call heartbeat, the stage handoff, and the context note built from preset
+# source ids. Each was present tense about a moment that has passed, so a
+# finished transcript read "Still …" and "now working on …" above its own
+# result. The run record keeps them; only the transcript leaves them out.
+_SUPERSEDED_PROGRESS_LINES = (
+    re.compile(r"Still .+ — this is taking longer than usual\.", re.S),
+    re.compile(r"[^\n]+ is done(?:, with [^\n]+ needing you)? — now working on [^\n]+\."),
+    re.compile(r"Reading [^\n]+\."),
+)
+
+
+def _superseded_progress_line(content: object) -> bool:
+    text = str(content or "").strip()
+    return any(pattern.fullmatch(text) for pattern in _SUPERSEDED_PROGRESS_LINES)
+
+
 CHAT_ID_RE = re.compile(r"chat_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}\Z")
 MESSAGE_ID_RE = re.compile(r"msg_[0-9a-f]{12}\Z")
 ARTIFACT_ID_RE = re.compile(r"art_[0-9a-f]{12}\Z")
@@ -2447,6 +2464,8 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
             continue
         for index, message in enumerate(run.get("messages") or []):
             if message.get("role") == "user" and str(message.get("content") or "") in steered_user_text:
+                continue
+            if message.get("role") == "agent" and _superseded_progress_line(message.get("content")):
                 continue
             transcript.append({
                 "id": f"run:{run['id']}:message:{index}", "type": "message", "derived": True,

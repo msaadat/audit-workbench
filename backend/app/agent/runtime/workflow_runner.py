@@ -319,7 +319,6 @@ class WorkflowRunner:
         # a repair is noted for a unit's first repair. Kept on the runner rather
         # than on the record: this is about one live reading of the transcript,
         # and a resumed run saying its opening line again is right.
-        self._context_noted: set[str] = set()
         self._repair_noted: set[str] = set()
 
     def materialize(
@@ -613,6 +612,9 @@ class WorkflowRunner:
         for unit in units:
             if unit.get("status") == "queued":
                 self.set_unit(stage, unit, "blocked", error=reason)
+        # Blocked by what came before it, not by anything of its own: the
+        # closing turn reports the stage that actually stopped, once.
+        stage["blocked_by"] = list(blocking)
         self._set_stage(stage, "blocked")
         self.runtime.emit(
             "stage_summary",
@@ -632,6 +634,12 @@ class WorkflowRunner:
                 self.subject,
                 self._workflow_scope(),
             )
+            if not readiness.satisfied:
+                # The stage expanded nothing, so its readiness is the only
+                # account of why it stopped; kept as read now, not as planned.
+                stage["blocked_reasons"] = [
+                    str(item).strip() for item in readiness.reasons if str(item).strip()
+                ]
             self._set_stage(stage, "succeeded" if readiness.satisfied else "blocked")
             return
         if self.stage_checkpoint is not None:
@@ -850,24 +858,19 @@ class WorkflowRunner:
     def _narrate_context(
         self, capability: workflow.Capability, stage: dict[str, Any]
     ) -> Callable[[Any], None]:
-        """Say what a stage is about to read, right before its first model call.
+        """Record what a unit read, right before its model call.
 
         Fired from the pipeline only when a model call is actually happening
-        (never on a reused proposal), so this is the one place a long,
-        single-unit capability gets an opening line instead of going silent
-        until it settles. A real conversational turn (``say``), not a log
-        entry: it belongs in the transcript the auditor reads back, not only
-        in a live status strip that vanishes once the unit settles.
+        (never on a reused proposal). A read with documents in it becomes a
+        structured ``context_reads`` record, which the chat coalesces into one
+        card per stage naming every document the stage actually saw.
 
-        Said once per stage. Later units of the same stage read the same kinds
-        of source and differ only in which row they read, so repeating the
-        sentence per unit filled the transcript with a line that never changed.
-        The per-unit provenance is not lost: every unit still appends its own
-        ``context_reads`` record, which the chat coalesces into one card per
-        stage naming every document the stage actually saw.
+        A read with no documents says nothing. It used to fall back to a chat
+        turn built from the preset's source ids ("Reading 101 frame maps, 21
+        nominations …", "73 universes"), which named the plumbing rather than
+        anything the auditor recognises; the manifest itself stays on the
+        unit's sidecar for whoever needs it.
         """
-
-        stage_key = str(stage.get("id") or stage.get("capability") or "")
 
         def resolved(manifest: Any) -> None:
             # A structured read where there are documents to show, so the
@@ -880,13 +883,6 @@ class WorkflowRunner:
             if record:
                 self.run.setdefault("context_reads", []).append(record)
                 self.runtime.emit("context_read", {"entry": record})
-                return
-            if stage_key in self._context_noted:
-                return
-            self._context_noted.add(stage_key)
-            text = narration.context_note(manifest, self.subject, label=capability.title)
-            if text:
-                narration.say(self.run, self.runtime.emit, text)
 
         return resolved
 
@@ -1192,19 +1188,6 @@ class WorkflowRunner:
         self.runtime.save()
         self.runtime.emit("stage_update", {"stage": copy.deepcopy(stage)})
 
-    def _next_stage_title(self, stage: dict[str, Any]) -> str:
-        """The stage the run moves on to once ``stage`` has settled."""
-        stages = list((self.run.get("workflow") or {}).get("stages") or [])
-        identifiers = [str(item.get("id") or "") for item in stages]
-        try:
-            index = identifiers.index(str(stage.get("id") or ""))
-        except ValueError:
-            return ""
-        for item in stages[index + 1:]:
-            if str(item.get("status") or "") in {"queued", "running"}:
-                return str(item.get("title") or "").strip()
-        return ""
-
     def _project_milestone(self, stage: dict[str, Any], status: str) -> None:
         if self.milestone_projector is None:
             return
@@ -1222,7 +1205,7 @@ class WorkflowRunner:
             )
             if not projection:
                 return
-            entry = narration.milestone(
+            narration.milestone(
                 self.run,
                 self.runtime.emit,
                 capability=capability.id,
@@ -1235,12 +1218,6 @@ class WorkflowRunner:
                 stats=list(projection.get("stats") or []),
                 artifact_refs=list(projection.get("artifact_refs") or []),
             )
-            # A milestone that was already on the record is a replay, not new
-            # work, so it must not make the agent announce a handoff twice.
-            if entry is not None:
-                handoff = narration.stage_handoff(stage, self._next_stage_title(stage))
-                if handoff:
-                    narration.say(self.run, self.runtime.emit, handoff)
         except Exception as error:
             # Milestones are a read-only conversational projection. A summary
             # bug must never turn successfully committed audit work into a
