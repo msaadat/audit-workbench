@@ -3793,6 +3793,8 @@ export interface AgentRun {
   narration?: AgentNarrationEntry[]
   /** Deterministic workflow result messages, absent on older runs. */
   milestones?: AgentMilestone[]
+  /** Context manifests recorded as stages read documents and work products. */
+  context_reads?: ContextRead[]
   artifacts: { kind: string; id: string; semantic_id: string; action: string }[]
   findings: AgentFinding[]
   finding_refs?: string[]

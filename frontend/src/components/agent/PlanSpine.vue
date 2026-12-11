@@ -79,7 +79,11 @@ watch(
   async key => {
     if (!key) return
     const runId = key.split(':')[0]
-    try { fetched.value = await api.get<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${runId}`) }
+    try {
+      fetched.value = typeof agent.fetchRun === 'function'
+        ? await agent.fetchRun(runId, key)
+        : await api.get<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${runId}`)
+    }
     catch { /* transient — the next chat refresh retries */ }
   },
   { immediate: true },

@@ -48,6 +48,61 @@ const opened = ref<boolean | null>(null)
 watch(active, value => { if (!value) opened.value = null })
 const open = computed(() => opened.value ?? (active.value || attention.value))
 
+// Quick controls for the primary run live directly on the TurnActivity bar so
+// Pause, Stop, Continue, and Retry stay one click away even when folded.
+const controlBusy = ref(false)
+const retryPromptOpen = ref(false)
+const retryInstruction = ref('')
+const barOwnsControls = computed(() => Boolean(
+  primary.value && !primary.value.queued_command && primary.value.foreign !== true,
+))
+const primaryActive = computed(() => Boolean(
+  barOwnsControls.value && primary.value && !TERMINAL_STATUSES.includes(primary.value.status),
+))
+const primaryCanContinue = computed(() => Boolean(
+  barOwnsControls.value && !primaryActive.value && (primary.value?.next_outcomes?.length ?? 0) > 0,
+))
+const primaryCanRetry = computed(() => Boolean(
+  barOwnsControls.value && !primaryActive.value
+  && ['failed', 'completed_with_failures'].includes(primary.value?.status ?? ''),
+))
+async function controlPrimary(action: 'pause' | 'resume' | 'cancel') {
+  if (!primary.value) return
+  controlBusy.value = true
+  try {
+    await api.post(`/api/workspaces/${props.workspaceId}/agent/runs/${primary.value.run_id}/${action}`)
+    emit('changed')
+  } finally { controlBusy.value = false }
+}
+async function continuePrimary() {
+  if (!primary.value) return
+  controlBusy.value = true
+  try {
+    const next = await api.post<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${primary.value.run_id}/continue`)
+    await agent.openRun(next.id)
+    emit('changed')
+  } finally { controlBusy.value = false }
+}
+function openRetryPrompt() {
+  retryInstruction.value = ''
+  retryPromptOpen.value = true
+}
+async function retryPrimary() {
+  if (!primary.value) return
+  controlBusy.value = true
+  try {
+    const instruction = retryInstruction.value.trim()
+    const retried = await api.post<AgentRun>(
+      `/api/workspaces/${props.workspaceId}/agent/runs/${primary.value.run_id}/retry`,
+      instruction ? { instruction } : {},
+    )
+    retryPromptOpen.value = false
+    retryInstruction.value = ''
+    await agent.openRun(retried.id)
+    emit('changed')
+  } finally { controlBusy.value = false }
+}
+
 // The plan comes with the run record; the chat's projection does not carry
 // it. A run the agent store is streaming is already live here.
 const fetched = ref<AgentRun | null>(null)
@@ -65,7 +120,12 @@ watch(
   },
   async key => {
     if (!key) return
-    try { fetched.value = await api.get<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${key.split(':')[0]}`) }
+    const runId = key.split(':')[0]
+    try {
+      fetched.value = typeof agent.fetchRun === 'function'
+        ? await agent.fetchRun(runId, key)
+        : await api.get<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${runId}`)
+    }
     catch { /* the next change retries */ }
   },
   { immediate: true },
@@ -96,7 +156,18 @@ const duration = computed(() => {
   const started = run.started ? Date.parse(run.started) : NaN
   return Number.isFinite(started) ? formatDuration(now.value - started) : ''
 })
-const reads = computed(() => props.turn.activity.filter(item => item.type === 'context').length)
+const reads = computed(() => {
+  const docs = new Set<string>()
+  const artifacts = new Set<string>()
+  let contextCards = 0
+  for (const item of props.turn.activity) {
+    if (item.type !== 'context') continue
+    contextCards += 1
+    for (const doc of item.context.documents ?? []) docs.add(doc.document_id || doc.name)
+    for (const art of item.context.artifacts ?? []) artifacts.add(art.ref || art.name)
+  }
+  return docs.size + artifacts.size || contextCards
+})
 
 /** The folded line: how it ended, and what it took. */
 const summary = computed(() => {
@@ -119,12 +190,58 @@ const icon = computed(() => active.value
 
 <template>
   <section class="turn-activity" :class="{ active, failed, attention, open }">
-    <button type="button" class="bar" :aria-expanded="open" @click="opened = !open">
-      <i :class="icon" aria-hidden="true" />
-      <span class="title">{{ active ? (working?.current_activity || 'Working') : summary }}</span>
-      <span v-if="active && duration" class="clock aw-figure">{{ duration }}</span>
-      <i class="chevron aw-icon" :class="open ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
-    </button>
+    <div class="bar-row">
+      <button type="button" class="bar" :aria-expanded="open" @click="opened = !open">
+        <i :class="icon" aria-hidden="true" />
+        <span class="title">{{ active ? (working?.current_activity || 'Working') : summary }}</span>
+        <span v-if="active && duration" class="clock aw-figure">{{ duration }}</span>
+        <i class="chevron aw-icon" :class="open ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
+      </button>
+      <div v-if="barOwnsControls && (primaryActive || primaryCanContinue || primaryCanRetry)" class="bar-controls">
+        <template v-if="primaryActive">
+          <button
+            v-if="!['paused','interrupted'].includes(primary?.status ?? '')"
+            type="button" class="bar-control" :disabled="controlBusy" title="Pause" aria-label="Pause the run"
+            @click="controlPrimary('pause')"
+          ><i class="aw-icon aw-icon-pause" /></button>
+          <button
+            v-else
+            type="button" class="bar-control" :disabled="controlBusy" title="Resume" aria-label="Resume the run"
+            @click="controlPrimary('resume')"
+          ><i class="aw-icon aw-icon-play" /></button>
+          <button
+            type="button" class="bar-control danger" :disabled="controlBusy" title="Stop" aria-label="Stop the run"
+            @click="controlPrimary('cancel')"
+          ><i class="aw-icon aw-icon-circle-stop" /></button>
+        </template>
+        <button
+          v-else-if="primaryCanContinue"
+          type="button" class="bar-control" :disabled="controlBusy" title="Continue" aria-label="Continue the audit"
+          @click="continuePrimary"
+        ><i class="aw-icon aw-icon-arrow-right" /></button>
+        <button
+          v-else-if="primaryCanRetry"
+          type="button" class="bar-control" :disabled="controlBusy" title="Retry" aria-label="Retry the run"
+          @click="openRetryPrompt"
+        ><i class="aw-icon aw-icon-refresh-cw" /></button>
+      </div>
+    </div>
+
+    <form v-if="retryPromptOpen" class="retry-prompt" @submit.prevent="retryPrimary">
+      <label :for="`turn-retry-${primary?.run_id}`">Retry instruction (optional)</label>
+      <input
+        :id="`turn-retry-${primary?.run_id}`"
+        v-model="retryInstruction"
+        type="text"
+        maxlength="2000"
+        placeholder="What to change on retry…"
+        :disabled="controlBusy"
+      >
+      <span class="retry-actions">
+        <button type="submit" class="retry-go" :disabled="controlBusy">Retry</button>
+        <button type="button" class="retry-cancel" :disabled="controlBusy" @click="retryPromptOpen = false">Cancel</button>
+      </span>
+    </form>
 
     <div v-if="open" class="body">
       <!-- The bar already says what it is doing; this adds only what the bar
@@ -141,7 +258,15 @@ const icon = computed(() => active.value
       <p v-if="plan?.reused_summary" class="quiet"><i class="aw-icon aw-icon-history" /> {{ plan.reused_summary }}.</p>
 
       <div v-for="run in turn.runs" :key="run.id" :class="{ 'loop-child': childIds.has(run.run_id) }">
-        <ChatRunCard :workspaceId="workspaceId" :projection="run" :showAttention="run.foreign === true" @changed="emit('changed')" @command="emit('command', $event)" />
+        <ChatRunCard
+          :workspaceId="workspaceId"
+          :projection="run"
+          :showAttention="run.foreign === true"
+          :hideNarration="run.run_id === primary?.run_id && stepCount > 0"
+          :hideControls="run.run_id === primary?.run_id && barOwnsControls"
+          @changed="emit('changed')"
+          @command="emit('command', $event)"
+        />
       </div>
 
       <template v-for="item in turn.activity" :key="item.id">
@@ -157,7 +282,8 @@ const icon = computed(() => active.value
 .turn-activity { display: grid; width: 100%; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-panel); font-size: var(--aw-text-sm); }
 .turn-activity.active { border-color: var(--aw-teal-line); }
 .turn-activity.attention { border-color: var(--aw-warn-line); }
-.bar { display: flex; align-items: center; gap: .45rem; width: 100%; padding: .45rem .65rem; border: 0; background: none; color: var(--aw-ink-soft); font: inherit; text-align: left; cursor: pointer; }
+.bar-row { display: flex; align-items: center; min-width: 0; }
+.bar { display: flex; align-items: center; gap: .45rem; flex: 1; min-width: 0; padding: .45rem .65rem; border: 0; background: none; color: var(--aw-ink-soft); font: inherit; text-align: left; cursor: pointer; }
 .bar > i:first-child { color: var(--aw-ok); font-size: var(--aw-text-xs); }
 .active .bar > i:first-child { color: var(--aw-teal); }
 .failed .bar > i:first-child { color: var(--aw-danger); }
@@ -166,6 +292,19 @@ const icon = computed(() => active.value
 .active .title { color: var(--aw-ink); }
 .clock { color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .chevron { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+.bar-controls { display: flex; align-items: center; gap: .15rem; padding-right: .4rem; flex: 0 0 auto; }
+.bar-control { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border: 0; border-radius: var(--aw-radius-control); background: transparent; color: var(--aw-muted); cursor: pointer; }
+.bar-control:hover:not(:disabled) { background: var(--aw-raised); color: inherit; }
+.bar-control:disabled { opacity: .4; cursor: default; }
+.bar-control.danger:hover:not(:disabled) { color: var(--aw-danger); }
+.bar-control i { font-size: var(--aw-text-xs); }
+.retry-prompt { display: grid; gap: .35rem; padding: .45rem .65rem .55rem; border-top: 1px solid var(--aw-raised); }
+.retry-prompt label { font-size: var(--aw-text-2xs); color: var(--aw-muted); }
+.retry-prompt input { width: 100%; padding: .3rem .4rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-canvas); color: inherit; font: inherit; font-size: var(--aw-text-xs); }
+.retry-actions { display: flex; gap: .35rem; }
+.retry-go, .retry-cancel { padding: .25rem .6rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: transparent; color: inherit; font-size: var(--aw-text-2xs); cursor: pointer; }
+.retry-go { border-color: var(--aw-teal); color: var(--aw-teal); }
+.retry-go:disabled, .retry-cancel:disabled { opacity: .4; cursor: default; }
 .body { display: grid; gap: .5rem; padding: .1rem .65rem .65rem; border-top: 1px solid var(--aw-raised); }
 .quiet { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); line-height: 1.5; }
 .said { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }

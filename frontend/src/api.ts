@@ -83,12 +83,13 @@ export const api = {
     return fetch(url, { credentials: 'include' }).then((r) => handle<T>(url, r))
   },
 
-  post<T>(url: string, body?: unknown): Promise<T> {
+  post<T>(url: string, body?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
     return fetch(url, {
       method: 'POST',
       credentials: 'include',
       headers: mutationHeaders(url),
       body: JSON.stringify(body ?? {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
     }).then((r) => handle<T>(url, r))
   },
 

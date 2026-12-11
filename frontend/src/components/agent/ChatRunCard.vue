@@ -13,7 +13,15 @@ import AgentNarration from './AgentNarration.vue'
 // showAttention: pending interactions/approvals normally render as their own
 // transcript items; only a foreign run card (another chat's active run, not
 // projected into this transcript) shows them inline.
-const props = defineProps<{ workspaceId: string; projection: AssistantRunProjection; showAttention?: boolean }>()
+const props = defineProps<{
+  workspaceId: string
+  projection: AssistantRunProjection
+  showAttention?: boolean
+  /** Suppresses AgentNarration when PlanSteps already shows the same stages. */
+  hideNarration?: boolean
+  /** Suppresses the header action controls when TurnActivity owns them on its bar. */
+  hideControls?: boolean
+}>()
 const emit = defineEmits<{ changed: []; command: [string] }>()
 const agent = useAgentRun(props.workspaceId)
 // The plan — stages, units, the error each one stopped on — belongs to the left
@@ -175,20 +183,22 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
       <Tag v-if="projection.status === 'failed'" :value="projection.status_label" severity="danger" />
       <Tag v-else-if="projection.status === 'completed_with_failures'" :value="projection.status_label" severity="warn" />
       <Tag v-else-if="projection.pending_attention" value="Needs you" severity="warn" />
-      <!-- A queued request owns no run, so its only controls are the two that
-           change its own fate: resume the paused run it waits behind, or send
-           it again once it can no longer run. -->
-      <button v-if="waitingOnPausedRun" type="button" class="retry-go" :disabled="busy" @click="control('resume')">Resume that run</button>
-      <button v-else-if="canResend" type="button" class="retry-go" :disabled="busy" @click="resend">Send again</button>
-      <template v-else-if="active">
-        <button v-if="!['paused','interrupted'].includes(projection.status)" class="control" :disabled="busy" title="Pause" aria-label="Pause the run" @click="control('pause')"><i class="aw-icon aw-icon-pause" /></button>
-        <button v-else class="control" :disabled="busy" title="Resume" aria-label="Resume the run" @click="control('resume')"><i class="aw-icon aw-icon-play" /></button>
-        <button class="control danger" :disabled="busy" title="Stop" aria-label="Stop the run" @click="control('cancel')"><i class="aw-icon aw-icon-circle-stop" /></button>
+      <template v-if="!hideControls">
+        <!-- A queued request owns no run, so its only controls are the two that
+             change its own fate: resume the paused run it waits behind, or send
+             it again once it can no longer run. -->
+        <button v-if="waitingOnPausedRun" type="button" class="retry-go" :disabled="busy" @click="control('resume')">Resume that run</button>
+        <button v-else-if="canResend" type="button" class="retry-go" :disabled="busy" @click="resend">Send again</button>
+        <template v-else-if="active">
+          <button v-if="!['paused','interrupted'].includes(projection.status)" class="control" :disabled="busy" title="Pause" aria-label="Pause the run" @click="control('pause')"><i class="aw-icon aw-icon-pause" /></button>
+          <button v-else class="control" :disabled="busy" title="Resume" aria-label="Resume the run" @click="control('resume')"><i class="aw-icon aw-icon-play" /></button>
+          <button class="control danger" :disabled="busy" title="Stop" aria-label="Stop the run" @click="control('cancel')"><i class="aw-icon aw-icon-circle-stop" /></button>
+        </template>
+        <!-- Continue is offered first wherever the run named what is left: it
+             resumes only the remainder, where retry replays the whole command. -->
+        <button v-else-if="canContinue" class="control" :disabled="busy" title="Continue" aria-label="Continue the audit" @click="continueAudit"><i class="aw-icon aw-icon-arrow-right" /></button>
+        <button v-else-if="canRetry" class="control" :disabled="busy" title="Retry" aria-label="Retry the run" @click="openRetryPrompt"><i class="aw-icon aw-icon-refresh-cw" /></button>
       </template>
-      <!-- Continue is offered first wherever the run named what is left: it
-           resumes only the remainder, where retry replays the whole command. -->
-      <button v-else-if="canContinue" class="control" :disabled="busy" title="Continue" aria-label="Continue the audit" @click="continueAudit"><i class="aw-icon aw-icon-arrow-right" /></button>
-      <button v-else-if="canRetry" class="control" :disabled="busy" title="Retry" aria-label="Retry the run" @click="openRetryPrompt"><i class="aw-icon aw-icon-refresh-cw" /></button>
     </div>
 
     <!-- Optional, and skippable in one click: most retries have nothing to add,
@@ -213,7 +223,7 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
          both replace themselves as a stage settles, so without this the only
          durable record of a run was its opening and closing lines. -->
     <AgentNarration
-      v-if="!showAttention && projection.narration?.length"
+      v-if="!showAttention && !hideNarration && projection.narration?.length"
       :entries="projection.narration"
       :active="active"
     />

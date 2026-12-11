@@ -334,16 +334,11 @@ export function useAssistantChat(workspaceId: string) {
       ...(options.uiContext ? { ui_context: options.uiContext } : {}),
     }
     try {
-      const result = typeof api.postStream === 'function'
-        ? await api.postStream<{ outcome: Record<string, unknown>; chat: AssistantChat }>(
-            `/api/workspaces/${workspaceId}/assistant/chats/${chatId}/messages/stream`,
-            payload,
-            { signal: controller.signal },
-          )
-        : await api.post<{ outcome: Record<string, unknown>; chat: AssistantChat }>(
-            `/api/workspaces/${workspaceId}/assistant/chats/${chatId}/messages`,
-            payload,
-          )
+      const result = await api.post<{ outcome: Record<string, unknown>; chat: AssistantChat }>(
+        `/api/workspaces/${workspaceId}/assistant/chats/${chatId}/messages`,
+        payload,
+        { signal: controller.signal },
+      )
       settle()
       tracked.chatSeq++
       applyChat(chatId, result.chat)

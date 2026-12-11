@@ -64,7 +64,9 @@ const needsSources = computed(
 )
 
 const activeChat = computed(() => chats.state.chat)
-const status = computed(() => activeChat.value?.active_workspace_run?.status ?? '')
+const headerRun = computed(() => activeChat.value?.active_workspace_run ?? null)
+const status = computed(() => headerRun.value?.status ?? '')
+const statusLabel = computed(() => headerRun.value?.status_label || (status.value ? sentenceCase(status.value) : ''))
 const runActive = computed(() => agent.isActive.value)
 const runSteerable = computed(() => agent.state.run?.engine === 'agent')
 const runPaused = computed(() => agent.state.run?.status === 'paused')
@@ -182,11 +184,12 @@ watch(() => [
   agent.state.eventRevision ?? 0,
   agent.state.run?.warnings.length ?? 0,
   agent.state.run?.pending_commands?.length ?? 0,
-  // Narration and the agent's own turns are the live content of the transcript,
-  // so they have to pull a chat refresh the same way status changes do.
+  // Narration, context reads, and the agent's own turns are the live content of
+  // the transcript, so they pull a chat refresh the same way status changes do.
   agent.state.run?.narration?.length ?? 0,
   agent.state.run?.milestones?.length ?? 0,
   agent.state.run?.messages?.length ?? 0,
+  agent.state.run?.context_reads?.length ?? 0,
 ].join(':'), () => {
   if (!opened || !chats.state.activeChatId) return
   if (runActive.value) scheduleTranscriptRefresh()
@@ -385,7 +388,7 @@ defineExpose({ rename, remove, send })
            running, and `--aw-warn` on it says the connection dropped. -->
       <Tag
         v-if="status"
-        :value="sentenceCase(status)"
+        :value="statusLabel"
         :severity="status === 'failed' ? 'danger'
           : ['awaiting_approval','awaiting_input','interrupted'].includes(status) ? 'warn'
           : runActive && !agent.state.connected ? 'warn' : 'info'"

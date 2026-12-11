@@ -154,6 +154,13 @@ const invalidationListeners = new Map<string, Set<InvalidationListener>>()
 const sources = new Map<string, EventSource>()
 const refetchTimers = new Map<string, number>()
 const invalidationTimers = new Map<string, number>()
+interface CachedRun {
+  key: string
+  run?: AgentRun
+  inflight?: Promise<AgentRun>
+}
+const runCache = new Map<string, CachedRun>()
+const MAX_RUN_CACHE = 40
 
 const ACTIVE_STATUSES = new Set([
   'queued',
@@ -333,6 +340,7 @@ function connect(workspaceId: string, runId: string) {
     'evidence_available',
     'child_run',
     'plan_update',
+    'context_read',
   ]) {
     source.addEventListener(type, refetch)
   }
@@ -460,6 +468,7 @@ export function resetAgentState() {
   for (const timer of invalidationTimers.values()) window.clearTimeout(timer)
   refetchTimers.clear()
   invalidationTimers.clear()
+  runCache.clear()
   stores.clear()
   listeners.clear()
   invalidationListeners.clear()
@@ -621,6 +630,38 @@ export function useAgentRun(workspaceId: string) {
     return () => set!.delete(listener)
   }
 
+  /**
+   * Fetch one run record, sharing cached/in-flight reads across surfaces
+   * (`TurnActivity` and `PlanSpine`) when they inspect the same historical run.
+   */
+  async function fetchRun(runId: string, cacheKey = runId): Promise<AgentRun> {
+    if (store.run?.id === runId) return store.run
+    const id = `${workspaceId}:${runId}`
+    const existing = runCache.get(id)
+    if (existing && existing.key === cacheKey) {
+      if (existing.run) return existing.run
+      if (existing.inflight) return existing.inflight
+    }
+    const inflight = api
+      .get<AgentRun>(`/api/workspaces/${workspaceId}/agent/runs/${runId}`)
+      .then((run) => {
+        if (runCache.get(id)?.inflight === inflight) {
+          runCache.set(id, { key: cacheKey, run })
+        }
+        if (runCache.size > MAX_RUN_CACHE) {
+          const oldest = runCache.keys().next().value
+          if (oldest) runCache.delete(oldest)
+        }
+        return run
+      })
+      .catch((error) => {
+        if (runCache.get(id)?.inflight === inflight) runCache.delete(id)
+        throw error
+      })
+    runCache.set(id, { key: cacheKey, inflight })
+    return inflight
+  }
+
   return {
     state: readonly(store) as Readonly<AgentState>,
     launchMode,
@@ -630,6 +671,7 @@ export function useAgentRun(workspaceId: string) {
     init,
     refreshStatus,
     loadRuns: () => loadRuns(workspaceId),
+    fetchRun,
     openRun,
     startCommand,
     pause,
