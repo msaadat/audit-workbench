@@ -15,12 +15,12 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import assistant, debug_store, doc_tests, engagement_progress, llm, planning_delta
+from . import assistant, assistant_settings, chat_conversation, debug_store, doc_tests, engagement_progress, llm, planning_delta
 from .agent import commands, narration, routing, runner, store
 from .agent import workflow as agent_workflow
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
 
-CHATS_DIRNAME = "AssistantChats"
+CHATS_DIRNAME = chat_conversation.CHATS_DIRNAME
 CHAT_SCHEMA_VERSION = 1
 # A pending message younger than this is assumed to still be processing (the
 # in-process marker cannot be seen from other workers); older ones are
@@ -1536,6 +1536,14 @@ def _process_message(
         if phrase_match:
             goal_template = phrase_match.goal_template
 
+    if resolved == "coordinate" and assistant_settings.load_single_agent_chat():
+        # One agent: the message is a turn of the steering loop, which answers
+        # or acts as the message needs. An explicit Ask still goes to the
+        # read-only coordinator below — it promises the workspace won't change.
+        return _process_agent_message(
+            workspace, chat_id, user, record, mode, ui_context=ui_context,
+        )
+
     if resolved in {"ask", "coordinate"}:
         if not llm.status().get("configured"):
             raise llm.LLMError("The read-only assistant model is not configured.")
@@ -1629,6 +1637,100 @@ def _process_message(
     def done(rec, stored): stored.update(state="complete", resolved_intent="act", outcome=outcome)
     _finalize(workspace, chat_id, user["id"], done)
     return outcome
+
+
+def _process_agent_message(
+    workspace: Workspace, chat_id: str, user: dict, record: dict, mode: str,
+    *, ui_context: dict | None = None,
+) -> dict:
+    """Carry a typed message as a turn of the chat's agent.
+
+    The loop is started with the auditor's words verbatim — no coordinator
+    brief, no handoff notes — and continues the chat's own conversation
+    (``chat_conversation``), which is prepared here first: seeded from an
+    older chat's turns the first time, and caught up on any run a button or
+    slash command finished since the last turn.
+    """
+    prepare_agent_conversation(workspace, chat_id, record, user)
+    attached_docs = list((user.get("document_context") or {}).get("document_ids") or [])
+    context = {
+        "chat_conversation": True,
+        **({"document_ids": attached_docs} if attached_docs else {}),
+        **({"ui_context": ui_context} if ui_context else {}),
+        # Read from what the auditor wrote, as the coordinator's hand-off did.
+        **(
+            {"force_confirmed": True}
+            if agent_workflow.command_generation_mode({"text": user.get("content")}) == "force"
+            else {}
+        ),
+    }
+    try:
+        outcome = _launch_command(
+            workspace, chat_id, user, record, mode,
+            text=str(user.get("content") or ""),
+            source=store.LOOP_COMMAND_SOURCE,
+            run_context=context,
+        )
+    except CommandLaunchError as error:
+        text = str(error)
+        outcome = {"kind": "clarification_requested"}
+        if error.run_id:
+            outcome["run_id"] = error.run_id
+
+        def refused(rec, stored):
+            stored.update(state="complete", resolved_intent="clarify", outcome=outcome)
+            _append_assistant(rec, kind="clarification", content=text, resolved="clarify", reply_to=stored["id"], outcome=outcome)
+
+        _finalize(workspace, chat_id, user["id"], refused)
+        return outcome
+
+    def done(rec, stored):
+        stored.update(state="complete", resolved_intent="act", outcome=outcome)
+
+    _finalize(workspace, chat_id, user["id"], done)
+    return outcome
+
+
+def prepare_agent_conversation(
+    workspace: Workspace, chat_id: str, record: dict, user: dict
+) -> None:
+    """Bring the chat's conversation up to date before the agent's next turn."""
+    if not chat_conversation.exists(workspace, chat_id):
+        chat_conversation.seed(
+            workspace, chat_id,
+            _conversation_seed(record, user, workspace=workspace, chat_id=chat_id),
+        )
+    outcomes = []
+    for summary in reversed(store.list_runs(workspace)):  # oldest first
+        if (
+            summary.get("chat_id") != chat_id
+            or summary.get("engine") == "agent"
+            or summary.get("status") not in store.TERMINAL_STATUSES
+        ):
+            continue
+        try:
+            run = store.load_run(workspace, str(summary["id"]))
+        except WorkspaceError:
+            continue
+        # A loop's child is part of the loop's own turn, already in the
+        # conversation as the tool results that started and read it.
+        if (run.get("command") or {}).get("parent_command_id"):
+            continue
+        answer = next(
+            (
+                str(item.get("content") or "")
+                for item in reversed(run.get("messages") or [])
+                if item.get("role") == "agent" and str(item.get("content") or "").strip()
+            ),
+            "",
+        )
+        outcomes.append({
+            "run_id": run["id"],
+            "request": str((run.get("command") or {}).get("text") or ""),
+            "answer": answer,
+        })
+    if outcomes:
+        chat_conversation.record_outcomes(workspace, chat_id, outcomes)
 
 
 def _status_label(value: str) -> str:

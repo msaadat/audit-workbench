@@ -174,7 +174,9 @@ def load_temperature() -> float | None:
     return _clean_temperature(_stored_document().get("temperature"))
 
 
-def _clean_bool(value: object, *, default: bool = True) -> bool:
+def _clean_bool(
+    value: object, *, default: bool = True, name: str = "web_research_enabled"
+) -> bool:
     if value is None:
         return default
     if isinstance(value, bool):
@@ -184,7 +186,7 @@ def _clean_bool(value: object, *, default: bool = True) -> bool:
         return True
     if text in {"0", "false", "no", "off"}:
         return False
-    raise SettingsError("web_research_enabled must be a boolean.")
+    raise SettingsError(f"{name} must be a boolean.")
 
 
 def load_web_research_enabled() -> bool:
@@ -201,6 +203,29 @@ def load_web_research_enabled() -> bool:
     if "web_research_enabled" in stored:
         return _clean_bool(stored.get("web_research_enabled"), default=True)
     return True
+
+
+def load_single_agent_chat() -> bool:
+    """Whether a typed chat message goes straight to the steering loop.
+
+    Off by default while the one-agent chat is being built: with it off, the
+    read-only coordinator answers and hands work to the loop as before. The
+    environment (``ASSISTANT_SINGLE_AGENT``) wins over the stored document, and
+    an unreadable value leaves it off rather than failing the request.
+    """
+    override = (os.environ.get("ASSISTANT_SINGLE_AGENT") or "").strip()
+    if override:
+        try:
+            return _clean_bool(override, default=False, name="ASSISTANT_SINGLE_AGENT")
+        except SettingsError:
+            return False
+    stored = _stored_document()
+    if "single_agent_chat" in stored:
+        try:
+            return _clean_bool(stored.get("single_agent_chat"), default=False, name="single_agent_chat")
+        except SettingsError:
+            return False
+    return False
 
 
 def _default_model(provider: str) -> str:
@@ -312,6 +337,10 @@ def save(changes: dict) -> dict:
     if "web_research_enabled" in changes:
         stored["web_research_enabled"] = _clean_bool(
             changes.get("web_research_enabled"), default=True
+        )
+    if "single_agent_chat" in changes:
+        stored["single_agent_chat"] = _clean_bool(
+            changes.get("single_agent_chat"), default=False, name="single_agent_chat"
         )
     if "vision_profile" in changes or "agent_vision" in changes:
         profile = changes.get("vision_profile", changes.get("agent_vision"))

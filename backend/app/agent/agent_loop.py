@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import time
 
-from .. import llm, web_research
+from .. import chat_conversation, llm, web_research
 from ..workspaces import Workspace, WorkspaceError, write_json_atomic
 from . import loop_tools, narration, prompts, store
 from ..assistant_tools import ReadToolSession, loop_tool_schemas
@@ -452,14 +452,19 @@ class AgentLoop(BaseRunner):
             self._delivered_messages = existing["delivered_messages"]
             self._deliver_resume_note()
             return
-        seed = (self.run.get("context") or {}).get("conversation_seed")
-        turns = [item for item in seed if isinstance(item, dict)] if isinstance(seed, list) else []
-        self.conversation = [
-            {"role": str(item.get("role") or "user"), "content": str(item.get("content") or "")}
-            for item in turns
-            if str(item.get("content") or "").strip()
-            and str(item.get("role") or "") in ("user", "assistant")
-        ]
+        if self._chat_scoped:
+            # The chat's own conversation: every earlier turn as the model had
+            # it, tool calls and results included, not a seed of prose.
+            self.conversation = chat_conversation.load(self.ws, str(self.run["chat_id"]))
+        else:
+            seed = (self.run.get("context") or {}).get("conversation_seed")
+            turns = [item for item in seed if isinstance(item, dict)] if isinstance(seed, list) else []
+            self.conversation = [
+                {"role": str(item.get("role") or "user"), "content": str(item.get("content") or "")}
+                for item in turns
+                if str(item.get("content") or "").strip()
+                and str(item.get("role") or "") in ("user", "assistant")
+            ]
         request = str((self.run.get("command") or {}).get("text") or "").strip()
         attached_docs = [
             str(value).strip()
@@ -520,6 +525,43 @@ class AgentLoop(BaseRunner):
             1 for item in self.run.get("messages") or [] if item.get("role") == "user"
         )
         self._persist()
+
+    @property
+    def _chat_scoped(self) -> bool:
+        """Whether this request continues its chat's conversation."""
+        return bool(
+            (self.run.get("context") or {}).get("chat_conversation")
+            and self.run.get("chat_id")
+        )
+
+    def _save_chat_conversation(self, closing: str) -> None:
+        """Leave the chat's conversation as this turn ended it.
+
+        The closing turn is what the auditor read, so it is the answer the
+        next turn remembers. Never allowed to fail the close: a conversation
+        not saved costs the next turn its memory, not this turn its result.
+        """
+        if not self._chat_scoped:
+            return
+        chat_id = str(self.run["chat_id"])
+        try:
+            messages = list(self.conversation)
+            last = messages[-1] if messages else {}
+            # A turn that answered in prose instead of calling ``finish`` is
+            # already the last message; saying it twice teaches the model to.
+            answered_in_prose = (
+                last.get("role") == "assistant"
+                and not last.get("tool_calls")
+                and str(last.get("content") or "").strip() == closing.strip()
+            )
+            if closing and not answered_in_prose:
+                messages.append({"role": "assistant", "content": closing})
+            chat_conversation.save(self.ws, chat_id, messages)
+            chat_conversation.mark_recorded(
+                self.ws, chat_id, [str(self.run["id"]), *[str(item) for item in self.run.get("children") or []]]
+            )
+        except Exception as error:  # pragma: no cover - defensive
+            self.warn(f"The chat's conversation was not saved: {error}")
 
     def _append(self, message: dict) -> None:
         self.conversation.append(message)
@@ -845,6 +887,7 @@ class AgentLoop(BaseRunner):
             return
         text = str(note or "").strip() or narration.closing_text(self.run, status)
         narration.say(self.run, self.emit, text)
+        self._save_chat_conversation(text)
         self.run["summary_markdown"] = self.run.get("summary_markdown") or text
         command = self.run.get("command")
         if isinstance(command, dict):
