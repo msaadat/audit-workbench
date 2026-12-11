@@ -1623,6 +1623,74 @@ def assistant_document_citations(
     return anchors
 
 
+def _citation_text(value: object) -> str:
+    """Text as a citation is matched: case, quotes, dashes and spacing folded."""
+    text = str(value or "").lower()
+    for source, target in (("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'),
+                           ("\u2013", "-"), ("\u2014", "-"), ("\u00ad", "")):
+        text = text.replace(source, target)
+    return " ".join(text.split())
+
+
+def _citation_document(workspace: Workspace, value: object) -> dict | None:
+    """The document a citation names, by id or, failing that, by its title."""
+    name = str(value or "").strip()
+    if not name:
+        return None
+    for doc in workspace.documents:
+        if str(doc.get("id")) == name:
+            return doc
+    folded = _citation_text(name).replace("_", " ")
+    for doc in workspace.documents:
+        for label in (doc.get("title"), doc.get("source")):
+            label_text = _citation_text(label).replace("_", " ")
+            if label_text and (label_text == folded or label_text.rsplit(".", 1)[0] == folded):
+                return doc
+    return None
+
+
+def chat_citations(workspace: Workspace, citations: list[dict]) -> list[dict]:
+    """Anchors for the pages a chat agent's reply cites, where the excerpt is there.
+
+    Unlike :func:`assistant_document_citations`, the agent was not handed fixed
+    pages: it searched and read, so a citation is checked against the page's
+    own extracted text instead, and one whose excerpt is not on that page is
+    dropped rather than pointed somewhere it does not say.
+    """
+    anchors: list[dict] = []
+    seen: set[tuple[str, int]] = set()
+    for citation in citations or []:
+        doc = _citation_document(workspace, citation.get("document_id"))
+        try:
+            page = int(citation.get("page"))
+        except (TypeError, ValueError):
+            continue
+        excerpt = " ".join(str(citation.get("excerpt") or "").split())
+        if doc is None or not excerpt or (str(doc["id"]), page) in seen:
+            continue
+        extracted = cached_extraction(workspace, str(doc["id"])) or {}
+        found = next(
+            (item for item in extracted.get("pages") or []
+             if isinstance(item, Mapping) and int(item.get("page") or 0) == page),
+            None,
+        )
+        if found is None:
+            continue
+        texts = (
+            page_effective_text(found)[0], str(found.get("markdown") or ""),
+            page_transcript_markdown(found),
+        )
+        needle = _citation_text(excerpt)
+        if not any(needle in _citation_text(text) for text in texts if text):
+            continue
+        try:
+            anchors.append(document_anchor(doc, page, excerpt[:400], generated_by="assistant-chat"))
+        except (WorkspaceError, ValueError):
+            continue
+        seen.add((str(doc["id"]), page))
+    return anchors
+
+
 def append_activity(workspace: Workspace, **fields) -> dict:
     event = {"id": f"AI-{uuid.uuid4().hex[:10].upper()}", "at": utcnow(), **fields}
     handle = telemetry_db.connect(workspace.root)

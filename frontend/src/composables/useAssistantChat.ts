@@ -8,16 +8,11 @@ import type {
   AssistantChatMessage,
   AssistantChatSummary,
   AssistantMessageIntent,
-  AssistantStep,
   AssistantUiContext,
   AuditDocument,
 } from '../types'
 import { useAgentRun, type AgentMode } from './useAgentRun'
 
-export interface LiveTurnState {
-  steps: AssistantStep[]
-  text: string
-}
 
 interface ChatState {
   workspaceId: string
@@ -28,7 +23,6 @@ interface ChatState {
   initialized: boolean
   loading: boolean
   busy: boolean
-  liveTurn: LiveTurnState | null
   error: string | null
 }
 
@@ -94,7 +88,7 @@ function state(workspaceId: string): ChatState {
   if (!value) {
     value = reactive<ChatState>({
       workspaceId, summaries: [], activeChatId: null, chat: null,
-      capabilities: null, initialized: false, loading: false, busy: false, liveTurn: null, error: null,
+      capabilities: null, initialized: false, loading: false, busy: false, error: null,
     })
     stores.set(workspaceId, value)
   }
@@ -312,7 +306,6 @@ export function useAssistantChat(workspaceId: string) {
     if (!chatId) throw new ChatNotSentError('No chat is open. Send this again in a moment.')
     store.busy = true
     store.error = null
-    store.liveTurn = { steps: [], text: '' }
     const controller = new AbortController()
     tracked.abortController = controller
     const rid = options.requestId ?? requestId()
@@ -340,44 +333,12 @@ export function useAssistantChat(workspaceId: string) {
       run_kind: options.runKind ?? null, run_context: options.runContext ?? null,
       ...(options.uiContext ? { ui_context: options.uiContext } : {}),
     }
-    const onStreamEvent = (eventType: string, data: unknown) => {
-      if (store.activeChatId !== chatId || !store.liveTurn) return
-      const record = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
-      if (eventType === 'tool_start') {
-        // Clear any short preamble emitted before this tool call so text from
-        // separate model steps never runs together.
-        store.liveTurn.text = ''
-        store.liveTurn.steps.push({
-          tool: String(record.tool ?? ''),
-          label: typeof record.label === 'string' ? record.label : undefined,
-          args: (record.args as Record<string, unknown>) ?? {},
-          ok: true,
-          running: true,
-        })
-      } else if (eventType === 'tool_end') {
-        const index = typeof record.index === 'number' ? record.index : store.liveTurn.steps.length - 1
-        const updated: AssistantStep = {
-          tool: String(record.tool ?? ''),
-          label: typeof record.label === 'string' ? record.label : undefined,
-          args: (record.args as Record<string, unknown>) ?? {},
-          ok: Boolean(record.ok),
-          duration_ms: typeof record.duration_ms === 'number' ? record.duration_ms : undefined,
-          summary: typeof record.summary === 'string' ? record.summary : undefined,
-          error: typeof record.error === 'string' ? record.error : null,
-          running: false,
-        }
-        if (index >= 0 && index < store.liveTurn.steps.length) store.liveTurn.steps[index] = updated
-        else store.liveTurn.steps.push(updated)
-      } else if (eventType === 'delta' && typeof record.text === 'string') {
-        store.liveTurn.text += record.text
-      }
-    }
     try {
       const result = typeof api.postStream === 'function'
         ? await api.postStream<{ outcome: Record<string, unknown>; chat: AssistantChat }>(
             `/api/workspaces/${workspaceId}/assistant/chats/${chatId}/messages/stream`,
             payload,
-            { signal: controller.signal, onEvent: onStreamEvent },
+            { signal: controller.signal },
           )
         : await api.post<{ outcome: Record<string, unknown>; chat: AssistantChat }>(
             `/api/workspaces/${workspaceId}/assistant/chats/${chatId}/messages`,
@@ -434,7 +395,6 @@ export function useAssistantChat(workspaceId: string) {
       throw error
     } finally {
       if (tracked.abortController === controller) tracked.abortController = null
-      store.liveTurn = null
       store.busy = false
     }
   }

@@ -1,19 +1,17 @@
-"""The read-only workspace tools, as one surface two callers share.
+"""The read-only workspace tools the steering loop looks with.
 
-The Ask coordinator (:mod:`.assistant`) and the steering loop
-(:mod:`.agent.agent_loop`) both need to look at the engagement before they
-decide anything, and they must see the same thing when they do. This module is
-where the schemas and the dispatch for that live: one registry, one set of
-bounds, one place a new read is added.
+The loop — in a chat, every typed message is a turn of it — has to look at the
+engagement before it decides anything. This module is where the schemas and
+the dispatch for that live: one registry, one set of bounds, one place a new
+read is added.
 
 Only reads. Nothing here starts a run, commits an artifact, or reaches the
-provider — a caller that wants to change the workspace uses its own mutating
-tools, which stay with the caller that owns the policy for them.
+provider — the loop's mutating tools are its own (:mod:`.agent.loop_tools`).
 
-The handler bodies still live on :class:`assistant._Session`, which also holds
-the coordinator's chat-artifact channel; this module composes that session with
-the artifact-index reads the action planner already had, and returns plain
-JSON-safe dicts rather than the coordinator's ``(content, artifact)`` pair.
+The handler bodies live on :class:`assistant._Session`, which also keeps a chat
+turn's tables and charts as chat artifacts; this module composes that session
+with the artifact-index reads the action planner already had, and returns
+plain JSON-safe dicts (with the artifact, for a chat turn, beside them).
 """
 
 from __future__ import annotations
@@ -50,11 +48,16 @@ LOOP_READ_TOOL_NAMES = (
     "get_artifact",
 )
 
-#: Reads both registries now define, whose handler here is the artifact
-#: session's. The coordinator registers its own read-only variant of these —
-#: same records, no operations block, because a chat turn answers questions and
-#: hands work over as a brief. The loop steers capabilities and spends that
-#: vocabulary, so ownership is named rather than left to which branch of
+#: Reads a chat turn adds. A turn of the chat's agent answers the auditor
+#: directly, so a table or chart it shows them is kept in the chat, rerunnable,
+#: and ``query_table`` — the declarative read a reply most often shows — is
+#: offered beside ``run_python``. A loop working outside a chat is not sent its
+#: schema.
+CHAT_READ_TOOL_NAMES = ("query_table",)
+
+#: Reads both registries define, whose handler here is the artifact session's:
+#: the loop steers capabilities and spends the operations vocabulary those
+#: records carry, so ownership is named rather than left to which branch of
 #: :meth:`ReadToolSession.dispatch` happens to be tested first.
 ARTIFACT_READ_TOOL_NAMES = ("list_artifacts", "get_artifact")
 
@@ -85,8 +88,12 @@ TOOL_LABELS = {
 }
 
 
-def loop_tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
-    """Wire schemas for the reads the loop may make, in a stable order."""
+def loop_tool_schemas(*, workspace_kind: str = "audit", chat: bool = False) -> list[dict]:
+    """Wire schemas for the reads the loop may make, in a stable order.
+
+    ``chat`` adds the reads a turn of the chat's agent has
+    (:data:`CHAT_READ_TOOL_NAMES`).
+    """
 
     from . import assistant
     from .agent import action_tools
@@ -105,6 +112,8 @@ def loop_tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
     )
     if web_research.is_enabled():
         wanted.extend(web_research.WEB_TOOL_NAMES)
+    if chat and workspace_kind != AUDIT_PLAN_WORKSPACE_KIND:
+        wanted.extend(CHAT_READ_TOOL_NAMES)
     missing = [name for name in wanted if name not in available]
     if missing:
         raise RuntimeError(
@@ -123,6 +132,7 @@ class ReadToolSession:
         *,
         chat_id: str | None = None,
         names: tuple[str, ...] | None = None,
+        chat: bool = False,
     ):
         from . import assistant
         from .agent import action_tools
@@ -138,9 +148,13 @@ class ReadToolSession:
             if web_research.is_enabled()
             else base_names
         )
+        if chat and names is None and getattr(workspace, "kind", "audit") != AUDIT_PLAN_WORKSPACE_KIND:
+            default_names = (*default_names, *CHAT_READ_TOOL_NAMES)
         self.names = tuple(names if names is not None else default_names)
+        # A chat turn keeps what it computed as chat artifacts it may show;
+        # elsewhere a result is a preview the model reads and nothing more.
         self._assistant = assistant._Session(
-            workspace, chat_id=chat_id, record_artifacts=False, isolate_python=True
+            workspace, chat_id=chat_id, record_artifacts=chat, isolate_python=True
         )
         # The action planner's catalog argument only feeds
         # ``get_action_definitions``, which is not one of the reads offered
@@ -155,26 +169,38 @@ class ReadToolSession:
         error handed back to the model or a run-ending fault.
         """
 
+        return self.dispatch_result(name, args)[0]
+
+    def dispatch_result(self, name: str, args: dict) -> tuple[dict[str, Any], dict | None]:
+        """Like :meth:`dispatch`, with the chat artifact the read made, if any.
+
+        Only a chat session (``chat=True``) makes artifacts: a table or chart
+        from ``query_table`` or ``run_python`` that the turn may show the
+        auditor.
+        """
+
         from . import assistant
 
         if name not in self.names:
             raise LookupError(f"Unknown read tool '{name}'.")
         if name in plan_read.PLAN_READ_TOOL_NAMES:
-            return plan_read.dispatch_plan_read(self.workspace, name, args)
+            return plan_read.dispatch_plan_read(self.workspace, name, args), None
         if name in assistant.READ_TOOL_REGISTRY and name not in ARTIFACT_READ_TOOL_NAMES:
             handler = assistant.READ_TOOL_REGISTRY[name].handler
-            content, _artifact = getattr(self._assistant, handler)(args)
-            return content if isinstance(content, dict) else {"result": content}
+            content, artifact = getattr(self._assistant, handler)(args)
+            content = content if isinstance(content, dict) else {"result": content}
+            return content, artifact if isinstance(artifact, dict) else None
         result = self._artifacts.dispatch(name, args)
         # ``ActionToolSession`` reports failures as a payload; the loop wants
         # the same shape every other read raises with.
         if isinstance(result, dict) and set(result) == {"error"}:
             raise ValueError(str(result["error"]))
-        return result
+        return result, None
 
 
 __all__ = [
     "ARTIFACT_READ_TOOL_NAMES",
+    "CHAT_READ_TOOL_NAMES",
     "LOOP_READ_TOOL_NAMES",
     "PLAN_LOOP_READ_TOOL_NAMES",
     "TOOL_LABELS",

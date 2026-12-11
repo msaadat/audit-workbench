@@ -1,6 +1,5 @@
-"""Read-only Annual Audit Plan & Risk Assessment tools shared by the Ask
-coordinator (:mod:`app.assistant`) and the steering loop
-(:mod:`app.agent.agent_loop`).
+"""Read-only Annual Audit Plan & Risk Assessment tools the steering loop
+(:mod:`app.agent.agent_loop`) is given in an ``audit_plan`` workspace.
 
 Every function here is strictly read-only, bounded, and scoped to
 ``audit_plan`` workspaces.

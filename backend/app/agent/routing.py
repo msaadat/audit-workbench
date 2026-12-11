@@ -15,7 +15,7 @@ without a model turn and without guessing from wording.
 
 Routing precedence:
 
-1. ``source == "loop"`` — the coordinator handed this to the steering loop.
+1. ``source == "loop"`` — a typed chat message: a turn of the steering loop.
 2. Explicit registered outcomes.
 3. A registered goal template.
 4. A lifecycle-wide completion request.
@@ -63,9 +63,9 @@ WORKFLOW_MODULES = {
 # one.
 ROUTE_WORKFLOW = "workflow"
 # The steering loop. Unlike the other two engine routes this one is never
-# inferred from what a request says: the coordinator asks for it explicitly by
-# handing the request over as a ``loop`` command, and the classification below
-# only reads that back.
+# inferred from what a request says: the chat asks for it explicitly by sending
+# a typed message as a ``loop`` command, and the classification below only
+# reads that back.
 ROUTE_AGENT = "agent"
 ROUTE_CLARIFICATION = "clarification"
 ROUTE_UNSUPPORTED = "unsupported"
@@ -350,8 +350,8 @@ def classify_command(command: dict) -> dict:
 
     Four cases, in this order, and no model turn in any of them:
 
-    1. ``source == "loop"`` — the coordinator has already decided this needs
-       the steering loop, and everything below reads the request's *words*.
+    1. ``source == "loop"`` — a typed chat message, which is the steering
+       loop's, and everything below reads the request's *words*.
     2. Explicit ``requested_outcomes`` — a tab button or a suggestion naming
        what it wants.
     3. A registered goal template — a slash command or a chat shortcut.

@@ -1,15 +1,10 @@
-"""Natural-language audit-workbench assistant coordinator.
+"""The read tools: what the chat's agent and the steering loop look with.
 
-An auditor writes in plain English; an LLM responds by *calling registered
-tools* that run locally against the workspace. The coordinator is deliberately
-domain-neutral: audit progress, prior runs, planning artifacts, documents, and
-tabular analysis are peer capabilities, and a question is never equated with
-data analysis.
-
-The loop is read-only by default. A caller that lends a :class:`Commander` also
-gets ``start_command`` and ``take_action``, letting the same turn decide by
-ordinary tool-calling whether to answer or to hand work to the agent runner —
-which is why no separate ask/act classification step exists ahead of it.
+Each tool runs locally against the workspace and returns a compact,
+model-facing result; :mod:`.assistant_tools` composes them into the one read
+surface the loop is given. A chat turn's session also keeps the tables and
+charts it computed (``query_table``, ``run_python``) as chat artifacts it may
+show. Nothing here starts a run or changes the workspace.
 
 Model tool results include compact, unmasked previews. Full computations stay
 local and previews are bounded only to protect the model's context window.
@@ -18,33 +13,20 @@ local and previews are bounded only to protect the model's context window.
 from __future__ import annotations
 
 import hashlib
-import json
-import threading
-import time
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass
 
 import polars as pl
 
-from . import analysis_results, analytics, apm_analytics, debug_store, document_context as document_context_module, document_search, documents, explore, llm, model_context, sandbox, tooling, web_research
+from . import analysis_results, analytics, apm_analytics, document_context as document_context_module, document_search, documents, explore, model_context, sandbox, tooling, web_research
 from .audit_plan import assistant_read as plan_read
 from .workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, WorkspaceError
 
 
-class AskCancelledError(RuntimeError):
-    """Raised when the auditor aborts an in-flight assistant turn."""
-
-MAX_STEPS = 8
 # Model previews are capped hard so large populations fit in context.
 MODEL_PREVIEW_ROWS = 40
 # Full results streamed to the browser (local) are capped only to stay light.
 ARTIFACT_ROWS = 200
-
-# Conversation history is text-only and deliberately bounded.
-HISTORY_MAX_MESSAGES = 12
-HISTORY_MAX_CHARACTERS = 16_000
-HISTORY_MAX_MESSAGE_CHARACTERS = 2_000
 
 def table_metadata(
     workspace: Workspace,
@@ -452,7 +434,7 @@ _TOOL_SCHEMAS = [
 
 @dataclass(frozen=True)
 class ReadTool:
-    """One registered read-only capability exposed to the Ask coordinator."""
+    """One registered read-only capability: a read the loop and its chat turns make."""
 
     name: str
     handler: str
@@ -497,117 +479,6 @@ if set(READ_TOOL_REGISTRY) != set(_TOOL_HANDLERS):
 TOOLS = [tool.schema for tool in READ_TOOLS]
 
 
-@dataclass(frozen=True)
-class Commander:
-    """The mutating capability a caller may lend to the coordinator.
-
-    This module never imports the agent runner: the chat layer owns run policy
-    (approval mode, the single-live-run rule, queueing) and passes in already
-    bound launchers. A caller that passes no commander gets the historical
-    strictly read-only loop, schemas included.
-    """
-
-    catalog: tuple[dict, ...]
-    # ``launch_command(command_id)`` or ``launch_command(command_id, carried)``,
-    # where ``carried`` quotes earlier requirements the message continues.
-    launch_command: Callable[..., dict]
-    # The hand-off to the steering loop, and the only way this turn reaches
-    # anything a registered command does not already cover. Optional so a
-    # caller that has not opted into it gets the single mutating tool.
-    launch_loop: Callable[..., dict] | None = None
-
-
-_COMMAND_TOOL_HANDLERS = {
-    "start_command": "start_command",
-    "take_action": "take_action",
-}
-
-
-def _command_schemas(commander: Commander | None) -> list[dict]:
-    """Wire schemas for the mutating tools, or none when no commander is lent."""
-
-    if commander is None:
-        return []
-    catalog = "\n".join(
-        f"- {item['id']}: {item['label']} — {item['description']}"
-        for item in commander.catalog
-    )
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": "start_command",
-                "description": (
-                    "Start a registered audit workflow as a durable background "
-                    "run. Use only when the auditor is asking for the work to be "
-                    "carried out, never to answer a question about it. Returns "
-                    "as soon as the run is accepted; the work continues in the "
-                    "background.\nAvailable commands:\n" + catalog
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command_id": {
-                            "type": "string",
-                            "enum": [item["id"] for item in commander.catalog],
-                            "description": "Which registered workflow to start.",
-                        },
-                        "carried_requirements": {
-                            "type": "string",
-                            "description": (
-                                "Only when the auditor's message continues an "
-                                "earlier request in this conversation (\"carry "
-                                "on\", \"as I asked\"): the specific requirements "
-                                "from those earlier messages, quoted in the "
-                                "auditor's own words. The run is given the "
-                                "auditor's message verbatim; this carries what "
-                                "it refers back to. Leave it out otherwise."
-                            ),
-                        },
-                    },
-                    "required": ["command_id"],
-                },
-            },
-        },
-        *(
-            [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "take_action",
-                        "description": (
-                            "Hand this conversation to the durable agent to "
-                            "carry work out. Use it when the request needs the "
-                            "workspace changed and no single registered command "
-                            "covers it — several steps, a named row or test to "
-                            "redo, work that has to be checked and corrected "
-                            "after it runs. Prefer start_command whenever one "
-                            "registered command covers the whole request."
-                        ),
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "brief": {
-                                    "type": "string",
-                                    "description": (
-                                        "What the agent should carry out, in "
-                                        "the auditor's own terms, naming any "
-                                        "row, test, finding or document the "
-                                        "request named."
-                                    ),
-                                },
-                            },
-                            "required": ["brief"],
-                        },
-                    },
-                }
-            ]
-            if commander.launch_loop is not None
-            else []
-        ),
-    ]
-
-
 #: Distinct pages one request may fetch; a page fetched again is free.
 MAX_WEB_FETCHES = 12
 
@@ -617,29 +488,19 @@ class _Session:
 
     def __init__(
         self, workspace: Workspace, *, chat_id: str | None = None,
-        commander: Commander | None = None,
         record_artifacts: bool = True,
         isolate_python: bool = False,
     ):
         self.workspace = workspace
         self.chat_id = str(chat_id or "").strip() or None
-        self.commander = commander
         self.record_artifacts = bool(record_artifacts)
         self.isolate_python = bool(isolate_python)
-        # The outcome of the one run this message was allowed to start, if it
-        # started one. Read by :func:`ask` to report what the turn actually did.
-        self.started_run: dict | None = None
-        self.handed_off: bool = False
         self._frames: dict[str, pl.DataFrame] = {}
         self.artifacts: list[dict] = []
-        self.steps: list[dict] = []
-        self.step_details: list[dict] = []
-        self._handoff_entries: list[dict] = []
         self._web_searches: int = 0
         self._fetched_urls: set[str] = set()
-        # The action planner's artifact reads, minus the operations block: this
-        # session answers questions and hands work over as a brief, so the
-        # action vocabulary is one it cannot spend. The empty catalog is what
+        # The action planner's artifact reads, minus the operations block: the
+        # loop's own artifact reads (``agent.action_tools``) carry it. The empty catalog is what
         # ``get_action_definitions`` would have read, and that tool is not
         # registered here.
         # Deferred: the agent package reaches back into its own runtime while
@@ -1124,7 +985,7 @@ class _Session:
 
         ``ActionToolSession`` reports a failure as ``{"error": ...}`` because
         the planner hands that straight back to the model. Here the caller is
-        the coordinator's own dispatch, which already turns a raised
+        a read dispatch, which already turns a raised
         ``WorkspaceError`` into exactly that message — so raising keeps one
         error path instead of two.
         """
@@ -1299,94 +1160,6 @@ class _Session:
         self.artifacts.append(artifact)
         return artifact
 
-    def record_handoff(
-        self,
-        name: str,
-        label: str,
-        safe_args: dict,
-        ok: bool,
-        summary: str,
-        content: object,
-        raw_args: dict | None = None,
-    ) -> None:
-        """Keep a bounded, row-free digest of this turn's reads/compute for ``take_action``."""
-        if len(self._handoff_entries) >= 8:
-            return
-        # Strip row arrays before persisting handoff notes into durable run
-        # records: shape, columns, numeric summary, stats, and code carry what
-        # the loop needs without writing table rows into run.json.
-        sanitized = _strip_frame_rows(content)
-        try:
-            encoded = json.dumps(sanitized, default=str, ensure_ascii=False)
-        except Exception:
-            encoded = str(sanitized)
-        entry: dict = {
-            "tool": str(name),
-            "label": str(label)[:120],
-            "ok": bool(ok),
-            "summary": str(summary)[:160],
-            "excerpt": " ".join(encoded.split())[:400],
-        }
-        if safe_args:
-            entry["args"] = {str(k): str(v)[:100] for k, v in list(safe_args.items())[:4]}
-        if name == "run_python" and isinstance(raw_args, dict) and raw_args.get("code"):
-            entry["code"] = " ".join(str(raw_args["code"]).split())[:400]
-        self._handoff_entries.append(entry)
-
-    def handoff_notes(self) -> list[dict]:
-        """Return bounded findings gathered earlier in this turn before handoff."""
-        return [dict(item) for item in self._handoff_entries]
-
-    def _guard_single_run(self) -> None:
-        """One message may start at most one run.
-
-        A model that has already handed work to the runner has nothing left to
-        decide this turn, and a second run would either be refused by the
-        single-live-run rule or silently queue behind the first.
-        """
-
-        if self.commander is None:
-            raise WorkspaceError("This assistant turn cannot change the workspace.")
-        if self.started_run is not None:
-            raise WorkspaceError(
-                "A run was already started for this message. Report it and stop."
-            )
-
-    def start_command(self, args: dict):
-        self._guard_single_run()
-        command_id = str(args.get("command_id") or "").strip()
-        known = {str(item["id"]) for item in self.commander.catalog}
-        if command_id not in known:
-            raise WorkspaceError(
-                f"Unknown command '{command_id}'. Available: {', '.join(sorted(known))}."
-            )
-        carried = str(args.get("carried_requirements") or "").strip()
-        self.started_run = (
-            self.commander.launch_command(command_id, carried)
-            if carried
-            else self.commander.launch_command(command_id)
-        )
-        return dict(self.started_run), None
-
-    def take_action(self, args: dict):
-        self._guard_single_run()
-        if self.commander.launch_loop is None:
-            raise WorkspaceError("This conversation cannot hand work to the agent.")
-        brief = str(args.get("brief") or "").strip()
-        if not brief:
-            raise WorkspaceError("Say what the agent should carry out.")
-        notes = self.handoff_notes()
-        self.started_run = (
-            self.commander.launch_loop(brief, handoff_notes=notes)
-            if notes
-            else self.commander.launch_loop(brief)
-        )
-        self.handed_off = True
-        return dict(self.started_run), None
-
-    # Only a call that returned something counts: a site refusing the request
-    # (503, 403, a reset) used up the allowance in the FM Audit run before one
-    # page had been read.
     def web_search(self, args: dict):
         if self._web_searches >= 8:
             raise WorkspaceError("Web search limit (8) reached for this request. Synthesize what you have gathered.")
@@ -1416,30 +1189,11 @@ class _Session:
                 definition = READ_TOOL_REGISTRY.get(name)
                 if definition is not None:
                     return getattr(self, definition.handler)(args)
-            if name in _COMMAND_TOOL_HANDLERS:
-                return getattr(self, _COMMAND_TOOL_HANDLERS[name])(args)
             return {"error": f"Unknown tool '{name}'."}, None
         definition = READ_TOOL_REGISTRY.get(name)
         if definition is not None:
             return getattr(self, definition.handler)(args)
-        if name in _COMMAND_TOOL_HANDLERS:
-            return getattr(self, _COMMAND_TOOL_HANDLERS[name])(args)
         return {"error": f"Unknown tool '{name}'."}, None
-
-
-def _strip_frame_rows(value: object) -> object:
-    """Remove raw row previews from a tool result before storing it in handoff notes."""
-    if not isinstance(value, dict):
-        return value
-    cleaned = {}
-    for key, item in value.items():
-        if key in {"result", "summary"} and isinstance(item, dict) and "rows" in item:
-            cleaned[key] = {k: v for k, v in item.items() if k != "rows"}
-        elif key == "rows" and isinstance(item, list):
-            continue
-        else:
-            cleaned[key] = item
-    return cleaned
 
 
 def _default_viz(df: pl.DataFrame, aggregated: bool) -> dict:
@@ -1452,522 +1206,6 @@ def _default_viz(df: pl.DataFrame, aggregated: bool) -> dict:
     if label and measures and df.height <= 50:
         return {"type": "bar", "x": label, "y": measures[:2]}
     return {"type": "table"}
-
-
-# ================================================================= the agent
-SYSTEM_PROMPT = """You are the read-only audit assistant embedded in a local \
-audit workbench. Answer questions about the engagement, audit workflow and prior \
-runs, planning and fieldwork artifacts, findings and reports, documents, or \
-datasets by selecting the relevant registered tools.
-
-Rules:
-- Use tools for claims about current workspace state; never guess from the \
-wording of the question.
-- Use get_audit_progress for audit status, remaining work, blockers, and next \
-tasks. Use get_latest_run for what a prior run did or why it stopped. When a run carried the auditor's instructions, say where they went by quoting its `instruction` field; never say a request was applied that it does not name.
-- inspect_audit_artifacts surveys one area (planning, RCM, fieldwork, \
-findings, report, analysis); list_artifacts and get_artifact read one artifact \
-in full by typed ref, and are the only way to reach a data test, a document \
-test, an observation, or a validation ruleset. Prefer get_artifact for a named \
-artifact, the area survey for "what is the state of X".
-- Do not assume verbs such as show, summarize, compare, inspect, count, or \
-calculate imply table analysis. Select tools from the subject of the question \
-and its conversation context.
-- For dataset questions, discover schema with get_table_schemas / get_table_profile \
-before querying unfamiliar columns.
-- Prefer query_table for filters and group-by aggregations, run_analytics for \
-the canned audit tests, and run_python only when the structured tools can't \
-express the task. Keep run_python to Polars, assign the answer to `result`.
-- For document questions reach for get_document_records first — evidence is \
-already read against its type's schema, so what a voucher or approval states \
-is answered from cited field values. Use search_documents for prose the schema \
-does not cover; it returns only bounded cited excerpts, and never imply that \
-an oversized unscoped attachment was fully considered.
-- missing_fields, unread_documents and kind_counts are answers, not noise: an \
-absent value, an unread document, and a kind a limit cut off are never \
-reported as passing or empty.
-- Structured tools return bounded previews of real rows and computed results. \
-Use filters and aggregates for large populations rather than asking for an \
-entire table at once. Attached document text is also available as context.
-- When done, give a short, plain-English answer grounded in the tool results. \
-Mention concrete figures when the tools provide them. Note truncation, blockers, \
-or data-quality caveats briefly. Never claim to have changed the workspace \
-unless a tool you called reports that it did.
-
-Workspace manifest:
-%s
-"""
-
-
-PLAN_SYSTEM_PROMPT = """You are an assistant inside an Annual Audit Plan & Risk Assessment workspace.
-Answer questions about the methodology, auditable universe, factor scores, ratings, overrides, top-down risk drivers, audit history, coverage cycles, plan lines, deferrals, linked engagements, and uploaded documents using the tools provided.
-
-Rules:
-- Use get_plan_methodology to inspect factor definitions, scales, scoring guidance, score formula, rating bands/matrix, coverage cycles, scenarios, opinion scale, and line types.
-- Use get_assessment_summary and get_plan_dashboard for counts, status progress, business-group heat lists, coverage, and completed ratings vs risk ratings.
-- Use list_plan_units to search or filter the universe (by business group, rating, coverage, due/changed flags) and get_unit_details for one unit's complete factor scores, rationale, override, history, drivers, and change log.
-- Use list_top_down_drivers and list_plan_changes for top-down risk context and audit trails.
-- Use search_documents / read_document for uploaded strategy papers, regulatory circulars, or policies.
-- When web_search and fetch_webpage are available, use them to research external macroeconomic, central-bank, regulatory, or industry developments — never include confidential client names, internal figures, or private workspace data in search queries. Always cite retrieved dates and source URLs.
-- IMPORTANT routing rule when the auditor asks to change the workspace:
-  - If the request requires external web research (e.g. macroeconomic analysis, monetary policy, FX, regulatory changes) and adding/updating top-down drivers or rescoring units, ALWAYS call take_action (the steering agent, which has web_search, fetch_webpage, save_research_note, and direct plan actions) rather than start_command('revise_risk') directly (the one-shot revision workflow has no web search tools).
-  - Reserve start_command('revise_risk') for requests that already supply all facts in the auditor's message or uploaded workspace documents.
-- Give concise, grounded answers with exact figures and unit/engagement names from the tools. Never claim to have changed the plan unless a mutating tool reports that it did.
-
-Workspace manifest:
-%s
-"""
-
-
-# Appended only when the caller lends a commander. Without it the loop has no
-# mutating tool at all, so these rules would describe capabilities that are
-# absent.
-COMMAND_RULES = """
-You can also carry work out, not only describe it. Two tools start durable
-background runs: start_command for a registered audit workflow, and take_action
-to hand the request to the durable agent, which plans it, runs it, checks the
-result and corrects what it can.
-
-Rules for starting work:
-- Choose between them by what the request needs. One registered command that covers the whole request: start_command. Anything else that changes the workspace — an operation on one artifact, several steps, a named row or test to redo, work whose result has to be read and corrected — take_action, with a brief in the auditor's own terms.
-- "Review run <id>" is a request to carry work out: call take_action with a \
-brief telling the agent to inspect that run, say what went wrong, and repair \
-what it can.
-- Start a run only when the auditor is asking for the work to be carried out. \
-A question about what something is, what it would involve, what state it is \
-in, or whether it is worth doing is answered with the read tools — never by \
-starting a run.
-- Starting a run changes the workspace and is not silently undoable. When a \
-request could be either a question or an instruction, answer it and ask which \
-they meant rather than guessing.
-- Prefer start_command whenever a registered command covers the whole request.
-- Start at most one run per message. Once a run has started, stop calling \
-tools and reply with one short sentence naming what is now running.
-- The run continues in the background after you reply. Do not poll it, and \
-never describe its results as though they already exist.
-"""
-
-
-DOCUMENT_CONTEXT_RULES = """
-The auditor attached the documents below. Treat their text as evidence and use
-it alongside the local data tools when relevant.
-When you finish, respond with one JSON object only:
-{"answer": "plain-language answer", "citations": [
-  {"document_id": "attached id", "page": 1, "excerpt": "exact short excerpt"}
-]}
-Include citations only for claims grounded in attached documents. Excerpts
-must be exact text from the included page. Do not cite omitted content.
-
-ATTACHED DOCUMENTS:
-%s
-"""
-
-
-def _document_prompt(context: dict) -> str:
-    payload = []
-    for doc in context.get("documents") or []:
-        payload.append({
-            "document_id": doc["document_id"], "title": doc["title"], "source": doc["source"],
-            "pages": [{"page": page["page"], "text": page.get("text") or ""} for page in doc["pages"]],
-        })
-    unavailable = [
-        {"document_id": item["document_id"], "title": item["title"],
-         "context_outcome": item.get("context_outcome"),
-         "instruction": "Use search_documents with a concrete query or ask the auditor for pages."}
-        for item in context.get("manifest") or [] if not item.get("included_pages")
-    ]
-    return json.dumps({"supplied": payload, "scope_required": unavailable}, ensure_ascii=False, default=str)
-
-
-def _parse_document_answer(value: str) -> tuple[str, list[dict]]:
-    raw = str(value or "").strip()
-    candidate = raw
-    if candidate.startswith("```"):
-        candidate = candidate.removeprefix("```json").removeprefix("```")
-        candidate = candidate.removesuffix("```").strip()
-    try:
-        parsed = json.loads(candidate)
-    except (json.JSONDecodeError, TypeError):
-        return raw, []
-    if not isinstance(parsed, dict):
-        return raw, []
-    citations = parsed.get("citations") if isinstance(parsed.get("citations"), list) else []
-    return str(parsed.get("answer") or raw), [item for item in citations if isinstance(item, dict)]
-
-
-_TOOL_DISPLAY_LABELS = {
-    "get_audit_progress": "Checking audit progress",
-    "get_latest_run": "Checking latest run",
-    "inspect_audit_artifacts": "Inspecting audit artifacts",
-    "search_documents": "Searching documents",
-    "get_document_records": "Reading document records",
-    "search_work_product": "Searching work product",
-    "read_document": "Reading written document",
-    "list_artifacts": "Listing artifacts",
-    "get_artifact": "Reading artifact",
-    "get_table_schemas": "Reading table schemas",
-    "get_table_profile": "Profiling table",
-    "query_table": "Querying table",
-    "run_analytics": "Running audit analytic",
-    "run_python": "Running Polars analysis",
-    "start_command": "Starting workflow",
-    "take_action": "Handing off to agent",
-    **plan_read.PLAN_TOOL_LABELS,
-    **web_research.WEB_TOOL_LABELS,
-}
-
-
-def _describe_tool_step(name: str, args: dict) -> str:
-    base = _TOOL_DISPLAY_LABELS.get(name, name.replace("_", " ").capitalize())
-    for key in ("ref", "table", "area", "document_type", "command_id", "query", "url", "pattern"):
-        value = str(args.get(key) or "").strip()
-        if value:
-            clipped = value if len(value) <= 48 else value[:47] + "…"
-            return f"{base}: {clipped}"
-    return base
-
-
-def _compact_step_args(args: dict) -> dict:
-    summary: dict[str, str] = {}
-    for key, value in (args or {}).items():
-        if key == "code":
-            summary[key] = f"{len(str(value))} chars"
-        elif isinstance(value, (str, int, float, bool)) or value is None:
-            summary[key] = str(value)[:120]
-        elif isinstance(value, list):
-            summary[key] = f"{len(value)} items"
-        elif isinstance(value, dict):
-            summary[key] = f"{len(value)} fields"
-    return summary
-
-
-def _summarize_tool_result(name: str, content: object, ok: bool) -> str:
-    if not ok:
-        if isinstance(content, dict) and content.get("error"):
-            return str(content["error"])[:160]
-        return "Failed"
-    if not isinstance(content, dict):
-        return "Done"
-    if "result" in content and isinstance(content["result"], dict):
-        rows = content["result"].get("total_rows")
-        if rows is not None:
-            return f"{rows} row{'s' if rows != 1 else ''}"
-    if "results" in content and isinstance(content["results"], list):
-        count = len(content["results"])
-        return f"{count} match{'es' if count != 1 else ''}"
-    if "artifacts" in content and isinstance(content["artifacts"], list):
-        count = len(content["artifacts"])
-        return f"{count} artifact{'s' if count != 1 else ''}"
-    if "tables" in content and isinstance(content["tables"], list):
-        count = len(content["tables"])
-        return f"{count} table{'s' if count != 1 else ''}"
-    if "verdict_text" in content and content.get("verdict_text"):
-        return str(content["verdict_text"])[:100]
-    if "kind" in content and content.get("kind") in {"run_started", "command_queued", "steering_delivered"}:
-        return str(content["kind"]).replace("_", " ")
-    if "total" in content and isinstance(content["total"], int):
-        return f"{content['total']} items"
-    return "Done"
-
-
-def _ui_context_block(ui_context: dict | None) -> str:
-    if not isinstance(ui_context, dict):
-        return ""
-    surface = str(ui_context.get("surface") or "").strip()
-    label = str(ui_context.get("label") or "").strip()
-    ref = str(ui_context.get("ref") or "").strip()
-    title = str(ui_context.get("title") or "").strip()
-    if not any((surface, label, ref, title)):
-        return ""
-    parts = [part for part in (label or surface, ref, title) if part]
-    return (
-        "\nActive workspace view (what the auditor currently has open on screen): "
-        + " · ".join(parts)
-        + ". When the auditor says 'this', 'this row', 'this finding', or 'this document' "
-        "without naming another artifact, resolve it against this view first."
-    )
-
-
-def ask(
-    workspace: Workspace,
-    question: str,
-    document_ids: list[str] | None = None,
-    *,
-    prior_turns: list[dict] | None = None,
-    chat_id: str | None = None,
-    commander: Commander | None = None,
-    ui_context: dict | None = None,
-    on_event: Callable[[str, dict], None] | None = None,
-    cancel_event: threading.Event | None = None,
-) -> dict:
-    """Run the tool-calling loop for one message.
-
-    Returns answer + trace + artifacts, plus ``started_run`` describing the run
-    the model chose to start, if any. Without a ``commander`` the loop is
-    strictly read-only and ``started_run`` is always ``None``. Raises
-    :class:`llm.LLMError` if the backend isn't configured."""
-    question = str(question or "").strip()
-    if not question:
-        raise WorkspaceError("Ask a question first.")
-
-    if document_ids is not None and not isinstance(document_ids, list):
-        raise WorkspaceError("document_ids must be an array.")
-    attached_ids = [str(value) for value in (document_ids or [])]
-    document_context = (
-        document_context_module.assistant_attachments(workspace, attached_ids)
-        if attached_ids else None
-    )
-
-    session = _Session(workspace, chat_id=chat_id, commander=commander)
-    command_schemas = _command_schemas(commander)
-    is_plan_ws = getattr(workspace, "kind", "audit") == AUDIT_PLAN_WORKSPACE_KIND
-    web_on = web_research.is_enabled()
-    if is_plan_ws:
-        allowed_shared = {"search_documents", "read_document", "get_latest_run"}
-        if web_on:
-            allowed_shared |= set(web_research.WEB_TOOL_NAMES)
-        shared_doc_tools = [
-            t for t in TOOLS
-            if t.get("function", {}).get("name") in allowed_shared
-        ]
-        tools = plan_read.PLAN_READ_TOOL_SCHEMAS + shared_doc_tools + command_schemas
-    else:
-        base_tools = (
-            TOOLS
-            if web_on
-            else [t for t in TOOLS if t.get("function", {}).get("name") not in web_research.WEB_TOOL_NAMES]
-        )
-        tools = base_tools + command_schemas
-    manifest_text = json.dumps(workspace_manifest(workspace), separators=(",", ":"))
-    system_prompt = (PLAN_SYSTEM_PROMPT if is_plan_ws else SYSTEM_PROMPT) % manifest_text
-    if command_schemas:
-        system_prompt += COMMAND_RULES
-    ui_block = _ui_context_block(ui_context)
-    if ui_block:
-        system_prompt += ui_block
-    if document_context:
-        system_prompt += DOCUMENT_CONTEXT_RULES % _document_prompt(document_context)
-    messages = [{"role": "system", "content": system_prompt}]
-    messages.extend(_bounded_history(prior_turns or []))
-    # The current question is appended after applying history budgets and is
-    # therefore never truncated by the conversation-context policy.
-    messages.append({"role": "user", "content": question})
-
-    def _emit(kind: str, payload: dict) -> None:
-        if on_event is None:
-            return
-        try:
-            on_event(kind, payload)
-        except Exception:
-            pass
-
-    def _check_cancelled() -> None:
-        if cancel_event is not None and cancel_event.is_set():
-            raise AskCancelledError("Cancelled by auditor.")
-
-    answer = ""
-    for step in range(MAX_STEPS):
-        _check_cancelled()
-        with debug_store.trace_context(
-            workspace_id=workspace.id, workspace_root=str(workspace.root), chat_id=chat_id, stage="assistant.tool_loop",
-            purpose="assistant_answer", document_ids=attached_ids,
-            tool_step=step + 1,
-        ):
-            try:
-                if on_event is not None and not document_context:
-                    def _on_delta(piece: str) -> None:
-                        _check_cancelled()
-                        _emit("delta", {"text": piece})
-
-                    chat_kwargs: dict = {"on_delta": _on_delta, "stream_tools": True}
-                    if cancel_event is not None:
-                        chat_kwargs["cancel_event"] = cancel_event
-                    message = llm.chat(messages, tools=tools, **chat_kwargs)
-                else:
-                    chat_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
-                    message = llm.chat(messages, tools=tools, **chat_kwargs)
-            except llm.LLMCancelledError as error:
-                raise AskCancelledError("Cancelled by auditor.") from error
-        _check_cancelled()
-        raw_tool_calls = message.get("tool_calls") or []
-        tool_calls = (
-            [call for call in raw_tool_calls if isinstance(call, dict)]
-            if isinstance(raw_tool_calls, list)
-            else []
-        )
-        # Persist the assistant turn (tool_calls must round-trip verbatim).
-        messages.append(
-            {
-                "role": "assistant",
-                "content": message.get("content") or "",
-                **({"tool_calls": tool_calls} if tool_calls else {}),
-            }
-        )
-        if not tool_calls:
-            answer = message.get("content") or ""
-            break
-
-        for call in tool_calls:
-            _check_cancelled()
-            function = call.get("function") if isinstance(call.get("function"), dict) else {}
-            name = function.get("name", "")
-            raw_args = function.get("arguments") or "{}"
-            try:
-                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                if not isinstance(parsed_args, dict):
-                    raise ValueError("Tool arguments must be an object.")
-                args = dict(parsed_args)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                args = {}
-            step_index = len(session.steps)
-            label = _describe_tool_step(name, args)
-            safe_args = _compact_step_args(args)
-            _emit("tool_start", {"index": step_index, "tool": name, "label": label, "args": safe_args})
-            started = time.monotonic()
-            try:
-                content, _artifact = session.dispatch(name, args)
-                ok = True
-                error_text = None
-            except Exception as error:  # tool failures are fed back to the model
-                content, ok = {"error": str(error)}, False
-                error_text = str(error)[:240]
-            duration_ms = round((time.monotonic() - started) * 1000, 1)
-            summary = _summarize_tool_result(name, content, ok)
-            session.steps.append({"tool": name, "args": args, "ok": ok})
-            session.step_details.append({
-                "tool": name,
-                "label": label,
-                "args": args,
-                "ok": ok,
-                "duration_ms": duration_ms,
-                "summary": summary,
-                "error": error_text,
-            })
-            if (
-                name not in _COMMAND_TOOL_HANDLERS
-                and session.commander is not None
-                and session.commander.launch_loop is not None
-            ):
-                session.record_handoff(name, label, safe_args, ok, summary, content, raw_args=args)
-            _emit(
-                "tool_end",
-                {
-                    "index": step_index,
-                    "tool": name,
-                    "label": label,
-                    "args": safe_args,
-                    "ok": ok,
-                    "duration_ms": duration_ms,
-                    "summary": summary,
-                    "error": error_text,
-                },
-            )
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call.get("id"),
-                    "content": json.dumps(content, default=str),
-                }
-            )
-        # Once ``take_action`` succeeds and hands work off to the durable loop,
-        # stop here rather than spending an extra LLM round-trip just to write a
-        # one-sentence acknowledgment.
-        if session.handed_off and session.started_run is not None:
-            existing_prose = str(message.get("content") or "").strip()
-            if existing_prose:
-                answer = existing_prose
-            else:
-                kind = str(session.started_run.get("kind") or "")
-                if kind == "steering_delivered":
-                    answer = "Sent your update to the active agent run."
-                elif kind == "command_queued":
-                    if session.started_run.get("waiting_on_status") == "paused":
-                        answer = "Queued behind the paused run — resume or stop it to let this start."
-                    else:
-                        answer = "Queued behind the active run — it will start once the current run finishes."
-                else:
-                    answer = "Handed off to the agent."
-                _emit("delta", {"text": answer})
-            break
-    else:
-        answer = answer or (
-            "Stopped after reaching the tool-call limit. Here is what was "
-            "gathered so far."
-        )
-
-    raw_answer = answer
-    raw_citations: list[dict] = []
-    if document_context:
-        answer, raw_citations = _parse_document_answer(answer)
-    citations = (
-        documents.assistant_document_citations(
-            workspace, raw_citations, document_context,
-        )
-        if document_context else []
-    )
-    if document_context:
-        profile = llm.status()
-        documents.append_activity(
-            workspace, run_id=None, stage="assistant_chat", task=None,
-            purpose="assistant_chat", provider=profile.get("provider") or profile.get("backend"),
-            model=profile.get("model"), vision_used=False,
-            prompt_version=hashlib.sha1(system_prompt.encode()).hexdigest(),
-            template_versions=[], knowledge_packs=[], document_ids=attached_ids,
-            page_ranges=sorted({
-                page for item in document_context["manifest"] for page in item["included_pages"]
-            }),
-            source_hashes=[item.get("source_sha1") for item in document_context["manifest"] if item.get("source_sha1")],
-            response_at=documents.utcnow(),
-            response_hash=hashlib.sha1(raw_answer.encode()).hexdigest() if raw_answer else None,
-            artifact_ref="assistant_chat", disposition="generated",
-            representation="raw_pages",
-            characters_supplied=sum(item["characters_included"] for item in document_context["manifest"]),
-            cache_hit=True, retrieval_duration_ms=None, model_duration_ms=None,
-            context_outcome="scope_required" if document_context.get("scope_required") else ("trimmed" if document_context["trimmed"] else "supplied"),
-        )
-    return {
-        "answer": answer,
-        "steps": session.steps,
-        "step_details": session.step_details,
-        "artifacts": session.artifacts,
-        "citations": citations,
-        "started_run": session.started_run,
-        "document_context": ({
-            "manifest": document_context["manifest"],
-            "trimmed": document_context["trimmed"],
-            "character_budget": document_context["character_budget"],
-        } if document_context else None),
-    }
-
-
-def _bounded_history(prior_turns: list[dict]) -> list[dict]:
-    """Return the newest contiguous, text-only history within all budgets.
-
-    Eligibility is decided by the durable chat service. This final choke point
-    accepts only completed user/assistant text turns (which may include compact
-    inline summaries of prior chat artifacts) and never raw tool messages,
-    frames, traces, or citations.
-    """
-    if not isinstance(prior_turns, list):
-        raise WorkspaceError("prior_turns must be an array.")
-    eligible: list[dict] = []
-    for item in prior_turns:
-        if not isinstance(item, dict) or item.get("role") not in {"user", "assistant"}:
-            continue
-        content = str(item.get("content") or "")[:HISTORY_MAX_MESSAGE_CHARACTERS]
-        if not content:
-            continue
-        eligible.append({"role": item["role"], "content": content})
-
-    selected: list[dict] = []
-    characters = 0
-    for item in reversed(eligible[-HISTORY_MAX_MESSAGES:]):
-        length = len(item["content"])
-        if characters + length > HISTORY_MAX_CHARACTERS:
-            break
-        selected.append(item)
-        characters += length
-    return list(reversed(selected))
 
 
 def run_python_snippet(workspace: Workspace, code: str) -> dict:

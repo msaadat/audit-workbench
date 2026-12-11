@@ -66,9 +66,9 @@ RUN_ENGINES = frozenset({*COMMAND_ENGINES, INTAKE_ENGINE})
 PROTOCOL_ENGINE_BY_RUN_KIND = {INTAKE_RUN_KIND: INTAKE_ENGINE}
 PROTOCOL_RUN_KINDS = frozenset(PROTOCOL_ENGINE_BY_RUN_KIND)
 COMMAND_RUN_KIND = "audit"
-# Where a command came from. ``loop`` is the coordinator handing a request to
-# the steering loop, and is the one source that selects an engine on its own:
-# a request the loop is asked to carry out is never re-classified by phrase.
+# Where a command came from. ``loop`` is a request for the steering loop — a
+# typed chat message, each one a turn of the chat's agent — and is the one
+# source that selects an engine on its own: it is never re-classified by phrase.
 COMMAND_SOURCES = ("chat", "goal_template", "tab_button", "follow_up", "loop")
 LOOP_COMMAND_SOURCE = "loop"
 # The steering loop's own budgets, durable on the run so a resumed loop is
@@ -594,7 +594,7 @@ def run_summary(run: dict) -> dict:
         "next_outcomes": list((run.get("workflow") or {}).get("next_outcomes") or []),
         "workflow_explanation": (run.get("workflow") or {}).get("workflow_explanation"),
         # Whether the run carried the auditor's instruction, and which steps
-        # were given it: what the coordinator quotes rather than assumes.
+        # were given it: what the agent quotes rather than assumes.
         "instruction_given": bool(
             str(((run.get("workflow") or {}).get("scope") or {}).get("instruction") or "").strip()
         ),

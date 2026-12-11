@@ -1,7 +1,6 @@
 """One model conversation per chat, kept beside the chat's transcript.
 
-With the one-agent chat on (``assistant_settings.load_single_agent_chat``),
-every typed message is a turn of the steering loop, and each turn continues
+Every typed message is a turn of the steering loop, and each turn continues
 this conversation instead of starting from a seed: what the agent read, called
 and answered in earlier turns is what it remembers. The transcript
 (``chat.json``) stays what the auditor sees; this is what the model sees.
@@ -9,7 +8,7 @@ and answered in earlier turns is what it remembers. The transcript
 ``AssistantChats/<chat_id>/conversation.json`` holds the model messages and the
 ids of the runs whose outcome has been written into it. The loop saves it when
 a turn closes; the chat layer prepares it before a turn starts — seeding it
-from an older chat's coordinator turns the first time, and catching up on runs
+from an older chat's earlier turns the first time, and catching up on runs
 a button or slash command finished since the last turn.
 
 Bounded twice. Every request the loop sends trims old tool bodies to fit
@@ -23,6 +22,8 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
@@ -101,7 +102,7 @@ def save(workspace: Workspace, chat_id: str, messages: list[dict]) -> None:
 def seed(workspace: Workspace, chat_id: str, turns: list[dict]) -> None:
     """Start an empty conversation from a chat's earlier text turns.
 
-    A chat that predates the one-agent setting has coordinator answers in its
+    A chat that predates the one-agent chat has the old coordinator's answers in its
     transcript and no conversation; without this, its first loop turn would
     forget everything said before the setting was switched on.
     """
@@ -149,6 +150,31 @@ def mark_recorded(workspace: Workspace, chat_id: str, run_ids: list[str]) -> Non
     """Note runs whose outcome is already in the conversation (the loop's own)."""
     current = _read(workspace, chat_id)
     _write(workspace, chat_id, current["messages"], [*current["recorded_runs"], *run_ids])
+
+
+def write_artifacts(
+    workspace: Workspace, chat_id: str, message_id: str, values: list[dict]
+) -> list[str]:
+    """Keep tables and charts in the chat, as rerunnable artifacts.
+
+    One writer for both producers: the chat's own replies and a turn of the
+    chat's agent, which names the results it shows (``finish``'s
+    ``show_results``). ``message_id`` is the reply they hang off.
+    """
+    folder = path(workspace, chat_id).parent
+    if not folder.is_dir():
+        raise WorkspaceError("Chat not found.")
+    ids = []
+    for value in values:
+        artifact_id = f"art_{uuid.uuid4().hex[:12]}"
+        now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        write_json_atomic(folder / "artifacts" / f"{artifact_id}.json", {
+            **value, "id": artifact_id, "chat_id": chat_id, "message_id": message_id,
+            "created_at": now, "updated_at": now, "revision": 1,
+            "last_run_at": now, "last_error": value.get("error"),
+        })
+        ids.append(artifact_id)
+    return ids
 
 
 def complete_tool_calls(messages: list[dict]) -> list[dict]:
@@ -209,4 +235,5 @@ __all__ = [
     "record_outcomes",
     "save",
     "seed",
+    "write_artifacts",
 ]

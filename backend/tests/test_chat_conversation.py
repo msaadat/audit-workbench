@@ -93,7 +93,6 @@ def test_a_typed_message_is_a_turn_of_the_chat_agent_that_remembers(
     monkeypatch, workspace_with_data
 ):
     ws = workspace_with_data
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "on")
     seen: list[list[dict]] = []
     answers = iter(["The engagement holds two tables.", "You asked what it holds; two tables."])
 
@@ -134,47 +133,154 @@ def test_a_typed_message_is_a_turn_of_the_chat_agent_that_remembers(
     assert chat_conversation.complete_tool_calls(sent[1:]) == sent[1:]
 
 
-def test_an_explicit_ask_still_goes_to_the_read_only_coordinator(monkeypatch, workspace_with_data):
-    ws = workspace_with_data
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "on")
-    calls = []
-
-    def coordinator(messages, **kwargs):
-        calls.append(messages)
-        return {"content": "Two tables.", "finish_reason": "stop"}
-
-    monkeypatch.setattr(llm, "chat", coordinator)
+def _configure(monkeypatch, fake):
+    monkeypatch.setattr(llm, "chat", fake)
     monkeypatch.setattr(llm, "status", lambda: {"configured": True, "backend": "fake", "model": "fake"})
-    chat = assistant_chats.create_chat(ws)
+    monkeypatch.setattr(llm, "agent_status", lambda: {"configured": True, "backend": "fake", "model": "fake"})
 
-    result = assistant_chats.send_message(
+
+def _tool(name: str, args: dict, call_id: str) -> dict:
+    return {"content": "", "tool_calls": [{
+        "id": call_id, "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args)},
+    }]}
+
+
+def _turns(*turns):
+    queue = iter(turns)
+    return lambda _user: next(queue)
+
+
+def test_an_explicit_ask_is_a_read_only_turn_of_the_same_agent(monkeypatch, workspace_with_data):
+    ws = workspace_with_data
+    offered: list[set[str]] = []
+    results: list[str] = []
+    fake = FakeAgentLLM({"agent:loop": _turns(
+        _tool("run_outcomes", {"outcomes": ["planning.apm_ready"]}, "call_act"),
+        _finish("Two tables; nothing was changed."),
+    )})
+
+    def chat_llm(messages, tools=None, **kwargs):
+        if str(messages[0].get("content") or "").startswith("[agent:loop]"):
+            offered.append({item["function"]["name"] for item in tools or []})
+            results.extend(str(m.get("content")) for m in messages if m.get("role") == "tool")
+        return fake(messages, tools=tools, **kwargs)
+
+    _configure(monkeypatch, chat_llm)
+    chat = assistant_chats.create_chat(ws)
+    outcome = assistant_chats.send_message(
         ws, chat["id"],
         {"content": "What does this hold?", "intent": "ask", "mode": "auto",
          "request_id": "request-ask", "source": "composer"},
+    )["outcome"]
+    run = wait_run(ws, outcome["run_id"])
+
+    assert run["engine"] == store.AGENT_ENGINE
+    assert run["context"]["read_only"] is True
+    # Offered reads and finish, nothing that changes the workspace.
+    assert "finish" in offered[0] and "list_artifacts" in offered[0]
+    assert not offered[0] & {"run_outcomes", "run_action", "create_file", "ask_auditor"}
+    # A write the model names anyway is refused, and nothing starts.
+    assert any("read-only question" in text for text in results)
+    assert not run.get("children")
+    # It is the chat's one conversation all the same.
+    assert chat_conversation.load(ws, chat["id"])[0]["content"].startswith("What does this hold?")
+
+
+def test_a_table_the_turn_computed_is_shown_on_its_reply(monkeypatch, workspace_with_data):
+    import re
+
+    from app.agent import agent_loop
+
+    ws = workspace_with_data
+    # A wide result is cut to the tool-result cap; its id must survive the cut.
+    monkeypatch.setattr(agent_loop, "MAX_TOOL_RESULT_CHARS", 300)
+    tool_results: list[str] = []
+    state = {}
+
+    def loop_turn(messages):
+        if not state:
+            state["asked"] = True
+            return _tool("query_table", {"table": "transactions", "limit": 3}, "call_q")
+        content = next(m["content"] for m in messages if m.get("role") == "tool")
+        found = re.search(r'"result_id": "([^"]+)"', content)
+        result = {"result_id": found.group(1) if found else None}
+        tool_results.append(result.get("result_id"))
+        return {"content": "", "tool_calls": [{
+            "id": "call_finish", "type": "function",
+            "function": {"name": "finish", "arguments": json.dumps({
+                "summary": "Here are three transactions.",
+                "show_results": [result.get("result_id")],
+            })},
+        }]}
+
+    fake = FakeAgentLLM({})
+
+    def chat_llm(messages, **kwargs):
+        if str(messages[0].get("content") or "").startswith("[agent:loop]"):
+            return loop_turn(messages)
+        return fake(messages, **kwargs)
+
+    _configure(monkeypatch, chat_llm)
+    chat = assistant_chats.create_chat(ws)
+    outcome = assistant_chats.send_message(
+        ws, chat["id"],
+        {"content": "Show me a few transactions.", "intent": "auto", "mode": "auto",
+         "request_id": "request-table", "source": "composer"},
+    )["outcome"]
+    wait_run(ws, outcome["run_id"])
+
+    assert tool_results and tool_results[0]
+    restored = assistant_chats.get_chat(ws, chat["id"])
+    reply = next(
+        item for item in restored["transcript"]
+        if item.get("type") == "message" and item.get("run_id") == outcome["run_id"]
+        and item["role"] == "assistant"
     )
+    [artifact_id] = reply["artifact_ids"]
+    artifact = restored["artifacts"][artifact_id]
+    assert artifact["tool"] == "query_table"
+    assert artifact["total_rows"] >= 3
 
-    assert result["outcome"]["kind"] == "answer"
-    assert calls and not str(calls[0][0]["content"]).startswith("[agent:loop]")
-    assert not chat_conversation.exists(ws, chat["id"])
 
+def test_a_citation_stands_only_where_its_excerpt_is_on_the_page(monkeypatch, workspace_with_data):
+    from app import documents
 
-def test_one_agent_chat_is_the_default_and_can_be_turned_off(monkeypatch):
-    from app import assistant_settings
+    ws = workspace_with_data
+    doc = documents.add_document(ws, "policy.txt", b"The finance director approves invoices before payment.")
+    fake = FakeAgentLLM({"agent:loop": _turns({"content": "", "tool_calls": [{
+        "id": "call_finish", "type": "function",
+        "function": {"name": "finish", "arguments": json.dumps({
+            "summary": "The finance director approves invoices.",
+            "citations": [
+                {"document_id": doc["id"], "page": 1,
+                 "excerpt": "The finance director approves invoices before payment."},
+                {"document_id": doc["id"], "page": 1, "excerpt": "The board approves all payments."},
+            ],
+        })},
+    }]})})
+    _configure(monkeypatch, fake)
+    chat = assistant_chats.create_chat(ws)
+    outcome = assistant_chats.send_message(
+        ws, chat["id"],
+        {"content": "Who approves invoices?", "intent": "auto", "mode": "auto",
+         "request_id": "request-cite", "source": "composer"},
+    )["outcome"]
+    wait_run(ws, outcome["run_id"])
 
-    monkeypatch.delenv("ASSISTANT_SINGLE_AGENT", raising=False)
-    monkeypatch.setattr(assistant_settings, "_stored_document", lambda: {})
-    assert assistant_settings.load_single_agent_chat() is True
-    monkeypatch.setattr(assistant_settings, "_stored_document", lambda: {"single_agent_chat": False})
-    assert assistant_settings.load_single_agent_chat() is False
-    # The environment wins over what is stored.
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "on")
-    assert assistant_settings.load_single_agent_chat() is True
+    reply = next(
+        item for item in assistant_chats.get_chat(ws, chat["id"])["transcript"]
+        if item.get("type") == "message" and item.get("run_id") == outcome["run_id"]
+        and item["role"] == "assistant"
+    )
+    [citation] = reply["citations"]
+    assert citation["source_id"] == doc["id"]
+    assert "finance director" in citation["excerpt"]
 
 
 def test_an_answer_in_prose_is_stored_once(monkeypatch, workspace_with_data):
     """A turn with no tool call is the answer; the close must not repeat it."""
     ws = workspace_with_data
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "on")
     fake = FakeAgentLLM({"agent:loop": {"content": "Two tables, nothing open."}})
     monkeypatch.setattr(llm, "chat", fake)
     monkeypatch.setattr(llm, "status", lambda: {"configured": True, "backend": "fake", "model": "fake"})
@@ -202,7 +308,6 @@ def _read_then_finish(summary):
 
 def test_a_turn_that_only_read_is_drawn_as_its_reply(monkeypatch, workspace_with_data):
     ws = workspace_with_data
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "on")
     fake = FakeAgentLLM({"agent:loop": _read_then_finish("Two tables are loaded.")})
     monkeypatch.setattr(llm, "chat", fake)
     monkeypatch.setattr(llm, "status", lambda: {"configured": True, "backend": "fake", "model": "fake"})

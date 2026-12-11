@@ -1,8 +1,8 @@
 """Bounded external web research via ``ddgs`` (text search, news search, and
 page content extraction).
 
-Used by both the Ask coordinator (:mod:`app.assistant`) and the steering loop
-(:mod:`app.agent.agent_loop`) across ``audit_plan`` and ``audit`` workspaces
+Used by the read tools (:mod:`app.assistant`) the steering loop
+(:mod:`app.agent.agent_loop`) is given across ``audit_plan`` and ``audit`` workspaces
 when web research is enabled in settings.
 
 Guardrails:

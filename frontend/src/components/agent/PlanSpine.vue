@@ -247,13 +247,15 @@ const note = computed(() => {
   if (value.engine === 'intake') {
     return { title: 'Importing files', detail: 'Staging and importing files.' }
   }
-  // The steering loop's plan is the runs it starts, each of which has its own
-  // spine; its own record carries no capability graph.
+  // The agent has no stages of its own: what it did is the actions listed
+  // below and the runs it started, each with its own card in the chat. A line
+  // about "selecting the next stage" described a stage graph it does not have,
+  // and stood unchanged after the turn had finished.
   if (value.engine === 'agent') {
-    return {
-      title: 'Choosing next steps',
-      detail: 'Selecting the next stage to run.',
-    }
+    const started = value.children?.length ?? 0
+    return started
+      ? { title: `Started ${plural(started, 'run')}`, detail: 'Each run’s stages are on its card in the chat.' }
+      : null
   }
   if (workflow.value && !stages.value.length) {
     return { title: 'Up to date', detail: 'Nothing needs to run.' }
@@ -307,7 +309,7 @@ const note = computed(() => {
     </ol>
 
     <template v-else>
-      <div class="spine-note">
+      <div v-if="note" class="spine-note">
         <strong>{{ note.title }}</strong>
         <p>{{ note.detail }}</p>
       </div>

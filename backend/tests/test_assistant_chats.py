@@ -30,116 +30,50 @@ def test_chat_crud_title_and_safe_delete(workspace_with_data):
     assert workspace_manifest.exists(ws.root)
 
 
-def test_q_and_a_is_durable_idempotent_and_uses_bounded_history(workspace_with_data, monkeypatch):
+def test_a_typed_message_is_durable_and_idempotent(workspace_with_data, monkeypatch):
     ws = workspace_with_data
     configured(monkeypatch)
-    calls = []
+    launched: list[dict] = []
 
-    def fake_ask(workspace, question, document_ids, *, prior_turns, chat_id=None, commander=None):
-        calls.append((question, prior_turns, chat_id))
-        return {
-            "answer": f"Answer to {question}", "steps": [{"tool": "list_tables", "args": {}, "ok": True}],
-            "artifacts": [], "citations": [], "document_context": None,
-        }
+    def fake_start(workspace, mode, command, parent_run_id=None, context=None):
+        launched.append({"command": dict(command), "context": dict(context or {})})
+        run = store.new_command_run(workspace, mode, command, parent_run_id=parent_run_id, context=context)
+        run["status"] = "completed"
+        store.save_run(workspace, run)
+        return run
 
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
+    monkeypatch.setattr(assistant_chats.runner, "start_command_run", fake_start)
     chat = assistant_chats.create_chat(ws)
     first = assistant_chats.send_message(ws, chat["id"], {
-        "content": "What tables are available?", "intent": "ask", "mode": "auto",
+        "content": "What tables are available?", "intent": "auto", "mode": "auto",
         "request_id": "request-first", "source": "composer",
     })
     duplicate = assistant_chats.send_message(ws, chat["id"], {
-        "content": "This must not be used", "intent": "ask", "mode": "auto",
+        "content": "This must not be used", "intent": "auto", "mode": "auto",
         "request_id": "request-first", "source": "composer",
     })
-    assert duplicate["outcome"] == first["outcome"]
-    assert len(calls) == 1
 
-    assistant_chats.send_message(ws, chat["id"], {
-        "content": "How many of those are data tables?", "intent": "ask", "mode": "auto",
-        "request_id": "request-second", "source": "composer",
-    })
-    assert calls[1][1] == [
-        {"role": "user", "content": "What tables are available?"},
-        {"role": "assistant", "content": "Answer to What tables are available?"},
-    ]
-    assert calls[1][2] == chat["id"]
+    assert duplicate["outcome"] == first["outcome"]
+    assert len(launched) == 1
+    # A turn of the chat's agent: the steering loop, continuing this chat.
+    assert launched[0]["command"]["source"] == store.LOOP_COMMAND_SOURCE
+    assert launched[0]["command"]["text"] == "What tables are available?"
+    assert launched[0]["context"]["chat_conversation"] is True
     restored = assistant_chats.get_chat(ws, chat["id"])
-    assert [item["state"] for item in restored["messages"]] == ["complete"] * 4
     assert restored["title"] == "What tables are available?"
 
+def test_artifact_sidecar_edit_rerun_and_revision_conflict(workspace_with_data):
+    from app import chat_conversation
 
-def test_auto_question_reaches_the_coordinator_with_chat_context_and_command_tools(
-    workspace_with_data, monkeypatch,
-):
-    # The coordinator path, which a typed message takes with the one-agent chat off.
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
     ws = workspace_with_data
-    configured(monkeypatch)
-    captured = {}
-
-    def fake_ask(
-        workspace, question, document_ids, *, prior_turns, chat_id=None, commander=None,
-    ):
-        captured.update(
-            question=question,
-            document_ids=document_ids,
-            prior_turns=prior_turns,
-            chat_id=chat_id,
-            # An auto message is coordinated: the loop is lent the capability
-            # to start work, and answering is the model's own choice.
-            commander_lent=commander is not None,
-        )
-        return {
-            "answer": "The latest run is complete; inspect audit progress next.",
-            "steps": [{"tool": "get_audit_progress", "args": {}, "ok": True}],
-            "artifacts": [],
-            "citations": [],
-            "document_context": None,
-        }
-
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
     chat = assistant_chats.create_chat(ws)
-    result = assistant_chats.send_message(ws, chat["id"], {
-        "content": "What's the next task to be done?",
-        "intent": "auto",
-        "mode": "auto",
-        "request_id": "request-next-task",
-        "source": "composer",
-    })
-
-    user = result["chat"]["messages"][0]
-    assert user["resolved_intent"] == "ask"
-    assert result["outcome"]["kind"] == "answer"
-    assert captured == {
-        "question": "What's the next task to be done?",
-        "document_ids": [],
-        "prior_turns": [],
-        "chat_id": chat["id"],
-        "commander_lent": True,
-    }
-    assert store.list_runs(ws) == []
-
-
-def test_artifact_sidecar_edit_rerun_and_revision_conflict(workspace_with_data, monkeypatch):
-    ws = workspace_with_data
-    configured(monkeypatch)
-    monkeypatch.setattr(assistant_chats.assistant, "ask", lambda *args, **kwargs: {
-        "answer": "Computed locally", "steps": [], "citations": [],
-        "document_context": None, "artifacts": [{
-            "id": "temporary", "tool": "run_python", "title": "Totals", "table": None,
-            "kind": "python", "spec": {"code": "result = transactions.head(1)"},
-            "viz": {"type": "table"}, "frame": {"columns": [], "dtypes": [], "rows": []},
-            "total_rows": 0, "error": None, "code": "result = transactions.head(1)", "stdout": None,
-        }],
-    })
-    chat = assistant_chats.create_chat(ws)
-    result = assistant_chats.send_message(ws, chat["id"], {
-        "content": "Calculate a local total?", "intent": "ask", "mode": "auto",
-        "request_id": "request-artifact", "source": "composer",
-    })
-    restored = result["chat"]
-    artifact = next(iter(restored["artifacts"].values()))
+    [artifact_id] = chat_conversation.write_artifacts(ws, chat["id"], "run:20261211-000000-aaaaaa", [{
+        "id": "temporary", "tool": "run_python", "title": "Totals", "table": None,
+        "kind": "python", "spec": {"code": "result = transactions.head(1)"},
+        "viz": {"type": "table"}, "frame": {"columns": [], "dtypes": [], "rows": []},
+        "total_rows": 0, "error": None, "code": "result = transactions.head(1)", "stdout": None,
+    }])
+    artifact = assistant_chats._artifact(ws, chat["id"], artifact_id)
     updated = assistant_chats.update_artifact(
         ws, chat["id"], artifact["id"], {"code": "result = transactions.head(2)"}, artifact["revision"],
     )
@@ -149,7 +83,6 @@ def test_artifact_sidecar_edit_rerun_and_revision_conflict(workspace_with_data, 
     rerun = assistant_chats.rerun_artifact(ws, chat["id"], artifact["id"], updated["revision"])
     assert rerun["total_rows"] == 2
     assert rerun["revision"] == updated["revision"] + 1
-
 
 def test_explicit_action_starts_linked_schema_v2_run(workspace_with_data, monkeypatch):
     ws = workspace_with_data
@@ -454,7 +387,8 @@ def test_slash_command_never_reaches_the_model(workspace_with_data, monkeypatch)
         raise AssertionError("a slash command must not spend a model turn")
 
     monkeypatch.setattr(assistant_chats.runner, "start_command_run", fake_start)
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fail)
+    # No model turn: the message never becomes a turn of the chat's agent.
+    monkeypatch.setattr(assistant_chats, "_process_agent_message", fail)
     chat = assistant_chats.create_chat(ws)
     result = assistant_chats.send_message(ws, chat["id"], {
         "content": "/generate apm", "intent": "auto", "mode": "auto",
@@ -481,7 +415,7 @@ def test_run_analyses_command_requests_execution_only(workspace_with_data, monke
 
     monkeypatch.setattr(assistant_chats.runner, "start_command_run", fake_start)
     monkeypatch.setattr(
-        assistant_chats.assistant, "ask",
+        assistant_chats, "_process_agent_message",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model turn")),
     )
     chat = assistant_chats.create_chat(ws)
@@ -554,7 +488,8 @@ def test_status_slash_command_is_deterministic_and_does_not_start_a_run(
         raise AssertionError("/status must not call a model or start a run")
 
     monkeypatch.setattr(assistant_chats.llm, "chat", fail)
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fail)
+    # No model turn: the message never becomes a turn of the chat's agent.
+    monkeypatch.setattr(assistant_chats, "_process_agent_message", fail)
     monkeypatch.setattr(assistant_chats.runner, "start_command_run", fail)
     result = assistant_chats.send_message(ws, chat["id"], {
         "content": "/status", "intent": "auto", "mode": "auto",
@@ -650,7 +585,8 @@ def test_exact_command_phrase_starts_a_run_without_a_model_turn(workspace_with_d
         raise AssertionError("an exact command phrase must not spend a model turn")
 
     monkeypatch.setattr(assistant_chats.runner, "start_command_run", fake_start)
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fail)
+    # No model turn: the message never becomes a turn of the chat's agent.
+    monkeypatch.setattr(assistant_chats, "_process_agent_message", fail)
     chat = assistant_chats.create_chat(ws)
     result = assistant_chats.send_message(ws, chat["id"], {
         "content": "Generate the audit report.", "intent": "auto", "mode": "auto",
@@ -662,111 +598,57 @@ def test_exact_command_phrase_starts_a_run_without_a_model_turn(workspace_with_d
     assert launched["source"] == "goal_template"
 
 
-def test_text_merely_mentioning_a_command_is_coordinated_not_launched(workspace_with_data, monkeypatch):
+def test_text_merely_mentioning_a_command_is_a_turn_not_a_template(workspace_with_data, monkeypatch):
     """The phrase table is whole-message, so a question about an artifact is
-    still a question."""
-    # The coordinator path, which a typed message takes with the one-agent chat off.
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
+    still a question: the chat's agent reads it, no report run starts."""
 
     ws = workspace_with_data
     configured(monkeypatch)
-    seen = {}
-
-    def fake_ask(workspace, question, document_ids, *, prior_turns, chat_id=None, commander=None):
-        seen["question"] = question
-        return {
-            "answer": "The report has not been drafted yet.", "steps": [],
-            "artifacts": [], "citations": [], "document_context": None,
-            "started_run": None,
-        }
-
-    def fail(*args, **kwargs):
-        raise AssertionError("a question must not start a run on its own")
-
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
-    monkeypatch.setattr(assistant_chats.runner, "start_command_run", fail)
-    chat = assistant_chats.create_chat(ws)
-    result = assistant_chats.send_message(ws, chat["id"], {
-        "content": "Tell me about the audit report.", "intent": "auto", "mode": "auto",
-        "request_id": "request-phrase-mention", "source": "composer",
-    })
-
-    assert seen["question"] == "Tell me about the audit report."
-    assert result["outcome"]["kind"] == "answer"
-    assert result["chat"]["messages"][0]["resolved_intent"] == "ask"
-    assert store.list_runs(ws) == []
-
-
-def test_coordinator_starting_a_run_is_recorded_as_an_action(workspace_with_data, monkeypatch):
-    # The coordinator path, which a typed message takes with the one-agent chat off.
-    monkeypatch.setenv("ASSISTANT_SINGLE_AGENT", "off")
-    ws = workspace_with_data
-    configured(monkeypatch)
-    launched = {}
+    launched: list[dict] = []
 
     def fake_start(workspace, mode, command, parent_run_id=None, context=None):
-        launched.update(command)
-        launched["run_context"] = dict(context or {})
-        run = store.new_command_run(workspace, mode, command, parent_run_id=parent_run_id)
+        launched.append({"command": dict(command), "context": dict(context or {})})
+        run = store.new_command_run(workspace, mode, command, parent_run_id=parent_run_id, context=context)
         run["status"] = "completed"
         store.save_run(workspace, run)
         return run
 
-    def fake_ask(workspace, question, document_ids, *, prior_turns, chat_id=None, commander=None):
-        # Stand in for the model choosing the mutating tool.
-        started = commander.launch_command("generate_report")
-        return {
-            "answer": "Starting the report now.", "steps": [], "artifacts": [],
-            "citations": [], "document_context": None, "started_run": started,
-        }
-
     monkeypatch.setattr(assistant_chats.runner, "start_command_run", fake_start)
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
     chat = assistant_chats.create_chat(ws)
-    result = assistant_chats.send_message(ws, chat["id"], {
-        "content": "I think it is time we pulled the report together.",
-        "intent": "auto", "mode": "auto",
-        "request_id": "request-coordinated-act", "source": "composer",
+    assistant_chats.send_message(ws, chat["id"], {
+        "content": "Tell me about the audit report.", "intent": "auto", "mode": "auto",
+        "request_id": "request-phrase-mention", "source": "composer",
     })
 
-    assert result["outcome"]["kind"] == "run_started"
-    assert launched["goal_template"] == "report"
-    # The auditor's own words travel with the run they started (B6).
-    assert launched["run_context"]["instruction"] == (
-        "I think it is time we pulled the report together."
-    )
-    messages = result["chat"]["messages"]
-    assert messages[0]["resolved_intent"] == "act"
-    assert messages[0]["outcome"]["run_id"] == result["outcome"]["run_id"]
-    # The model's closing line is kept, and carries no run id of its own: the
-    # run card hangs off the auditor's message only.
-    assert messages[1]["content"] == "Starting the report now."
-    assert messages[1]["outcome"]["kind"] == "answer"
-    run_cards = [item for item in result["chat"]["transcript"] if item.get("type") == "run"]
-    assert len(run_cards) == 1
+    [only] = launched
+    assert only["command"]["source"] == store.LOOP_COMMAND_SOURCE
+    assert not only["command"].get("goal_template")
 
-
-def test_explicit_ask_is_lent_no_mutating_capability(workspace_with_data, monkeypatch):
+def test_an_explicit_ask_is_a_read_only_turn(workspace_with_data, monkeypatch):
     ws = workspace_with_data
     configured(monkeypatch)
-    seen = {}
+    launched: list[dict] = []
 
-    def fake_ask(workspace, question, document_ids, *, prior_turns, chat_id=None, commander=None):
-        seen["commander"] = commander
-        return {
-            "answer": "Six tables.", "steps": [], "artifacts": [], "citations": [],
-            "document_context": None, "started_run": None,
-        }
+    def fake_start(workspace, mode, command, parent_run_id=None, context=None):
+        launched.append({"command": dict(command), "context": dict(context or {})})
+        run = store.new_command_run(workspace, mode, command, parent_run_id=parent_run_id, context=context)
+        run["status"] = "completed"
+        store.save_run(workspace, run)
+        return run
 
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
+    monkeypatch.setattr(assistant_chats.runner, "start_command_run", fake_start)
     chat = assistant_chats.create_chat(ws)
     assistant_chats.send_message(ws, chat["id"], {
         "content": "How many tables are there?", "intent": "ask", "mode": "auto",
         "request_id": "request-explicit-ask", "source": "composer",
     })
+    assistant_chats.send_message(ws, chat["id"], {
+        "content": "And how many documents?", "intent": "auto", "mode": "auto",
+        "request_id": "request-auto", "source": "composer",
+    })
 
-    assert seen["commander"] is None
-
+    assert launched[0]["context"]["read_only"] is True
+    assert "read_only" not in launched[1]["context"]
 
 def test_pending_turn_is_recovered_as_failed(workspace_with_data):
     ws = workspace_with_data
@@ -922,43 +804,15 @@ def test_an_instruction_the_caller_supplied_is_kept(workspace_with_data, started
     assert started_runs[0]["context"]["instruction"] == "Focus on segregation."
 
 
-def test_a_loop_hand_off_keeps_the_verbatim_request_beside_its_brief(
-    workspace_with_data, started_runs,
-):
-    commander = assistant_chats._commander(
-        workspace_with_data, "chat_1", _from_composer(), {"messages": []}, "auto",
-    )
+def test_a_typed_message_is_its_own_instruction(workspace_with_data, started_runs):
+    chat = assistant_chats.create_chat(workspace_with_data)
+    assistant_chats.send_message(workspace_with_data, chat["id"], {
+        "content": TYPED_REQUEST, "intent": "auto", "mode": "auto",
+        "request_id": "request-verbatim", "source": "composer",
+    })
 
-    commander.launch_loop("Run the data analysis focused on the policy clauses.")
-
-    # The brief is the coordinator's paraphrase; the instruction is the request.
-    assert started_runs[0]["command"]["text"].startswith("Run the data analysis")
-    assert started_runs[0]["context"]["instruction"] == TYPED_REQUEST
-
-
-def test_a_continuing_message_carries_the_requirements_it_refers_to(
-    workspace_with_data, started_runs,
-):
-    """"Carry on with the analysis" names no test; the ones it means were in an
-    earlier message. The coordinator quotes them, and the instruction is the
-    verbatim message followed by that quote."""
-
-    carry_on = "Please carry on with the analysis and tell me what exceptions you find."
-    earlier = "test capture timeliness, dealing hours and segregation between dealers and confirmers"
-    command_id = next(
-        key for key, item in assistant_chats.commands.COMMANDS.items()
-        if item.goal_template == "data_analysis"
-    )
-    commander = assistant_chats._commander(
-        workspace_with_data, "chat_1", _from_composer(carry_on), {"messages": []}, "auto",
-    )
-
-    commander.launch_command(command_id, earlier)
-
-    instruction = started_runs[0]["context"]["instruction"]
-    assert instruction.startswith(carry_on)
-    assert "segregation between dealers and confirmers" in instruction
-
+    # The turn is given the auditor's words verbatim, never a paraphrase.
+    assert started_runs[0]["command"]["text"] == TYPED_REQUEST
 
 def test_every_goal_template_accepts_an_instruction_as_run_context(workspace_with_data, monkeypatch):
     seen: dict = {}
@@ -1029,8 +883,8 @@ def test_revise_slash_commands_accept_trailing_instruction(workspace_with_data, 
 
     monkeypatch.setattr(assistant_chats.runner, "start_command_run", fake_start)
     monkeypatch.setattr(
-        assistant_chats.assistant,
-        "ask",
+        assistant_chats,
+        "_process_agent_message",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("slash command must not call model")),
     )
     chat = assistant_chats.create_chat(ws)
@@ -1092,18 +946,16 @@ def test_composer_document_context_forwards_to_document_analysis_and_loop(
     assert launched[0]["context"]["document_ids"] == [doc["id"]]
     assert launched[0]["command"]["target_refs"] == [f"document:{doc['id']}"]
 
-    # And when the coordinator hands off to the steering loop via take_action:
-    def fake_ask(_ws, _q, _docs, *, prior_turns=None, chat_id=None, commander=None):
-        started = commander.launch_loop("Assess whether policy.txt changes the RCM.")
-        return {"answer": "On it.", "steps": [], "artifacts": [], "citations": [], "started_run": started}
-
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
+    # And a typed message, a turn of the chat's agent, carries them and the view.
+    view = {"surface": "tables", "label": "transactions", "ref": "table:transactions"}
     res_loop = assistant_chats.send_message(ws, chat["id"], {
         "content": "Does this policy change our RCM?",
         "intent": "auto", "mode": "auto", "request_id": "req-doc-ctx-loop", "source": "composer",
+        "ui_context": view,
     })
     assert res_loop["outcome"]["kind"] == "run_started"
     assert launched[1]["context"]["document_ids"] == [doc["id"]]
+    assert launched[1]["context"]["ui_context"]["ref"] == "table:transactions"
 
 
 def test_get_chat_can_skip_suggestions_for_lightweight_refreshes(workspace_with_data, monkeypatch):
@@ -1130,101 +982,24 @@ def test_get_chat_can_skip_suggestions_for_lightweight_refreshes(workspace_with_
     assert isinstance(full["suggestions"], list)
 
 
-def test_streaming_events_ui_context_cancellation_and_mentions(workspace_with_data, monkeypatch):
-    import threading
-
-    ws = workspace_with_data
-    configured(monkeypatch)
-    chat = assistant_chats.create_chat(ws)
-
-    # 1. Mention candidates include workspace tables.
-    mentions = assistant_chats.mention_candidates(ws, query="transactions")
+def test_mention_candidates_include_workspace_tables(workspace_with_data):
+    mentions = assistant_chats.mention_candidates(workspace_with_data, query="transactions")
     assert any(item["ref"] == "table:transactions" for item in mentions)
 
-    # 2. Streaming emits tool_start, tool_end, delta, and injects ui_context into prompt.
-    events: list[tuple[str, dict]] = []
-    seen_system: list[str] = []
-
-    def fake_chat(messages, tools=None, on_delta=None, stream_tools=False, **kwargs):
-        seen_system.append(messages[0]["content"])
-        if len(seen_system) == 1:
-            return {
-                "content": "",
-                "tool_calls": [{
-                    "id": "call_t1",
-                    "type": "function",
-                    "function": {"name": "get_table_schemas", "arguments": "{}"},
-                }],
-            }
-        if on_delta is not None:
-            on_delta("Found ")
-            on_delta("transactions.")
-        return {"content": "Found transactions."}
-
-    monkeypatch.setattr(assistant_chats.assistant.llm, "chat", fake_chat)
-    res = assistant_chats.send_message(
-        ws,
-        chat["id"],
-        {
-            "content": "What is in this table?",
-            "intent": "ask",
-            "mode": "auto",
-            "request_id": "req-stream-trace-1",
-            "source": "composer",
-            "ui_context": {"surface": "tables", "label": "transactions", "ref": "table:transactions"},
-        },
-        on_event=lambda kind, data: events.append((kind, data)),
-    )
-    assert res["outcome"]["kind"] == "answer"
-    assert "Active workspace view" in seen_system[0]
-    assert "table:transactions" in seen_system[0]
-    kinds = [kind for kind, _ in events]
-    assert "tool_start" in kinds
-    assert "tool_end" in kinds
-    assert "delta" in kinds
-    reply = res["chat"]["messages"][-1]
-    assert reply["tool_trace"][0]["label"] == "Reading table schemas"
-    assert reply["tool_trace"][0]["duration_ms"] >= 0
-
-    # 3. Pre-set cancel_event stops cleanly before calling the provider.
-    cancel = threading.Event()
-    cancel.set()
-    cancelled = assistant_chats.send_message(
-        ws,
-        chat["id"],
-        {
-            "content": "Should abort immediately",
-            "intent": "ask",
-            "mode": "auto",
-            "request_id": "req-stream-cancel-1",
-            "source": "composer",
-        },
-        cancel_event=cancel,
-    )
-    assert cancelled["outcome"]["kind"] == "cancelled"
-
-
-def test_stream_route_cancels_worker_on_generator_close_and_keeps_contextvars(workspace_with_data, monkeypatch):
+def test_stream_route_runs_the_send_under_the_callers_principal(workspace_with_data, monkeypatch):
     import asyncio
-    import threading
     from app import auth
     from app.routes import assistant_chat_routes
 
     ws = workspace_with_data
     chat = assistant_chats.create_chat(ws)
     seen_principal: list[str] = []
-    seen_cancel = threading.Event()
-    worker_started = threading.Event()
 
-    def slow_send_message(workspace, chat_id, payload, *, on_event=None, cancel_event=None, **kwargs):
+    def send_message(workspace, chat_id, payload):
         seen_principal.append(auth.current_principal().id)
-        worker_started.set()
-        if cancel_event is not None and cancel_event.wait(timeout=2.0):
-            seen_cancel.set()
-            return {"outcome": {"kind": "cancelled"}, "chat": assistant_chats.get_chat(workspace, chat_id)}
-        return {"outcome": {"kind": "answer"}, "chat": assistant_chats.get_chat(workspace, chat_id)}
+        return {"outcome": {"kind": "run_started"}, "chat": assistant_chats.get_chat(workspace, chat_id)}
 
-    monkeypatch.setattr(assistant_chats, "send_message", slow_send_message)
+    monkeypatch.setattr(assistant_chats, "send_message", send_message)
     monkeypatch.setattr(assistant_chat_routes.workspaces, "load_workspace", lambda _wid: ws)
     monkeypatch.setenv("AUTH_MODE", "multi_user")
 
@@ -1232,29 +1007,18 @@ def test_stream_route_cancels_worker_on_generator_close_and_keeps_contextvars(wo
         async def is_disconnected(self) -> bool:
             return False
 
-    async def exercise():
+    async def exercise() -> list[str]:
         custom = auth.Principal(user_id="usr_stream_ctx")
         with auth.principal_scope(custom):
             response = await assistant_chat_routes.send_message_stream(
                 ws.id, chat["id"], _DummyRequest(),
-                {"content": "Cancel me", "intent": "ask", "mode": "auto", "request_id": "req-gen-close-1"},
+                {"content": "Hello", "intent": "auto", "mode": "auto", "request_id": "req-stream-1"},
             )
-        gen = response.body_iterator
-        # Pull once while worker blocks, then close generator like Starlette's
-        # listen_for_disconnect task group does on client abort.
-        next_task = asyncio.create_task(gen.__anext__())
-        await asyncio.to_thread(worker_started.wait, 2.0)
-        next_task.cancel()
-        try:
-            await next_task
-        except asyncio.CancelledError:
-            pass
-        await gen.aclose()
-        assert await asyncio.to_thread(seen_cancel.wait, 2.0)
+        return [chunk async for chunk in response.body_iterator]
 
-    asyncio.run(exercise())
+    chunks = asyncio.run(exercise())
     assert seen_principal == ["usr_stream_ctx"]
-
+    assert any(str(chunk).startswith("event: done") for chunk in chunks)
 
 def test_mention_candidates_do_not_starve_artifacts_and_store_prunes_waiters(workspace_with_data):
     import asyncio
@@ -1323,78 +1087,6 @@ def test_mention_candidates_do_not_starve_artifacts_and_store_prunes_waiters(wor
     asyncio.run(check_sse_closes_immediately())
 
 
-def test_history_survives_document_attachment_changes_and_carries_artifact_summaries(
-    workspace_with_data, monkeypatch
-):
-    from app import documents
-
-    ws = workspace_with_data
-    configured(monkeypatch)
-    doc = documents.add_document(ws, "policy.txt", b"All invoices over 5000 require VP approval.")
-    chat = assistant_chats.create_chat(ws)
-    seen_history: list[list[dict]] = []
-
-    def fake_ask(workspace, question, document_ids, *, prior_turns, chat_id=None, commander=None):
-        seen_history.append(list(prior_turns))
-        if len(seen_history) == 1:
-            return {
-                # Long answer (>2,500 chars) to verify artifact summary is NOT truncated away.
-                "answer": "Found 3 high-value transactions. " + ("Detailed commentary. " * 140),
-                "steps": [{"tool": "run_python", "args": {"code": "result = transactions.head(3)"}, "ok": True}],
-                "artifacts": [{
-                    "id": "temp-1", "tool": "run_python", "title": "High-value rows",
-                    "table": "transactions", "kind": "python",
-                    "spec": {"code": "result = transactions.head(3)"},
-                    "viz": {"type": "table"}, "frame": {"columns": [], "dtypes": [], "rows": []},
-                    "total_rows": 3, "error": None,
-                    "code": "result = transactions.head(3)", "stdout": None,
-                }],
-                "citations": [], "document_context": None,
-            }
-        return {
-            "answer": "Compared against policy.",
-            "steps": [], "artifacts": [], "citations": [], "document_context": None,
-        }
-
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fake_ask)
-    assistant_chats.send_message(ws, chat["id"], {
-        "content": "Find high-value transactions.",
-        "intent": "ask", "mode": "auto", "request_id": "req-hist-1", "source": "composer",
-    })
-
-    # Attach a document before the follow-up turn; history must NOT be wiped,
-    # and the artifact summary must survive the 2,000-char per-message cap.
-    assistant_chats.update_chat(ws, chat["id"], {"document_ids": [doc["id"]]})
-    assistant_chats.send_message(ws, chat["id"], {
-        "content": "Do those violate the attached policy?",
-        "intent": "ask", "mode": "auto", "request_id": "req-hist-2", "source": "composer",
-    })
-
-    assert len(seen_history) == 2
-    assert len(seen_history[1]) == 2
-    assert seen_history[1][0]["content"] == "Find high-value transactions."
-    assert len(seen_history[1][1]["content"]) <= assistant_chats.assistant.HISTORY_MAX_MESSAGE_CHARACTERS
-    assert "High-value rows" in seen_history[1][1]["content"]
-    assert "transactions.head(3)" in seen_history[1][1]["content"]
-
-    # Detaching the document keeps history intact AND appends the non-citation reminder.
-    assistant_chats.update_chat(ws, chat["id"], {"document_ids": []})
-    assistant_chats.send_message(ws, chat["id"], {
-        "content": "Summarize what we checked.",
-        "intent": "ask", "mode": "auto", "request_id": "req-hist-3", "source": "composer",
-    })
-    assert len(seen_history[2]) == 4
-    assert "no longer attached" in seen_history[2][3]["content"]
-
-    # _conversation_seed also keeps the artifact summary inside SEED_TURN_CHARS (1,200).
-    record = assistant_chats._read(ws, chat["id"])
-    seed = assistant_chats._conversation_seed(
-        record, record["messages"][-1], workspace=ws, chat_id=chat["id"]
-    )
-    assert all(len(item["content"]) <= assistant_chats.SEED_TURN_CHARS for item in seed)
-    assert any("High-value rows" in item["content"] for item in seed)
-
-
 @pytest.mark.parametrize("content", ["run all data tests", "Run the data tests.", "/run data tests"])
 def test_running_the_data_tests_is_local_and_starts_no_run(workspace_with_data, monkeypatch, content):
     from app import data_tests
@@ -1411,7 +1103,8 @@ def test_running_the_data_tests_is_local_and_starts_no_run(workspace_with_data, 
         raise AssertionError("running the data tests must not call a model or start a run")
 
     monkeypatch.setattr(assistant_chats.llm, "chat", fail)
-    monkeypatch.setattr(assistant_chats.assistant, "ask", fail)
+    # No model turn: the message never becomes a turn of the chat's agent.
+    monkeypatch.setattr(assistant_chats, "_process_agent_message", fail)
     monkeypatch.setattr(assistant_chats.runner, "start_command_run", fail)
     result = assistant_chats.send_message(ws, chat["id"], {
         "content": content, "intent": "auto", "mode": "auto",

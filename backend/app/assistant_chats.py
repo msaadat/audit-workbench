@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import assistant, assistant_settings, chat_conversation, debug_store, doc_tests, engagement_progress, llm, planning_delta
+from . import assistant, chat_conversation, doc_tests, engagement_progress, llm, planning_delta
 from .agent import commands, narration, routing, runner, store
 from .agent import workflow as agent_workflow
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
@@ -439,109 +439,6 @@ def _artifact_history_note(workspace: Workspace, chat_id: str, message: dict) ->
     return "\n[Artifacts produced: " + " | ".join(notes) + "]"
 
 
-def _detached_document_note(
-    current_doc_ids: set[str] | None, prior_context: dict | None
-) -> str:
-    """Remind the model not to cite pages from documents no longer attached."""
-    if current_doc_ids is None or not isinstance(prior_context, dict):
-        return ""
-    prior_ids = {str(v) for v in (prior_context.get("document_ids") or []) if str(v)}
-    if not prior_ids or prior_ids <= current_doc_ids:
-        return ""
-    return (
-        "\n[Note: this earlier reply used document(s) no longer attached; "
-        "do not cite their pages unless re-attached or retrieved via search_documents.]"
-    )
-
-
-def _eligible_history(
-    record: dict,
-    *,
-    current_doc_ids: list[str] | None = None,
-    workspace: Workspace | None = None,
-    chat_id: str | None = None,
-) -> list[dict]:
-    """Recent completed Q&A turns, preserved across document-attachment changes.
-
-    Prior turns stay in history when the auditor attaches or detaches documents
-    so conversation continuity is not silently wiped; turns that relied on now-
-    detached documents carry an inline reminder not to cite omitted pages.
-    """
-    messages = [item for item in record.get("messages") or [] if item.get("state") == "complete"]
-    selected: list[tuple[dict, dict]] = []
-    index = len(messages) - 1
-    while index >= 1 and len(selected) < 6:
-        answer, user = messages[index], messages[index - 1]
-        # A coordinated turn that started a run resolves to "act" but still
-        # produced an ordinary text reply, and it is exactly the context a
-        # follow-up needs ("did that finish?"). Only turns with no text reply —
-        # clarifications, deterministic command launches — end the chain.
-        if not (
-            user.get("role") == "user" and answer.get("role") == "assistant"
-            and user.get("resolved_intent") in {"ask", "act"}
-            and answer.get("resolved_intent") in {"ask", "act"}
-            and user.get("kind") == answer.get("kind") == "text"
-        ):
-            break
-        selected.append((user, answer))
-        index -= 2
-    current_set = (
-        {str(v) for v in current_doc_ids if str(v)}
-        if current_doc_ids is not None
-        else None
-    )
-    turns = []
-    for user, answer in reversed(selected):
-        answer_text = answer.get("content") or ""
-        suffix = ""
-        if workspace is not None and chat_id:
-            suffix += _artifact_history_note(workspace, chat_id, answer)
-        suffix += _detached_document_note(
-            current_set, answer.get("document_context") or user.get("document_context")
-        )
-        turns.extend([
-            {"role": "user", "content": user.get("content") or ""},
-            {
-                "role": "assistant",
-                "content": _append_within_budget(
-                    answer_text, suffix, assistant.HISTORY_MAX_MESSAGE_CHARACTERS
-                ),
-            },
-        ])
-    return turns
-
-
-def _safe_trace(steps: list[dict]) -> list[dict]:
-    trace = []
-    for step in steps[:20]:
-        args = step.get("args") if isinstance(step.get("args"), dict) else {}
-        summary = {}
-        for key, value in args.items():
-            if key == "code":
-                summary[key] = f"{len(str(value))} characters"
-            elif isinstance(value, (str, int, float, bool)) or value is None:
-                summary[key] = str(value)[:120]
-            elif isinstance(value, list):
-                summary[key] = f"{len(value)} items"
-            elif isinstance(value, dict):
-                summary[key] = f"{len(value)} fields"
-        entry = {
-            "tool": str(step.get("tool") or ""),
-            "ok": bool(step.get("ok")),
-            "args": summary,
-        }
-        if step.get("label"):
-            entry["label"] = str(step["label"])[:120]
-        if step.get("duration_ms") is not None:
-            entry["duration_ms"] = step["duration_ms"]
-        if step.get("summary"):
-            entry["summary"] = str(step["summary"])[:160]
-        if step.get("error"):
-            entry["error"] = str(step["error"])[:240]
-        trace.append(entry)
-    return trace
-
-
 def _sanitize_ui_context(raw: object) -> dict | None:
     if not isinstance(raw, Mapping):
         return None
@@ -662,19 +559,7 @@ def mention_candidates(workspace: Workspace, query: str = "", limit: int = 30) -
 
 
 def _write_artifacts(workspace: Workspace, chat_id: str, message_id: str, values: list[dict]) -> list[str]:
-    ids = []
-    for value in values:
-        artifact_id = _new_id("art")
-        now = utcnow()
-        payload = {
-            **value, "id": artifact_id, "chat_id": chat_id, "message_id": message_id,
-            "created_at": now, "updated_at": now, "revision": 1,
-            "last_run_at": now, "last_error": value.get("error"),
-        }
-        path = chat_dir(workspace, chat_id) / "artifacts" / f"{artifact_id}.json"
-        write_json_atomic(path, payload)
-        ids.append(artifact_id)
-    return ids
+    return chat_conversation.write_artifacts(workspace, chat_id, message_id, values)
 
 
 def _artifact(workspace: Workspace, chat_id: str, artifact_id: str) -> dict:
@@ -867,9 +752,6 @@ def send_message(
     workspace: Workspace,
     chat_id: str,
     payload: dict,
-    *,
-    on_event=None,
-    cancel_event: threading.Event | None = None,
 ) -> dict:
     content = str(payload.get("content") or "").strip()
     if not content:
@@ -1013,26 +895,12 @@ def send_message(
             extra_kwargs = {}
             if ui_context is not None:
                 extra_kwargs["ui_context"] = ui_context
-            if on_event is not None:
-                extra_kwargs["on_event"] = on_event
-            if cancel_event is not None:
-                extra_kwargs["cancel_event"] = cancel_event
             outcome = _process_message(
                 workspace, chat_id, user, record, mode, goal_template, run_kind,
                 run_context, requested_outcomes, local_handler,
                 **extra_kwargs,
             )
             return {"outcome": outcome, "chat": get_chat(workspace, chat_id)}
-        except assistant.AskCancelledError:
-            outcome = {"kind": "cancelled"}
-            def cancelled(record, user):
-                user["state"] = "failed"
-                user["error"] = "Cancelled."
-                user["outcome"] = outcome
-            if 'user_id' in locals():
-                _finalize(workspace, chat_id, user_id, cancelled)
-                return {"outcome": outcome, "chat": get_chat(workspace, chat_id)}
-            raise
         except Exception as error:
             try:
                 outcome = {"kind": "error", "message": str(error)}
@@ -1093,13 +961,11 @@ def _launch_command(
     """Start or queue one command run, and report where it landed.
 
     Shared by the deterministic entry points (slash commands, tab buttons,
-    exact phrases) and by the coordinator's ``start_command`` / ``take_action``
-    tools, so run policy — the agent-model requirement, the single-live-run
-    rule, queueing behind an active run — is written once and cannot drift
-    between them. Refusals are raised as
-    :class:`CommandLaunchError`: a deterministic caller turns one into a
-    clarification message, while the tool loop hands it back to the model as a
-    tool error so it can explain or choose differently.
+    exact phrases) and by a typed message's turn of the chat's agent, so run
+    policy — the agent-model requirement, the single-live-run rule, queueing
+    behind an active run — is written once and cannot drift between them.
+    Refusals are raised as :class:`CommandLaunchError`, which the caller turns
+    into a clarification message.
     """
 
     request = str(text if text is not None else user["content"]).strip()
@@ -1118,12 +984,9 @@ def _launch_command(
 
     refs = []
     # "Rerun that" means the artifact above it, and an isolated action has no
-    # way to find out which one. A loop brief is not that kind of sentence: it
-    # is a self-contained request the coordinator wrote, in prose that names
-    # its own subject and then says "it" about that subject — and the loop has
-    # read tools and a question to resolve what remains. Holding a brief to
-    # this rule refused every hand-off whose brief happened to contain a
-    # pronoun, which was most of them.
+    # way to find out which one. A turn of the chat's agent is not held to
+    # this: it has the conversation "that" refers back to, read tools, and a
+    # question to resolve what remains.
     if (
         source != store.LOOP_COMMAND_SOURCE
         and not goal_template
@@ -1143,10 +1006,9 @@ def _launch_command(
     # What the auditor asked for, in their own words, carried as the run's
     # instruction so every stage that declares one reads it. Only a message a
     # person typed: a button or shortcut label ("Run the saved analyses") and a
-    # bare slash command ask for the command, nothing more. Verbatim rather
-    # than the coordinator's paraphrase, for the reason force permission is
-    # read from the message and never the brief: a paraphrase drops exactly
-    # the specific asks this exists to carry. A freeform "test capture
+    # bare slash command ask for the command, nothing more. Verbatim, never
+    # a paraphrase, for the reason force permission is read from the message:
+    # a paraphrase drops exactly the specific asks this exists to carry. A freeform "test capture
     # timeliness, dealing hours and segregation" routed to `data_analysis`
     # once reached the register as nothing at all (B6).
     ws_kind = getattr(workspace, "kind", "audit")
@@ -1295,11 +1157,10 @@ def _launch_command(
 def _queued_outcome(workspace: Workspace, run_id: str, response: dict, user: dict) -> dict:
     """A request that waits behind another run, stated so it cannot be misread.
 
-    This dict is what the coordinator's ``start_command``/``take_action`` tool
-    returns. With only a kind and a position, the model told the auditor the
-    work was "now underway" while it sat behind a paused run that would never
-    finish on its own. The note says what is true, and the status of the run
-    being waited on says why.
+    With only a kind and a position, a reply told the auditor the work was
+    "now underway" while it sat behind a paused run that would never finish on
+    its own. The note says what is true, and the status of the run being
+    waited on says why.
     """
 
     waiting_on = store.load_run(workspace, run_id)
@@ -1331,94 +1192,8 @@ def _queued_outcome(workspace: Workspace, run_id: str, response: dict, user: dic
     }
 
 
-def _commander(
-    workspace: Workspace, chat_id: str, user: dict, record: dict, mode: str,
-    *, ui_context: dict | None = None,
-) -> assistant.Commander:
-    """Bind this message's launch policy for the assistant tool loop.
-
-    The assistant module never imports the agent runner; the chat layer owns
-    run policy and hands the loop a pre-bound launcher, so ``assistant.ask``
-    stays read-only for every caller that does not pass one.
-    """
-
-    def launch_command(command_id: str, carried: str = "") -> dict:
-        # The run is given the auditor's message verbatim. A message that
-        # continues an earlier request ("carry on with the analysis") names
-        # nothing itself: the tests it means were in the message before. The
-        # coordinator holds the conversation, so it quotes what is carried, and
-        # the instruction is both: B6 was exactly this, a "carry on" routed to
-        # `data_analysis` whose named tests were one message back.
-        ws_kind = getattr(workspace, "kind", "audit")
-        instruction = auditor_instruction_of(user, workspace_kind=ws_kind)
-        carried = str(carried or "").strip()
-        context = (
-            {
-                "instruction": (
-                    f"{instruction}\n\nEarlier in this conversation the auditor "
-                    f"asked: {carried}"
-                    if carried
-                    else instruction
-                )
-            }
-            if instruction
-            else {}
-        )
-        return _launch_command(
-            workspace, chat_id, user, record, mode,
-            goal_template=commands.COMMANDS[command_id].goal_template,
-            run_context=context or None,
-        )
-
-    def launch_loop(
-        brief: str, *, handoff_notes: list[dict] | None = None
-    ) -> dict:
-        attached_docs = list(
-            (user.get("document_context") or {}).get("document_ids") or []
-        )
-        cleaned_notes = [
-            dict(item)
-            for item in (handoff_notes or [])[:8]
-            if isinstance(item, dict)
-        ]
-        return _launch_command(
-            workspace, chat_id, user, record, mode, text=brief,
-            source=store.LOOP_COMMAND_SOURCE,
-            run_context={
-                "conversation_seed": _conversation_seed(
-                    record, user, workspace=workspace, chat_id=chat_id
-                ),
-                **({"document_ids": attached_docs} if attached_docs else {}),
-                **({"ui_context": ui_context} if ui_context else {}),
-                **({"handoff_notes": cleaned_notes} if cleaned_notes else {}),
-                # Whether the whole workspace may be regenerated is decided
-                # here, from what the auditor actually wrote, and never by the
-                # loop reading its own brief: the brief is the coordinator's
-                # paraphrase, and a paraphrase is not permission.
-                **(
-                    {"force_confirmed": True}
-                    if agent_workflow.command_generation_mode(
-                        {"text": user.get("content")}
-                    ) == "force"
-                    else {}
-                ),
-            },
-        )
-
-    ws_kind = getattr(workspace, "kind", "audit")
-    return assistant.Commander(
-        catalog=tuple(
-            {"id": item.id, "label": item.label, "description": item.description}
-            for item in commands.for_workspace_kind(ws_kind)
-            if item.goal_template
-        ),
-        launch_command=launch_command,
-        launch_loop=launch_loop,
-    )
-
-
-#: How much of the conversation the loop is seeded with. Enough for the request
-#: to make sense on its own, not so much that the loop re-answers the chat.
+#: How much of an older chat a new conversation is seeded with: a chat begun
+#: before the one-agent chat has answers in its transcript and no conversation.
 SEED_TURNS = 6
 SEED_TURN_CHARS = 1_200
 
@@ -1430,13 +1205,13 @@ def _conversation_seed(
     workspace: Workspace | None = None,
     chat_id: str | None = None,
 ) -> list[dict]:
-    """The coordinator's turns so far, bounded, as the loop's opening context.
+    """A chat's earlier text turns, bounded, to start its conversation from.
 
-    The loop is carrying out something the auditor said in a conversation, and
-    the sentence the coordinator hands over is rarely the whole of it — "redraft
-    it" means what the turn before said. Text turns only (plus compact artifact
+    Only for a chat whose transcript predates its conversation
+    (``chat_conversation.seed``): what was said before, so "redraft it" still
+    means what the turn before said. Text turns only (plus compact artifact
     references for turns that produced query/Python artifacts), and the current
-    message is left out: the command text is that message.
+    message is left out: it is the turn being started.
     """
 
     seed: list[dict] = []
@@ -1458,7 +1233,7 @@ def _process_message(
     workspace: Workspace, chat_id: str, user: dict, record: dict, mode: str,
     goal_template: str | None, run_kind: str | None = None, run_context: dict | None = None,
     requested_outcomes: list[str] | None = None, local_handler: str | None = None,
-    *, ui_context: dict | None = None, on_event=None, cancel_event: threading.Event | None = None,
+    *, ui_context: dict | None = None,
 ) -> dict:
     ws_kind = getattr(workspace, "kind", "audit")
     slash_command = None
@@ -1479,7 +1254,7 @@ def _process_message(
     active = _active_run(workspace)
     # Free-text interactions have precedence over all routing.
     if active and active.get("interview", {}).get("pending_question"):
-        result = runner.steer(workspace, active["id"], user["content"])
+        runner.steer(workspace, active["id"], user["content"])
         outcome = {"kind": "interaction_answered", "run_id": active["id"]}
         def done(rec, stored):
             stored.update(state="complete", resolved_intent="interaction_response", outcome=outcome)
@@ -1529,77 +1304,21 @@ def _process_message(
             run_context = {**(run_context or {}), "instruction": matched_argument}
     elif requested == "auto":
         # A message that *is* a registered command phrase resolves without a
-        # model turn. Anything else is left to the coordinator, which decides
-        # by tool-calling whether to answer or to start work.
+        # model turn. Anything else is a turn of the chat's agent, which
+        # decides whether to answer or to start work.
         phrase_match = commands.match_phrase(user["content"], workspace_kind=ws_kind)
         resolved = "act" if phrase_match else "coordinate"
         if phrase_match:
             goal_template = phrase_match.goal_template
 
-    if resolved == "coordinate" and assistant_settings.load_single_agent_chat():
-        # One agent: the message is a turn of the steering loop, which answers
-        # or acts as the message needs. An explicit Ask still goes to the
-        # read-only coordinator below — it promises the workspace won't change.
-        return _process_agent_message(
-            workspace, chat_id, user, record, mode, ui_context=ui_context,
-        )
-
     if resolved in {"ask", "coordinate"}:
-        if not llm.status().get("configured"):
-            raise llm.LLMError("The read-only assistant model is not configured.")
-        doc_ids = list(record.get("composer_context", {}).get("document_ids") or [])
-        history = _eligible_history(
-            record, current_doc_ids=doc_ids, workspace=workspace, chat_id=chat_id
+        # One agent per chat: a typed message is a turn of it, which answers or
+        # acts as the message needs. An explicit Ask is the same turn with
+        # reads only — it promises the workspace will not change.
+        return _process_agent_message(
+            workspace, chat_id, user, record, mode,
+            ui_context=ui_context, read_only=resolved == "ask",
         )
-        # An explicit Ask is a promise the workspace will not change, so the
-        # coordinator is lent no mutating capability for it.
-        commander = (
-            _commander(workspace, chat_id, user, record, mode, ui_context=ui_context)
-            if resolved == "coordinate" else None
-        )
-        with debug_store.trace_context(
-            workspace_id=workspace.id, workspace_root=str(workspace.root), chat_id=chat_id,
-            stage="assistant.answer", purpose="assistant_answer",
-        ):
-            ask_kwargs = {
-                "prior_turns": history,
-                "chat_id": chat_id,
-                "commander": commander,
-            }
-            if ui_context:
-                ask_kwargs["ui_context"] = ui_context
-            if on_event is not None:
-                ask_kwargs["on_event"] = on_event
-            if cancel_event is not None:
-                ask_kwargs["cancel_event"] = cancel_event
-            result = assistant.ask(
-                workspace, user["content"], doc_ids,
-                **ask_kwargs,
-            )
-        final_snapshot = _document_snapshot(
-            workspace, doc_ids, manifest=(result.get("document_context") or {}).get("manifest") or []
-        )
-        answer_id = _new_id("msg")
-        artifact_ids = _write_artifacts(workspace, chat_id, answer_id, result.get("artifacts") or [])
-        started = result.get("started_run") or None
-        answer_outcome = {"kind": "answer", "message_id": answer_id}
-        # The run card hangs off whichever message carries a run id. Only the
-        # auditor's message may carry it: repeating it on the reply would append
-        # a second, identical card for the same run.
-        outcome = started or answer_outcome
-        final_intent = "act" if started else "ask"
-        def done(rec, stored):
-            stored.update(state="complete", resolved_intent=final_intent, outcome=outcome, document_context=final_snapshot)
-            answer = _append_assistant(
-                rec, kind="text", content=str(result.get("answer") or ""), resolved=final_intent,
-                reply_to=stored["id"], document_context=final_snapshot, artifact_ids=artifact_ids,
-                outcome=answer_outcome, citation_ids=[str(item.get("id") or _new_id("citation")) for item in result.get("citations") or []],
-                citations=result.get("citations") or [], tool_trace=_safe_trace(result.get("step_details") or result.get("steps") or []),
-                document_manifest=result.get("document_context"),
-            )
-            answer["id"] = answer_id
-        _finalize(workspace, chat_id, user["id"], done)
-        return outcome
 
     if run_kind == "intake":
         if active:
@@ -1641,12 +1360,12 @@ def _process_message(
 
 def _process_agent_message(
     workspace: Workspace, chat_id: str, user: dict, record: dict, mode: str,
-    *, ui_context: dict | None = None,
+    *, ui_context: dict | None = None, read_only: bool = False,
 ) -> dict:
     """Carry a typed message as a turn of the chat's agent.
 
-    The loop is started with the auditor's words verbatim — no coordinator
-    brief, no handoff notes — and continues the chat's own conversation
+    The loop is started with the auditor's words verbatim and continues the
+    chat's own conversation
     (``chat_conversation``), which is prepared here first: seeded from an
     older chat's turns the first time, and caught up on any run a button or
     slash command finished since the last turn.
@@ -1655,9 +1374,11 @@ def _process_agent_message(
     attached_docs = list((user.get("document_context") or {}).get("document_ids") or [])
     context = {
         "chat_conversation": True,
+        **({"read_only": True} if read_only else {}),
         **({"document_ids": attached_docs} if attached_docs else {}),
         **({"ui_context": ui_context} if ui_context else {}),
-        # Read from what the auditor wrote, as the coordinator's hand-off did.
+        # Whether the whole workspace may be regenerated is read from what the
+        # auditor wrote, and never decided by the loop itself.
         **(
             {"force_confirmed": True}
             if agent_workflow.command_generation_mode({"text": user.get("content")}) == "force"
@@ -2432,6 +2153,16 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
                 continue
             linked_runs[run["id"]] = run
             linked.append(_run_projection(run))
+    # A chat agent's reply keeps its tables and charts in the same store.
+    for run in linked_runs.values():
+        for message in run.get("messages") or []:
+            for artifact_id in message.get("artifact_ids") or []:
+                if artifact_id in artifacts:
+                    continue
+                try:
+                    artifacts[artifact_id] = _artifact(workspace, chat_id, artifact_id)
+                except WorkspaceError as error:
+                    artifact_errors.append({"id": artifact_id, "error": str(error)})
     by_run = {item["run_id"]: item for item in linked}
     # A command queued behind a busy run is relaunched as its own child run when
     # the parent finishes, and that child carries the queueing message's id. It
@@ -2601,7 +2332,7 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
         run = linked_runs.get(projection["run_id"])
         if run is None:
             continue
-        # A reply's steps travel on the reply, as a coordinator answer's do.
+        # A reply's steps travel on the reply.
         reply_index = (
             max(
                 (index for index, message in enumerate(run.get("messages") or [])
@@ -2621,8 +2352,10 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
                 "kind": "text", "content": str(message.get("content") or ""),
                 "created_at": message.get("at") or run.get("created"), "state": "complete",
                 "requested_intent": None, "resolved_intent": "interaction_response",
-                "reply_to_id": None, "artifact_ids": [], "outcome": None, "error": None,
+                "reply_to_id": None, "artifact_ids": list(message.get("artifact_ids") or []),
+                "outcome": None, "error": None,
                 "run_id": run["id"],
+                **({"citations": list(message["citations"])} if message.get("citations") else {}),
                 **({"tool_trace": projection["tool_trace"]} if index == reply_index and projection["tool_trace"] else {}),
             })
         for index, item in enumerate(_coalesced_context_reads(run.get("context_reads") or [])):

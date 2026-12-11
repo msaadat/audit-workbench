@@ -643,7 +643,6 @@ def _web_research_status_fields() -> dict:
         "web_research_enabled": info["enabled"],
         "web_research_active": info["active"],
         "web_research_provider": info["provider"],
-        "single_agent_chat": assistant_settings.load_single_agent_chat(),
     }
 
 

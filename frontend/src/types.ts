@@ -2866,7 +2866,6 @@ export interface AssistantStatus {
   web_research_active?: boolean
   web_research_provider?: string
   /** Typed chat messages go to the agent loop, one conversation per chat. */
-  single_agent_chat?: boolean
   error?: string
 }
 

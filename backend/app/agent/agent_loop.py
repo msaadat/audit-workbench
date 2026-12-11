@@ -53,6 +53,10 @@ PLAN_RESEARCH_CONVERSATION_CHARS = 150_000
 PLAN_RESEARCH_LOOP_TURNS = 32
 #: Trimmed bodies keep this much of what they said.
 OMITTED_SUMMARY_CHARS = 200
+#: An Ask turn's own tools: it reads and answers, and nothing else.
+READ_ONLY_OWN_TOOLS = frozenset({"finish"})
+#: Tables and charts one reply may carry.
+MAX_SHOWN_RESULTS = 4
 
 
 class ConversationStore:
@@ -163,14 +167,28 @@ class AgentLoop(BaseRunner):
         )
         self.conversation_store = ConversationStore(workspace, run["id"])
         self.conversation: list[dict] = []
-        self.reads = ReadToolSession(workspace, chat_id=run.get("chat_id"))
+        chat = self._chat_scoped
+        self.reads = ReadToolSession(workspace, chat_id=run.get("chat_id"), chat=chat)
         self.tools = loop_tools.LoopTools(self)
-        read_schemas = loop_tool_schemas(workspace_kind=ws_kind)
-        self._tool_schemas = [
-            *read_schemas,
-            *loop_tools.tool_schemas(workspace_kind=ws_kind),
-            *loop_tools.action_tools(workspace_kind=ws_kind),
-        ]
+        read_schemas = loop_tool_schemas(workspace_kind=ws_kind, chat=chat)
+        own = loop_tools.tool_schemas(workspace_kind=ws_kind)
+        if self._read_only:
+            # An Ask: the auditor was promised the workspace will not change, so
+            # the turn is handed reads and ``finish``, and nothing that acts.
+            self._tool_schemas = [
+                *read_schemas,
+                *[schema for schema in own if schema["function"]["name"] in READ_ONLY_OWN_TOOLS],
+            ]
+        else:
+            self._tool_schemas = [
+                *read_schemas,
+                *own,
+                *loop_tools.action_tools(workspace_kind=ws_kind),
+            ]
+        self._offered = {str(schema["function"]["name"]) for schema in self._tool_schemas}
+        # Tables and charts this turn computed, by the ``result_id`` the model
+        # was given; ``finish`` names the ones the auditor should see.
+        self._results: dict[str, dict] = {}
         self._read_names = {
             str(schema["function"]["name"]) for schema in read_schemas
         }
@@ -282,7 +300,7 @@ class AgentLoop(BaseRunner):
         The bare error read as though something had been half done. Whether
         anything changed is the first thing the auditor needs, and the record
         already knows: the child runs it started and the actions it took — and
-        the actions it tried that never ran, which is what a coordinator reading
+        the actions it tried that never ran, which is what the next turn reading
         this later needs in order not to claim the work was never asked for.
         """
 
@@ -452,19 +470,13 @@ class AgentLoop(BaseRunner):
             self._delivered_messages = existing["delivered_messages"]
             self._deliver_resume_note()
             return
-        if self._chat_scoped:
-            # The chat's own conversation: every earlier turn as the model had
-            # it, tool calls and results included, not a seed of prose.
-            self.conversation = chat_conversation.load(self.ws, str(self.run["chat_id"]))
-        else:
-            seed = (self.run.get("context") or {}).get("conversation_seed")
-            turns = [item for item in seed if isinstance(item, dict)] if isinstance(seed, list) else []
-            self.conversation = [
-                {"role": str(item.get("role") or "user"), "content": str(item.get("content") or "")}
-                for item in turns
-                if str(item.get("content") or "").strip()
-                and str(item.get("role") or "") in ("user", "assistant")
-            ]
+        # A chat turn continues the chat's own conversation: every earlier turn
+        # as the model had it, tool calls and results included. A request from
+        # anywhere else starts fresh.
+        self.conversation = (
+            chat_conversation.load(self.ws, str(self.run["chat_id"]))
+            if self._chat_scoped else []
+        )
         request = str((self.run.get("command") or {}).get("text") or "").strip()
         attached_docs = [
             str(value).strip()
@@ -472,7 +484,6 @@ class AgentLoop(BaseRunner):
             if str(value).strip()
         ]
         ui_ctx = (self.run.get("context") or {}).get("ui_context")
-        handoff_notes = (self.run.get("context") or {}).get("handoff_notes")
         notes: list[str] = []
         if attached_docs:
             notes.append(f"Attached document IDs: {', '.join(attached_docs)}")
@@ -484,37 +495,12 @@ class AgentLoop(BaseRunner):
             ]
             if parts:
                 notes.append(f"Currently viewing in UI: {' · '.join(parts)}")
-        if isinstance(handoff_notes, list) and handoff_notes:
-            lines: list[str] = []
-            budget = 3_000
-            for item in handoff_notes[:8]:
-                if not isinstance(item, dict) or budget <= 0:
-                    break
-                label = str(item.get("label") or item.get("tool") or "").strip()
-                summary = str(item.get("summary") or "").strip()
-                excerpt = " ".join(str(item.get("excerpt") or "").split())
-                code = " ".join(str(item.get("code") or "").split())
-                raw_args = item.get("args") if isinstance(item.get("args"), dict) else {}
-                arg_text = ", ".join(
-                    f"{k}={v}" for k, v in list(raw_args.items())[:4] if str(v).strip()
-                )
-                status_prefix = "[failed] " if item.get("ok") is False else ""
-                head = f"{label} ({arg_text})" if label and arg_text else (label or arg_text)
-                parts = [p for p in (head, summary) if p]
-                line = f"- {status_prefix}{' — '.join(parts)}" if parts else f"- {status_prefix}".rstrip()
-                if code:
-                    line += f" | code: {code}"
-                if excerpt:
-                    line += f" | result: {excerpt}"
-                line = line[:budget]
-                lines.append(line)
-                budget -= len(line)
-            if lines:
-                notes.append(
-                    "Findings already gathered in chat before handoff "
-                    "(reuse these rather than repeating identical reads unless "
-                    "workspace state changed):\n" + "\n".join(lines)
-                )
+        if self._read_only:
+            notes.append(
+                "Asked as a question: answer it from what you can read. Nothing "
+                "can be changed in this request; if it needs work done, say what "
+                "you would do."
+            )
         if request and notes:
             request = f"{request}\n\n" + "\n".join(notes)
         if request:
@@ -525,6 +511,11 @@ class AgentLoop(BaseRunner):
             1 for item in self.run.get("messages") or [] if item.get("role") == "user"
         )
         self._persist()
+
+    @property
+    def _read_only(self) -> bool:
+        """An explicit Ask: the turn may read and answer, and nothing else."""
+        return bool((self.run.get("context") or {}).get("read_only"))
 
     @property
     def _chat_scoped(self) -> bool:
@@ -674,8 +665,21 @@ class AgentLoop(BaseRunner):
         self._append_tool_result(call, result)
 
     def _run_tool(self, name: str, args: dict) -> dict:
+        if self._read_only and name not in self._offered:
+            # An Ask naming an action it was never given is refused here, not
+            # by a prompt. (Elsewhere the loop also answers to retired aliases,
+            # such as ``plan_outcomes``, that it is no longer offered.)
+            raise loop_tools.ToolError(
+                f"'{name}' is not available: this is a read-only question."
+            )
         if name in self._read_names:
-            return self.reads.dispatch(name, args)
+            content, artifact = self.reads.dispatch_result(name, args)
+            if artifact is None:
+                return content
+            result_id = str(artifact["id"])
+            self._results[result_id] = artifact
+            # First, so a wide result cut to the tool-result cap keeps it.
+            return {"result_id": result_id, **content}
         return loop_tools.dispatch(self.tools, name, args)
 
     def _append_tool_result(self, call: dict, result: object) -> None:
@@ -736,7 +740,9 @@ class AgentLoop(BaseRunner):
         if current.revision == self.ws.revision:
             return
         self.ws = current
-        self.reads = ReadToolSession(current, chat_id=self.run.get("chat_id"))
+        self.reads = ReadToolSession(
+            current, chat_id=self.run.get("chat_id"), chat=self._chat_scoped
+        )
         if self._action_execution is not None:
             self._action_execution.ws = current
 
@@ -810,8 +816,14 @@ class AgentLoop(BaseRunner):
             )
         return self._action_execution
 
-    def request_finish(self, summary: str, suggestions: list[dict]) -> None:
-        self._finish = {"summary": summary, "suggestions": list(suggestions)}
+    def request_finish(
+        self, summary: str, suggestions: list[dict], *,
+        citations: list[dict] | None = None, show_results: list[str] | None = None,
+    ) -> None:
+        self._finish = {
+            "summary": summary, "suggestions": list(suggestions),
+            "citations": list(citations or []), "show_results": list(show_results or []),
+        }
 
     # -- resume and close --------------------------------------------------- #
     def _resume_children(self) -> None:
@@ -844,7 +856,40 @@ class AgentLoop(BaseRunner):
             # does, and it is not written by the thing being checked.
             self.run["committed_account"] = account["items"]
             summary = f"{summary}\n\n{account['text']}" if summary else account["text"]
-        self._close(self._terminal_status(), note=summary)
+        self._close(
+            self._terminal_status(), note=summary,
+            attachments=self._reply_attachments(finish),
+        )
+
+    def _reply_attachments(self, finish: dict) -> dict:
+        """The tables, charts and citations a chat turn's reply carries.
+
+        Only a chat turn has them: its results are kept as chat artifacts the
+        auditor can rerun, and a citation stands only where its excerpt is on
+        the page it names (``documents.chat_citations``). Never allowed to fail
+        the close — the reply matters more than what hangs off it.
+        """
+        if not self._chat_scoped:
+            return {}
+        out: dict = {}
+        try:
+            from .. import documents
+
+            chosen = [
+                self._results[str(item)]
+                for item in dict.fromkeys(finish.get("show_results") or [])
+                if str(item) in self._results
+            ][:MAX_SHOWN_RESULTS]
+            if chosen:
+                out["artifact_ids"] = chat_conversation.write_artifacts(
+                    self.ws, str(self.run["chat_id"]), f"run:{self.run['id']}", chosen,
+                )
+            citations = documents.chat_citations(self.ws, finish.get("citations") or [])
+            if citations:
+                out["citations"] = citations
+        except Exception as error:  # pragma: no cover - defensive
+            self.warn(f"The reply's tables or citations were not kept: {error}")
+        return out
 
     def _committed_account(self) -> dict | None:
         """What this request's runs actually committed, read from their records."""
@@ -880,13 +925,15 @@ class AgentLoop(BaseRunner):
             return "cancelled"
         return "completed"
 
-    def _close(self, status: str, *, note: str = "") -> None:
+    def _close(self, status: str, *, note: str = "", attachments: dict | None = None) -> None:
         """Say the closing turn, then publish the terminal status."""
 
         if self.run.get("status") in store.TERMINAL_STATUSES:
             return
         text = str(note or "").strip() or narration.closing_text(self.run, status)
-        narration.say(self.run, self.emit, text)
+        message = narration.say(self.run, self.emit, text)
+        if message is not None and attachments:
+            message.update(attachments)
         self._save_chat_conversation(text)
         self.run["summary_markdown"] = self.run.get("summary_markdown") or text
         command = self.run.get("command")

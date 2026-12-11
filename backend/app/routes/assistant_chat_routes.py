@@ -82,8 +82,6 @@ async def send_message_stream(
     ws = workspaces.load_workspace(workspace_id)
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, dict] | None] = asyncio.Queue()
-    cancel_event = threading.Event()
-    worker_done = threading.Event()
 
     def push(item: tuple[str, dict] | None) -> None:
         try:
@@ -91,25 +89,18 @@ async def send_message_stream(
         except RuntimeError:
             pass
 
-    def on_event(kind: str, data: dict) -> None:
-        push((kind, data))
-
     def worker() -> None:
         try:
-            result = assistant_chats.send_message(
-                ws, chat_id, payload, on_event=on_event, cancel_event=cancel_event
-            )
+            result = assistant_chats.send_message(ws, chat_id, payload)
             try:
                 revision = workspaces.read_revision(workspace_id)
                 push(("revision", {"revision": revision}))
             except workspaces.WorkspaceError:
                 pass
-            kind = "cancelled" if (result.get("outcome") or {}).get("kind") == "cancelled" else "done"
-            push((kind, result))
+            push(("done", result))
         except Exception as error:
             push(("error", {"detail": str(error)}))
         finally:
-            worker_done.set()
             push(None)
 
     ctx = contextvars.copy_context()
@@ -120,26 +111,20 @@ async def send_message_stream(
         name=f"assistant-stream-{chat_id}",
     ).start()
 
+    # A turn of the chat's agent runs on as its own run when the client goes
+    # away, so a disconnect only ends this stream.
     async def stream():
-        try:
-            while True:
-                if await request.is_disconnected():
-                    cancel_event.set()
-                    return
-                try:
-                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    continue
-                if item is None:
-                    return
-                event_type, data = item
-                yield f"event: {event_type}\ndata: {json.dumps(data, default=str)}\n\n"
-        finally:
-            # Starlette cancels the streaming generator on client disconnect
-            # (ASGI spec < 2.4) while suspended on queue.get(); ensure the
-            # worker always receives the cancellation signal.
-            if not worker_done.is_set():
-                cancel_event.set()
+        while True:
+            if await request.is_disconnected():
+                return
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                continue
+            if item is None:
+                return
+            event_type, data = item
+            yield f"event: {event_type}\ndata: {json.dumps(data, default=str)}\n\n"
 
     return StreamingResponse(
         stream(),

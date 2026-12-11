@@ -33,7 +33,7 @@ class Command:
     # spacing, hyphens, and underscores are interchangeable. The first alias
     # is the canonical name shown in the composer's autocomplete.
     slash: tuple[str, ...]
-    # Local commands are handled by the chat coordinator and never start a
+    # Local commands are answered by the chat layer and never start a
     # model-backed run. They may still appear in the same slash-command menu.
     local_handler: str | None = None
     description: str = ""
@@ -73,7 +73,7 @@ COMMANDS: dict[str, Command] = {
             slash=("generate apm", "apm"),
             # Not "revise": this drafts a memorandum that is missing or out of
             # date and leaves a current one exactly as it is. Saying "revise"
-            # here had the coordinator start it for "shorten the memo", which
+            # here had the old chat coordinator start it for "shorten the memo", which
             # then ran, found nothing to do, and reported success.
             description=(
                 "Draft the audit planning memorandum, or redraft it after its "

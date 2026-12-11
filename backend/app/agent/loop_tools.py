@@ -500,6 +500,33 @@ def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
                             "required": ["label"],
                         },
                     },
+                    "citations": {
+                        "type": "array",
+                        "description": (
+                            "Pages your summary relies on, as buttons that "
+                            "open the page. The excerpt must be exact text "
+                            "from that page, or the citation is dropped."
+                        ),
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "document_id": {"type": "string"},
+                                "page": {"type": "integer"},
+                                "excerpt": {"type": "string"},
+                            },
+                            "required": ["document_id", "page", "excerpt"],
+                        },
+                    },
+                    "show_results": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "result_id of query_table or run_python results to "
+                            "show under your summary as tables or charts the "
+                            "auditor can rerun. Only those that answer the "
+                            "question."
+                        ),
+                    },
                 },
                 "required": ["summary"],
             },
@@ -1149,7 +1176,15 @@ class LoopTools:
                 "before finishing."
             )
         suggestions = _suggestions(args.get("suggestions"))
-        self.loop.request_finish(summary, suggestions)
+        citations = [
+            item for item in (args.get("citations") or [])[:12] if isinstance(item, dict)
+        ]
+        show_results = [
+            str(item) for item in (args.get("show_results") or [])[:8] if str(item or "").strip()
+        ]
+        self.loop.request_finish(
+            summary, suggestions, citations=citations, show_results=show_results,
+        )
         return {"finished": True, "summary": summary, "suggestions": suggestions}
 
     # -- guards ------------------------------------------------------------ #

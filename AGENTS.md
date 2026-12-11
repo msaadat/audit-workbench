@@ -81,12 +81,10 @@ population. It is stored in the result's evidence sidecar under the same
 The choke points are the assistant context builders and the bounded agent
 context bundles. The machinery is named `ContextPrivacy` in code, which predates
 this framing. Interactive scratch compute (`query_table` and `run_python` in
-the assistant coordinator, `run_python` in `AgentLoop`'s `ReadToolSession`) runs outside
-the worker `ContextPrivacy` bundles: computation still runs locally in Polars or
-the guarded sandbox and returns bounded `model_context.project_frame` previews
-(capped at `MODEL_PREVIEW_ROWS = 40`, reporting `truncated`), while durable
-`handoff_notes` stored on `run.json` strip raw `rows` arrays and keep only
-schema/shape/summary metadata and code. The one boundary here that *is* a
+`AgentLoop`'s `ReadToolSession`) runs outside the worker `ContextPrivacy`
+bundles: computation still runs locally in Polars or the guarded sandbox and
+returns bounded `model_context.project_frame` previews (capped at
+`MODEL_PREVIEW_ROWS = 40`, reporting `truncated`). The one boundary here that *is* a
 security boundary is the multi-user sandbox under **Sandboxed execution** below,
 which runs auditor- and model-authored Python with no network and no access to
 the dotenv file or the workspace tree.
@@ -282,7 +280,13 @@ backend/app/
 |                                each when several): splice, state against the
 |                                current memos, and the digest a model reads in
 |                                its place
-|- assistant.py                - read-only NL assistant tool loop
+|- assistant.py                - the read tools (handlers on ``_Session``):
+|                                what the steering loop and the chat's turns
+|                                look with; nothing here starts work
+|- chat_conversation.py        - one model conversation per chat
+|                                (``AssistantChats/<chat>/conversation.json``),
+|                                compacted by whole requests, continued by every
+|                                typed message; a chat turn's kept artifacts
 |- assistant_chats.py          - durable workspace-scoped chats, artifacts,
 |                                ask/act routing, chat-run projections
 |- assistant_settings.py       - provider/model settings validation
@@ -876,26 +880,33 @@ frontend/src/
 
 ### Assistant surfaces
 
-- There are two assistant paths:
-  - `assistant.py`: read-only Q&A with local tools and editable Python results.
-  - `assistant_chats.py`: durable chat UX that routes each message as `ask`,
-    `act`, or clarification, stores local artifacts, and projects linked runs
-    back into the transcript.
-- The read tools are registered once in `assistant.READ_TOOLS`; the steering
-  loop shares the same registry through `assistant_tools`, including bounded
-  read-only local compute (`run_python`; `query_table` stays the chat's, its
-  spec the largest read schema and seldom called by the loop) run with
-  `record_artifacts=False` and `isolate_python=True` (enforcing subprocess
-  timeout isolation even in single-user mode so a runaway snippet cannot wedge
-  the workspace worker thread). `run_analytics` remains a registered compute
-  action through `run_action`. When the coordinator hands off via `take_action`,
-  it forwards a bounded, row-free digest of its current-turn reads/compute
-  (`handoff_notes`) alongside `conversation_seed` and stops without an extra
-  acknowledgment turn. Chat history in `_eligible_history` is intentionally
-  preserved across document-attachment changes (rather than silently wiping
-  prior turns), annotating earlier replies whose documents are no longer
-  attached so the model does not cite omitted pages, and reserving budget for
-  compact artifact summaries so long replies never cut them off.
+- **One agent per chat.** Every typed message is a turn of the steering loop
+  (`AgentLoop`), sent as a `loop` command with `chat_conversation` in its
+  context, and every turn continues the chat's one conversation
+  (`chat_conversation.py`): the earlier turns as the model had them, tool calls
+  and results included. There is no coordinator in front of it and nothing is
+  handed over: a question ends after a few reads and `finish`; a request for
+  work continues in the same turn. An explicit **Ask** is the same agent with
+  `read_only` in its context: offered the reads and `finish` only, and a write
+  it names anyway is refused. Slash commands, tab buttons and exact phrases
+  still start their workflow directly with no model turn; their outcomes are
+  written into the conversation once (`record_outcomes`), so the next typed
+  turn knows what they did.
+- `assistant_chats.py` is the durable chat: messages, runs projected back into
+  the transcript, and the artifacts a turn kept. A turn that only read is drawn
+  as its reply (`reply_only`), its steps on the reply; a turn that acted keeps
+  its run card. The loop's answer streams over the run's event stream
+  (`model_stream`).
+- The read tools are registered once in `assistant.READ_TOOLS` and offered to
+  the loop through `assistant_tools`, including bounded read-only local compute
+  (`run_python`) run with `isolate_python=True` (subprocess timeout isolation
+  even in single-user mode, so a runaway snippet cannot wedge the workspace
+  worker thread). A chat turn is also offered `query_table`, and its tables and
+  charts are kept with a `result_id`: `finish(show_results=...)` writes the ones
+  it names as chat artifacts the auditor can edit and rerun, and
+  `finish(citations=...)` keeps a citation only where its excerpt is on the
+  page it names (`documents.chat_citations`). `run_analytics` remains a
+  registered compute action through `run_action`.
 - `list_artifacts` and `get_artifact` reach every audit artifact the index
   holds — including data tests, document tests and their question items,
   observations, suggested finding consolidations and validation rulesets, none
@@ -964,7 +975,8 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
 ```
 
 - `AgentLoop` (`agent/agent_loop.py`) is the steering loop, and the engine a
-  request reaches when the coordinator hands it over with `take_action`. It
+  request reaches when it is typed into a chat (each typed message is a turn
+  of it, continuing the chat's conversation) or otherwise routed as a sentence. It
   reads the workspace, plans an outcome set, runs it as an ordinary *child*
   command run through `runner.run_child_run` on its own thread, reads what
   happened, reruns a failed unit once with an instruction, asks the auditor when
@@ -1015,7 +1027,7 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   `rcm_revision` / `apm_revision`), whose message is the instruction;
   `generate_rcm` / `generate_apm` only draft, or redraft what is out of date,
   and leave a current artifact alone — described as able to "revise", the
-  coordinator once chose one for "shorten the matrix", which then did nothing
+  old chat coordinator once chose one for "shorten the matrix", which then did nothing
   and reported success. Details in
   [docs/audit-workflow-graph.md](docs/audit-workflow-graph.md).
 - The loop reloads the workspace at the top of every turn and before every child
@@ -1130,7 +1142,7 @@ WorkflowRunner             domain-neutral capability graph scheduler; composed
   reads the command dict only, and never loads a workspace, executes an action,
   or mutates state. Four cases, in order, and no model turn in any of them: a
   command whose `source` is `loop` is an `agent` route before anything else is
-  read (the coordinator has already decided that one, and every rule below reads
+  read (a typed chat message, which is the loop's, and every rule below reads
   the request's words); then explicit `requested_outcomes`; then a registered
   goal template; then a lifecycle-wide phrase. Anything else is a sentence, and
   a sentence is the steering loop's. The phrase tables that used to sit between

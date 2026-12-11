@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 
 import { TERMINAL_STATUSES, useAgentRun } from '../../composables/useAgentRun'
-import type { LiveTurnState } from '../../composables/useAssistantChat'
 import type { AgentDecision, AssistantApprovalProjection, AssistantChat, AssistantChatMessage, AssistantContextProjection, AssistantInteractionProjection, AssistantMilestoneProjection, AssistantRunProjection, AssistantStep, AssistantSuggestion, AuditDocument, EvidenceRef } from '../../types'
 import EvidenceAnchorDialog from '../EvidenceAnchorDialog.vue'
 import MarkdownView from '../MarkdownView.vue'
@@ -17,7 +16,7 @@ import ChatRunCard from './ChatRunCard.vue'
 import { isReplyTurn } from './replyTurn'
 import { plural } from '../../format'
 
-const props = defineProps<{ workspaceId: string; chat: AssistantChat; documents: AuditDocument[]; actionBusy?: boolean; busy?: boolean; liveTurn?: LiveTurnState | null; needsSources?: boolean; hideNextSteps?: boolean }>()
+const props = defineProps<{ workspaceId: string; chat: AssistantChat; documents: AuditDocument[]; actionBusy?: boolean; busy?: boolean; needsSources?: boolean; hideNextSteps?: boolean }>()
 const emit = defineEmits<{
   shortcut: [string, string]
   command: [string]
@@ -155,9 +154,12 @@ const liveStream = computed(() => {
 function asReply(item: AssistantRunProjection): boolean {
   return Boolean(item.reply_only || (isReplyTurn(item) && isRunWorking(item)))
 }
+// Any working turn of the chat's agent writes its answer into a reply bubble.
+// One that has acted also has a card above, which carries its steps, so the
+// bubble shows only the answer; one that has not is the reply alone.
 const replyTurn = computed<AssistantRunProjection | null>(() => {
   const item = working.value
-  return item && isReplyTurn(item) ? item : null
+  return item && item.conversational ? item : null
 })
 const liveReply = computed(() => {
   const stream = agent.state.stream
@@ -345,17 +347,10 @@ function messageTime(value: string) {
         :progress="liveProgress"
       />
     </div>
+    <!-- Sending: the turn has not started yet. -->
     <div v-else-if="busy" class="message assistant">
-      <div class="bubble typing live-turn">
-        <div v-if="liveTurn?.steps.length" class="live-steps">
-          <div v-for="(step, index) in liveTurn.steps" :key="index" class="trace-row" :class="{ running: step.running, failed: !step.running && !step.ok }">
-            <i :class="step.running ? 'aw-icon aw-icon-spin aw-icon-loader-circle' : step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
-            <span class="trace-label">{{ step.label || step.tool }}</span>
-            <small v-if="!step.running && stepMeta(step)" class="trace-meta aw-figure">{{ stepMeta(step) }}</small>
-          </div>
-        </div>
-        <MarkdownView v-if="liveTurn?.text" class="bubble-markdown" :markdown="liveTurn.text" />
-        <AgentThinking v-else-if="!liveTurn?.steps.length" :intent="pendingIntent" />
+      <div class="bubble typing">
+        <AgentThinking :intent="pendingIntent" />
       </div>
     </div>
     <div v-else-if="canOfferNextStep" class="next-steps">

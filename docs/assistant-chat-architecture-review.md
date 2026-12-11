@@ -272,6 +272,9 @@ ExecutionPlan (replaces legacy run["plan"] and unifies workflow.stages + loop_tr
 
 ## 6. Phased Refactoring Roadmap
 
+> [!NOTE]
+> **Progress (2026-12-11).** Phases 1 and 2 are done. Every typed message is a turn of the chat's one agent, continuing one chat-scoped conversation (`app/chat_conversation.py`); an explicit Ask is the same agent offered only its reads and `finish`. The coordinator is deleted: `assistant.ask`, `Commander`, `take_action` / `start_command`, `handoff_notes`, `conversation_seed` on the loop, `_eligible_history`, the legacy `POST /workspaces/{id}/assistant` route, and the temporary `single_agent_chat` switch. What only the coordinator had was ported first: `query_table`, results kept as chat artifacts (`finish(show_results=...)`), and checked document citations (`finish(citations=...)`). Phases 3 and 4 are next.
+
 | Phase | Scope | Impact |
 |---|---|---|
 | **Phase 1 — Silence the Workflow Runner** | Stop `WorkflowRunner` writing prose: no `narration.say()` for heartbeats, stage handoffs, or non-document `context_note` (heartbeats go to the live activity detail instead); turn `blockers()` / `stage_settled()` output into structured fields, fixing 0-unit blocked stages and multi-item grouping on the way; fix `closing_text()`'s fall-through for the button and slash-command turns that keep it; fix `describe_action` step labels. Coordinator-side fixes (`"Handed off to the agent."`, the `start_command` acknowledgment, `_eligible_history`) are **not** made here: Phase 2 deletes that code. | Removes most of the contradictory and machine-plumbing messages with zero schema migration, and is needed in every version of the target. |

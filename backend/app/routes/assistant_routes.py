@@ -2,7 +2,6 @@
 
   GET  /api/assistant/status                        is the LLM configured?
   PATCH /api/assistant/settings                     update provider/model
-  POST /api/workspaces/{id}/assistant               ask a question (tool loop)
   POST /api/workspaces/{id}/run-python              execute an edited snippet
 
 Computations are local and model-facing result previews are bounded.
@@ -40,16 +39,6 @@ def assistant_settings(payload: dict = Body(...), request: Request = None):
         raise auth.AuthError("This request has no authenticated user.")
     auth.require_admin(principal)
     return llm.update_settings(payload)
-
-
-@router.post("/workspaces/{workspace_id}/assistant")
-def ask(workspace_id: str, payload: dict = Body(...)):
-    ws = workspaces.load_workspace(workspace_id)
-    return assistant.ask(
-        ws,
-        payload.get("question", ""),
-        payload.get("document_ids"),
-    )
 
 
 @router.post("/workspaces/{workspace_id}/run-python")
