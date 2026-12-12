@@ -40,10 +40,20 @@ Read-only use is the server's own declaration: a tool is offered to an Ask
 (a read-only question) only when it annotates itself ``readOnlyHint: true``.
 Nothing else filters what a result carries into the model's context: every
 result passes through :func:`_shape_result`, the one place to put that policy.
+
+A file a result carries — a ``resource_link``, an embedded ``resource``, or a
+document's whole text in ``structuredContent.text`` — is kept for a while
+(:func:`kept_file`, :func:`file_content`) so ``save_to_documents`` can put it
+in Documents without its bytes passing through the model; the model is shown
+only its address, in the result's ``files``. A link is downloaded with the
+server's own headers, and only ever from the server's own address: the link's
+path at the scheme and host of the configured ``url``, never a host the link
+names, nor one a redirect moves to.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -55,6 +65,7 @@ import time
 import urllib.error
 import urllib.request
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from . import assistant_settings, llm_replay
 from .workspaces import WorkspaceError
@@ -568,6 +579,8 @@ def shutdown() -> None:
         _sync([])
         _routes.clear()
         _withheld.clear()
+    with _kept_lock:
+        _kept.clear()
 
 
 # -------------------------------------------------------------------- tools
@@ -700,7 +713,15 @@ def call(name: str, args: dict | None) -> dict:
     if server is None:
         raise McpError(f"MCP server '{server_name}' is no longer configured.")
     result = server.call(tool, args or {})
-    return _shape_result(server_name, tool, result)
+    shaped = _shape_result(server_name, tool, result)
+    files = _keep(server_name, tool, result)
+    if files:
+        shaped["files"] = files
+        shaped["files_note"] = (
+            "Kept for saving: run_action('save_to_documents', {mcp_files: [{uri, title}]}) puts "
+            "these in Documents as the files they are."
+        )
+    return shaped
 
 
 def _shape_result(server: str, tool: str, result: dict) -> dict:
@@ -719,9 +740,9 @@ def _shape_result(server: str, tool: str, result: dict) -> dict:
             parts.append(str(item.get("text") or ""))
         elif kind == "resource" and isinstance(item.get("resource"), dict):
             resource = item["resource"]
-            parts.append(str(resource.get("text") or f"[resource {resource.get('uri', '')}]"))
+            parts.append(str(resource.get("text") or f"[file {resource.get('uri', '')}]"))
         elif kind == "resource_link":
-            parts.append(f"[resource link {item.get('uri', '')}]")
+            parts.append(f"[file {item.get('name') or ''} {item.get('uri', '')}]")
         else:
             parts.append(f"[{kind or 'content'} omitted]")
     text = "\n".join(p for p in parts if p)
@@ -736,6 +757,216 @@ def _shape_result(server: str, tool: str, result: dict) -> dict:
         "text": text[:MAX_RESULT_CHARS],
         "truncated": truncated,
         **({"chars_total": len(text)} if truncated else {}),
+    }
+
+
+# ------------------------------------------------------------- kept files
+#: How long, and how much, of what results carried is kept for saving.
+KEPT_TTL_SECONDS = 6 * 3600.0
+MAX_KEPT_FILES = 64
+MAX_KEPT_BYTES = 120 * 1024 * 1024
+#: One file, embedded or downloaded.
+MAX_FILE_BYTES = 50 * 1024 * 1024
+#: Below this a ``structuredContent.text`` is an answer, not a document.
+MIN_KEPT_TEXT_CHARS = 200
+DOWNLOAD_TIMEOUT_SECONDS = 60.0
+
+_kept_lock = threading.Lock()
+_kept: dict[str, tuple[float, dict]] = {}
+
+
+def _keep_entry(entry: dict) -> None:
+    now = time.monotonic()
+    with _kept_lock:
+        _kept[entry["uri"]] = (now, entry)
+        for uri in [u for u, (ts, _) in _kept.items() if now - ts > KEPT_TTL_SECONDS]:
+            _kept.pop(uri, None)
+        while len(_kept) > MAX_KEPT_FILES:
+            _kept.pop(min(_kept.items(), key=lambda pair: pair[1][0])[0], None)
+        held = 0
+        for _uri, (_ts, kept) in sorted(_kept.items(), key=lambda pair: -pair[1][0]):
+            size = len(kept.get("blob") or b"")
+            if size and held + size > MAX_KEPT_BYTES:
+                kept["blob"] = None  # a link can be downloaded again; an embedded file cannot
+            else:
+                held += size
+
+
+def _document_fields(structured: dict) -> tuple[str, str]:
+    """A title and a source address for a document's text, where the result names them."""
+
+    document = structured.get("document") if isinstance(structured.get("document"), dict) else {}
+    reference = str(document.get("reference") or structured.get("reference") or "").strip()
+    title = str(document.get("title") or structured.get("title") or "").strip()
+    label = f"{reference} — {title}" if reference and title and reference != title else (reference or title)
+    source = ""
+    for holder in (structured, document):
+        for key in ("source_url", "sbp_url", "url"):
+            if isinstance(holder.get(key), str) and holder[key].startswith(("http://", "https://")):
+                source = source or holder[key]
+    return label, source
+
+
+def _keep(server: str, tool: str, result: dict) -> list[dict]:
+    """Keep the files ``result`` carries; return what the model is told of them."""
+
+    retrieved_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    entries: list[dict] = []
+    for item in result.get("content") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "resource_link" and item.get("uri"):
+            entries.append({
+                "uri": str(item["uri"]), "name": str(item.get("name") or ""),
+                "mime_type": str(item.get("mimeType") or ""), "blob": None, "text": None,
+            })
+        elif item.get("type") == "resource" and isinstance(item.get("resource"), dict):
+            resource = item["resource"]
+            uri = str(resource.get("uri") or "")
+            if not uri:
+                continue
+            entry = {"uri": uri, "name": str(resource.get("name") or ""),
+                     "mime_type": str(resource.get("mimeType") or ""), "blob": None, "text": None}
+            if isinstance(resource.get("blob"), str):
+                try:
+                    data = base64.b64decode(resource["blob"], validate=True)
+                except ValueError:
+                    continue
+                if len(data) > MAX_FILE_BYTES:
+                    continue
+                entry["blob"] = data
+            elif isinstance(resource.get("text"), str):
+                entry["text"] = resource["text"]
+            else:
+                continue
+            entries.append(entry)
+    structured = result.get("structuredContent")
+    if (
+        isinstance(structured, dict)
+        and isinstance(structured.get("text"), str)
+        and len(structured["text"].strip()) >= MIN_KEPT_TEXT_CHARS
+    ):
+        text = structured["text"]
+        title, source = _document_fields(structured)
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+        entries.append({
+            "uri": f"mcp://{server}/{tool}/{digest}", "name": title, "title": title,
+            "mime_type": "text/markdown", "blob": None, "text": text, "source_url": source,
+        })
+    shown: list[dict] = []
+    for entry in entries:
+        entry.update(server=server, tool=tool, retrieved_at=retrieved_at)
+        _keep_entry(entry)
+        shown.append({
+            "uri": entry["uri"],
+            "name": entry.get("name") or "",
+            "mime_type": entry.get("mime_type") or "",
+            "kind": "text" if entry.get("text") is not None else "file",
+        })
+    return shown
+
+
+def kept_file(uri: str) -> dict | None:
+    """What a result carried at ``uri`` in this process, without its bytes; or None."""
+
+    key = str(uri or "").strip()
+    with _kept_lock:
+        held = _kept.get(key)
+        if held is None or time.monotonic() - held[0] > KEPT_TTL_SECONDS:
+            return None
+        entry = dict(held[1])
+    entry.pop("blob", None)
+    return entry
+
+
+class _SameOrigin(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only within one origin: the credentials go nowhere else."""
+
+    def __init__(self, origin: tuple[str, str]):
+        self.origin = origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urlsplit(newurl)
+        if (parts.scheme, parts.netloc) != self.origin:
+            raise McpError("The MCP server redirected the download to another address; refused.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _server_config(name: str) -> dict | None:
+    with _lock:
+        server = _servers.get(name)
+    if server is not None:
+        return server.cfg
+    return next((c for c in configured_servers() if c["name"] == name), None)
+
+
+def _download_address(cfg: dict, uri: str) -> str:
+    """The link's path at the server's own scheme and host.
+
+    The server's headers carry its credentials, so they are sent only where the
+    configured ``url`` points. A link naming the same host over plain ``http``
+    (a server behind a TLS proxy builds its links from the request it saw) is
+    fetched over the configured scheme; a link to any other host is refused.
+    """
+
+    if cfg.get("transport") != "http":
+        raise McpError(f"Only an HTTP server's file links can be downloaded; '{cfg['name']}' is a {cfg.get('transport')} server.")
+    server, link = urlsplit(cfg["url"]), urlsplit(uri)
+    if link.scheme not in {"http", "https"}:
+        raise McpError(f"Cannot download '{uri}': not an http(s) link.")
+    if (link.hostname or "").lower() != (server.hostname or "").lower():
+        raise McpError(
+            f"'{uri}' is not on {server.hostname}, the server's own address; its credentials are sent nowhere else."
+        )
+    return urlunsplit((server.scheme, server.netloc, link.path, link.query, ""))
+
+
+def file_content(uri: str) -> dict:
+    """The kept entry at ``uri`` with its ``content`` bytes and ``mime_type``.
+
+    An embedded file is its bytes, a document's text its UTF-8 (``is_text``),
+    and a link is downloaded now (bounded by :data:`MAX_FILE_BYTES`).
+    """
+
+    if llm_replay.enabled():
+        raise McpError("MCP connectors are not enabled.")
+    key = str(uri or "").strip()
+    with _kept_lock:
+        held = _kept.get(key)
+        if held is None or time.monotonic() - held[0] > KEPT_TTL_SECONDS:
+            raise McpError(f"No MCP tool returned '{key}' recently; call the tool again first.")
+        entry = dict(held[1])
+    if entry.get("text") is not None:
+        return {**entry, "content": entry["text"].encode("utf-8"), "is_text": True, "blob": None}
+    if entry.get("blob") is not None:
+        return {**entry, "content": entry.pop("blob"), "is_text": False}
+    cfg = _server_config(entry["server"])
+    if cfg is None:
+        raise McpError(f"MCP server '{entry['server']}' is no longer configured.")
+    address = _download_address(cfg, entry["uri"])
+    parts = urlsplit(address)
+    opener = urllib.request.build_opener(_SameOrigin((parts.scheme, parts.netloc)))
+    headers = {k: _expand(v) for k, v in (cfg.get("headers") or {}).items()}
+    request = urllib.request.Request(address, headers=headers, method="GET")
+    try:
+        with opener.open(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            data = response.read(MAX_FILE_BYTES + 1)
+            mime = (response.headers.get_content_type() or "").lower()
+    except McpError:
+        raise
+    except urllib.error.HTTPError as error:
+        raise McpError(f"Downloading '{uri}' failed: the server answered HTTP {error.code}.") from error
+    except (urllib.error.URLError, OSError) as error:
+        raise McpError(f"Could not download '{uri}': {error}") from error
+    if len(data) > MAX_FILE_BYTES:
+        raise McpError(f"'{uri}' is over {MAX_FILE_BYTES // (1024 * 1024)} MB; not saved.")
+    return {
+        **entry,
+        "blob": None,
+        "content": data,
+        "is_text": False,
+        "mime_type": entry.get("mime_type") or mime,
+        "downloaded_from": address,
     }
 
 

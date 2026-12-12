@@ -315,7 +315,14 @@ backend/app/
 |                                refs name only ``MCP_*`` variables; a stdio
 |                                child gets a minimal env, not the server's,
 |                                and on a multi-user server the API cannot
-|                                add or change a stdio entry
+|                                add or change a stdio entry. A file a
+|                                result carries (a link, an embedded file, a
+|                                document's text) is kept for a while and
+|                                shown to the model only as its address;
+|                                ``save_to_documents`` saves it, a link
+|                                downloaded with the server's headers from
+|                                the server's own host only (no redirect
+|                                elsewhere)
 |- sandbox.py                  - guarded local Python/Polars execution
 |- intake.py                   - staged mixed file/document intake
 |- documents.py                - document inventory, versions, extraction,
@@ -1924,7 +1931,14 @@ npm run build
   `agent/actions_plan.py`. Every action, command and read tool declares the
   workspace kinds it belongs to (`workspace_kinds`, default `("audit",)`); the
   loop's tool lists, the artifact operations and `ActionExecution` all filter on
-  it, so neither kind can call the other's. Plan actions carry
+  it, so neither kind can call the other's — save for `save_to_documents`
+  (`agent/actions_documents.py`), which both declare: it saves files an MCP
+  connector's tool returned (`mcp_files`) and pages and PDFs fetched with
+  `fetch_webpage` (`urls`) to Documents as the files they are (only what a
+  tool returned or the loop fetched, so nothing lands there unread), and/or a
+  Markdown note
+  the model writes, which never writes over a document that is not its own
+  note. Plan actions carry
   `requires_approval=False` and log every change with `source="model"`, which
   the Changes tab shows as the assistant's. Locking (approving) and unlocking a
   year are not actions: they are the auditor's, on the plan page. A plan loop

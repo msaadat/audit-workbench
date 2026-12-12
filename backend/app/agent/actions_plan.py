@@ -494,54 +494,6 @@ def _exec_update_top_down_driver(workspace: Workspace, action: dict, _run: dict)
     )
 
 
-def _exec_save_research_note(workspace: Workspace, action: dict, _run: dict) -> dict:
-    from .. import document_search, documents
-    from ..workspaces import slugify
-
-    _require_plan_ws(workspace)
-    args = dict(action.get("args") or {})
-    title = str(args.get("title") or "").strip()
-    content = str(args.get("content") or args.get("markdown") or "").strip()
-    if not title:
-        raise WorkspaceError("Research note title is required.")
-    if not content:
-        raise WorkspaceError("Research note content is required.")
-    raw_name = str(args.get("filename") or "").strip()
-    if raw_name:
-        filename = raw_name if raw_name.lower().endswith(".md") else f"{raw_name}.md"
-    else:
-        filename = f"{slugify(title)[:64] or 'research-note'}.md"
-    body = content if content.lstrip().startswith("#") else f"# {title}\n\n{content}\n"
-    doc = documents.add_document(
-        workspace,
-        filename,
-        body.encode("utf-8"),
-        category="",
-        note=driver_evidence.RESEARCH_NOTE_MARK,
-        replace=True,
-    )
-    # The file is named from a slug; the document list shows the note's own title.
-    doc = documents.update_document(workspace, doc["id"], {"title": title})
-    try:
-        document_search.enqueue_indexing(workspace, [doc["id"]], reason="research_note")
-    except Exception:
-        pass
-    return _plan_receipt(
-        action,
-        refs=[f"document:{doc['id']}"],
-        result={
-            "document_id": doc["id"],
-            "title": doc.get("title") or title,
-            "source": doc.get("source") or filename,
-            "note": (
-                f"Saved as workspace document '{doc['id']}'. You can cite it in "
-                "add_top_down_driver(sources=[...]) or pass document:"
-                f"{doc['id']} to risk.revised."
-            ),
-        },
-    )
-
-
 def _exec_delete_top_down_driver(workspace: Workspace, action: dict, _run: dict) -> dict:
     _require_plan_ws(workspace)
     args = dict(action.get("args") or {})
@@ -1017,18 +969,6 @@ def register_all(registry: ActionRegistry) -> None:
             "sources": ARR_STR,
             "external_sources": ARR,
             "reason": STR,
-        },
-    )
-    _add(
-        "save_research_note",
-        "Save a dated Markdown external-research brief (macroeconomic, regulatory, or industry findings with source URLs and metrics) into workspace Documents so it is preserved as durable evidence and can be cited by top-down drivers or risk.revised.",
-        "create",
-        _exec_save_research_note,
-        required=("title", "content"),
-        properties={
-            "title": STR,
-            "content": STR,
-            "filename": STR,
         },
     )
     _add(

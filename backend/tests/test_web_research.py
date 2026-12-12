@@ -346,7 +346,7 @@ def test_plan_agent_loop_researches_web_saves_note_and_adds_cited_driver(monkeyp
                         "function": {
                             "name": "run_action",
                             "arguments": json.dumps({
-                                "action_type": "save_research_note",
+                                "action_type": "save_to_documents",
                                 "args": {
                                     "title": "Pakistan Macroeconomic Landscape 2025-2026",
                                     "content": "SBP cut policy rate from 17.5% to 12.0%. Reserves improved to $11.5B.\n\nSource: https://www.sbp.org.pk/m_policy/2026/mps.htm",

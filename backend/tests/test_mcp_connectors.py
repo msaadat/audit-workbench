@@ -7,6 +7,7 @@ bearer token, JSON or SSE replies).
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import textwrap
@@ -18,6 +19,7 @@ import pytest
 
 from app import assistant_settings, assistant_tools, mcp_connectors
 from app.mcp_connectors import McpError
+from app.workspaces import WorkspaceError
 
 TOOLS = [
     {
@@ -46,6 +48,45 @@ def _call_result(name: str, args: dict, env_value: str | None = None) -> dict:
     if name == "big":
         return {"content": [{"type": "text", "text": "x" * 50_000}]}
     return {"isError": True, "content": [{"type": "text", "text": "unknown"}]}
+
+
+PDF = b"%PDF-1.4 annex bytes"
+LETTER = (
+    "The Presidents/Chief Executives, All Banks/DFIs/Microfinance Banks. Dear Sir/Madam, "
+    "Framework for Risk Management in Outsourcing Arrangements by Financial Institutions. "
+    "Please refer to BPRD Circular No. 06 dated June 20, 2017. Yours sincerely, Director."
+)
+FILE_TOOLS = [
+    {"name": name, "description": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+    for name in ("get_link", "get_away", "get_foreign", "get_embedded", "get_letter")
+]
+
+
+def _file_tool_result(name: str, base: str) -> dict:
+    def link(path: str) -> dict:
+        return {"content": [
+            {"type": "text", "text": json.dumps({"mime_type": "application/pdf"})},
+            {"type": "resource_link", "uri": base + path, "name": "C6-Annex-I.pdf", "mimeType": "application/pdf"},
+        ]}
+
+    if name == "get_link":
+        return link("/api/documents/a1/content")
+    if name == "get_away":
+        return link("/api/documents/away/content")
+    if name == "get_foreign":
+        return {"content": [{"type": "resource_link", "uri": "https://elsewhere.example/a1.pdf", "name": "a1.pdf"}]}
+    if name == "get_embedded":
+        return {"content": [{"type": "resource", "resource": {
+            "uri": base + "/api/documents/e1/content", "mimeType": "application/pdf",
+            "blob": base64.b64encode(PDF).decode("ascii"),
+        }}]}
+    metadata = {
+        "document": {"reference": "BPRD Circular No. 06 of 2019", "title": "Outsourcing framework",
+                     "sbp_url": "https://www.sbp.org.pk/circulars/bprd-circular-no-06-of-2019"},
+        "text": LETTER,
+        "note": "SBP published this letter as a web page, so there is no file.",
+    }
+    return {"content": [{"type": "text", "text": json.dumps(metadata)}], "structuredContent": metadata}
 
 
 STDIO_SERVER = textwrap.dedent(
@@ -222,6 +263,11 @@ class _FakeHttpServer:
         self.garbled_listing = False
         self.sessions: set[str] = set()
         self.seen_headers: list[dict] = []
+        #: List the file tools beside search_corpus (sbpeye's get_file shapes).
+        self.file_tools = False
+        #: Where a file tool's link points, and the address of every GET seen.
+        self.link_base = ""
+        self.downloads: list[str] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -260,7 +306,9 @@ class _FakeHttpServer:
                         self.end_headers()
                         self.wfile.write(payload)
                         return
-                    result = {"tools": TOOLS[:1]}
+                    result = {"tools": TOOLS[:1] + (FILE_TOOLS if outer.file_tools else [])}
+                elif body["params"]["name"] in {t["name"] for t in FILE_TOOLS}:
+                    result = _file_tool_result(body["params"]["name"], outer.link_base)
                 else:
                     result = _call_result(body["params"]["name"], body["params"]["arguments"])
                 message = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result})
@@ -279,6 +327,27 @@ class _FakeHttpServer:
                     self.send_header(key, value)
                 self.end_headers()
                 self.wfile.write(payload)
+
+            def do_GET(self):
+                outer.downloads.append(self.path)
+                if self.headers.get("Authorization") != "Bearer secret":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                if self.path == "/api/documents/away/content":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://localhost:{outer.httpd.server_address[1]}/api/documents/a1/content")
+                    self.end_headers()
+                    return
+                if self.path != "/api/documents/a1/content":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Length", str(len(PDF)))
+                self.end_headers()
+                self.wfile.write(PDF)
 
             def do_DELETE(self):
                 outer.sessions.discard(self.headers.get("Mcp-Session-Id"))
@@ -473,3 +542,100 @@ def test_an_ask_is_offered_only_connector_tools_that_declare_themselves_read_onl
         "mcp__fake__boom",
         "mcp__fake__big",
     }
+
+
+# ------------------------------------------------------------ files to save
+def _file_server(http_server, monkeypatch, *, link_host: str = "127.0.0.1"):
+    monkeypatch.setenv("MCP_SBPEYE_TEST_TOKEN", "secret")
+    http_server.file_tools = True
+    http_server.link_base = f"http://{link_host}:{http_server.httpd.server_address[1]}"
+    mcp_connectors.save_servers([_http_entry(http_server)])
+    mcp_connectors.tool_schemas()
+
+
+def _save(ws, args: dict) -> dict:
+    from app.agent import actions
+
+    definition = actions.REGISTRY.get("save_to_documents")
+    action = {"id": "act_save", "type": "save_to_documents", "definition_version": 1, "args": args, "target": {}}
+    actions.validate_action(action)
+    return definition.executor(ws.reload(), action, {"id": "run_mcp", "mode": "auto"})
+
+
+def test_a_returned_file_link_is_kept_and_shown_only_as_its_address(http_server, monkeypatch):
+    _file_server(http_server, monkeypatch)
+    result = mcp_connectors.call("mcp__sbpeye__get_link", {})
+    uri = http_server.link_base + "/api/documents/a1/content"
+    assert result["files"] == [{"uri": uri, "name": "C6-Annex-I.pdf", "mime_type": "application/pdf", "kind": "file"}]
+    assert "save_to_documents" in result["files_note"]
+    assert mcp_connectors.kept_file(uri)["server"] == "sbpeye"
+    assert http_server.downloads == []  # nothing is downloaded until it is saved
+
+
+def test_an_mcp_file_link_and_a_letter_are_saved_to_documents(http_server, monkeypatch):
+    from app import workspaces
+
+    _file_server(http_server, monkeypatch)
+    link = mcp_connectors.call("mcp__sbpeye__get_link", {})["files"][0]["uri"]
+    letter = mcp_connectors.call("mcp__sbpeye__get_letter", {})["files"][0]
+    assert letter["kind"] == "text" and letter["uri"].startswith("mcp://sbpeye/get_letter/")
+    ws = workspaces.create_workspace("MCP files")
+
+    receipt = _save(ws, {"mcp_files": [{"uri": link, "title": "Annexure I"}, letter["uri"]]})
+    saved = receipt["result"]["documents"]
+    docs = {d["id"]: d for d in ws.reload().documents}
+    pdf, md = docs[saved[0]["document_id"]], docs[saved[1]["document_id"]]
+    assert pdf["source"] == "C6-Annex-I.pdf" and pdf["title"] == "Annexure I"
+    assert pdf["note"].startswith(f"From MCP server sbpeye: {link} on ")
+    assert (ws.root / "Documents" / pdf["file"]).read_bytes() == PDF
+    assert md["title"] == "BPRD Circular No. 06 of 2019 — Outsourcing framework"
+    text = (ws.root / "Documents" / md["file"]).read_text(encoding="utf-8")
+    assert LETTER in text and "Published at: <https://www.sbp.org.pk/circulars/bprd-circular-no-06-of-2019>" in text
+    assert http_server.downloads == ["/api/documents/a1/content"]
+
+    again = _save(ws, {"mcp_files": [link]})
+    assert again["result"]["documents"][0]["document_id"] == pdf["id"]
+    assert len(ws.reload().documents) == 2 and http_server.downloads == ["/api/documents/a1/content"]
+    action = {"type": "save_to_documents", "args": {"mcp_files": [link, letter["uri"]]}}
+    from app.agent import actions
+
+    assert actions.REGISTRY.get("save_to_documents").reconciler(ws.reload(), action) == "committed"
+
+
+def test_an_embedded_file_is_saved_without_a_download(http_server, monkeypatch):
+    from app import workspaces
+
+    _file_server(http_server, monkeypatch)
+    uri = mcp_connectors.call("mcp__sbpeye__get_embedded", {})["files"][0]["uri"]
+    ws = workspaces.create_workspace("MCP embedded")
+    doc_id = _save(ws, {"mcp_files": [uri]})["result"]["document_id"]
+    doc = next(d for d in ws.reload().documents if d["id"] == doc_id)
+    assert doc["source"].endswith(".pdf") and (ws.root / "Documents" / doc["file"]).read_bytes() == PDF
+    assert http_server.downloads == []
+
+
+def test_credentials_go_only_to_the_servers_own_address(http_server, monkeypatch):
+    from app import workspaces
+
+    _file_server(http_server, monkeypatch)
+    ws = workspaces.create_workspace("MCP origins")
+    foreign = mcp_connectors.call("mcp__sbpeye__get_foreign", {})["files"][0]["uri"]
+    with pytest.raises(McpError, match="not on 127.0.0.1"):
+        _save(ws, {"mcp_files": [foreign]})
+    away = mcp_connectors.call("mcp__sbpeye__get_away", {})["files"][0]["uri"]
+    with pytest.raises(McpError, match="redirected"):
+        _save(ws, {"mcp_files": [away]})
+    with pytest.raises(WorkspaceError, match="Only a file an MCP tool returned"):
+        _save(ws, {"mcp_files": ["https://127.0.0.1/api/documents/never/content"]})
+    assert ws.reload().documents == []
+    assert "/api/documents/a1/content" not in http_server.downloads  # the redirect was not followed
+
+
+def test_a_link_is_fetched_at_the_servers_own_scheme_and_port(http_server, monkeypatch):
+    """A server behind a TLS proxy builds links from the request it saw; only the host must match."""
+
+    _file_server(http_server, monkeypatch)
+    entry = {"name": "sbpeye", "transport": "http", "url": "https://sbpeye.example/mcp"}
+    assert mcp_connectors._download_address(entry, "http://sbpeye.example/api/documents/x/content?v=1") == (
+        "https://sbpeye.example/api/documents/x/content?v=1"
+    )

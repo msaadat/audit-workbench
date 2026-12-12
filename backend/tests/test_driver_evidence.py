@@ -53,7 +53,7 @@ def test_a_driver_citing_nothing_or_only_its_research_note_is_refused(fetched):
     with pytest.raises(WorkspaceError, match="must cite the evidence"):
         _run(ws, "add_top_down_driver", _driver())
 
-    note = _run(ws, "save_research_note", {"title": "Macro brief", "content": "Policy rate 12%."})
+    note = _run(ws, "save_to_documents", {"title": "Macro brief", "content": "Policy rate 12%."})
     note_id = note["result"]["document_id"]
     assert ws.reload().documents[0]["title"] == "Macro brief"
     with pytest.raises(WorkspaceError, match="must cite the evidence"):
@@ -82,7 +82,7 @@ def test_an_unfetched_page_and_the_research_note_are_not_figure_sources(fetched)
     with pytest.raises(WorkspaceError, match="not fetched"):
         _run(ws, "add_top_down_driver", _driver(external_sources=[{"title": "IMF", "url": "https://www.imf.org/pak"}]))
 
-    note_id = _run(ws, "save_research_note", {"title": "Brief", "content": "Rate 12%."})["result"]["document_id"]
+    note_id = _run(ws, "save_to_documents", {"title": "Brief", "content": "Rate 12%."})["result"]["document_id"]
     with pytest.raises(WorkspaceError, match="cites the research note"):
         _run(ws, "add_top_down_driver", _driver(
             sources=[note_id], external_sources=[{"title": "MPS", "url": MPS}],
@@ -149,3 +149,46 @@ def test_a_plan_research_request_keeps_more_of_its_conversation():
     assert loop._conversation_cap == 150_000
     loop.run = {"limits": {}}
     assert loop._conversation_cap == agent_loop.MAX_CONVERSATION_CHARS
+
+
+def test_an_audit_workspace_saves_fetched_publications_and_a_note(fetched):
+    from app import workspaces
+
+    ws = workspaces.create_workspace("Outsourcing evidence")
+    receipt = _run(ws, "save_to_documents", {"urls": [{"url": PDF_URL, "title": "Inflation monitor"}, MPS]})
+    saved = receipt["result"]["documents"]
+    docs = {d["id"]: d for d in ws.reload().documents}
+    assert [docs[s["document_id"]]["file"].rsplit(".", 1)[-1] for s in saved] == ["pdf", "md"]
+    assert docs[saved[0]["document_id"]]["title"] == "Inflation monitor"
+    assert receipt["result_refs"] == [f"document:{s['document_id']}" for s in saved]
+
+    again = _run(ws, "save_to_documents", {"urls": [PDF_URL], "title": "Brief", "content": "CPI 9.7%."})
+    assert again["result"]["documents"][0]["document_id"] == saved[0]["document_id"]
+    assert len(ws.reload().documents) == 3
+    action = {"type": "save_to_documents", "args": {"urls": [PDF_URL], "title": "Brief", "content": "CPI 9.7%."}}
+    assert actions.REGISTRY.get("save_to_documents").reconciler(ws.reload(), action) == "committed"
+
+
+def test_an_unfetched_link_is_refused_and_nothing_is_saved(fetched):
+    from app import workspaces
+
+    ws = workspaces.create_workspace("Outsourcing unfetched")
+    with pytest.raises(WorkspaceError, match="Only a page fetched"):
+        _run(ws, "save_to_documents", {"urls": [PDF_URL, "https://www.sbp.org.pk/C6-Annex-I.pdf"]})
+    with pytest.raises(WorkspaceError, match="content to save a note, urls of pages"):
+        _run(ws, "save_to_documents", {})
+    assert ws.reload().documents == []
+
+
+def test_a_note_never_writes_over_an_uploaded_document_of_its_name(fetched):
+    from app import workspaces
+
+    ws = workspaces.create_workspace("Outsourcing names")
+    uploaded = documents.add_document(ws, "brief.md", b"# The client's own brief\n")
+    first = _run(ws, "save_to_documents", {"title": "Brief", "content": "Mine.", "filename": "brief"})
+    assert first["result"]["source"] == "brief-2.md"
+    second = _run(ws, "save_to_documents", {"title": "Brief", "content": "Mine, revised.", "filename": "brief-2"})
+    assert second["result"]["document_id"] == first["result"]["document_id"]
+    sources = sorted(d["source"] for d in ws.reload().documents)
+    assert sources == ["brief-2.md", "brief.md"]
+    assert next(d for d in ws.reload().documents if d["id"] == uploaded["id"])["sha1"] == uploaded["sha1"]

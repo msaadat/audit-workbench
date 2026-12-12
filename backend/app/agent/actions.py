@@ -1921,9 +1921,11 @@ _register(
 )
 _register("undo_action", "Undo an eligible reversible action", "reversible_mutation", required=("action_id",), properties={"action_id": STR, "run_id": STR})
 
+from . import actions_documents as _actions_documents
 from . import actions_plan as _actions_plan
 
 _actions_plan.register_all(REGISTRY)
+_actions_documents.register_all(REGISTRY)
 
 
 ACTION_COVERAGE = [

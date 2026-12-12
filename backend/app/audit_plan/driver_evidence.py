@@ -28,7 +28,7 @@ from .. import documents, web_research
 from ..workspaces import Workspace, WorkspaceError
 from .figures import numbers_in
 
-#: The note ``save_research_note`` stamps on the document it writes, which is
+#: The note ``save_to_documents`` stamps on the document it writes, which is
 #: how a research note is told from a publication.
 RESEARCH_NOTE_MARK = "External research brief saved by assistant"
 

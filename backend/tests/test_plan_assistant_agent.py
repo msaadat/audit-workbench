@@ -123,7 +123,8 @@ def test_strict_workspace_kind_isolation_for_tools_commands_actions_and_routing(
     assert "start_plan_engagement" in plan_actions
     assert "edit_finding" not in plan_actions
     assert "update_unit_scores" not in audit_actions
-    assert plan_actions.isdisjoint(audit_actions)
+    # Saving to Documents is the one action both kinds share.
+    assert plan_actions & audit_actions == {"save_to_documents"}
 
     # Approving a year is the auditor's act: no action locks or unlocks one.
     registered = {d.type for d in actions.REGISTRY.all()}
