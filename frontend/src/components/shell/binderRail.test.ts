@@ -52,14 +52,14 @@ const FULL: FileTree = {
     folder('files', [], [
       folder('files/Working files', [
         node('F1', 'file', 'Walkthrough.md', { sign_off: 'open' }),
-      ], [], { path: 'Working files', label: 'Working files', count: 1 }),
-      folder('files/Skill outputs', [], [], { path: 'Skill outputs', label: 'Skill outputs', count: 0 }),
+        node('F2', 'file', 'Year-end totals', { content_type: 'table', output_kind: 'totals' }),
+      ], [], { path: 'Working files', label: 'Working files', count: 2 }),
     ], { path: '' }),
     folder('skills', [node('skill.approval-limits', 'skill', 'approval-limits')]),
   ],
 }
 
-/** A new engagement: the default folders and nothing in them. */
+/** A new engagement: just the empty default folder. */
 const EMPTY: FileTree = {
   count: 0,
   folders: [
@@ -67,7 +67,6 @@ const EMPTY: FileTree = {
     folder('reporting', []),
     folder('files', [], [
       folder('files/Working files', [], [], { path: 'Working files', label: 'Working files', count: 0 }),
-      folder('files/Skill outputs', [], [], { path: 'Skill outputs', label: 'Skill outputs', count: 0 }),
     ], { path: '' }),
     folder('skills', []),
   ],
@@ -100,20 +99,23 @@ describe('binder rail', () => {
       ...(entry.create ? createOptions(entry.create, createFacts(tree)) : [])
         .map(option => (option.action.kind === 'navigate' ? option.action.link.destination : undefined)),
     ])))
-    // A row of the matrix is opened from the matrix, and the assistant is a
-    // panel, not a page.
-    const owed = WORKSPACE_DESTINATIONS.filter(destination => destination !== 'rcm-row' && destination !== 'console')
+    // A row of the matrix is opened from the matrix, the assistant is a panel,
+    // and `documents` is a scoped alias into the consolidated `files` browser.
+    const owed = WORKSPACE_DESTINATIONS.filter(
+      destination => destination !== 'rcm-row' && destination !== 'console' && destination !== 'documents',
+    )
     expect(owed.filter(destination => !reached.has(destination))).toEqual([])
   })
 
   it('draws every heading of a new engagement, each empty with a way to add one', () => {
     const rail = buildRail(EMPTY, 0)
     expect(rail.map(section => section.label)).toEqual(['Pulse', 'Sources', 'Workpapers', 'Toolkit & setup'])
-    for (const id of ['documents', 'data', 'planning', 'analysis', 'rcm', 'registers', 'testing', 'findings', 'report', 'other']) {
+    for (const id of ['files', 'data', 'planning', 'analysis', 'rcm', 'registers', 'testing', 'findings', 'report']) {
       const entry = find(rail, id)
       expect(entry.empty, id).toBe(true)
       expect(entry.create, id).toBeTruthy()
-      expect(entry.link, id).toEqual({ destination: 'start', state: { heading: entry.create } })
+      if (id === 'files') expect(entry.link).toEqual({ destination: 'files' })
+      else expect(entry.link, id).toEqual({ destination: 'start', state: { heading: entry.create } })
       expect(entry.children, id).toBeUndefined()
     }
     expect(find(rail, 'review').count).toBeNull()
@@ -130,9 +132,17 @@ describe('binder rail', () => {
     expect(find(buildRail(tree, 0), 'planning').empty).toBe(true)
   })
 
-  it('lists workpapers by name and sources by count', () => {
+  it('lists workpapers by name and consolidates source documents and working files into one Files entry', () => {
     const rail = buildRail(FULL, 4)
-    expect(find(rail, 'documents').count).toBe(2)
+    expect(find(rail, 'files')).toMatchObject({
+      label: 'Files',
+      count: 4,
+      empty: false,
+      awaiting: true,
+      link: { destination: 'files' },
+    })
+    expect(railEntries(rail).find(entry => entry.id === 'documents')).toBeUndefined()
+    expect(railEntries(rail).find(entry => entry.id === 'other')).toBeUndefined()
     expect(find(rail, 'data').count).toBe(1)
     expect(find(rail, 'rcm').children?.map(entry => entry.label)).toEqual(['Risk and control matrix', 'Payroll matrix'])
     expect(find(rail, 'rcm.MTX-2').link).toEqual({ destination: 'rcm', state: { matrix: 'MTX-2' } })
@@ -146,22 +156,11 @@ describe('binder rail', () => {
     expect(find(rail, 'skills').count).toBe(1)
   })
 
-  it('files a person\'s files under Other, opening in the generic viewer', () => {
-    const other = find(buildRail(FULL, 0), 'other')
-    expect(other.empty).toBe(false)
-    const working = other.children?.find(entry => entry.label === 'Working files')
-    expect(working?.children?.[0]).toMatchObject({
-      label: 'Walkthrough.md',
-      link: { destination: 'files', state: { file: 'F1' } },
-      awaiting: true,
-    })
-  })
-
-  it('lists a kind it does not know under Other rather than dropping it', () => {
+  it('lists a kind it does not know under Files rather than dropping it', () => {
     const tree: FileTree = { count: 1, folders: [folder('planning', [node('timeline.T1', 'timeline', 'Investigation timeline')])] }
-    const other = find(buildRail(tree, 0), 'other')
-    expect(other.empty).toBe(false)
-    expect(other.children?.map(entry => entry.label)).toEqual(['Investigation timeline'])
+    const files = find(buildRail(tree, 0), 'files')
+    expect(files.empty).toBe(false)
+    expect(files.children?.map(entry => entry.label)).toEqual(['Investigation timeline'])
   })
 
   it('flattens a single matrix directly under Criteria and prefers item_count', () => {

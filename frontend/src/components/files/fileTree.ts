@@ -116,8 +116,11 @@ export function viewerFor(
   if (!node.viewer || !isDestination(node.viewer)) return null
   const destination = node.viewer
   if (node.kind === 'document') return { destination, state: { doc: instance(node) } }
+  if (node.kind === 'table') return { destination, state: { table: instance(node) } }
+  if (node.kind === 'analysis') return { destination, state: { view: 'procedures' } }
   if (node.kind === 'requirement_register') return { destination, state: { register: instance(node) } }
-  if (node.kind === 'analysis_summary') return { destination, state: { view: 'summary' } }
+  if (node.kind === 'analysis_summary') return { destination, state: { view: 'summary', memo: instance(node) } }
+  if (node.kind === 'rcm') return { destination, state: { matrix: instance(node) } }
   return { destination, state: {} }
 }
 

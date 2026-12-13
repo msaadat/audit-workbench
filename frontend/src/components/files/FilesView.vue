@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, defineAsyncComponent, inject, onMounted, ref, watch, watchEffect } from 'vue'
+import { useRoute } from 'vue-router'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
@@ -11,7 +11,12 @@ import { useToast } from 'primevue/usetoast'
 import { ApiError, api } from '../../api'
 import type { FramePayload, WorkspaceSummary } from '../../types'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
-import { destinationLabel } from '../../composables/useWorkspaceNavigation'
+import { splitDrop, stagedFromFile } from '../../composables/useFileDrop'
+import type { StagedFile } from '../../composables/useFileDrop'
+import Menu from 'primevue/menu'
+import type { MenuItem } from 'primevue/menuitem'
+import AllFiles from './AllFiles.vue'
+import FileSearch from './FileSearch.vue'
 import { workspaceContextKey } from '../../composables/useWorkspaceContext'
 import { plural, sentenceCase } from '../../format'
 import FrameTable from '../FrameTable.vue'
@@ -22,29 +27,15 @@ import UiViewModeToggle from '../ui/UiViewModeToggle.vue'
 import FileTreeFolder from './FileTreeFolder.vue'
 import SkillPanel from './SkillPanel.vue'
 import {
-  awaiting, childPath, fileIcon, filterFolder, findFile, folderOf, folderPaths, isFreeFile,
+  filesIn, childPath, fileIcon, filterFolder, findFile, folderOf, folderPaths, isFreeFile,
   renamedPath, signOffFor, skillName, viewerFor,
 } from './fileTree'
 import type { FileFolder, FileNode, FileTree, FolderAction } from './fileTree'
 
-/**
- * Every file of the engagement, in its folder (framework 1g).
- *
- * The folders are the kinds' own (`artifact_kinds.FOLDERS`): what came in,
- * then what was made of it, then the auditor's own files and skills. A bundle
- * is one entry — the matrix, the findings register — and a document pack holds
- * the vouchers cut from it. Selecting a file says what it is and where its
- * sign-off stands; a file a page shows opens on that page, which is the
- * viewer for its kind, and a file no page shows — a working file, a skill's
- * output — is shown here, by the generic viewer. A skill is read here too,
- * and accepted: the agent drafts skills, and a person accepts them (S6).
- *
- * Files is the person's own folder: they make folders in it, write a
- * Markdown file or upload Markdown, text or JSON into one, move a file between
- * them (from its page, or by dragging it onto a folder), edit a Markdown file
- * and delete a file. Where a file is filed is not what it says, so a move
- * leaves its sign-off standing. Inputs takes its files through the import.
- */
+// One browser for source readings, working files and links to the dedicated
+// workpaper pages. The document inventory and reader stay mounted together
+// so review filters, grouping and the review queue survive opening a source.
+const DocumentsTab = defineAsyncComponent(() => import('../DocumentsTab.vue'))
 
 const props = defineProps<{ workspace: WorkspaceSummary }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -55,7 +46,7 @@ const confirm = useConfirm()
 const shell = inject(workspaceContextKey, null)
 
 const tree = ref<FileTree | null>(null)
-const loading = ref(false)
+const loading = ref(true)
 const busy = ref(false)
 const search = ref('')
 /** What `GET /files/<id>` returned for the selected file. */
@@ -64,14 +55,47 @@ const detailLoading = ref(false)
 
 const base = computed(() => `/api/workspaces/${props.workspace.id}`)
 const selectedId = computed(() => String(route.query.file ?? ''))
-const viewMode = ref<'grid' | 'list'>('grid')
+const viewMode = ref<'grid' | 'list'>('list')
 const viewPrefsKey = computed(() => `aw-files-view:${props.workspace.id}`)
 const selected = computed(() => findFile(tree.value, selectedId.value))
-const folders = computed(() => (tree.value?.folders ?? []).map(folder => filterFolder(folder, search.value)))
+const scope = computed(() => {
+  const value = route.query.scope
+  return value === 'working' || value === 'sources' || value === 'skills' ? value : ''
+})
+const sourceOpen = computed(() => Boolean(route.query.doc))
+const browsing = computed(() => !sourceOpen.value && !selectedId.value)
+const workingRoot = computed(() => tree.value?.folders.find(folder => folder.id === 'files'))
+const defaultFolder = computed(() => workingRoot.value?.folders.find(folder => folder.path === 'Working files'))
+const scopes = computed(() => {
+  const sources = tree.value?.folders.find(folder => folder.id === 'inputs')
+  const count = tree.value?.folders.reduce((sum, folder) => sum + filesIn(folder).filter(item => !item.empty).length, 0)
+  return [
+    { key: '', label: 'All', count },
+    { key: 'sources', label: 'Source documents', count: sources && filesIn(sources).filter(item => item.kind === 'document').length },
+    { key: 'working', label: 'Working files', count: workingRoot.value?.count },
+    ...(scope.value === 'skills' ? [{ key: 'skills', label: 'Skills', count: tree.value?.folders.find(folder => folder.id === 'skills')?.count }] : []),
+  ]
+})
+const folders = computed(() => {
+  const roots = scope.value === 'skills'
+    ? tree.value?.folders.filter(folder => folder.id === 'skills')
+    : workingRoot.value?.folders
+  return (roots ?? []).map(folder => filterFolder(folder, search.value))
+    .filter(folder => !search.value.trim() || filesIn(folder).length)
+})
+const documentsTab = ref<InstanceType<typeof DocumentsTab> | null>(null)
 const viewer = computed(() => (selected.value ? viewerFor(selected.value) : null))
 const signOff = computed(() => (selected.value ? signOffFor(selected.value) : null))
 const skill = computed(() => skillName(selected.value))
-const waiting = computed(() => (tree.value?.folders ?? []).reduce((sum, folder) => sum + awaiting(folder), 0))
+const skillsOnly = computed(() => scope.value === 'skills')
+const addMenu = ref<InstanceType<typeof Menu> | null>(null)
+const additions = computed<MenuItem[]>(() => [
+  { label: 'Import source documents', icon: 'aw-icon aw-icon-cloud-upload', command: () => shell?.requestImport() },
+  { separator: true },
+  { label: 'New working note', icon: 'aw-icon aw-icon-file-plus', disabled: !defaultFolder.value, command: () => act('new-file', defaultFolder.value!) },
+  { label: 'Upload working file', icon: 'aw-icon aw-icon-upload', disabled: !defaultFolder.value, command: () => act('upload', defaultFolder.value!) },
+  { label: 'New folder', icon: 'aw-icon aw-icon-folder-plus', disabled: !workingRoot.value, command: () => act('new-folder', workingRoot.value!) },
+])
 
 function loadViewPref() {
   try {
@@ -87,45 +111,84 @@ function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
 }
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    tree.value = await api.get<FileTree>(`${base.value}/files/tree`)
+    const next = await api.get<FileTree>(`${base.value}/files/tree`)
+    if (seq === loadSeq) tree.value = next
   } catch (error) {
     fail('The files could not be read', error)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
-async function loadDetail() {
-  detail.value = null
+let detailSeq = 0
+let detailInFlight = ''
+async function loadDetail(preserve = false) {
+  const seq = ++detailSeq
   const node = selected.value
-  // A skill is read by its own panel.
-  if (!node || skillName(node)) return
-  detailLoading.value = true
-  try {
-    detail.value = await api.get<Record<string, unknown>>(`${base.value}/files/${encodeURIComponent(node.id)}`)
-  } catch (error) {
-    fail('The file could not be read', error)
-  } finally {
+  if (!preserve) {
+    detail.value = null
     detailLoading.value = false
   }
+  if (!node || skillName(node)) {
+    detail.value = null
+    detailLoading.value = false
+    detailInFlight = ''
+    return
+  }
+  // Old ?file=document.X bookmarks and links from the review queue.
+  const target = viewerFor(node)
+  if (target) {
+    detail.value = null
+    detailLoading.value = false
+    detailInFlight = ''
+    if (target.destination === 'documents') void nav.replace('files', { scope: scope.value, ...target.state })
+    else void nav.replace(target.destination, target.state)
+    return
+  }
+  detailInFlight = node.id
+  if (!preserve) detailLoading.value = true
+  try {
+    const result = await api.get<Record<string, unknown>>(`${base.value}/files/${encodeURIComponent(node.id)}`)
+    if (seq === detailSeq) detail.value = result
+  } catch (error) {
+    if (seq === detailSeq) fail('The file could not be read', error)
+  } finally {
+    if (seq === detailSeq) {
+      detailLoading.value = false
+      detailInFlight = ''
+    }
+  }
+}
+
+function openDocument(doc: string, page = 1) {
+  void nav.push('files', { scope: scope.value, doc, page })
+}
+
+function openFile(file: string) {
+  void nav.push('files', { scope: scope.value, file })
 }
 
 function select(node: FileNode) {
-  void nav.push('files', { file: node.id })
+  const target = viewerFor(node)
+  if (target?.destination === 'documents') openDocument(target.state.doc)
+  else if (target) void nav.push(target.destination, target.state)
+  else openFile(node.id)
 }
 
 function closeFile() {
-  void nav.replace('files', {})
+  void nav.replace('files', { scope: scope.value })
 }
 
 /** A skill saved or accepted: its state in the tree moved, and a renamed one moved with it. */
 async function skillChanged(name: string) {
   await load()
   emit('changed')
-  if (name !== skill.value) void nav.replace('files', { file: `skill.${name}` })
+  if (name !== skill.value) void nav.replace('files', { scope: scope.value, file: `skill.${name}` })
 }
 
 onMounted(() => {
@@ -134,7 +197,16 @@ onMounted(() => {
 })
 // An import, or a run, moves the workspace's revision: the tree follows it.
 watch(() => [props.workspace.id, props.workspace.revision], load)
-watch(selected, loadDetail, { immediate: true })
+watch(selected, (node, previous) => {
+  if (node && node.id === previous?.id) {
+    // A background refresh must never overwrite text being written or flash a file already on screen.
+    if (editing.value || detailInFlight === node.id) return
+    if (node.updated === previous.updated && node.sign_off === previous.sign_off) return
+    void loadDetail(true)
+    return
+  }
+  void loadDetail(false)
+})
 
 /* --- the generic viewer ------------------------------------------------- */
 const content = computed(() => detail.value?.content)
@@ -175,7 +247,7 @@ async function signFile() {
   busy.value = true
   try {
     await api.post(`${base.value}/sign-off`, { ref: node.ref, sha1: nativeSha.value || undefined })
-    await Promise.all([load(), loadDetail()])
+    await Promise.all([load(), loadDetail(true)])
     emit('changed')
   } catch (error) {
     fail('The file was not signed off', error)
@@ -190,7 +262,7 @@ async function withdrawFile() {
   busy.value = true
   try {
     await api.post(`${base.value}/sign-off/withdraw`, { ref: node.ref })
-    await Promise.all([load(), loadDetail()])
+    await Promise.all([load(), loadDetail(true)])
     emit('changed')
   } catch (error) {
     fail('The sign-off was not withdrawn', error)
@@ -208,14 +280,15 @@ const markdown = computed(() => free.value && contentType.value === 'markdown')
 /** The one dialog that asks for a name: a folder, a file, or a folder's new name. */
 const naming = ref<{ action: 'new-folder' | 'new-file' | 'rename'; folder: FileFolder } | null>(null)
 const name = ref('')
-const NAMING_TITLE = { 'new-folder': 'New folder', 'new-file': 'New Markdown file', rename: 'Rename folder' }
+const noteFolder = ref('')
+const NAMING_TITLE = { 'new-folder': 'New folder', 'new-file': 'New working note', rename: 'Rename folder' }
 const uploadInput = ref<HTMLInputElement | null>(null)
 const uploadInto = ref('')
 
 async function changed(select?: string) {
   await load()
   emit('changed')
-  if (select) void nav.replace('files', { file: select })
+  if (select) void nav.push('files', { file: select, scope: scope.value ? 'working' : '' })
 }
 
 function act(action: FolderAction, folder: FileFolder) {
@@ -227,6 +300,7 @@ function act(action: FolderAction, folder: FileFolder) {
   }
   if (action === 'remove') return removeFolder(folder)
   name.value = action === 'rename' ? folder.label : ''
+  noteFolder.value = folder.path ?? ''
   naming.value = { action, folder }
 }
 
@@ -239,11 +313,13 @@ async function submitName() {
     if (asked.action === 'new-folder') {
       await api.post(`${base.value}/files/folders`, { path: childPath(path, name.value) })
       await changed()
+      search.value = ''
+      if (scope.value !== 'working') void nav.push('files', { scope: 'working' })
     } else if (asked.action === 'rename') {
       await api.patch(`${base.value}/files/folders`, { path, to: renamedPath(path, name.value) })
       await changed()
     } else {
-      const made = await api.post<{ id: string }>(`${base.value}/files`, { title: name.value.trim(), folder: path })
+      const made = await api.post<{ id: string }>(`${base.value}/files`, { title: name.value.trim(), folder: noteFolder.value })
       // A new file opens to be written.
       editFor.value = made.id
       await changed(made.id)
@@ -279,15 +355,20 @@ async function uploadChosen(event: Event) {
   const input = event.target as HTMLInputElement
   const chosen = Array.from(input.files ?? [])
   input.value = ''
-  if (!chosen.length) return
+  await uploadWorking(chosen.map(file => stagedFromFile(file)), uploadInto.value)
+}
+
+async function uploadWorking(chosen: StagedFile[], folder: string) {
+  if (!chosen.length || busy.value) return
   busy.value = true
   let last = ''
   const refused: string[] = []
-  for (const file of chosen) {
+  for (const staged of chosen) {
     try {
-      last = (await api.uploadOne<{ id: string }>(`${base.value}/files/upload`, file, { folder: uploadInto.value })).id
+      const file = new File([await staged.read()], staged.relativePath.split('/').pop()!, { type: staged.type })
+      last = (await api.uploadOne<{ id: string }>(`${base.value}/files/upload`, file, { folder })).id
     } catch (error) {
-      refused.push(error instanceof ApiError ? error.message : `${file.name}: ${String(error)}`)
+      refused.push(error instanceof ApiError ? error.message : `${staged.relativePath}: ${String(error)}`)
     }
   }
   busy.value = false
@@ -296,6 +377,33 @@ async function uploadChosen(event: Event) {
   }
   if (last) await changed(last)
 }
+
+const pendingDrop = ref<ReturnType<typeof splitDrop> | null>(null)
+async function applyDrop(batch: ReturnType<typeof splitDrop>, asWorking: boolean) {
+  pendingDrop.value = null
+  const { sources, working, ambiguous } = batch
+  const imports = asWorking ? sources : [...sources, ...ambiguous]
+  if (imports.length) await shell?.importFiles(imports)
+  await uploadWorking(asWorking ? [...working, ...ambiguous] : working, 'Working files')
+}
+
+watchEffect(cleanup => {
+  if (!shell?.browserDrop || !browsing.value || scope.value === 'skills') return
+  const current = scope.value
+  const target = {
+    label: current === 'working' ? 'Upload working files · Markdown, text or JSON'
+      : current === 'sources' ? 'Import sources' : 'Add files to the engagement',
+    receive(files: StagedFile[], folder?: string) {
+      if (current === 'sources') return void shell.importFiles(files)
+      if (current === 'working') return void uploadWorking(files, folder || 'Working files')
+      const batch = splitDrop(files)
+      if (batch.ambiguous.length) pendingDrop.value = batch
+      else void applyDrop(batch, false)
+    },
+  }
+  shell.browserDrop.value = target
+  cleanup(() => { shell.browserDrop.value = null })
+})
 
 async function moveFile(id: string, path: string) {
   busy.value = true
@@ -323,7 +431,7 @@ function deleteFile() {
         await api.del(`${base.value}/files/${encodeURIComponent(node.id)}`)
         await load()
         emit('changed')
-        void nav.replace('files', {})
+        closeFile()
       } catch (error) {
         fail('The file was not deleted', error)
       }
@@ -338,9 +446,11 @@ const editFor = ref('')
 const draft = ref('')
 watch(detail, value => { draft.value = String(value?.content ?? '') })
 watch(selectedId, id => {
-  editing.value = Boolean(id) && id === editFor.value
+  const fromQuery = Boolean(id) && route.query.edit === '1'
+  editing.value = Boolean(id) && (id === editFor.value || fromQuery)
   editFor.value = ''
-})
+  if (fromQuery) void nav.replace('files', { scope: scope.value, file: id })
+}, { immediate: true })
 const edited = computed(() => editing.value && draft.value !== String(content.value ?? ''))
 
 async function saveText() {
@@ -350,7 +460,7 @@ async function saveText() {
   try {
     await api.patch(`${base.value}/files/${encodeURIComponent(node.id)}`, { content: draft.value, sha1: nativeSha.value })
     editing.value = false
-    await Promise.all([load(), loadDetail()])
+    await Promise.all([load(), loadDetail(true)])
     emit('changed')
   } catch (error) {
     fail('The file was not saved', error)
@@ -378,24 +488,21 @@ function when(value: string | null | undefined): string {
 </script>
 
 <template>
-  <section class="files">
-    <header v-if="!selected" class="page-head">
-      <h1>Files</h1>
-      <span v-if="tree" class="aw-type-meta">
-        {{ plural(tree.count, 'file') }}<template v-if="waiting"> · {{ waiting }} awaiting sign-off</template>
-      </span>
-      <span class="grow" />
-      <InputText v-model="search" class="search" size="small" placeholder="Find a file" aria-label="Find a file" />
+  <section class="files" :class="{ 'files--reading': sourceOpen }">
+    <header v-show="browsing" class="page-head">
+      <h1>{{ skillsOnly ? 'Skills' : 'Files' }}</h1>
+      <FileSearch v-model="search" :scope="scope" :base="base" @document="openDocument" @file="openFile" />
       <UiViewModeToggle v-model="viewMode" />
-      <Button
-        icon="aw-icon aw-icon-refresh-cw"
-        size="small"
-        outlined
-        severity="secondary"
-        aria-label="Refresh the files"
-        :loading="loading"
-        @click="load"
-      />
+      <Button icon="aw-icon aw-icon-refresh-cw" size="small" text severity="secondary" aria-label="Refresh files" :loading="loading" @click="load(); documentsTab?.refresh()" />
+      <template v-if="!skillsOnly">
+        <Button label="Add" icon="aw-icon aw-icon-plus" size="small" aria-haspopup="menu" :loading="busy" @click="addMenu?.toggle($event)" />
+        <Menu ref="addMenu" :model="additions" popup />
+      </template>
+      <nav v-if="!skillsOnly" class="scopes" aria-label="File filters">
+        <button v-for="item in scopes" :key="item.key" type="button" :aria-pressed="scope === item.key" @click="nav.push('files', { scope: item.key })">
+          {{ item.label }} <span v-if="item.count != null" class="aw-figure">{{ item.count }}</span>
+        </button>
+      </nav>
     </header>
 
     <input
@@ -409,12 +516,26 @@ function when(value: string | null | undefined): string {
       @change="uploadChosen"
     />
 
-    <!-- Index View: Full-width File Manager (Icons by default) -->
-    <nav v-if="!selected" class="tree" :class="{ 'tree--grid': viewMode === 'grid' }" aria-label="Files">
+    <DocumentsTab
+      ref="documentsTab"
+      v-if="sourceOpen || (browsing && (!scope || scope === 'sources'))"
+      :workspace="workspace"
+      :browser="{ scope, search, view: viewMode }"
+      @changed="emit('changed')"
+      @import-requested="shell?.requestImport()"
+    >
+      <template v-if="!scope" #inventory="{ documents, ready }">
+        <AllFiles v-if="tree && ready !== false" :tree="tree" :documents="documents" :search="search" :view="viewMode" @select="select" />
+        <p v-else class="aw-type-meta">{{ loading || ready === false ? 'Loading files…' : 'Files unavailable. Refresh to try again.' }}</p>
+      </template>
+    </DocumentsTab>
+    <nav v-else-if="browsing" class="tree" :class="{ 'tree--grid': viewMode === 'grid' }" aria-label="Folders">
+      <p v-if="!folders.length && !loading" class="aw-type-meta">No matching files.</p>
       <FileTreeFolder
         v-for="folder in folders"
         :key="folder.id"
         :folder="folder"
+        :flat="folder.path === 'Working files' && workingRoot?.folders.length === 1 && !folder.folders.length"
         :selected-id="selectedId"
         :searching="Boolean(search.trim())"
         :view="viewMode"
@@ -425,11 +546,11 @@ function when(value: string | null | undefined): string {
     </nav>
 
     <!-- Detail View: Full-width file viewer -->
-    <div v-else class="detail">
+    <div v-else-if="selected && !viewer" class="detail">
       <div class="detail__nav">
         <button type="button" class="back-to-files" @click="closeFile">
           <i class="aw-icon aw-icon-arrow-left" aria-hidden="true" />
-          <span>Files</span>
+          <span>{{ scope ? scopes.find(item => item.key === scope)?.label : 'All files' }}</span>
         </button>
       </div>
       <header class="detail__head">
@@ -439,13 +560,6 @@ function when(value: string | null | undefined): string {
             <p v-if="facts" class="aw-type-meta">{{ facts }}</p>
           </div>
           <span class="grow" />
-          <RouterLink
-            v-if="viewer"
-            :to="nav.to(viewer.destination, viewer.state)"
-            class="p-button p-button-sm open"
-          >
-            <i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />Open in {{ destinationLabel(viewer.destination).toLowerCase() }}
-          </RouterLink>
         </header>
 
         <div v-if="signOff" class="sign-off" :data-state="selected.sign_off">
@@ -459,11 +573,11 @@ function when(value: string | null | undefined): string {
             :label="selected.sign_off === 'open' ? 'Sign off' : 'Re-sign'"
             icon="aw-icon aw-icon-file-check"
             size="small"
-            :disabled="busy || detailLoading"
+            :disabled="busy || detailLoading || !detail || editing"
             @click="signFile"
           />
           <Button
-            v-if="canWithdraw"
+            v-if="canWithdraw && !editing"
             label="Withdraw sign-off"
             size="small"
             outlined
@@ -492,7 +606,7 @@ function when(value: string | null | undefined): string {
             size="small"
             outlined
             severity="secondary"
-            :disabled="busy || detailLoading"
+            :disabled="busy || detailLoading || !detail"
             @click="editing = true"
           />
           <Button
@@ -509,7 +623,7 @@ function when(value: string | null | undefined): string {
         <SkillPanel v-if="skill" :workspace-id="workspace.id" :name="skill" @changed="skillChanged" />
 
         <!-- The generic viewer: what the file holds, for a file no page shows. -->
-        <template v-else-if="!viewer">
+        <template v-else>
           <div v-if="detailLoading" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
           <template v-else-if="detail">
             <p v-if="incomplete" class="note">
@@ -544,6 +658,22 @@ function when(value: string | null | undefined): string {
         </template>
     </div>
 
+    <div v-else-if="!loading && !selected" class="aw-type-meta">
+      File unavailable. <Button label="Back to files" text @click="closeFile" />
+    </div>
+
+    <Dialog :visible="Boolean(pendingDrop)" modal header="How should these files be used?" :style="{ width: '30rem' }" @update:visible="pendingDrop = null">
+      <template v-if="pendingDrop">
+        <p>{{ plural(pendingDrop.ambiguous.length, 'Markdown or text file') }} can be imported for analysis or saved as editable working notes.</p>
+        <p v-if="pendingDrop.sources.length || pendingDrop.working.length" class="aw-type-meta">
+          Other sources will be imported and JSON saved as working files.
+        </p>
+        <div class="naming__actions">
+          <Button label="Import as sources" size="small" outlined @click="applyDrop(pendingDrop, false)" />
+          <Button label="Save as working files" size="small" @click="applyDrop(pendingDrop, true)" />
+        </div>
+      </template>
+    </Dialog>
     <Dialog
       :visible="Boolean(naming)"
       modal
@@ -554,9 +684,13 @@ function when(value: string | null | undefined): string {
       <form class="naming" @submit.prevent="submitName">
         <label class="aw-label" for="file-name">{{ naming?.action === 'new-file' ? 'Title' : 'Name' }}</label>
         <InputText id="file-name" v-model="name" autofocus :disabled="busy" />
-        <p v-if="naming?.action !== 'rename'" class="aw-type-meta">
+        <template v-if="naming?.action === 'new-file'">
+          <label class="aw-label" for="note-folder">Folder</label>
+          <Select v-model="noteFolder" input-id="note-folder" :options="paths" :disabled="busy" />
+        </template>
+        <p v-else-if="naming?.action !== 'rename'" class="aw-type-meta">
           <template v-if="naming?.folder.path">In {{ naming.folder.path }}.</template>
-          <template v-else>Directly under Files.</template>
+          <template v-else>Top-level folder.</template>
         </p>
         <div class="naming__actions">
           <Button label="Cancel" size="small" outlined severity="secondary" :disabled="busy" @click="naming = null" />
@@ -575,7 +709,22 @@ function when(value: string | null | undefined): string {
 <style scoped>
 .files { display: flex; flex-direction: column; gap: var(--aw-section-gap, 1rem); }
 .grow { flex: 1; }
-.search { width: 14rem; }
+.files--reading { height: 100%; }
+.scopes { flex: 1 0 100%; order: 2; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; border-bottom: 1px solid var(--aw-border); }
+.scopes button {
+  display: inline-flex; gap: .45rem; align-items: center; padding: .45rem 0 .6rem;
+  color: var(--aw-muted); background: none; border: 0; border-bottom: 2px solid transparent;
+  font: inherit; font-size: var(--aw-text-sm); font-weight: 500; cursor: pointer;
+}
+.scopes button[aria-pressed=true], .scopes button:hover { color: var(--aw-teal-strong); border-color: currentColor; }
+.scopes span { padding: .1rem .4rem; font-size: var(--aw-text-xs); border-radius: var(--aw-radius-control); background: var(--aw-raised); }
+@container workspace-panel (max-width: 34rem) {
+  .page-head :deep(.search) { order: 1; flex-basis: 100%; }
+  .scopes { column-gap: .75rem; }
+  .scopes span { display: none; }
+  .scopes button { font-size: var(--aw-text-xs); }
+  .detail__copy { min-width: 0; overflow-wrap: anywhere; }
+}
 .tree { display: flex; flex-direction: column; gap: .5rem; }
 .tree--grid { gap: .75rem; }
 .detail { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
@@ -593,7 +742,6 @@ function when(value: string | null | undefined): string {
 .detail__icon { margin-top: .3rem; color: var(--aw-muted); }
 .detail__copy { display: flex; flex-direction: column; gap: .25rem; }
 .detail__copy p { margin: 0; }
-.open { display: inline-flex; align-items: center; gap: .4rem; text-decoration: none; }
 .sign-off {
   display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
   padding: .5rem .75rem;

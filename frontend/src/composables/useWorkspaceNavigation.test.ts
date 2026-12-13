@@ -156,3 +156,13 @@ describe('what a destination is called', () => {
     expect(destinationLabel(null)).toBe('')
   })
 })
+
+describe('shared Files browser', () => {
+  it('keeps the cited page and drops unrelated state on a document link', () => {
+    expect(routeForTarget('audit', { tab: 'documents', query: { doc: 'D1', page: '7', file: 'F1' } }))
+      .toEqual({ path: '/workspace/audit/files', query: { scope: 'sources', doc: 'D1', page: '7' } })
+    expect(workspaceRoute('audit', 'files', { scope: 'working', file: 'F1' }))
+      .toEqual({ path: '/workspace/audit/files', query: { scope: 'working', file: 'F1' } })
+    expect(destinationForSection('file', 'files')).toBe('files')
+  })
+})

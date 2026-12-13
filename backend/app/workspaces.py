@@ -416,8 +416,6 @@ class _NativeStore:
     #: a free file the agent or a person writes is Markdown, and a file a
     #: person can open without the app is the reason content is a real file.
     text_types: tuple[str, ...] = ()
-    #: Where a record of a ``text_types`` type goes, when it is not ``folder``.
-    text_folder: str = ""
     #: Whether a person may file a record in a folder of their own under
     #: ``Files/``: its ``folder`` field, a ``/``-joined path, then decides.
     movable: bool = False
@@ -428,16 +426,10 @@ class _NativeStore:
     def extension_for(self, record: Mapping) -> str:
         return ".md" if not self.text and self.is_text(record) else self.extension
 
-    def default_folder(self, record: Mapping) -> str:
-        """Where a record goes that no person has filed elsewhere."""
-        if self.text_folder and not self.text and self.is_text(record):
-            return self.text_folder
-        return self.folder
-
     def folder_for(self, record: Mapping) -> str:
         if self.movable and record.get("folder"):
             return str(record["folder"])
-        return self.default_folder(record)
+        return self.folder
 
 
 _NATIVE_STORES: dict[str, _NativeStore] = {
@@ -446,8 +438,8 @@ _NATIVE_STORES: dict[str, _NativeStore] = {
     # A Markdown file — one the agent or a person writes — is a working file
     # beside them, readable as it is.
     "files": _NativeStore(
-        "files", "free", "Skill outputs", ".json", "content", False,
-        text_types=("markdown",), text_folder="Working files", movable=True,
+        "files", "free", "Working files", ".json", "content", False,
+        text_types=("markdown",), movable=True,
     ),
     # The EDA memos, one per scope of tables; ``current`` is the engagement-wide
     # one. ``Analyses/.summary.json``, the single memo, migrates on first read.
@@ -469,6 +461,18 @@ _NATIVE_STORES: dict[str, _NativeStore] = {
         "rcm_files", "rcm", "Risk and control matrices", ".json", "content", False,
     ),
 }
+
+
+def working_folder_path(path: str) -> str:
+    """Resolve the former default in saved folder names and older clients.
+    Content paths stay as recorded until a file is moved or retitled.
+    """
+    root, separator, rest = path.partition("/")
+    if root.lower() == "skill outputs":
+        return _NATIVE_STORES["files"].folder + separator + rest
+    return path
+
+
 #: Where the requirement mappings were stored between framework 4a′ and 4d:
 #: one native file per basis, the verdicts by requirement. Read only to be
 #: migrated into requirement registers.
@@ -674,6 +678,8 @@ def _file_record(root: Path, store: _NativeStore, row: dict) -> dict:
             f"The content of file '{row.get('id')}' ({row.get('content_path')}) is unreadable."
         ) from error
     record = dict(row.get("meta") or {})
+    if store.movable and record.get("folder"):
+        record["folder"] = working_folder_path(record["folder"])
     for key in _FILE_ROW_FIELDS:
         if key in ("id", "title") or row.get(key) is not None:
             record[key] = row.get(key)
@@ -1541,7 +1547,8 @@ class Workspace:
         # here so an empty one outlives its last file. A folder that holds a
         # file needs no entry; see ``free_files.folders``.
         self.file_folders: list[str] = [
-            str(value) for value in definition.get("file_folders") or [] if str(value).strip()
+            working_folder_path(str(value))
+            for value in definition.get("file_folders") or [] if str(value).strip()
         ]
         self._manifest_snapshot = self._manifest_state()
         # Artifact collections, objects, and planning are deliberately not read

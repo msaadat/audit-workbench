@@ -277,16 +277,15 @@ def tree(workspace: Workspace) -> dict:
 
     A bundle is one item — the matrix, the findings register — never its
     records. A document split into the vouchers it bundles (segmentation) is
-    one item holding them as ``children``. Native files sit in the folder they
-    are stored in (``Working files`` for what a person or the agent wrote,
-    ``Skill outputs`` for what a skill filed). Every item carries its viewer
+    one item holding them as ``children``. Free files share one default
+    folder regardless of their producer. Every item carries its viewer
     (a frontend destination, or none for the generic viewer) and the state of
     its sign-off, so the view shows what awaits a person without opening
     anything.
     """
 
     return projection_cache.cached_for_workspace(
-        workspace, "files_tree", lambda current: _tree(current)
+        workspace, "files_tree:v2", lambda current: _tree(current)
     )
 
 
@@ -402,10 +401,7 @@ def _person_folders(workspace: Workspace, items: list[dict], native: Mapping) ->
             "id": f"files/{path}",
             "label": path.rsplit("/", 1)[-1],
             "path": path,
-            "editable": not any(
-                default.lower() == path.lower() or default.lower().startswith(path.lower() + "/")
-                for default in free_files.DEFAULT_FOLDERS
-            ),
+            "editable": path.lower() != free_files.DEFAULT_FOLDER.lower(),
             "items": [],
             "folders": [],
         }

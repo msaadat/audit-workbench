@@ -9,7 +9,7 @@ import type { WorkspaceContext } from '../composables/useWorkspaceContext'
 
 /**
  * This host lost its rail when the record became the index. Every section it
- * serves is now a door on a record row — documents and tables from Sources, the
+ * serves is now a door on a record row — tables from Sources, the
  * analysis library from its own row, Query as the tool beside it — so a section
  * that stops resolving is a door that opens nothing.
  */
@@ -17,6 +17,7 @@ import type { WorkspaceContext } from '../composables/useWorkspaceContext'
 const replace = vi.fn()
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace }),
+  useRoute: () => ({ query: {} }),
   RouterLink: { props: ['to'], template: '<a :href="String(to?.path)"><slot /></a>' },
 }))
 // Only the router binding is stubbed: `BENCH_SECTIONS` is the real list, which
@@ -27,7 +28,6 @@ vi.mock('../composables/useWorkspaceNavigation', async importActual => ({
 }))
 
 const stubs = {
-  DocumentsTab: { template: '<div class="stub-documents" />' },
   DataTab: { template: '<div class="stub-tables" />' },
   QueryTab: { template: '<div class="stub-query" />' },
   AnalysisTab: { template: '<div class="stub-analysis" />' },
@@ -56,7 +56,6 @@ describe('WorkbenchView', () => {
   beforeEach(resetShell)
 
   it.each([
-    ['documents', 'Documents'],
     ['tables', 'Source tables'],
     ['query', 'Query'],
     ['analysis', 'Analysis'],
@@ -69,7 +68,7 @@ describe('WorkbenchView', () => {
   })
 
   it('draws no rail, because the record is the index', () => {
-    const wrapper = render('documents')
+    const wrapper = render('analysis')
     expect(wrapper.find('.ui-surface__rail').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -77,26 +76,26 @@ describe('WorkbenchView', () => {
   /**
    * Both hold in-memory state — a half-built query survives a trip to Tables —
    * so once visited they are hidden rather than unmounted. Before first visit,
-   * however, neither mounts eagerly when opening Documents or Analysis.
+   * however, neither mounts eagerly when opening Analysis.
    */
   it('defers mounting tables and query until visited, then keeps them alive across switches', async () => {
-    const wrapper = render('documents')
+    const wrapper = render('analysis')
 
-    expect(wrapper.find('.stub-documents').exists()).toBe(true)
+    expect(wrapper.find('.stub-analysis').exists()).toBe(true)
     expect(wrapper.find('.stub-tables').exists()).toBe(false)
     expect(wrapper.find('.stub-query').exists()).toBe(false)
 
     await wrapper.setProps({ section: 'query' })
     expect(wrapper.find('.stub-query').exists()).toBe(true)
     expect(wrapper.find('.stub-tables').exists()).toBe(false)
-    expect(wrapper.find('.stub-documents').exists()).toBe(false)
+    expect(wrapper.find('.stub-analysis').exists()).toBe(false)
 
     await wrapper.setProps({ section: 'tables' })
     expect(wrapper.find('.stub-tables').exists()).toBe(true)
     expect(wrapper.find('.stub-query').exists()).toBe(true)
 
-    await wrapper.setProps({ section: 'documents' })
-    expect(wrapper.find('.stub-documents').exists()).toBe(true)
+    await wrapper.setProps({ section: 'analysis' })
+    expect(wrapper.find('.stub-analysis').exists()).toBe(true)
     expect(wrapper.find('.stub-tables').exists()).toBe(true)
     expect(wrapper.find('.stub-query').exists()).toBe(true)
     wrapper.unmount()

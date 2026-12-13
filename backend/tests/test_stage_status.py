@@ -300,6 +300,7 @@ def test_read_only_posts_do_not_mark_stage_status_dirty(monkeypatch):
     assert query_resp.status_code == 200
     assert validate_resp.status_code == 200
     assert search_resp.status_code == 200
+    assert client.post(f"/api/workspaces/{ws.id}/files/search", json={"query": "invoice"}).status_code == 200
     assert scheduled == []
     assert stage_status.lookup(ws.root).current
     assert workspace_manifest.read_generation(ws.root) == generation_before

@@ -27,7 +27,7 @@ describe('the folder view', () => {
     expect(viewerFor(pack)).toEqual({ destination: 'documents', state: { doc: 'D1' } })
     expect(viewerFor(node({ id: 'requirement_register.R1', kind: 'requirement_register', viewer: 'registers' })))
       .toEqual({ destination: 'registers', state: { register: 'R1' } })
-    expect(viewerFor(node({ id: 'rcm.default', kind: 'rcm', viewer: 'rcm' }))).toEqual({ destination: 'rcm', state: {} })
+    expect(viewerFor(node({ id: 'rcm.default', kind: 'rcm', viewer: 'rcm' }))).toEqual({ destination: 'rcm', state: { matrix: 'default' } })
   })
 
   it('shows a file no page shows, or a viewer this build does not know, in place', () => {

@@ -1,5 +1,6 @@
 import type { InjectionKey, Ref } from 'vue'
 
+import type { BrowserDrop, StagedFile } from './useFileDrop'
 import type { EngagementPhase, EngagementSection, WorkspaceSummary } from '../types'
 
 /**
@@ -21,6 +22,8 @@ export interface WorkspaceContext {
   reloadStatus: () => Promise<void>
   /** Open the folder-import dialog owned by the shell. */
   requestImport: () => void
+  importFiles: (files: StagedFile[]) => Promise<void>
+  browserDrop: Ref<BrowserDrop | null>
 }
 
 export const workspaceContextKey: InjectionKey<WorkspaceContext> = Symbol('workspace-context')

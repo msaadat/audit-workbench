@@ -269,7 +269,7 @@ KINDS: tuple[ArtifactKind, ...] = (
             "output. Each carries its own output kind (``generic`` unless the "
             "producer names one) and its provenance. Each is a row in the "
             "workspace database's ``files`` table and its content a real file, "
-            "under ``Files/Skill outputs/``."
+            "under ``Files/Working files/`` by default."
         ),
     ),
     ArtifactKind(

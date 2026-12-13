@@ -61,3 +61,22 @@ export async function collectDroppedFiles(event: DragEvent): Promise<StagedFile[
   }
   return Array.from(transfer.files ?? []).map((file) => stagedFromFile(file))
 }
+
+/** The workspace owns desktop drops. The active Files view can route them to
+ * the working-file uploader without competing with the window listener. */
+export interface BrowserDrop {
+  label: string
+  receive: (files: StagedFile[], folder?: string) => void
+}
+
+export function splitDrop(files: StagedFile[]) {
+  const sources: StagedFile[] = []
+  const working: StagedFile[] = []
+  const ambiguous: StagedFile[] = []
+  for (const file of files) {
+    if (/\.json$/i.test(file.relativePath)) working.push(file)
+    else if (/\.(md|markdown|txt)$/i.test(file.relativePath)) ambiguous.push(file)
+    else sources.push(file)
+  }
+  return { sources, working, ambiguous }
+}

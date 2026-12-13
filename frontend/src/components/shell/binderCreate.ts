@@ -76,6 +76,10 @@ export function createFacts(tree: FileTree | null): CreateFacts {
 
 /** What each heading is, said once where it holds nothing yet. */
 export const HEADING_COPY: Record<CreatableHeading, { label: string; description: string }> = {
+  files: {
+    label: 'Files',
+    description: 'Source documents from the auditee and working files your team writes, in one place.',
+  },
   documents: {
     label: 'Documents',
     description: 'What the auditee gave you to read: policies, procedures, contracts and evidence packs. Imported documents are read, classified and searched here.',
@@ -113,8 +117,8 @@ export const HEADING_COPY: Record<CreatableHeading, { label: string; description
     description: 'The draft audit report, assembled from the confirmed findings.',
   },
   other: {
-    label: 'Other',
-    description: 'The team\'s own files: working notes, uploads and skill outputs, in folders of your choosing.',
+    label: 'Working files',
+    description: 'Organize notes, uploads and results in folders for your team.',
   },
 }
 
@@ -135,6 +139,13 @@ export function createOptions(heading: CreatableHeading, facts: CreateFacts): Cr
     ? undefined
     : 'Written against criteria: add a matrix or a register first.'
   switch (heading) {
+    case 'files':
+      return [
+        { ...IMPORT, label: 'Import source documents' },
+        { id: 'new-markdown', label: 'New working note', icon: 'aw-icon aw-icon-file-text', action: { kind: 'dialog', dialog: 'markdown' } },
+        { id: 'upload-file', label: 'Upload working file', icon: 'aw-icon aw-icon-upload', action: { kind: 'upload', upload: 'free-file' } },
+        { id: 'new-folder', label: 'New folder', icon: 'aw-icon aw-icon-folder-plus', action: { kind: 'dialog', dialog: 'folder' } },
+      ]
     case 'documents':
     case 'data':
       return [IMPORT]
@@ -178,8 +189,8 @@ export function createOptions(heading: CreatableHeading, facts: CreateFacts): Cr
       return [agent('draft-report', 'Draft the report', 'Generate the report.', 'report.working_draft')]
     case 'other':
       return [
-        { id: 'new-markdown', label: 'New Markdown file', icon: 'aw-icon aw-icon-file-text', action: { kind: 'dialog', dialog: 'markdown' } },
-        { id: 'upload-file', label: 'Upload a file', icon: 'aw-icon aw-icon-upload', action: { kind: 'upload', upload: 'free-file' } },
+        { id: 'new-markdown', label: 'New working note', icon: 'aw-icon aw-icon-file-text', action: { kind: 'dialog', dialog: 'markdown' } },
+        { id: 'upload-file', label: 'Upload working file', icon: 'aw-icon aw-icon-upload', action: { kind: 'upload', upload: 'free-file' } },
         { id: 'new-folder', label: 'New folder', icon: 'aw-icon aw-icon-folder-plus', action: { kind: 'dialog', dialog: 'folder' } },
       ]
   }
@@ -210,7 +221,7 @@ export function newMenu(facts: CreateFacts): NewMenuGroup[] {
     {
       label: 'Files',
       items: [
-        ...pick('other', ['new-markdown']),
+        ...pick('other', ['new-markdown', 'upload-file', 'new-folder']),
         ...facts.skills.map(skill => ({
           id: `skill:${skill.id}`,
           label: `Run ${skill.title}`,

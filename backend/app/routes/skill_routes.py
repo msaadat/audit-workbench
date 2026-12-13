@@ -154,6 +154,11 @@ def create_file(workspace_id: str, payload: dict = Body(...)):
     )
 
 
+@router.post("/files/search")
+def search_working_files(workspace_id: str, payload: dict = Body(...)):
+    return free_files.search(_ws(workspace_id), str(payload.get("query") or ""))
+
+
 @router.post("/files/upload")
 async def upload_file(
     workspace_id: str,

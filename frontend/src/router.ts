@@ -44,7 +44,11 @@ const router = createRouter({
           }),
         },
         { path: 'bench/:section', name: 'workspace-bench', component: WorkbenchView, props: true },
-        { path: 'bench', redirect: to => `/workspace/${to.params.id}/bench/documents` },
+        // Preserve old bookmarks, including citations and assistant links.
+        {
+          path: 'bench/documents', alias: 'bench',
+          redirect: to => ({ path: `/workspace/${to.params.id}/files`, query: { ...to.query, scope: 'sources' } }),
+        },
         // One RCM row as a page. It sits under the matrix's own section rather
         // than beside it, so the path reads as what it is; the matrix keeps
         // `?rcm=` for the drawer, which is a state of the matrix rather than a

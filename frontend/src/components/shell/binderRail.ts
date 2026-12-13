@@ -4,7 +4,7 @@
  *
  * The rail has two content sections. Sources is the auditee's material, what
  * was received; Workpapers is everything the audit team or the agent prepared,
- * ending in Other for the team's own files. Every heading is drawn whether or
+ * ending in Working files for the team's own files. Every heading is drawn whether or
  * not a file of its kind exists: an empty one is one muted row with a `+`, so
  * the auditor sees what the engagement could hold.
  *
@@ -15,10 +15,11 @@
  * declares, so a kind added there cannot fall out of the rail unnoticed.
  */
 import { filesIn, viewerFor } from '../files/fileTree'
-import type { FileFolder, FileNode, FileTree } from '../files/fileTree'
+import type { FileNode, FileTree } from '../files/fileTree'
 import type { WorkspaceDestination } from '../../composables/useWorkspaceNavigation'
 
 export type RailHeading =
+  | 'files'
   | 'documents'
   | 'data'
   | 'planning'
@@ -128,28 +129,8 @@ function heading(
 ): RailEntry {
   // An empty heading opens the page saying what it holds and how to add one,
   // not the page of a work product that does not exist.
-  const opened = options.empty && options.create ? { destination: 'start' as const, state: { heading: options.create } } : link
+  const opened = options.empty && options.create && id !== 'files' ? { destination: 'start' as const, state: { heading: options.create } } : link
   return { id, label, icon, link: opened, ...options }
-}
-
-/** Everything a person filed under Files, as rail rows: folders, then files. */
-function otherEntries(folder: FileFolder): RailEntry[] {
-  const folders = folder.folders.map(child => ({
-    id: `folder:${child.path ?? child.id}`,
-    label: child.label,
-    icon: 'aw-icon aw-icon-folder',
-    link: null,
-    count: child.count ?? null,
-    children: otherEntries(child),
-  }))
-  const files = folder.items.map(node => ({
-    id: node.id,
-    label: node.title,
-    icon: node.output_kind ? 'aw-icon aw-icon-file-output' : 'aw-icon aw-icon-file-text',
-    link: linkFor(node, 'files'),
-    awaiting: AWAITING.has(node.sign_off),
-  }))
-  return [...folders, ...files]
 }
 
 /** A matrix's own page: the matrix page with that matrix on screen. */
@@ -188,11 +169,13 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
 
   const filesFolder = (tree?.folders ?? []).find(folder => folder.id === 'files') ?? null
   const otherFiles = filesFolder ? filesIn(filesFolder).length : 0
-  // A kind the table does not name is not lost: it is listed under Other,
-  // where the generic viewer can open it.
+  // A kind the table does not name is not lost: it is kept under Files so the
+  // generic viewer can still open it.
   const unplaced: RailEntry[] = nodes
     .filter(node => !(node.kind in RAIL_HEADING))
     .map(node => ({ id: node.id, label: node.title, icon: 'aw-icon aw-icon-file', link: linkFor(node, 'files') }))
+  const totalFiles = documents + otherFiles + unplaced.length
+  const filesAwaiting = (filesFolder ? filesIn(filesFolder) : []).some(node => AWAITING.has(node.sign_off))
   const skills = of('skills')
 
   const pulse: RailSection = {
@@ -210,10 +193,13 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
     id: 'sources',
     label: 'Sources',
     entries: [
-      heading('documents', 'Documents', 'aw-icon aw-icon-folder-open', { destination: 'documents' }, {
-        count: documents,
-        empty: documents === 0,
-        create: 'documents',
+      heading('files', 'Files', 'aw-icon aw-icon-folder-open', { destination: 'files' }, {
+        count: totalFiles,
+        empty: totalFiles === 0,
+        create: 'files',
+        multi: true,
+        awaiting: filesAwaiting,
+        children: unplaced.length ? unplaced : undefined,
       }),
       heading('data', 'Data', 'aw-icon aw-icon-database', { destination: 'data' }, {
         count: tables,
@@ -316,16 +302,6 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
         empty: !report,
         create: 'report',
       }),
-      heading('other', 'Other', 'aw-icon aw-icon-folder-tree', { destination: 'files' }, {
-        empty: otherFiles === 0 && !unplaced.length,
-        create: 'other',
-        multi: true,
-        // The default folders exist on every engagement; an Other holding no
-        // file is one empty row, not two empty folders.
-        children: otherFiles || unplaced.length
-          ? [...(filesFolder ? otherEntries(filesFolder) : []), ...unplaced]
-          : undefined,
-      }),
     ],
   }
 
@@ -333,7 +309,7 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
     id: 'toolkit',
     label: 'Toolkit & setup',
     entries: [
-      heading('skills', 'Skills', 'aw-icon aw-icon-wand-sparkles', { destination: 'files' }, {
+      heading('skills', 'Skills', 'aw-icon aw-icon-wand-sparkles', { destination: 'files', state: { scope: 'skills' } }, {
         count: skills.length || null,
       }),
     ],

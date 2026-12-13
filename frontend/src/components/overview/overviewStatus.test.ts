@@ -78,12 +78,10 @@ describe('overviewSections', () => {
     expect(workpapers.find(item => item.id === 'findings')!.create).toBeNull()
   })
 
-  it('ends Workpapers with Other, which carries no state', () => {
+  it('links the Documents status row to the source documents view', () => {
     const sections = overviewSections(payload(), rail)
-    const last = sections[1].rows.at(-1)!
-    expect(last.id).toBe('other')
-    expect(last.state).toBeNull()
-    expect(last.create).toBe('other')
+    expect(sections[0].rows[0].link).toEqual({ destination: 'documents' })
+    expect(sections[1].rows.find(item => item.id === 'other')).toBeUndefined()
   })
 
   it('finds the one next row wherever it sits', () => {

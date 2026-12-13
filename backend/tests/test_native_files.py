@@ -25,7 +25,7 @@ def test_a_free_file_is_a_row_and_a_content_file_at_a_readable_path():
     ws = workspaces.create_workspace("Native files")
     item = _add(ws)
 
-    assert item["path"] == "Files/Skill outputs/Checklist.json"
+    assert item["path"] == "Files/Working files/Checklist.json"
     assert json.loads((ws.root / item["path"]).read_text()) == {"items": [1, 2]}
     (row,) = workspace_manifest.read_files(ws.root)
     assert row["id"] == item["id"] and row["kind"] == "free"
@@ -41,8 +41,8 @@ def test_two_files_of_one_title_get_distinct_paths():
     first = _add(ws)
     second = _add(ws.reload(), content={"other": True})
 
-    assert first["path"] == "Files/Skill outputs/Checklist.json"
-    assert second["path"] == "Files/Skill outputs/Checklist (2).json"
+    assert first["path"] == "Files/Working files/Checklist.json"
+    assert second["path"] == "Files/Working files/Checklist (2).json"
     assert json.loads((ws.root / second["path"]).read_text()) == {"other": True}
 
 
@@ -50,7 +50,7 @@ def test_a_title_is_made_safe_for_a_file_name():
     ws = workspaces.create_workspace("Unsafe title")
     item = _add(ws, title='SBP C6: "limits" / exceptions?')
 
-    assert item["path"] == "Files/Skill outputs/SBP C6 limits exceptions.json"
+    assert item["path"] == "Files/Working files/SBP C6 limits exceptions.json"
     assert (ws.root / item["path"]).is_file()
 
 
@@ -62,7 +62,7 @@ def test_renaming_a_file_moves_its_content_and_keeps_its_id():
     renamed = free_files.rename(ws.reload(), item["id"], "Renamed")
 
     assert renamed["id"] == item["id"]
-    assert renamed["path"] == "Files/Skill outputs/Renamed.json"
+    assert renamed["path"] == "Files/Working files/Renamed.json"
     assert not old.exists()
     assert json.loads((ws.root / renamed["path"]).read_text()) == {"items": [1, 2]}
     assert workspace_manifest.read_files(ws.root)[0]["content_path"] == renamed["path"]
@@ -77,7 +77,7 @@ def test_removing_a_file_removes_its_row_content_and_emptied_folder():
 
     assert workspace_manifest.read_files(ws.root) == []
     assert not (ws.root / item["path"]).exists()
-    assert not (ws.root / "Files" / "Skill outputs").exists()
+    assert not (ws.root / "Files" / "Working files").exists()
     assert ws.reload().files == []
 
 
@@ -153,7 +153,7 @@ def test_the_old_collection_is_migrated_on_first_read():
 
     assert [item["id"] for item in loaded] == ["FILE-B", "FILE-A"]
     assert [item.pop("path") for item in loaded] == [
-        "Files/Skill outputs/Second.json", "Files/Skill outputs/First.json",
+        "Files/Working files/Second.json", "Files/Working files/First.json",
     ]
     assert loaded == [json.loads(json.dumps(record, sort_keys=True)) for record in records]
     assert not list(folder.glob("*.json")) and not (folder / ".index.json").exists()

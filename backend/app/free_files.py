@@ -4,7 +4,7 @@ File model step 1f, built only as far as skills need it (framework slices
 S2–S3). A free file is one record of ``workspace.files`` — revisioned,
 hydrated and checkpointed like every artifact. Since framework 4a′ it is
 stored natively: a row in the workspace database's ``files`` table and its
-content at a readable path under ``Files/Skill outputs/`` (see
+content at a readable path under ``Files/Working files/`` (see
 ``workspaces._NATIVE_STORES``). The
 record holds:
 
@@ -33,18 +33,15 @@ kind declares. A result frame larger than :data:`MAX_TABLE_ROWS` keeps its
 leading rows and says how many it withheld, for the reason ``rows_withheld``
 exists everywhere else — a truncated table must never read as the whole.
 
-**Folders** (the full folder UI, step 7). A free file sits in a folder under
-``Files/``: ``Working files`` for Markdown and ``Skill outputs`` for the rest
-until a person files it elsewhere, which sets its ``folder`` — a
-``/``-joined path such as ``Follow-ups/Sales`` — and moves its content file
-there. Where a file is filed is not what it says: neither ``folder`` nor
-``path`` is in its material projection, so a move stales nothing derived from
-it and leaves its sign-off standing. A folder exists while a file is in it or
-a person made it (``workspace.file_folders``, on the manifest, so an empty
-one outlives its last file). The two default folders are where new files
-land, so they are never renamed or removed. A person may create a Markdown
-file in any folder, and upload Markdown, plain text or JSON into one; data and
-documents are imported into Inputs instead, as before.
+**Folders** (the full folder UI, step 7). All free files start in
+``Working files`` by default. Choosing a different folder sets ``folder``
+to a path such as ``Follow-ups/Sales`` and moves the content file there.
+Neither ``folder`` nor ``path`` contributes to the material hash, so a move
+preserves sign-off and the currency of derived work. The manifest keeps
+user-created folders in ``workspace.file_folders`` even when empty. The
+default folder cannot be renamed or removed. A person can create a Markdown
+file or upload Markdown, plain text or JSON in any folder. Data and source
+documents go through intake.
 
 Binary content (an xlsx, a docx) is the rest of 1f, and is not here yet.
 """
@@ -53,6 +50,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -61,7 +59,7 @@ import polars as pl
 
 from . import artifact_provenance
 from .explore import frame_payload
-from .workspaces import _NATIVE_STORES, _UNSAFE_NAME, Workspace, WorkspaceError, _editor_id
+from .workspaces import _NATIVE_STORES, _UNSAFE_NAME, Workspace, WorkspaceError, _editor_id, working_folder_path
 
 CONTENT_TYPES = ("json", "table", "markdown")
 #: The content types a run or a person may write and revise as text. A skill's
@@ -331,7 +329,7 @@ def remove(workspace: Workspace, file_id: str) -> None:
 # ------------------------------------------------------------------ folders
 _STORE = _NATIVE_STORES["files"]
 #: Where new files land, and so never renamed or removed.
-DEFAULT_FOLDERS = (_STORE.text_folder, _STORE.folder)
+DEFAULT_FOLDER = _STORE.folder
 MAX_FOLDER_DEPTH = 4
 MAX_FOLDER_NAME = 80
 #: What may be uploaded into a folder, by extension. Anything else is data or
@@ -365,7 +363,7 @@ def folder_path(value: object) -> str:
     }
     if segments[0].lower() in reserved:
         raise WorkspaceError(f"'{segments[0]}' is where the app keeps its own files.")
-    return "/".join(segments)
+    return working_folder_path("/".join(segments))
 
 
 def folder_of(record: Mapping) -> str:
@@ -375,7 +373,7 @@ def folder_of(record: Mapping) -> str:
 
 
 def folders(workspace: Workspace) -> list[str]:
-    """Every folder under Files: the defaults, the ones a person made, and
+    """Every folder under Files: the default, the ones a person made, and
     each one a file is in, with the folders above them."""
 
     found: dict[str, str] = {}
@@ -386,8 +384,7 @@ def folders(workspace: Workspace) -> list[str]:
             prefix = "/".join(parts[:depth])
             found.setdefault(prefix.lower(), prefix)
 
-    for path in DEFAULT_FOLDERS:
-        keep(path)
+    keep(DEFAULT_FOLDER)
     for path in workspace.file_folders:
         keep(path)
     for record in workspace.files:
@@ -420,7 +417,7 @@ def rename_folder(workspace: Workspace, path: object, to: object) -> str:
     source = _known(workspace, folder_path(path))
     if source is None:
         raise WorkspaceError(f"Folder '{path}' not found.")
-    if any(_within(default, source) for default in DEFAULT_FOLDERS):
+    if source == DEFAULT_FOLDER:
         raise WorkspaceError(f"'{source}' is where new files land; it is not renamed.")
     target = folder_path(to)
     if _within(target, source):
@@ -455,7 +452,7 @@ def remove_folder(workspace: Workspace, path: object) -> None:
     folder = _known(workspace, folder_path(path))
     if folder is None:
         raise WorkspaceError(f"Folder '{path}' not found.")
-    if any(_within(default, folder) for default in DEFAULT_FOLDERS):
+    if folder == DEFAULT_FOLDER:
         raise WorkspaceError(f"'{folder}' is where new files land; it is not removed.")
     held = [record for record in workspace.files if _within(folder_of(record), folder)]
     if held:
@@ -474,7 +471,7 @@ def move(workspace: Workspace, file_id: str, folder: object) -> dict:
     target = _known(workspace, folder_path(folder))
     if target is None:
         raise WorkspaceError(f"Folder '{folder}' not found; create it first.")
-    if target == _STORE.default_folder(item):
+    if target == DEFAULT_FOLDER:
         item.pop("folder", None)
     else:
         item["folder"] = target
@@ -490,7 +487,7 @@ def _place(workspace: Workspace, record: dict, folder: object) -> dict:
     target = _known(workspace, folder_path(folder))
     if target is None:
         raise WorkspaceError(f"Folder '{folder}' not found; create it first.")
-    if target != _STORE.default_folder(record):
+    if target != DEFAULT_FOLDER:
         record["folder"] = target
     return record
 
@@ -530,6 +527,45 @@ def upload(workspace: Workspace, *, filename: str, data: bytes, folder: object =
     return add(workspace, _place(workspace, record, folder))
 
 
+def _searchable_text(item: Mapping) -> str:
+    content = item.get("content")
+    if item.get("content_type") in TEXT_TYPES:
+        return str(content or "")
+    if item.get("content_type") == "table" and isinstance(content, Mapping):
+        lines = [", ".join(str(col) for col in (content.get("columns") or []))]
+        for row in content.get("rows") or []:
+            if isinstance(row, (list, tuple)):
+                lines.append(", ".join("" if value is None else str(value) for value in row))
+        return "\n".join(line for line in lines if line)
+    if content is None:
+        return ""
+    return json.dumps(content, ensure_ascii=False, default=str)
+
+
+def search(workspace: Workspace, query: str) -> dict:
+    """One bounded excerpt per matching working file, for the local browser."""
+    term = query.strip()
+    if not term or len(term) > 256:
+        raise WorkspaceError("Enter between 1 and 256 characters to search.")
+
+    pattern = re.compile(re.escape(term), re.IGNORECASE)
+    results = []
+    for item in workspace.files:
+        text = _searchable_text(item)
+        match = pattern.search(text)
+        if not match:
+            continue
+        if len(results) == 10:
+            return {"results": results, "trimmed": True}
+        start, end = max(0, match.start() - 72), match.end() + 100
+        snippet = re.sub(r"\s+", " ", text[start:end]).strip()
+        results.append({
+            "id": item["id"], "title": item["title"], "folder": folder_of(item),
+            "excerpt": ("…" if start else "") + snippet + ("…" if end < len(text) else ""),
+        })
+    return {"results": results, "trimmed": False}
+
+
 def summary(item: Mapping) -> dict:
     """What a listing shows: everything but the content itself."""
 
@@ -549,8 +585,9 @@ def summary(item: Mapping) -> dict:
 
 
 __all__ = [
+    "search",
     "CONTENT_TYPES",
-    "DEFAULT_FOLDERS",
+    "DEFAULT_FOLDER",
     "MAX_UPLOAD_BYTES",
     "UPLOAD_TYPES",
     "create",

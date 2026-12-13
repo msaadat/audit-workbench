@@ -146,7 +146,7 @@ describe('AppHeader', () => {
       'Engagement record',
       'Audit planning memorandum', 'Cycle design', 'Risk and control matrix', 'Requirement registers',
       'Data tests', 'Document tests', 'Findings', 'Chain', 'Draft audit report', 'Files', 'Review',
-      'Documents', 'Source tables', 'Query', 'Analysis',
+      'Source tables', 'Query', 'Analysis',
     ])
   })
 

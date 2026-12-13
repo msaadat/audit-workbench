@@ -23,7 +23,7 @@ import type { OverviewPayload, OverviewRow, OverviewSection } from './overviewSt
  * - Criteria hero card(s): full-width (or 2-up when multiple) progress bars for
  *   each active RCM / requirement register, or a compact empty card with `+`.
  * - 3-column workstream strip: Sources & prep · Testing · Outcomes (Findings,
- *   Draft report, Other files).
+ *   Draft report, Working files).
  */
 
 const props = defineProps<{
@@ -393,7 +393,7 @@ function rowText(row: OverviewRow): string {
 
         <RouterLink v-if="otherRow?.link" class="mini-row clickable" :to="to(otherRow.link)">
           <i class="aw-icon aw-icon-folder-tree mini-row__icon muted" aria-hidden="true" />
-          <span class="mini-row__label">Other files</span>
+          <span class="mini-row__label">{{ otherRow.label }}</span>
           <span class="mini-row__meta aw-type-mono">{{ otherRow.figures.join(' · ') }}</span>
           <i class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
         </RouterLink>

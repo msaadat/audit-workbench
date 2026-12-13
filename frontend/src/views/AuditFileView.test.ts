@@ -38,6 +38,7 @@ const stubs = {
   FindingsTab: { template: '<div class="stub-findings" />' },
   RegistersTab: { template: '<div class="stub-registers" />' },
   ReportView: { template: '<div class="stub-report" />' },
+  FilesView: { template: '<div class="stub-files" />' },
   BinderStart: { template: '<div class="stub-start" />' },
 }
 
@@ -132,6 +133,19 @@ describe('AuditFileView', () => {
     expect(useShell().trail.value).toEqual([{ label: 'Risk & control matrix' }])
     wrapper.unmount()
     delete query.heading
+  })
+
+  it('names the Skills scope as Skills in the shell trail and Files otherwise', () => {
+    query.scope = 'skills'
+    const skills = render('files')
+    expect(useShell().trail.value).toEqual([{ label: 'Skills' }])
+    skills.unmount()
+
+    query.scope = 'sources'
+    const files = render('files')
+    expect(useShell().trail.value).toEqual([{ label: 'Files' }])
+    files.unmount()
+    delete query.scope
   })
 
   it('sends a section it does not answer for back to the first one', () => {

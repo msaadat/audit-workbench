@@ -13,7 +13,7 @@ import httpx2 as httpx
 import polars as pl
 import pytest
 
-from app import engagement_overview, requirement_registers, workspaces
+from app import data_tests, engagement_overview, requirement_registers, workspaces
 from app.main import create_app
 
 
@@ -72,6 +72,30 @@ def test_a_matrix_with_untested_rows_makes_testing_next():
     assert payload["next"] == "testing"
     assert rows["testing"]["state"] == "next"
     assert sum(1 for row in rows.values() if row["state"] == "next") == 1
+
+
+def test_tests_linked_and_run_count_before_any_roll_up(monkeypatch):
+    """Testing reads the linked tests as they stand: a matrix whose tests ran
+    but were never rolled up has tests, not "no tests yet"."""
+
+    ws = workspaces.create_workspace("Unrolled")
+    row = ws.add_rcm({"process": "Accounts payable", "risk": "Duplicate payments", "control": "Three-way match"})
+    ran = data_tests.create_draft(ws, {"title": "Duplicates", "objective": "Find duplicates", "rcm_id": row["id"]})
+    data_tests.create_draft(ws, {"title": "Splits", "objective": "Find split orders", "rcm_id": row["id"]})
+    ws = workspaces.load_workspace(ws.id)
+    stored = next(test for test in ws.data_tests if test["id"] == ran["id"])
+    stored["status"] = "completed_with_exception"
+    stored["last_run"] = {"id": "run-1", "exception_count": 3}
+    ws.save()
+    # The stages' readiness would re-derive this hand-made record (no spec, no
+    # stored result) as a draft; what is under test is the count alone.
+    monkeypatch.setattr(engagement_overview, "_readiness", lambda workspace: {})
+
+    rows = _rows(engagement_overview.overview(workspaces.load_workspace(ws.id)))
+
+    assert rows["testing"]["figures"] == ["1/2 run", "3 exceptions"]
+    assert rows["testing"]["state"] == "next"
+    assert rows["rcm.default"]["figures"] == ["1 row", "0 concluded"]
 
 
 def test_a_risk_with_no_control_is_counted_apart_on_its_matrix():

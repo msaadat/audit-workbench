@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import Menu from 'primevue/menu'
@@ -40,7 +40,22 @@ const props = defineProps<{
 
 const route = useRoute()
 const router = useRouter()
-const { railCollapsed, toggleRail } = useShellLayout()
+const shellLayout = useShellLayout()
+// On a narrow screen, entering Files leaves room for the list. Opening
+// the sidebar here should not change the desktop layout preference.
+const narrow = window.matchMedia?.('(max-width: 48rem)')
+const compact = ref(narrow?.matches ?? false)
+function resize(event: MediaQueryListEvent) { compact.value = event.matches }
+narrow?.addEventListener('change', resize)
+onUnmounted(() => narrow?.removeEventListener('change', resize))
+const compactFiles = computed(() => compact.value && route.params.section === 'files')
+const showSidebar = ref(false)
+watch(() => route.fullPath, () => { showSidebar.value = false })
+const railCollapsed = computed(() => compactFiles.value ? !showSidebar.value : shellLayout.railCollapsed.value)
+function toggleRail() {
+  if (compactFiles.value) showSidebar.value = !showSidebar.value
+  else shellLayout.toggleRail()
+}
 
 const { files, load } = useBinderFiles(props.workspace.id)
 const shell = inject(workspaceContextKey, null)
@@ -106,7 +121,7 @@ const activePath = computed(() => {
 const activeId = computed(() => activePath.value[activePath.value.length - 1] ?? null)
 
 /** Open by default: the lists a person scans. Closed: the interim page splits. */
-const expanded = ref(new Set<string>(['criteria', 'rcm', 'registers', 'analysis', 'testing', 'other']))
+const expanded = ref(new Set<string>(['criteria', 'rcm', 'registers', 'analysis', 'testing']))
 watch(activePath, path => {
   // The path to the page in view is always open.
   const next = new Set(expanded.value)
@@ -183,6 +198,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
   background: var(--aw-canvas);
 }
 .rail--collapsed {
+  overflow-y: auto;
   flex-basis: 2.75rem;
   align-items: center;
   gap: 0.25rem;

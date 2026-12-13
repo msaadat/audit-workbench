@@ -6,7 +6,15 @@
 
 ---
 
-## 1. Problem Statement
+## Shared Files browser (implemented)
+
+Both layouts use `FilesView.vue` at `/workspace/:id/files`. The classic switcher lists Files once. In the Binder, **Sources → Documents** and **Workpapers → Working files** open the corresponding filters, including in an empty engagement. The **All** view lists files across the engagement. Structured workpapers open in their own viewers. Annual audit plans keep their document-only view.
+
+- Typing filters names. **Search inside** uses document retrieval for sources and case-insensitive literal matching for working files. The latter returns one excerpt per matching file, up to ten files, and reports truncation.
+- **Add** imports sources, creates a working note, uploads a working file or creates a folder. The All view asks where to put dropped Markdown and plain text. JSON goes to working files. Other inputs follow normal intake. The two filtered lists use their own drop destination.
+- Source documents open directly in the reader. Working files keep their editor, folders and sign-off. Reviewing a source reading remains a separate act.
+
+## 1. Original Problem Statement
 
 The backend has moved to a flexible, file-centric engagement model (`artifact_kinds.py`, `engagement_files.py`, `file_types.py`, `criteria.py`, and demand-driven execution via `/engagement/current`). Engagements are no longer limited to a single Risk & Control Matrix (RCM) controls audit—the platform now supports Requirement Registers (checklists and compliance gap assessments), multiple RCMs, freeform Markdown working files and user folders, auditor- and agent-authored skills, and standalone analytics reviews.
 
@@ -33,7 +41,7 @@ The frontend shell has not caught up with that architecture:
 
 1. **Reflect what *this* engagement actually holds.** Navigation and the landing page are derived from the workspace's files (`GET /files/tree`), declared criteria (`criteria-sources`), and file graph (`file_types.py`)—never from a single hardcoded controls-audit checklist.
 2. **One mental model: the Engagement Binder, in one left pane.** Every input, structured work product, register, freeform working file, and skill output lives in one coherent binder tree, and that tree is the only navigation: no top tabs, no header dropdown, no second index on a landing page. Clicking any item opens its viewer directly in the main canvas.
-3. **Two kinds of content: the auditee's and the auditor's.** Engagement content falls into exactly two sections: `Sources` (what the auditee provided) and `Workpapers` (everything the audit team or the agent prepared, freeform files included under `Other`). Cross-cutting status (`Overview`, `Review`) and configuration (`Skills`, `Engagement Setup`) sit above and below them, so no item belongs to two sections.
+3. **Two kinds of content: the auditee's and the auditor's.** Engagement content falls into exactly two sections: `Sources` (what the auditee provided) and `Workpapers` (everything the audit team or the agent prepared, freeform files included under `Working files`). Cross-cutting status (`Overview`, `Review`) and configuration (`Skills`, `Engagement Setup`) sit above and below them, so no item belongs to two sections.
 4. **The files define the engagement.** There is no engagement type to choose and none stored. What an engagement is follows from the files it holds: a register makes it a checklist or gap assessment, a matrix makes it a controls audit, tables and memos with nothing else make it a data review. Every kind of work product keeps its heading in the rail whether or not a file of it exists: an empty heading stays muted on one row with an inline **`+`**, so the auditor can always see what the engagement could hold and add it where it belongs. The header's **`+ New`** offers the same additions from anywhere, and the rail and Overview include a new file immediately.
 5. **Show state with icons and figures, not prose.** Let state icons (`✓` `◉` `!` `⊘` `○`) and bare counts carry status instead of explanatory phrases. Keep staleness (`artifact_currency`) in the backend and surface it only locally on affected workpaper views (e.g., Main RCM or Draft Report), not as global noise on Overview or the rail.
 6. **Preserve the calm, human-gated aesthetic.** Keep the single 44 px `AppHeader`, local-first speed, and explicit per-act human sign-off. Keep one assistant chat: docked under the status on Overview, the right-side collapsible `AssistantPanel` drawer on every other page (Section 5.4).
@@ -44,7 +52,7 @@ The frontend shell has not caught up with that architecture:
 
 The shell is one **collapsible left Engagement Binder rail** (~230–250 px, collapsible to a slim toggle when reading wide grids or reports) paired with the existing `AppHeader` and right-side `AssistantPanel` drawer (on Overview the chat is docked in the page instead; Section 5.4). The rail is the only navigation in the engagement.
 
-The rail has two content sections. **Sources** is the auditee's material — what was received, never authored by the audit team. **Workpapers** is everything the audit team or the agent prepared, from the memorandum to the report, ending in **Other** for the team's own files and skill outputs. Every item appears in exactly one of them.
+The rail has two content sections. **Sources** is the auditee's material — what was received, never authored by the audit team. **Workpapers** is everything the audit team or the agent prepared, from the memorandum to the report, ending in **Working files** for the team's own files and skill outputs. Every item appears in exactly one of them.
 
 The example below is a gap-assessment engagement that holds no memorandum, matrix, tests, or report yet: empty headings stay on a single muted row with an inline `+` so the whole binder fits cleanly without unnecessary scrolling.
 
@@ -60,7 +68,7 @@ The example below is a gap-assessment engagement that holds no memorandum, matri
 |  • Documents        (84) |  • Structured files open their rich     |              |
 |  • Data             (25) |    viewer directly (Documents, Data,    |              |
 |                          |    RCM, Register, Findings, Report)     |              |
-|  Workpapers              |  • Other files & skill outputs open     |              |
+|  Workpapers              |  • Notes and skill outputs open         |              |
 |  • Planning memo      +  |    inline in the file viewer            |              |
 |  • Data analysis    (3)  |  • Clicking an empty heading opens its  |              |
 |  • Criteria              |    empty state: what the workpaper is,  |              |
@@ -70,10 +78,9 @@ The example below is a gap-assessment engagement that holds no memorandum, matri
 |  • Testing            +  |    open from rows, findings, citations  |              |
 |  • Findings         (6)  |                                         |              |
 |  • Draft report       +  |                                         |              |
-|  • Other              +  |                                         |              |
-|    v Working files/      |                                         |              |
-|      └ Walkthrough.md    |                                         |              |
-|    > Skill outputs/      |                                         |              |
+|  • Working files      +  |                                         |              |
+|    ├ Walkthrough.md      |                                         |              |
+|    └ Year-end totals     |                                         |              |
 |--------------------------+                                         |              |
 |  Toolkit & setup         |                                         |              |
 |  • Skills           (6)  |                                         |              |
@@ -81,10 +88,10 @@ The example below is a gap-assessment engagement that holds no memorandum, matri
 +--------------------------+-----------------------------------------+--------------+
 ```
 
-**Single-row empty headings.** A heading whose kind has no file yet stays in the rail on **one muted row** with a trailing `+`. Clicking the heading opens its empty state in the canvas (one sentence on what the workpaper is, what it is drafted from, and the ways to add one: draft with the agent, import, or start by hand). Clicking `+` offers the same choices inline, using the exact same flows as the header's `+ New ▾`. Multi-file headings (`Risk & control`, `Registers`, `Data analysis`, `Other`) keep their inline `+` once populated so another file can be added without an extra footer row.
+**Single-row empty headings.** A heading whose kind has no file yet stays in the rail on **one muted row** with a trailing `+`. Clicking the heading opens its empty state in the canvas (one sentence on what the workpaper is, what it is drafted from, and the ways to add one: draft with the agent, import, or start by hand). Clicking `+` offers the same choices inline, using the exact same flows as the header's `+ New ▾`. Multi-file headings (`Risk & control`, `Registers`, `Data analysis`, `Working files`) keep their inline `+` once populated so another file can be added without an extra footer row.
 
 ### Top Bar (`AppHeader.vue`)
-- **Left:** Brand mark → All engagements → Engagement name (opens `Overview`) → Current item crumb (e.g., `Workpapers > Criteria > ISO 27001 gap`, or `Workpapers > Other > Walkthrough.md`).
+- **Left:** Brand mark → All engagements → Engagement name (opens `Overview`) → Current item crumb (e.g., `Workpapers > Criteria > ISO 27001 gap`, or `Workpapers > Working files > Walkthrough.md`).
 - **Retires `SectionSwitcher.vue`:** The binder rail makes the hidden 16-item dropdown redundant; the header holds no navigation besides the crumb. On narrow screens or when the rail is collapsed, a single rail-toggle button on the left reopens the binder as an overlay.
 - **Right:**
   - **`+ New ▾`** quick-create menu (consistent entry point across every audit type): Import files/folders, New Checklist, New Gap Assessment, New RCM, New Data/Document Test, New Markdown file, Run Skill.
@@ -117,8 +124,8 @@ Everything the audit team or the agent prepared. The headings are the same on ev
 - **Testing:** Unified testing hub (`Data tests` | `Document tests` tabs with a shared status/coverage header). Empty on engagements with no tests (e.g., pure manual checklist or pure EDA review); its empty state explains that tests are written against criteria and points to them when none exist.
 - **Findings:** Findings register and consolidation triage (`FindingsTab.vue`), already criteria-agnostic. Empty, it offers *New finding*.
 - **Report(s):** Draft audit report (`ReportView.vue`), naturally extensible to multiple report files per engagement (`roadmap.md` §1.3). Empty, it offers *Draft report*.
-- **Other:** The team's own files and everything no heading above holds — replacing the standalone `FilesView.vue` tree detour:
-  - The person's folders (`Working files/`, `Skill outputs/`, custom folders) with create/rename/delete folder, drag-to-move, upload Markdown/text/JSON, and inline `+` to add a file or folder.
+- **Working files** opens the team's own files and skill outputs.
+  - Notes, uploads and generated results share one default folder. People can create, rename or remove custom folders, drag files between them and upload Markdown, text or JSON.
   - Selecting a freeform Markdown file, uploaded file, or skill output opens a clean **File Viewer/Editor** directly in the main canvas—with its provenance, coverage notice (`complete` / pages withheld), folder selector, and sign-off bar.
   - Structured workpapers (APM, memos, RCM, registers, findings, report) are never repeated here: each has exactly one place, under its own heading.
 
@@ -169,7 +176,7 @@ Status opens expanded on arrival (even if an earlier chat already has messages),
 |            |  ◉ Testing                40/54 run · 6 exceptions                                  →   |
 |            |  ⊘ Findings               6 · 3 confirmed · 3 draft                                 →   |
 |            |  ○ Draft report                                                                     +   |
-|            |    Other                  3 files                                                   →   |
+|            |    Working files          3 files                                                   →   |
 |            |                                                                                         |
 |            |  ─ Assistant · Engagement questions ▾ · + New chat ─────────────────────────────────────|
 |            |                                                                                         |
@@ -235,7 +242,7 @@ State icons carry readiness without wordy explanations (`◉` on unread document
 |  ⊘ Testing                                                                              |
 |  ⊘ Findings                                                                             |
 |  ⊘ Draft report                                                                         |
-|    Other                                                                            +   |
+|    Working files                                                                    +   |
 |                                                                                         |
 |  ─ Assistant · New chat ────────────────────────────────────────────────────────────────|
 |                                                                                         |
@@ -264,7 +271,7 @@ State icons carry readiness without wordy explanations (`◉` on unread document
   - `Sources` lists `Documents` and `Data` directly. State icons (`✓` / `◉` / `!`) replace wordy phrasing like *"not profiled"* (tables are profiled on import; `Data analysis` under `Workpapers` tracks saved analyses and EDA memos).
   - `Workpapers` lists each heading in rail order, with `Criteria` grouping each RCM and Requirement Register directly underneath. Criteria rows carry a compact progress bar (`14 effective · 4 exc · 2 no ctrl`, or `30 covered · 10 partly · 8 gap`).
   - Empty headings render muted with an inline `+` (or `⊘` when waiting on a prerequisite, with no extra explanatory sentence on the row).
-  - `Other` carries no state icon: it is never a stage.
+  - `Working files` carries no state icon: it is never a stage.
 - **At most one state is `next`:** Assign `◉` only when the files present imply an unambiguous step (unread documents → `Documents`; untested criteria → `Testing`; unconfirmed exceptions → `Findings`; confirmed findings with no report → `Draft report`). Never guess RCM/APM at a post-sources fork.
 - **No staleness pane on Overview:** Currency (`artifact_currency`) stays in the backend and surfaces locally on affected workpaper pages (e.g., a subtle banner on Main RCM or Draft Report with *Preview* / *Make current* when relevant).
 - **Run history:** Lives in the transcript's run cards and *All runs →* in the status header, replacing the old record footer.
@@ -285,7 +292,7 @@ State icons carry readiness without wordy explanations (`◉` on unread document
 |---|---|---|
 | `EngagementRecordTab.vue` (`List` / `Board` / `Phases` / `Overview`) | **Overview** (single adaptive view) | Eliminates 3 redundant layout components (`RecordBoardView`, `RecordPhasesView`, `RecordOverviewView`). |
 | `SectionSwitcher.vue` (16-item header dropdown) | **Binder Rail** (collapsible left sidebar) | Removes hidden navigation; rail toggle handles narrow viewports. |
-| `FilesView.vue` (standalone page with "Open in X" detour) | **Workpapers → Other** + direct `/files/:id` viewer | Structured files open their own pages directly; freeform files & skill outputs open inline. |
+| `FilesView.vue` and `DocumentsTab.vue` | Shared **Files** browser | The Source documents filter retains the review tools. Working files retains folder management. |
 | `CycleTab.vue` (top-level page) | Sub-tab inside **RCM** (`Matrix` \| `Cycle & Rulesets` \| `Working Papers`) | Aligns with `artifact_kinds.py` (`cycle_ruleset` is a member of `rcm`). |
 | `RegistersTab.vue` + `"Gap assessment"` button in `DocumentsTab.vue` | Individual registers under **Criteria** + `+ New → Checklist / Gap assessment` | Keep a contextual *"Assess regulation"* / *"Create checklist"* action on `regulation` documents in `DocumentsTab.vue`, routing directly to the created register. |
 | `DataTab.vue` + `QueryTab.vue` | Unified **Sources → Data** workspace (`Tables & Profile` \| `Query` \| `Validation`) | Keeps both mounted in one host; removes a standalone top-level route. |
@@ -312,7 +319,8 @@ State icons carry readiness without wordy explanations (`◉` on unread document
   - `data-tests` → `/workspace/:id/testing?tab=data`
   - `doc-tests` → `/workspace/:id/testing?tab=documents`
   - `registers` → `/workspace/:id/registers/:registerId?`
-  - `files` → `/workspace/:id/files/:fileId` (direct file viewer/editor for native files and skill outputs)
+  - `files` → `/workspace/:id/files` with optional `scope=working` and `file=<id>`
+  - `documents` → `/workspace/:id/files?scope=sources` with optional `doc` and `page`. Old `/bench/documents` bookmarks redirect here.
 - **New destination keys:**
   - `skills` → `/workspace/:id/skills/:name?`
   - `setup` → `/workspace/:id/setup` (`?tab=scope|templates|knowledge`)
@@ -353,7 +361,7 @@ Done. All of Phase 1–3 ships behind `aw.shell = binder`; the classic shell is 
 
 In progress. Done so far, all behind `aw.shell = binder`:
 - **The status** (`backend/app/engagement_overview.py`, `GET /engagement/overview`, cached per workspace like the record): what needs a person (the first four queue items, changed records first), then each rail heading in order with a state, terse figures, and for each matrix and register a criteria bar. At most one `next`: unread documents, then untested criteria, then exceptions with no finding, then confirmed findings with no report. With sources in and no workpaper, `fork` is set and nothing is `next`. It reads the stages' readiness through the record's own store (`engagement_record.stage_readiness`), so it costs no second sweep.
-- **The page** (`components/overview/`): `OverviewView.vue` is what `/workspace/:id` shows in binder mode; `OverviewStatus.vue` draws the rows, each joined by id to the rail entry so it opens what the rail opens and offers the rail's `+`; `overviewStatus.ts` is the pure model (Other appended from the rail, the bar's words, suggestions, the collapsed strip).
+- **The page** (`components/overview/`): `OverviewView.vue` is what `/workspace/:id` shows in binder mode; `OverviewStatus.vue` draws the rows, each joined by id to the rail entry so it opens what the rail opens and offers the rail's `+`; `overviewStatus.ts` is the pure model (Working files appended from the rail, the bar's words, suggestions, the collapsed strip).
 - **The docked chat**: `ConsoleThread` under the status, with the drawer's chat switcher. On Overview the header's Assistant toggle and the drawer are not drawn, and arriving with the drawer open closes it. The status collapses to one strip when a message is sent or a run is live; *Show status* opens it again. Suggestions sit above the composer (a new `above-composer` slot) and are sent as messages, so the agent plans the run and asks where it must.
 - **The wide thread**: the transcript is a size container (`thread`), and at 44rem or more every card in it — briefings, context reads, run cards, approvals, questions — spans one reading column, the agent's prose is at reading size, and the drawer's smaller type steps up. Approvals lay their spec fields out side by side and give diffs room. The narrow drawer is untouched; the expanded drawer gets the wide layout too. On Overview the status, the chat's head, the transcript, the suggestions and the composer share one column (`--aw-thread-width`, 52rem).
 - Not done yet: replacing `_SPINE` and the classic record's layouts (the cutover, Phase 4), `WorkspaceProgress.vue` reading the same derivation, the composer's "Looking at: whole engagement", *All runs* and *Brief* in the status head, and the narrow-screen rail and binder crumb carried over from Phase 1.
@@ -374,11 +382,11 @@ Planned:
 ### Phase 4 — Cutover
 - **Parity, as a test:** every destination reachable from the rail, and every action the engagement record offers (per-stage runs and their alternates, run history) available somewhere in the binder shell.
 - Flip the default to `binder`, keeping `classic` as a fallback for one release.
-- Then delete the classic shell in one PR: `SectionSwitcher.vue`, the record's `Chain` / `Files` / `Review` links, the four record layouts (`EngagementRecordTab`, `RecordBoardView`, `RecordPhasesView`, `RecordOverviewView`), `FilesView.vue`, the fixed `_SPINE`, the shell toggle itself, and the shared-page edits deferred above.
+- Then retire the classic shell and its four record layouts, the section switcher, the fixed `_SPINE` and the shell toggle. Keep the shared Files browser.
 
 ---
 
 ## 9. Open Design Decisions
 
 1. **Rail ergonomics with the Assistant open:** Default rail width (~240 px) with auto-collapse to an icon/overlay toggle below ~1280 px (or when both wide data grids and the Assistant sidecar are open simultaneously).
-2. **Scaling many Criteria / Other files:** When an engagement has many matrices, registers, memos, or files under Other, cap expanded lists in the binder rail (e.g., show active/recent items + inline filter) so the rail stays scannable without losing direct access.
+2. **Scaling many criteria and working files:** When an engagement has many matrices, registers, memos, or working files, cap expanded lists in the binder rail (e.g., show active/recent items + inline filter) so the rail stays scannable without losing direct access.

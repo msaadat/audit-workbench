@@ -115,10 +115,7 @@ const routeContext = computed<AssistantUiContext | null>(() => {
         : { surface: 'findings', label: 'Findings' }
     }
     if (section === 'report') return { surface: 'report', label: 'Draft Report', ref: 'report:working' }
-  }
-  if (name === 'workspace-bench') {
-    const section = String(params.section ?? '')
-    if (section === 'documents') {
+    if (section === 'files' && (query.doc || query.scope === 'sources')) {
       const docId = String(query.doc || '').trim()
       if (docId) {
         const doc = documents.value.find(item => item.id === docId)
@@ -126,6 +123,9 @@ const routeContext = computed<AssistantUiContext | null>(() => {
       }
       return { surface: 'documents', label: 'Documents' }
     }
+  }
+  if (name === 'workspace-bench') {
+    const section = String(params.section ?? '')
     if (section === 'tables') return { surface: 'tables', label: 'Tables' }
     if (section === 'query') return { surface: 'query', label: 'Query' }
     if (section === 'analysis') return { surface: 'analysis', label: 'Analysis' }

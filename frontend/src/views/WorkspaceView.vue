@@ -13,6 +13,7 @@ import BinderCreateHost from '../components/shell/BinderCreateHost.vue'
 import BinderNewMenu from '../components/shell/BinderNewMenu.vue'
 import BinderRail from '../components/shell/BinderRail.vue'
 import ImportDialog from '../components/ImportDialog.vue'
+import type { BrowserDrop } from '../composables/useFileDrop'
 import { collectDroppedFiles, dragHasFiles } from '../composables/useFileDrop'
 import { binderCreateKey, createBinderCreate } from '../composables/useBinderCreate'
 import { useEngagementCrumb } from '../composables/useShell'
@@ -45,6 +46,7 @@ const workspace = ref<WorkspaceSummary | null>(null)
 const folderImportOpen = ref(false)
 const importDialogRef = ref<InstanceType<typeof ImportDialog> | null>(null)
 const dropActive = ref(false)
+const browserDrop = ref<BrowserDrop | null>(null)
 let dragDepth = 0
 const phases = ref<EngagementPhase[]>([])
 const sectionById = ref<Record<string, EngagementSection>>({})
@@ -68,6 +70,16 @@ const assistantOpen = computed(() => agent.state.panelMode !== 'closed')
  */
 const onOverview = computed(() => shellLayout.binder.value && route.name === 'workspace')
 watch(onOverview, docked => { if (docked && agent.state.panelMode !== 'closed') agent.setPanelMode('closed') }, { immediate: true })
+// Never open a file link underneath a full-width assistant on a phone.
+const smallScreen = window.matchMedia?.('(max-width: 48rem)')
+function fitFiles() {
+  if (route.params.section !== 'files' || !smallScreen?.matches || route.query.chat || route.query.assistant) return
+  if (agent.state.panelMode !== 'closed') agent.setPanelMode('closed', false)
+}
+watch(() => route.params.section, fitFiles, { immediate: true })
+smallScreen?.addEventListener('change', fitFiles)
+onUnmounted(() => smallScreen?.removeEventListener('change', fitFiles))
+
 const pageCovered = computed(() => !onOverview.value && agent.state.panelMode === 'expanded')
 const assistantAttention = computed(() => {
   if (agent.state.childAttention) return true
@@ -149,6 +161,8 @@ provide(workspaceContextKey, {
   sectionById,
   reload,
   reloadStatus: loadEngagementStatus,
+  browserDrop,
+  importFiles: async files => { await importDialogRef.value?.importFiles(files) },
   // Straight to the system file picker: choosing files is the import, and the
   // dialog appears only once there is progress to show.
   requestImport: () => { importDialogRef.value?.pickFiles() },
@@ -180,10 +194,17 @@ async function onWindowDrop(event: DragEvent) {
   dropActive.value = false
   // The open dialog's own dropzone handles its drops.
   if (folderImportOpen.value) return
-  const files = await collectDroppedFiles(event)
-  if (!files.length) return
-  // Dropping is importing; the dialog opens itself to show progress.
-  void importDialogRef.value?.importFiles(files)
+  const target = browserDrop.value
+  const folder = event.target instanceof Element
+    ? event.target.closest<HTMLElement>('[data-working-folder]')?.dataset.workingFolder : undefined
+  try {
+    const files = await collectDroppedFiles(event)
+    if (!files.length) return
+    if (target) target.receive(files, folder)
+    else void importDialogRef.value?.importFiles(files)
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not read the dropped files', detail: String(error), life: 5000 })
+  }
 }
 
 onMounted(async () => {
@@ -276,8 +297,8 @@ onUnmounted(() => {
     <div v-if="dropActive" class="drop-overlay" aria-hidden="true">
       <div class="drop-overlay-card">
         <i class="aw-icon aw-icon-cloud-upload" />
-        <strong>Drop to import</strong>
-        <span>Files, folders and zip archives import as soon as you drop them.</span>
+        <strong>{{ browserDrop?.label ?? 'Drop to import' }}</strong>
+        <span v-if="!browserDrop">Files, folders and zip archives import as soon as you drop them.</span>
       </div>
     </div>
   </div>

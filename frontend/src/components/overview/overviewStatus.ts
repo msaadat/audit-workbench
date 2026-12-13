@@ -95,9 +95,10 @@ export function overviewSections(payload: OverviewPayload, rail: RailSection[]):
       : isCreatableHeading(row.id) ? row.id
       : null
     const empty = Boolean(row.empty || entry?.empty)
+    const link = entry?.link ?? (row.id === 'documents' ? { destination: 'documents' as const } : null)
     return {
       ...row,
-      link: entry?.link ?? null,
+      link,
       // A `+` where the heading holds nothing and nothing stands in its way.
       create: heading && empty && row.state !== 'waiting' ? heading : null,
       empty,
@@ -106,28 +107,11 @@ export function overviewSections(payload: OverviewPayload, rail: RailSection[]):
     }
   }
 
-  const sections = payload.sections.map(section => ({
+  return payload.sections.map(section => ({
     id: section.id,
     label: section.label,
     rows: section.rows.map(join),
   }))
-  const other = entries.get('other')
-  const workpapers = sections.find(section => section.id === 'workpapers')
-  if (other && workpapers) {
-    const files = other.children?.length ?? 0
-    workpapers.rows.push({
-      id: 'other',
-      label: 'Other',
-      state: null,
-      figures: files ? [plural(files, 'item')] : [],
-      link: other.link,
-      create: other.empty ? 'other' : null,
-      empty: Boolean(other.empty),
-      group: false,
-      children: [],
-    })
-  }
-  return sections
 }
 
 /** The row stated `next`, wherever it sits. */

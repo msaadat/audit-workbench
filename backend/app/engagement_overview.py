@@ -32,6 +32,7 @@ from . import (
     doc_tests,
     engagement_record,
     finding_consolidation,
+    rcm_execution,
     rcm_files,
     requirement_registers,
     sign_off,
@@ -157,16 +158,24 @@ def _overview(workspace: Workspace) -> dict:
     memos = len(analysis_memos.written(workspace))
     analyses = len(workspace.analyses)
 
-    items = criteria.items(workspace)
+    linked = criteria.Tests(workspace)
+    items = criteria.items(workspace, tests=linked)
     criteria_rows = _criteria_rows(workspace, items)
     matrices = [row for row in criteria_rows if row["kind"] == "rcm"]
     registers = [row for row in criteria_rows if row["kind"] == "register"]
 
-    tests = sum(item.result.procedures for item in items)
-    run = sum(item.result.completed for item in items)
-    exceptions = sum(item.result.exceptions for item in items)
+    # Counted from the tests linked to each criterion as they stand, not from
+    # the last roll-up: tests written and run before any roll-up are tests.
+    procedures = [procedure for item in items for procedure in item.procedures]
+    tests = len(procedures)
+    run = sum(1 for procedure in procedures if procedure.status.startswith("completed"))
+    exceptions = sum(
+        rcm_execution.test_exceptions(procedure.kind, linked.records[procedure.ref])
+        for procedure in procedures
+        if procedure.status.startswith("completed")
+    )
     untested = bool(items) and (
-        any(not item.result.procedures for item in items) or run < tests
+        any(not item.procedures for item in items) or run < tests
     )
 
     findings = [item for item in workspace.findings if not finding_consolidation.is_absorbed(item)]

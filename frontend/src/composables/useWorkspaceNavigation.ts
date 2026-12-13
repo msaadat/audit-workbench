@@ -101,12 +101,12 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   report: { surface: 'file', section: 'report', keys: [] },
   // Every file of the engagement in its folder (framework 1g). `file` names
   // the one selected; a file no page shows opens here, in the generic viewer.
-  files: { surface: 'file', section: 'files', keys: ['file'] },
+  files: { surface: 'file', section: 'files', keys: ['scope', 'file', 'doc', 'page', 'edit'] },
   // Everything a person still owes a sign-off, across the six acts. `kind`
   // narrows it to one act.
   review: { surface: 'file', section: 'review', keys: ['kind'] },
-  documents: { surface: 'bench', section: 'documents', keys: ['doc', 'page'] },
-  data: { surface: 'bench', section: 'tables', keys: [] },
+  documents: { surface: 'file', section: 'files', keys: ['doc', 'page'] },
+  data: { surface: 'bench', section: 'tables', keys: ['table'] },
   query: { surface: 'bench', section: 'query', keys: [] },
   // `view` picks Summary vs. Procedures; `filter` and `analysis` are
   // Procedures-only (a triage bucket and the open procedure); `memo` names the
@@ -124,7 +124,7 @@ export const WORKSPACE_DESTINATIONS = Object.keys(DESTINATIONS) as WorkspaceDest
 export const FILE_SECTIONS = [
   'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files', 'review',
 ] as const
-export const BENCH_SECTIONS = ['documents', 'tables', 'query', 'analysis'] as const
+export const BENCH_SECTIONS = ['tables', 'query', 'analysis'] as const
 /** Sections only the binder layout links to, so the section switcher omits them. */
 export const BINDER_SECTIONS = ['start'] as const
 
@@ -223,9 +223,11 @@ export function workspaceRoute(
   const spec = DESTINATIONS[destination]
   const param = spec.param ? String(state[spec.param] ?? '') : ''
   const base = surfacePath(workspaceId, spec.surface, spec.section)
+  const query = ownedQuery(destination, state, param ? spec.param : undefined)
+  if (destination === 'documents') query.scope = 'sources'
   return {
     path: param ? `${base}/${encodeURIComponent(param)}` : base,
-    query: ownedQuery(destination, state, param ? spec.param : undefined),
+    query,
   }
 }
 

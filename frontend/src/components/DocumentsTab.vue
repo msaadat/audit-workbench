@@ -20,6 +20,7 @@ import type { AIActivityEvent, AgentRun, AuditDocument, DocumentAnalysisCitation
 import MarkdownEditor from './MarkdownEditor.vue'
 import MarkdownView from './MarkdownView.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
+import UiFileRow from './ui/UiFileRow.vue'
 import UiFileGrid from './ui/UiFileGrid.vue'
 import UiFileTile from './ui/UiFileTile.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
@@ -39,7 +40,10 @@ import {
 import type { DocumentsFilter } from './documents/documentsStatus'
 import { plural, sentenceCase } from '../format'
 
-const props = defineProps<{ workspace: WorkspaceSummary }>()
+const props = defineProps<{
+  workspace: WorkspaceSummary
+  browser?: { search: string; view: 'grid' | 'list'; scope: string }
+}>()
 const emit = defineEmits<{ changed: []; 'import-requested': [] }>()
 const toast = useToast()
 const confirm = useConfirm()
@@ -54,6 +58,7 @@ const nav = useWorkspaceNav()
  */
 const isPlan = computed(() => props.workspace.kind === 'audit_plan')
 function goToDocuments(state: { doc?: string; page?: number }, mode: 'push' | 'replace' = 'replace') {
+  if (props.browser) return nav[mode]('files', { scope: props.browser.scope, ...state })
   if (!isPlan.value) return nav[mode]('documents', state)
   const query = { ...route.query, doc: state.doc || undefined, page: state.doc && state.page ? String(state.page) : undefined }
   return router[mode]({ query })
@@ -247,7 +252,7 @@ function matchesTypeFilter(doc: AuditDocument, filter: string): boolean {
 }
 const filtered = computed(() => scoped.value.filter(doc => {
   if (!matchesTypeFilter(doc, typeFilter.value)) return false
-  const term = search.value.toLowerCase()
+  const term = (props.browser?.search ?? search.value).trim().toLowerCase()
   return !term || `${doc.title} ${doc.source}`.toLowerCase().includes(term)
 }))
 
@@ -696,7 +701,9 @@ function subgroups(value: string, items: AuditDocument[]) {
   const map = new Map<string, AuditDocument[]>()
   for (const doc of items) {
     const type = String(doc.classification?.document_type || '')
-    map.set(type, [...(map.get(type) || []), doc])
+    const bucket = map.get(type)
+    if (bucket) bucket.push(doc)
+    else map.set(type, [doc])
   }
   return [...map.entries()]
     .map(([type, docs]) => ({
@@ -720,7 +727,9 @@ const groups = computed(() => {
   const map = new Map<string, AuditDocument[]>()
   for (const doc of filtered.value) {
     const value = groupValue(doc)
-    map.set(value, [...(map.get(value) || []), doc])
+    const bucket = map.get(value)
+    if (bucket) bucket.push(doc)
+    else map.set(value, [doc])
   }
   const entries = [...map.entries()].map(([value, items]) => ({
     value,
@@ -879,7 +888,9 @@ function loadRailPrefs() {
 }
 
 function saveRailPrefs() {
-  localStorage.setItem(prefsKey, JSON.stringify({ groupBy: groupBy.value, view: indexView.value, collapsed: [...collapsedGroups.value] }))
+  try {
+    localStorage.setItem(prefsKey, JSON.stringify({ groupBy: groupBy.value, view: indexView.value, collapsed: [...collapsedGroups.value] }))
+  } catch { /* Preferences are optional. */ }
 }
 
 function toggleGroup(key: string) {
@@ -901,8 +912,22 @@ const switcherGroups = computed(() => {
   return [...map.entries()].map(([label, items]) => ({ label, items }))
 })
 
+const inventoryReady = ref(false)
+let inventorySeq = 0
 async function loadDocuments() {
-  const result = await api.get<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`)
+  const seq = ++inventorySeq
+  let result: { items: AuditDocument[] }
+  try {
+    result = await api.get<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`)
+  } catch (error) {
+    if (!disposed && seq === inventorySeq) {
+      inventoryReady.value = true
+      toast.add({ severity: 'error', summary: 'Could not load documents', detail: String(error), life: 5000 })
+    }
+    return
+  }
+  if (disposed || seq !== inventorySeq) return
+  inventoryReady.value = true
   documents.value = result.items
   const requested = String(route.query.doc || '')
   if (requested && result.items.some(doc => doc.id === requested)) {
@@ -913,12 +938,16 @@ async function loadDocuments() {
   await loadVocabulary()
 }
 
+defineExpose({ refresh: loadDocuments })
+
 function closeDocument() {
   selectedId.value = ''
   void goToDocuments({})
 }
 
+let disposed = false
 function scheduleIndexingPoll(delay = 800) {
+  if (disposed) return
   if (indexingTimer !== undefined) window.clearTimeout(indexingTimer)
   indexingTimer = window.setTimeout(() => { void refreshIndexingStatus() }, delay)
 }
@@ -950,6 +979,8 @@ function beginIndexingPolling() {
 async function selectDocument(id: string, page?: number) {
   const fromIndex = !selectedId.value
   if (id !== selectedId.value) {
+    previewPages.value = []
+    activity.value = []
     sourceSearch.value = ''
     sourceResults.value = []
     fullVisualCoverage.value = false
@@ -1310,7 +1341,7 @@ function remove() {
     accept: async () => {
       await api.del(`/api/workspaces/${props.workspace.id}/documents/${doc.id}`)
       await assistantChat.removeDocument(doc.id)
-      selectedId.value = ''; await loadDocuments(); if (selectedId.value) await loadDetail(); emit('changed')
+      closeDocument(); await loadDocuments(); emit('changed')
     },
   })
 }
@@ -1404,12 +1435,17 @@ async function searchPacks() {
   packResults.value = packSearch.value.trim() ? (await api.get<{ items: Array<Record<string, unknown>> }>(`/api/workspaces/${props.workspace.id}/knowledge-packs/search?q=${encodeURIComponent(packSearch.value)}`)).items : []
 }
 
-watch(() => route.query.doc, id => {
+watch([() => route.query.doc, () => route.query.page], ([id, page]) => {
   const nextId = String(id || '')
   if (nextId && nextId !== selectedId.value) void selectDocument(nextId, Number(route.query.page || 1))
   else if (!nextId && selectedId.value) selectedId.value = ''
+  else if (nextId && page) currentPage.value = Number(page) || 1
 })
-watch(currentPage, page => { if (selectedId.value) void goToDocuments({ doc: selectedId.value, page }) })
+watch(currentPage, page => {
+  if (selectedId.value && selectedId.value === route.query.doc && Number(route.query.page) !== page) {
+    void goToDocuments({ doc: selectedId.value, page })
+  }
+})
 watch([groupBy, indexView], saveRailPrefs)
 watch([selected, groupBy], () => {
   const doc = selected.value
@@ -1420,7 +1456,9 @@ watch([selected, groupBy], () => {
 onMounted(async () => {
   loadRailPrefs()
   await loadDocuments()
+  if (disposed) return
   await refreshIndexingStatus()
+  if (disposed) return
   unsubscribeWorkspaceChanged = agent.onWorkspaceInvalidated(() => {
     void loadDocuments().then(() => loadDetail())
     scheduleIndexingPoll(150)
@@ -1428,15 +1466,24 @@ onMounted(async () => {
   if (selectedId.value) await selectDocument(selectedId.value, Number(route.query.page || 1))
 })
 onUnmounted(() => {
+  disposed = true
   if (indexingTimer !== undefined) window.clearTimeout(indexingTimer)
   unsubscribeWorkspaceChanged?.()
 })
 </script>
 
 <template>
-  <section class="documents-tab">
+  <section class="documents-tab" :class="{ embedded: browser && !selected }">
+    <div v-if="browser && route.query.doc && !selected" class="aw-type-meta">
+      <template v-if="inventoryReady">
+        Document unavailable. <Button label="Back to files" text @click="closeDocument" />
+      </template>
+      <template v-else>Loading document…</template>
+    </div>
+    <slot v-else-if="!selected && $slots.inventory" name="inventory" :documents="documents" :ready="inventoryReady" />
+    <template v-else>
     <header v-if="!selected" class="page-head">
-      <h1>Documents</h1>
+      <h1 v-if="!browser">Documents</h1>
       <div v-if="documents.length && !isPlan" class="pipeline" aria-label="Document analysis status">
         <span class="step" data-by="ai">
           <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
@@ -1465,14 +1512,14 @@ onUnmounted(() => {
       >
         <i class="aw-icon aw-icon-spin aw-icon-loader-circle" />Indexing<template v-if="indexingProgress"> {{ indexingProgress }}</template>
       </span>
-      <Button v-if="documents.length" label="Add documents" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="emit('import-requested')" />
+      <Button v-if="documents.length && !browser" label="Add documents" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="emit('import-requested')" />
       <UiOverflowMenu :items="secondaryActions" tooltip="More document actions" />
     </header>
 
     <header v-else class="page-head review-head">
       <button type="button" class="back-to-index" @click="closeDocument">
         <i class="aw-icon aw-icon-arrow-left" aria-hidden="true" />
-        <span>Documents</span>
+        <span>{{ browser ? (browser.scope === 'sources' ? 'Source documents' : 'All files') : 'Documents' }}</span>
       </button>
       <span class="head-sep" aria-hidden="true">/</span>
       <Select
@@ -1526,7 +1573,7 @@ onUnmounted(() => {
     <!-- View 1: Full-width Documents Index -->
     <div v-if="documents.length && !selected" class="documents-index">
       <div class="index-toolbar">
-        <IconField class="index-search">
+        <IconField v-if="!browser" class="index-search">
           <InputIcon class="aw-icon aw-icon-search" />
           <InputText
             v-model="search"
@@ -1536,7 +1583,7 @@ onUnmounted(() => {
           />
         </IconField>
         <Button
-          v-if="search.trim()"
+          v-if="!browser && search.trim()"
           label="Search inside"
           icon="aw-icon aw-icon-search"
           size="small"
@@ -1568,7 +1615,7 @@ onUnmounted(() => {
         <button type="button" class="group-by" @click="cycleGrouping">
           By {{ groupBy }} <i class="aw-icon aw-icon-chevron-down" aria-hidden="true" />
         </button>
-        <UiViewModeToggle v-model="indexView" />
+        <UiViewModeToggle v-if="!browser" v-model="indexView" />
       </div>
 
       <div v-if="searchResults.length" class="index-results">
@@ -1609,7 +1656,7 @@ onUnmounted(() => {
                 {{ sentenceCase(part.label) }}
                 <span class="aw-figure">{{ part.items.length }}</span>
               </p>
-              <UiFileGrid v-if="indexView === 'grid'">
+              <UiFileGrid v-if="(browser?.view ?? indexView) === 'grid'">
                 <UiFileTile
                   v-for="doc in part.items"
                   :key="doc.id"
@@ -1643,24 +1690,19 @@ onUnmounted(() => {
                 </UiFileTile>
               </UiFileGrid>
               <template v-else>
-                <button
+                <UiFileRow
                   v-for="doc in part.items"
                   :key="doc.id"
-                  class="index-row"
+                  :name="doc.source || documentLabel(doc).name"
                   :title="doc.source"
                   @click="selectDocument(doc.id, 1)"
                 >
-                  <FileBadge :file="doc.file" />
-                  <span class="doc-identity">
-                    <span class="doc-name">{{ doc.source || documentLabel(doc).name }}</span>
-                    <span v-if="rowMeta(doc, Boolean(part.label)).length" class="doc-meta">
-                      <template v-for="(item, index) in rowMeta(doc, Boolean(part.label))" :key="item.text">
-                        <span v-if="index" aria-hidden="true"> · </span><span :data-tone="item.tone">{{ item.text }}</span>
-                      </template>
-                    </span>
+                  <template #icon><FileBadge :file="doc.file" /></template>
+                  <span class="aw-figure">{{ doc.pages ? plural(doc.pages, 'page') : '—' }}</span>
+                  <span v-for="item in rowMeta(doc, Boolean(part.label))" :key="item.text" class="doc-meta">
+                    · <span :data-tone="item.tone">{{ item.text }}</span>
                   </span>
-                  <span class="index-pages aw-figure">{{ doc.pages ? plural(doc.pages, 'page') : '—' }}</span>
-                  <span class="index-status">
+                  <template #status>
                     <template v-if="rowTone(doc)">
                       <span class="dot" :data-tone="rowTone(doc)" aria-hidden="true" />
                       <span>{{ rowStatus(doc) }}</span>
@@ -1668,9 +1710,9 @@ onUnmounted(() => {
                     <span v-else-if="isReviewed(doc)" class="status-ok">Reviewed</span>
                     <span v-else-if="needsReview(doc)" class="status-warn">Needs review</span>
                     <span v-else-if="isAnalysed(doc)" class="status-muted">Analysed</span>
-                  </span>
-                  <i class="aw-icon aw-icon-chevron-right index-chev" aria-hidden="true" />
-                </button>
+                    <span v-else-if="browser" class="status-muted">Not analysed</span>
+                  </template>
+                </UiFileRow>
               </template>
             </div>
           </template>
@@ -2278,9 +2320,11 @@ onUnmounted(() => {
         </aside>
       </div>
     </div>
+    <p v-else-if="!inventoryReady" class="aw-type-meta">Loading documents…</p>
     <UiEmptyState v-else icon="aw-icon aw-icon-file-plus" title="Add engagement documents" description="Upload policies, contracts, evidence, and reports.">
       <Button label="Add documents" icon="aw-icon aw-icon-plus" @click="emit('import-requested')" />
     </UiEmptyState>
+    </template>
 
     <Drawer v-model:visible="knowledgeOpen" position="right" header="Methodology knowledge" :style="{ width: 'min(45rem, 96vw)' }">
       <div class="pack-toolbar">
@@ -2318,6 +2362,9 @@ onUnmounted(() => {
 
 <style scoped>
 .documents-tab { display: flex; flex-direction: column; gap: .75rem; height: 100%; min-height: 36rem; min-width: 0; }
+.documents-tab.embedded { height: auto; min-height: 0; }
+.embedded .documents-index { overflow: visible; }
+.embedded .index-toolbar { padding: 0; border: none; background: transparent; }
 .grow { flex: 1; }
 
 /* --- the header: the AI's steps, then yours ------------------------------ */
@@ -2388,21 +2435,9 @@ onUnmounted(() => {
 .index-group { margin-bottom: 0; padding: .25rem .625rem .625rem; }
 .index-type-head { padding: 0 .25rem .25rem; }
 .doc-tile-badge { transform: scale(1.25); }
-.index-row {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) 5.5rem 8.5rem auto;
-  align-items: center; gap: .75rem; width: 100%;
-  padding: .45rem .6rem; border: 1px solid transparent; border-radius: var(--aw-radius-control);
-  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
-}
-.index-row:hover { border-color: var(--aw-border); background: var(--aw-panel); }
-.index-row:hover .doc-name { color: var(--aw-teal-strong); }
-.index-pages { color: var(--aw-muted); font-size: var(--aw-text-xs); text-align: right; white-space: nowrap; }
-.index-status { display: inline-flex; align-items: center; justify-content: flex-end; gap: .35rem; font-size: var(--aw-text-xs); white-space: nowrap; color: var(--aw-ink-soft); }
 .status-ok { color: var(--aw-ok); font-weight: 500; }
 .status-warn { color: var(--aw-warn-ink); font-weight: 600; }
 .status-muted { color: var(--aw-muted); }
-.index-chev { color: var(--aw-border-strong); font-size: var(--aw-text-xs); transition: color 120ms ease, transform 120ms ease; }
-.index-row:hover .index-chev { color: var(--aw-teal); transform: translateX(2px); }
 
 /* --- View 2: Two-column Document Review (Original | Reading) -------------- */
 .document-layout { container: documents / inline-size; flex: 1 1 auto; min-height: 0; display: flex; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); overflow: hidden; }
@@ -2475,7 +2510,6 @@ onUnmounted(() => {
 .dot[data-tone='warn'] { background: var(--aw-warn); }
 .dot[data-tone='bad'] { background: var(--aw-danger); }
 .dot[data-tone='info'] { background: var(--aw-info); }
-.doc-identity { display: grid; min-width: 0; gap: 1px; }
 .doc-name { overflow: hidden; color: var(--aw-ink); font-size: var(--aw-text-sm); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .doc-ref { font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); letter-spacing: -0.01em; }
 .doc-row.active .doc-name { color: var(--aw-teal-strong); font-weight: 600; }

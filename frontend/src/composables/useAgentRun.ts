@@ -705,10 +705,10 @@ export function useAgentRun(workspaceId: string) {
       store.panelAutoOpened = false
       rememberPanelState(workspaceId, next)
     },
-    setPanelMode: (mode: PanelMode) => {
+    setPanelMode: (mode: PanelMode, persist = true) => {
       store.panelMode = affordableMode(mode)
       store.panelAutoOpened = false
-      rememberPanelState(workspaceId, store.panelMode)
+      if (persist) rememberPanelState(workspaceId, store.panelMode)
     },
   }
 }

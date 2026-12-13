@@ -576,7 +576,7 @@ Auditor-defined skills (`skills.py`, `skill_schema.py`) extend the platform with
                           resolved page/passage citations; never reads raw pages)
              |
              v
-  Output filed as Native Free File (Files/Skill outputs/*.json) with coverage & provenance
+  Output filed as Native Free File (Files/Working files/*.json) with coverage & provenance
 
   Agent-Assisted Authoring (S6):
   Agent calls draft_skill (workspace-only draft; refuses overwriting accepted skills)
@@ -670,7 +670,7 @@ The engagement model sits on four coordinated abstractions:
    |- Reporting/                         (observations, consolidations, findings, report draft)
    |- Files/                             (real human-readable native files:
    |   |- Working files/*.md              agent/user Markdown working files
-   |   |- Skill outputs/*.json            skill outputs with coverage & citations
+   |   |- Working files/*.json            JSON uploads and generated results with provenance
    |   |- Analysis/*.md                   multi-scope EDA memos
    |   `- <user subfolders>/              auditor-created folders)
    |- Skills/<name>/                     (workspace skills + .versions/)

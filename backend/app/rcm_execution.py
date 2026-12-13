@@ -867,6 +867,19 @@ def _sync_cycle_observations(
     return len(active_keys)
 
 
+def test_exceptions(kind: str, item: Mapping) -> int:
+    """The exceptions a test's latest result holds, as the roll-up counts them
+    (``_rollup_datatest`` / ``_rollup_doctest``), read without raising or
+    syncing any observation."""
+
+    if kind == "datatest":
+        return int((item.get("last_run") or {}).get("exception_count") or 0)
+    rollup = doc_tests.result_rollup(item)
+    if doc_tests.is_cycle_test(item):
+        return int(rollup["exception_items"])
+    return int(rollup["exceptions"] + rollup["mismatched"])
+
+
 def _rollup_doctest(
     workspace: Workspace, criterion: criteria.Item, item: dict
 ) -> tuple[str, int, int, int, list]:

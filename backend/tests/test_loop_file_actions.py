@@ -201,8 +201,8 @@ def test_a_skill_output_is_not_rewritten_as_text(workspace_with_data):
         assert "not text" in str(error)
     else:  # pragma: no cover
         raise AssertionError("a JSON output was read as a document")
-    # Stored where skill outputs always were.
-    assert record["path"] == "Files/Skill outputs/Answer.json"
+    # Stored alongside notes and uploads.
+    assert record["path"] == "Files/Working files/Answer.json"
 
 
 def test_the_routes_edit_and_sign_off_a_file(workspace_with_data):

@@ -104,7 +104,7 @@ export function createBinderCreate(options: {
         await created({ destination: 'registers', state: { register: register.id } })
       } else {
         const made = await api.uploadOne<{ id: string }>(`${base}/files/upload`, file, { folder: '' })
-        await created({ destination: 'files', state: { file: made.id } })
+        await created({ destination: 'files', state: { scope: 'working', file: made.id } })
       }
     } catch (error) {
       fail('Could not import the file', error)

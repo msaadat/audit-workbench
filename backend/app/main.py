@@ -66,7 +66,7 @@ _READONLY_WORKSPACE_POST = re.compile(
     r"^/api/(?:workspaces|plan)/[^/]+/(?:"
     r"tables/[^/]+/(?:query(?:/export)?|analytics/[^/]+(?:/export)?|validate(?:/(?:detail|export|report))?)"
     r"|analyses/[^/]+/(?:preview|export)"
-    r"|documents/search"
+    r"|(?:documents|files)/search"
     r"|doc-tests/cycle-vouch/candidates"
     r"|doc-tests/prepare-evidence-aware"
     r"|matching/compare"

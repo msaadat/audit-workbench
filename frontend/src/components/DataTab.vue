@@ -36,7 +36,7 @@ import type { TablesFacts, TablesFilter } from './tables/tablesStatus'
  * 80,000,000 against a purchase order of 8,000,000 sat unexamined.
  */
 
-const props = defineProps<{ workspace: WorkspaceSummary }>()
+const props = defineProps<{ workspace: WorkspaceSummary; initialTable?: string }>()
 const emit = defineEmits<{ changed: []; 'import-requested': [] }>()
 
 const toast = useToast()
@@ -49,7 +49,7 @@ const replacing = ref(false)
 const joinOpen = ref(false)
 const search = ref('')
 const statusFilter = ref<TablesFilter[]>([])
-const selected = ref<string | null>(null)
+const selected = ref<string | null>(props.initialTable || null)
 const tab = ref<'profile' | 'preview' | 'validation' | 'relationships'>('profile')
 const expanded = ref<Set<string>>(new Set())
 
@@ -167,6 +167,10 @@ watch(tables, list => {
   void sweep()
   void loadRulesets()
 }, { immediate: true, deep: true })
+
+watch(() => props.initialTable, name => {
+  if (name && tables.value.some(table => table.name === name)) selected.value = name
+})
 
 watch(visible, rows => {
   if (!rows.length || rows.some(table => table.name === selected.value)) return

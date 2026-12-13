@@ -101,7 +101,7 @@ const makeRegister = () => submit(async () => {
 const makeMarkdown = () => submit(async () => {
   const made = await api.post<{ id: string }>(`${base.value}/files`, { title: title.value.trim(), folder: folder.value || undefined })
   props.create.dialog.value = null
-  await props.create.created({ destination: 'files', state: { file: made.id } })
+  await props.create.created({ destination: 'files', state: { scope: 'working', file: made.id, edit: '1' } })
 })
 
 const makeFolder = () => submit(async () => {
@@ -143,7 +143,7 @@ async function started(run: AgentRun, kind: 'assessment' | 'checklist') {
     </template>
   </Dialog>
 
-  <Dialog v-model:visible="markdownOpen" modal header="New Markdown file" :closable="!busy" :style="{ width: 'min(32rem, 96vw)' }">
+  <Dialog v-model:visible="markdownOpen" modal header="New working note" :closable="!busy" :style="{ width: 'min(32rem, 96vw)' }">
     <form class="form" @submit.prevent="makeMarkdown">
       <label class="field"><span class="aw-label">Title</span><InputText v-model="title" autofocus placeholder="Walkthrough notes" /></label>
       <label v-if="folders.length" class="field">
@@ -162,7 +162,7 @@ async function started(run: AgentRun, kind: 'assessment' | 'checklist') {
   <Dialog v-model:visible="folderOpen" modal header="New folder" :closable="!busy" :style="{ width: 'min(28rem, 96vw)' }">
     <form class="form" @submit.prevent="makeFolder">
       <label class="field"><span class="aw-label">Name</span><InputText v-model="title" autofocus placeholder="Interviews" /></label>
-      <p class="aw-type-meta">Directly under Other.</p>
+      <p class="aw-type-meta">In Working files.</p>
       <p v-if="error" class="error">{{ error }}</p>
     </form>
     <template #footer>
