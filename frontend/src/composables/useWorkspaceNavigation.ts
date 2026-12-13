@@ -39,6 +39,8 @@ export type WorkspaceDestination =
   | 'findings'
   | 'report'
   | 'files'
+  | 'skills'
+  | 'setup'
   | 'review'
   | 'documents'
   | 'data'
@@ -102,6 +104,10 @@ const DESTINATIONS: Record<WorkspaceDestination, DestinationSpec> = {
   // Every file of the engagement in its folder (framework 1g). `file` names
   // the one selected; a file no page shows opens here, in the generic viewer.
   files: { surface: 'file', section: 'files', keys: ['scope', 'file', 'doc', 'page', 'edit'] },
+  // Workspace and reusable skills (browse, author, accept, run).
+  skills: { surface: 'file', section: 'skills', keys: ['skill'] },
+  // Engagement-wide configuration: Scope & criteria, Templates, Knowledge packs.
+  setup: { surface: 'file', section: 'setup', keys: ['tab', 'template'] },
   // Everything a person still owes a sign-off, across the six acts. `kind`
   // narrows it to one act.
   review: { surface: 'file', section: 'review', keys: ['kind'] },
@@ -122,7 +128,7 @@ export const WORKSPACE_DESTINATIONS = Object.keys(DESTINATIONS) as WorkspaceDest
 
 /** Sections in rail order, per surface. */
 export const FILE_SECTIONS = [
-  'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files', 'review',
+  'apm', 'cycle', 'coverage', 'registers', 'data-tests', 'doc-tests', 'findings', 'chain', 'report', 'files', 'skills', 'setup', 'review',
 ] as const
 export const BENCH_SECTIONS = ['tables', 'query', 'analysis'] as const
 /** Sections only the binder layout links to, so the section switcher omits them. */
@@ -172,6 +178,8 @@ const DESTINATION_LABEL: Record<WorkspaceDestination, string> = {
   findings: 'Findings',
   report: 'Draft audit report',
   files: 'Files',
+  skills: 'Skills',
+  setup: 'Engagement setup',
   review: 'Review',
   documents: 'Documents',
   data: 'Source tables',

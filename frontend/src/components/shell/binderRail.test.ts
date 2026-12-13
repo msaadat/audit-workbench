@@ -205,5 +205,9 @@ describe('binder rail', () => {
       { label: 'Toolkit & setup' },
       { label: 'Skills' },
     ])
+    expect(binderBreadcrumbs(rail, ['setup'], routeFor)).toEqual([
+      { label: 'Toolkit & setup' },
+      { label: 'Engagement setup' },
+    ])
   })
 })

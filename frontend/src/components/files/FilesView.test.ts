@@ -25,7 +25,10 @@ const tree = { count: 2, folders: [
 async function render(query = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/workspace/:id/files', component: FilesView }],
+    routes: [
+      { path: '/workspace/:id/files', component: FilesView },
+      { path: '/workspace/:id/skills', component: { template: '<div class="skills-route" />' } },
+    ],
   })
   await router.push({ path: '/workspace/demo/files', query })
   const wrapper = mount(FilesView, {
@@ -142,16 +145,14 @@ describe('Files browser', () => {
     wrapper.unmount()
   })
 
-  it('keeps the unified Files heading and scope tabs on source/working views and isolates Skills', async () => {
+  it('keeps the unified Files heading and scope tabs on source/working views and redirects legacy ?scope=skills', async () => {
     const sources = await render({ scope: 'sources' })
     expect(sources.wrapper.get('h1').text()).toBe('Files')
     expect(sources.wrapper.find('.scopes').exists()).toBe(true)
     sources.wrapper.unmount()
 
     const skills = await render({ scope: 'skills' })
-    expect(skills.wrapper.get('h1').text()).toBe('Skills')
-    expect(skills.wrapper.find('.scopes').exists()).toBe(false)
-    expect(skills.wrapper.find('[aria-haspopup="menu"]').exists()).toBe(false)
+    expect(skills.router.currentRoute.value.path).toBe('/workspace/demo/skills')
     skills.wrapper.unmount()
   })
 })

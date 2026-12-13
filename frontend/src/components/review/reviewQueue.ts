@@ -101,7 +101,7 @@ export function pageFor(item: QueueItem): { destination: WorkspaceDestination; s
     case 'file':
       return { destination: 'files', state: { file: item.id } }
     case 'skill':
-      return { destination: 'files', state: { file: `skill.${item.id}` } }
+      return { destination: 'skills', state: { skill: item.id } }
   }
 }
 

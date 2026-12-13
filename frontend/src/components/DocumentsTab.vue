@@ -7,7 +7,6 @@ import { useConfirm } from 'primevue/useconfirm'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
-import Drawer from 'primevue/drawer'
 import IconField from 'primevue/iconfield'
 import InputIcon from 'primevue/inputicon'
 import type { MenuItem } from 'primevue/menuitem'
@@ -16,7 +15,7 @@ import { TERMINAL_STATUSES, useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useSession } from '../composables/useSession'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
-import type { AIActivityEvent, AgentRun, AuditDocument, DocumentAnalysisCitation, DocumentAnalysisDetail, DocumentCategory, DocumentHighlightItem, DocumentHighlightsPayload, DocumentIndexingStatus, DocumentNoteMarker, DocumentPage, DocumentSearchResult, DocumentVocabulary, KnowledgePack, WorkspaceSummary } from '../types'
+import type { AIActivityEvent, AgentRun, AuditDocument, DocumentAnalysisCitation, DocumentAnalysisDetail, DocumentCategory, DocumentHighlightItem, DocumentHighlightsPayload, DocumentIndexingStatus, DocumentNoteMarker, DocumentPage, DocumentSearchResult, DocumentVocabulary, WorkspaceSummary } from '../types'
 import MarkdownEditor from './MarkdownEditor.vue'
 import MarkdownView from './MarkdownView.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
@@ -107,11 +106,6 @@ const docxLoading = ref(false)
 const busy = ref(false)
 const classificationBusy = ref(false)
 const activity = ref<AIActivityEvent[]>([])
-const knowledgeOpen = ref(false)
-const packs = ref<KnowledgePack[]>([])
-const packSearch = ref('')
-const packResults = ref<Array<Record<string, unknown>>>([])
-const packInput = ref<HTMLInputElement | null>(null)
 const analysis = ref<DocumentAnalysisDetail | null>(null)
 const summaryDraft = ref('')
 const notesDraft = ref('')
@@ -844,7 +838,6 @@ const secondaryActions = computed<MenuItem[]>(() => [
     ? [{ label: 'Gap assessment', icon: 'aw-icon aw-icon-list-checks', command: () => void nav.push('registers') }]
     : []),
   { label: 'Reindex search', icon: 'aw-icon aw-icon-refresh-ccw', command: () => void reindexAll() },
-  { label: 'Methodology knowledge', icon: 'aw-icon aw-icon-book-open', command: () => void openKnowledge() },
   // Server-wide assistant configuration, so an administrator's to set. A
   // non-admin still needs to know whether it is available, which the label says.
   {
@@ -1423,17 +1416,6 @@ watch(hasRecords, has => { if (!has && sourceView.value === 'fields') sourceView
  * someone has retitled the document to something genuinely different.
  */
 
-
-async function loadPacks() { packs.value = (await api.get<{ items: KnowledgePack[] }>(`/api/workspaces/${props.workspace.id}/knowledge-packs`)).items }
-async function openKnowledge() { await loadPacks(); knowledgeOpen.value = true }
-async function uploadPack(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]; if (!file) return
-  await api.uploadOne(`/api/workspaces/${props.workspace.id}/knowledge-packs`, file, { name: file.name.replace(/\.[^.]+$/, ''), scope: 'workspace' })
-  await loadPacks(); if (packInput.value) packInput.value.value = ''
-}
-async function searchPacks() {
-  packResults.value = packSearch.value.trim() ? (await api.get<{ items: Array<Record<string, unknown>> }>(`/api/workspaces/${props.workspace.id}/knowledge-packs/search?q=${encodeURIComponent(packSearch.value)}`)).items : []
-}
 
 watch([() => route.query.doc, () => route.query.page], ([id, page]) => {
   const nextId = String(id || '')
@@ -2325,26 +2307,6 @@ onUnmounted(() => {
       <Button label="Add documents" icon="aw-icon aw-icon-plus" @click="emit('import-requested')" />
     </UiEmptyState>
     </template>
-
-    <Drawer v-model:visible="knowledgeOpen" position="right" header="Methodology knowledge" :style="{ width: 'min(45rem, 96vw)' }">
-      <div class="pack-toolbar">
-        <input ref="packInput" type="file" hidden accept=".md,.markdown,.txt" @change="uploadPack" />
-        <Button label="Add Markdown pack" icon="aw-icon aw-icon-plus" size="small" @click="packInput?.click()" />
-        <InputText v-model="packSearch" size="small" placeholder="Search methodology…" @keyup.enter="searchPacks" />
-        <Button label="Search" size="small" severity="secondary" outlined @click="searchPacks" />
-      </div>
-      <div class="pack-list">
-        <article v-for="pack in packs" :key="`${pack.scope}:${pack.id}`">
-          <strong>{{ pack.name }}</strong>
-          <span class="pack-scope">{{ pack.scope }}</span>
-          <p>Version {{ pack.version }} · updated {{ pack.updated }}</p>
-        </article>
-      </div>
-      <div v-if="packResults.length" class="search-results">
-        <h4 class="aw-label">Cited sections</h4>
-        <article v-for="(result, index) in packResults" :key="index"><strong>{{ result.citation }}</strong><p>{{ result.excerpt }}</p></article>
-      </div>
-    </Drawer>
 
     <VisionSettingsDrawer
       v-model:visible="visionSettingsOpen"

@@ -368,13 +368,15 @@ Done. All behind `aw.shell = binder`:
 - Deferred to Phase 4 cutover: retiring `_SPINE` in `engagement_record.py` and deleting the four classic record layouts (`EngagementRecordTab`, `RecordBoardView`, `RecordPhasesView`, `RecordOverviewView`).
 
 ### Phase 3 — Surface Consolidation & Local Staleness
-- Fold `CycleTab.vue` into RCM as per-matrix tabs (`Matrix` | `Cycle & Rulesets` | `Working Papers`).
-- Merge `QueryTab.vue` into `DataTab.vue` (`Sources → Data` workspace).
-- Combine `DataTestsTab.vue` and `DocTestsTab.vue` under one `Testing` workspace.
-- Lift `SkillPanel.vue` into a dedicated `Skills` view under Toolkit.
-- Build `Engagement Setup` (`Scope & Criteria` | `Templates` for all 8 `TEMPLATE_NAMES` | `Knowledge Packs`) and remove the buried controls from `DocumentsTab.vue` and `RegistersTab.vue`.
-- Convert `ChainView.vue` into a contextual traceability view launched from rows, findings, and report citations.
-- Surface local staleness banners and `"Make current"` (`/engagement/current`) directly on affected workpaper pages (e.g., Main RCM, Draft Report), extending `engagement_files.currency()` with moved-parent labels and native-file support as needed.
+- **Done — Toolkit & Setup (`Skills` + `Engagement Setup`):**
+  - Lifted `SkillPanel.vue` out of `FilesView.vue` into its own `/workspace/:id/skills` route (`components/skills/SkillsView.vue`) with search, creation, acceptance, run, and delete flows, linked from `Toolkit & setup → Skills`, `+ New → Run <skill>`, and the review queue; legacy `/files?scope=skills` links redirect cleanly to `/skills`.
+  - Built `/workspace/:id/setup` (`components/setup/EngagementSetupView.vue`) under `Toolkit & setup → Engagement setup` with `Scope & criteria` (engagement brief + `CriteriaSources`), `Templates` (all 8 `TEMPLATE_NAMES`), and `Knowledge packs` (upload, search, inspect/edit, delete). Removed the buried `CriteriaSources` panel from `RegistersTab.vue`, removed the buried `Methodology knowledge` overflow drawer from `DocumentsTab.vue`, and replaced the 3 duplicate inline template drawers in `ApmView.vue`, `FindingsTab.vue`, and `ReportView.vue` with *"Edit template"* deep links to `setup?tab=templates&template=...`.
+- **Remaining:**
+  - Fold `CycleTab.vue` into RCM as per-matrix tabs (`Matrix` | `Cycle & Rulesets` | `Working Papers`).
+  - Merge `QueryTab.vue` into `DataTab.vue` (`Sources → Data` workspace).
+  - Combine `DataTestsTab.vue` and `DocTestsTab.vue` under one `Testing` workspace.
+  - Convert `ChainView.vue` into a contextual traceability view launched from rows, findings, and report citations.
+  - Surface local staleness banners and `"Make current"` (`/engagement/current`) directly on affected workpaper pages (e.g., Main RCM, Draft Report), extending `engagement_files.currency()` with moved-parent labels and native-file support as needed.
 
 ### Phase 4 — Cutover
 

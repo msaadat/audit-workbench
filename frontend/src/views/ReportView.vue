@@ -2,8 +2,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
-import Drawer from 'primevue/drawer'
-import Textarea from 'primevue/textarea'
 
 import { api, ApiError } from '../api'
 import { plural } from '../format'
@@ -11,7 +9,7 @@ import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type {
-  AuditFinding, AuditReport, FindingsPayload, MarkdownTemplate,
+  AuditFinding, AuditReport, FindingsPayload,
   ReportContext, ReportQualityIssue, WorkspaceSummary,
 } from '../types'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
@@ -55,8 +53,6 @@ const context = ref<ReportContext | null>(null)
 const findings = ref<AuditFinding[]>([])
 const busy = ref(false)
 const editing = ref(false)
-const templateOpen = ref(false)
-const template = ref<MarkdownTemplate | null>(null)
 /** Set when a regeneration came back with a draft that would overwrite an edit. */
 const reconcile = ref<{ current: string; generated: string } | null>(null)
 /**
@@ -258,16 +254,8 @@ async function copy() {
   toast.add({ severity: 'success', summary: 'Markdown copied', life: 1600 })
 }
 
-async function openTemplate() {
-  try { template.value = await api.get(`/api/workspaces/${props.workspace.id}/templates/report`); templateOpen.value = true }
-  catch (error) { fail('Could not load the report template', error) }
-}
-async function saveTemplate(reset = false) {
-  if (!template.value) return
-  try {
-    template.value = await api.put(`/api/workspaces/${props.workspace.id}/templates/report`, reset ? { reset: true } : { markdown: template.value.markdown })
-    toast.add({ severity: 'success', summary: reset ? 'Default report template restored' : 'Report template saved', life: 1800 })
-  } catch (error) { fail('Could not save the report template', error) }
+function openTemplate() {
+  void nav.push('setup', { tab: 'templates', template: 'report' })
 }
 
 function openRef(ref: string) {
@@ -665,15 +653,6 @@ function runStrip(issue: ReportQualityIssue) {
         </template>
       </UiDocumentPage>
     </template>
-
-    <Drawer v-model:visible="templateOpen" position="right" header="Report template" :style="{ width: 'min(45rem, 96vw)' }">
-      <p class="template-note">Controls report structure and section instructions.</p>
-      <Textarea v-if="template" v-model="template.markdown" rows="24" spellcheck="false" class="template-editor" />
-      <div class="template-foot">
-        <Button label="Restore default" severity="secondary" text size="small" @click="saveTemplate(true)" />
-        <Button label="Save override" icon="aw-icon aw-icon-save" size="small" @click="saveTemplate(false)" />
-      </div>
-    </Drawer>
   </div>
 </template>
 

@@ -226,7 +226,7 @@ export function newMenu(facts: CreateFacts): NewMenuGroup[] {
           id: `skill:${skill.id}`,
           label: `Run ${skill.title}`,
           icon: 'aw-icon aw-icon-wand-sparkles',
-          action: { kind: 'navigate', link: { destination: 'files', state: { file: skill.id } } } as CreateAction,
+          action: { kind: 'navigate', link: { destination: 'skills', state: { skill: skill.id.replace(/^skill\./, '') } } } as CreateAction,
         })),
       ],
     },

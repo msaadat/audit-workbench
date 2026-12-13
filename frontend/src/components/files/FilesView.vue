@@ -25,10 +25,9 @@ import MarkdownView from '../MarkdownView.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
 import UiViewModeToggle from '../ui/UiViewModeToggle.vue'
 import FileTreeFolder from './FileTreeFolder.vue'
-import SkillPanel from './SkillPanel.vue'
 import {
   filesIn, childPath, fileIcon, filterFolder, findFile, folderOf, folderPaths, isFreeFile,
-  renamedPath, signOffFor, skillName, viewerFor,
+  renamedPath, signOffFor, viewerFor,
 } from './fileTree'
 import type { FileFolder, FileNode, FileTree, FolderAction } from './fileTree'
 
@@ -60,8 +59,12 @@ const viewPrefsKey = computed(() => `aw-files-view:${props.workspace.id}`)
 const selected = computed(() => findFile(tree.value, selectedId.value))
 const scope = computed(() => {
   const value = route.query.scope
-  return value === 'working' || value === 'sources' || value === 'skills' ? value : ''
+  return value === 'working' || value === 'sources' ? value : ''
 })
+// Legacy `/files?scope=skills` bookmarks now open the dedicated Skills view.
+watch(() => route.query.scope, value => {
+  if (value === 'skills') void nav.replace('skills', {})
+}, { immediate: true })
 const sourceOpen = computed(() => Boolean(route.query.doc))
 const browsing = computed(() => !sourceOpen.value && !selectedId.value)
 const workingRoot = computed(() => tree.value?.folders.find(folder => folder.id === 'files'))
@@ -73,21 +76,15 @@ const scopes = computed(() => {
     { key: '', label: 'All', count },
     { key: 'sources', label: 'Source documents', count: sources && filesIn(sources).filter(item => item.kind === 'document').length },
     { key: 'working', label: 'Working files', count: workingRoot.value?.count },
-    ...(scope.value === 'skills' ? [{ key: 'skills', label: 'Skills', count: tree.value?.folders.find(folder => folder.id === 'skills')?.count }] : []),
   ]
 })
 const folders = computed(() => {
-  const roots = scope.value === 'skills'
-    ? tree.value?.folders.filter(folder => folder.id === 'skills')
-    : workingRoot.value?.folders
-  return (roots ?? []).map(folder => filterFolder(folder, search.value))
+  return (workingRoot.value?.folders ?? []).map(folder => filterFolder(folder, search.value))
     .filter(folder => !search.value.trim() || filesIn(folder).length)
 })
 const documentsTab = ref<InstanceType<typeof DocumentsTab> | null>(null)
 const viewer = computed(() => (selected.value ? viewerFor(selected.value) : null))
 const signOff = computed(() => (selected.value ? signOffFor(selected.value) : null))
-const skill = computed(() => skillName(selected.value))
-const skillsOnly = computed(() => scope.value === 'skills')
 const addMenu = ref<InstanceType<typeof Menu> | null>(null)
 const additions = computed<MenuItem[]>(() => [
   { label: 'Import source documents', icon: 'aw-icon aw-icon-cloud-upload', command: () => shell?.requestImport() },
@@ -134,7 +131,7 @@ async function loadDetail(preserve = false) {
     detail.value = null
     detailLoading.value = false
   }
-  if (!node || skillName(node)) {
+  if (!node) {
     detail.value = null
     detailLoading.value = false
     detailInFlight = ''
@@ -182,13 +179,6 @@ function select(node: FileNode) {
 
 function closeFile() {
   void nav.replace('files', { scope: scope.value })
-}
-
-/** A skill saved or accepted: its state in the tree moved, and a renamed one moved with it. */
-async function skillChanged(name: string) {
-  await load()
-  emit('changed')
-  if (name !== skill.value) void nav.replace('files', { scope: scope.value, file: `skill.${name}` })
 }
 
 onMounted(() => {
@@ -388,7 +378,7 @@ async function applyDrop(batch: ReturnType<typeof splitDrop>, asWorking: boolean
 }
 
 watchEffect(cleanup => {
-  if (!shell?.browserDrop || !browsing.value || scope.value === 'skills') return
+  if (!shell?.browserDrop || !browsing.value) return
   const current = scope.value
   const target = {
     label: current === 'working' ? 'Upload working files · Markdown, text or JSON'
@@ -490,15 +480,13 @@ function when(value: string | null | undefined): string {
 <template>
   <section class="files" :class="{ 'files--reading': sourceOpen }">
     <header v-show="browsing" class="page-head">
-      <h1>{{ skillsOnly ? 'Skills' : 'Files' }}</h1>
+      <h1>Files</h1>
       <FileSearch v-model="search" :scope="scope" :base="base" @document="openDocument" @file="openFile" />
       <UiViewModeToggle v-model="viewMode" />
       <Button icon="aw-icon aw-icon-refresh-cw" size="small" text severity="secondary" aria-label="Refresh files" :loading="loading" @click="load(); documentsTab?.refresh()" />
-      <template v-if="!skillsOnly">
-        <Button label="Add" icon="aw-icon aw-icon-plus" size="small" aria-haspopup="menu" :loading="busy" @click="addMenu?.toggle($event)" />
-        <Menu ref="addMenu" :model="additions" popup />
-      </template>
-      <nav v-if="!skillsOnly" class="scopes" aria-label="File filters">
+      <Button label="Add" icon="aw-icon aw-icon-plus" size="small" aria-haspopup="menu" :loading="busy" @click="addMenu?.toggle($event)" />
+      <Menu ref="addMenu" :model="additions" popup />
+      <nav class="scopes" aria-label="File filters">
         <button v-for="item in scopes" :key="item.key" type="button" :aria-pressed="scope === item.key" @click="nav.push('files', { scope: item.key })">
           {{ item.label }} <span v-if="item.count != null" class="aw-figure">{{ item.count }}</span>
         </button>
@@ -564,7 +552,7 @@ function when(value: string | null | undefined): string {
 
         <div v-if="signOff" class="sign-off" :data-state="selected.sign_off">
           <UiStateIcon :state="signOff.state" :label="signOff.label" show-label />
-          <span v-if="selected.mode !== 'native' && !skill && selected.sign_off !== 'signed'" class="aw-type-meta">
+          <span v-if="selected.mode !== 'native' && selected.sign_off !== 'signed'" class="aw-type-meta">
             <template v-if="counts">{{ counts }}. </template>{{ selected.grain === 'bundle' ? 'Signed off record by record on its page.' : 'Signed off on its page.' }}
           </span>
           <span class="grow" />
@@ -620,12 +608,11 @@ function when(value: string | null | undefined): string {
           />
         </div>
 
-        <SkillPanel v-if="skill" :workspace-id="workspace.id" :name="skill" @changed="skillChanged" />
-
         <!-- The generic viewer: what the file holds, for a file no page shows. -->
-        <template v-else>
-          <div v-if="detailLoading" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
-          <template v-else-if="detail">
+        <template v-if="detailLoading">
+          <div class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
+        </template>
+        <template v-else-if="detail">
             <p v-if="incomplete" class="note">
               Partial coverage — see details below.
             </p>
@@ -655,7 +642,6 @@ function when(value: string | null | undefined): string {
             </template>
             <p v-else class="aw-type-meta">Nothing to show for this file.</p>
           </template>
-        </template>
     </div>
 
     <div v-else-if="!loading && !selected" class="aw-type-meta">

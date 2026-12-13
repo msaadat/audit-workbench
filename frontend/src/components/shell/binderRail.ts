@@ -311,9 +311,10 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
     id: 'toolkit',
     label: 'Toolkit & setup',
     entries: [
-      heading('skills', 'Skills', 'aw-icon aw-icon-wand-sparkles', { destination: 'files', state: { scope: 'skills' } }, {
+      heading('skills', 'Skills', 'aw-icon aw-icon-wand-sparkles', { destination: 'skills' }, {
         count: skills.length || null,
       }),
+      heading('setup', 'Engagement setup', 'aw-icon aw-icon-sliders-horizontal', { destination: 'setup' }),
     ],
   }
 

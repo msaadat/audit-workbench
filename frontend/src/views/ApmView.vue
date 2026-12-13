@@ -3,8 +3,6 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
-import Drawer from 'primevue/drawer'
-import Textarea from 'primevue/textarea'
 
 import { api, ApiError } from '../api'
 import { plural, sentenceCase } from '../format'
@@ -13,7 +11,7 @@ import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type {
   AnalysisDetail, AnalysisExceptions, ArtifactProvenance, AuditDocument, FramePayload,
-  MarkdownTemplate, PlanningPayload, SavedAnalysis, WorkspaceSummary,
+  PlanningPayload, SavedAnalysis, WorkspaceSummary,
 } from '../types'
 import type { RiskExtractStatus } from '../planTypes'
 import { classificationTone, foundSummary } from '../components/analysis/analysisStatus'
@@ -63,8 +61,6 @@ const saving = ref(false)
 const exporting = ref(false)
 const importing = ref(false)
 const editing = ref(false)
-const templateOpen = ref(false)
-const template = ref<MarkdownTemplate | null>(null)
 const importInput = ref<HTMLInputElement>()
 
 const planning = computed(() => data.value?.planning ?? null)
@@ -304,16 +300,8 @@ async function copy() {
   toast.add({ severity: 'success', summary: 'Markdown copied', life: 1600 })
 }
 
-async function openTemplate() {
-  try { template.value = await api.get(`/api/workspaces/${props.workspace.id}/templates/apm`); templateOpen.value = true }
-  catch (error) { fail('Could not load the APM template', error) }
-}
-async function saveTemplate(reset = false) {
-  if (!template.value) return
-  try {
-    template.value = await api.put(`/api/workspaces/${props.workspace.id}/templates/apm`, reset ? { reset: true } : { markdown: template.value.markdown })
-    toast.add({ severity: 'success', summary: reset ? 'Default APM template restored' : 'APM template saved', life: 1800 })
-  } catch (error) { fail('Could not save the APM template', error) }
+function openTemplate() {
+  void nav.push('setup', { tab: 'templates', template: 'apm' })
 }
 
 function startApm() {
@@ -661,15 +649,6 @@ const exportItems = computed(() => [
         </template>
       </UiDocumentPage>
     </template>
-
-    <Drawer v-model:visible="templateOpen" position="right" header="APM template" :style="{ width: 'min(45rem, 96vw)' }">
-      <p class="template-note">Workspace override · placeholders use <code v-pre>{{name}}</code>.</p>
-      <Textarea v-if="template" v-model="template.markdown" rows="24" spellcheck="false" class="template-editor" />
-      <div class="template-foot">
-        <Button label="Restore default" severity="secondary" text size="small" @click="saveTemplate(true)" />
-        <Button label="Save override" icon="aw-icon aw-icon-save" size="small" @click="saveTemplate(false)" />
-      </div>
-    </Drawer>
   </div>
 </template>
 

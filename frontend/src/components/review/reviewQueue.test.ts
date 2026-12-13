@@ -17,7 +17,7 @@ describe('the review queue', () => {
     expect(pageFor(item({ kind: 'finding', id: 'F-1' }))).toEqual({ destination: 'findings', state: { finding: 'F-1' } })
     expect(pageFor(item({ kind: 'document_analysis', id: 'D1' }))).toEqual({ destination: 'documents', state: { doc: 'D1' } })
     expect(pageFor(item({ kind: 'file', id: 'FILE-1' }))).toEqual({ destination: 'files', state: { file: 'FILE-1' } })
-    expect(pageFor(item({ kind: 'skill', id: 'row-count' }))).toEqual({ destination: 'files', state: { file: 'skill.row-count' } })
+    expect(pageFor(item({ kind: 'skill', id: 'row-count' }))).toEqual({ destination: 'skills', state: { skill: 'row-count' } })
     expect(pageFor(item({ kind: 'cycle_ruleset', id: 'R1' }))).toEqual({ destination: 'cycle', state: {} })
   })
 

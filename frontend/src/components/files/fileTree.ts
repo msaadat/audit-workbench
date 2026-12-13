@@ -113,6 +113,7 @@ function instance(node: FileNode): string {
 export function viewerFor(
   node: FileNode,
 ): { destination: WorkspaceDestination; state: Record<string, string> } | null {
+  if (node.kind === 'skill') return { destination: 'skills', state: { skill: instance(node) } }
   if (!node.viewer || !isDestination(node.viewer)) return null
   const destination = node.viewer
   if (node.kind === 'document') return { destination, state: { doc: instance(node) } }

@@ -17,6 +17,8 @@ const FindingsTab = defineAsyncComponent(() => import('../components/FindingsTab
 const RegistersTab = defineAsyncComponent(() => import('../components/registers/RegistersTab.vue'))
 const ReportView = defineAsyncComponent(() => import('./ReportView.vue'))
 const FilesView = defineAsyncComponent(() => import('../components/files/FilesView.vue'))
+const SkillsView = defineAsyncComponent(() => import('../components/skills/SkillsView.vue'))
+const EngagementSetupView = defineAsyncComponent(() => import('../components/setup/EngagementSetupView.vue'))
 const ReviewQueue = defineAsyncComponent(() => import('../components/review/ReviewQueue.vue'))
 const BinderStart = defineAsyncComponent(() => import('../components/shell/BinderStart.vue'))
 
@@ -69,7 +71,6 @@ const title = computed(() => {
   // An empty heading's page is named for the heading it starts.
   const heading = String(route.query.heading ?? '')
   if (section.value === 'start' && isCreatableHeading(heading)) return HEADING_COPY[heading].label
-  if (section.value === 'files' && route.query.scope === 'skills') return 'Skills'
   return sectionLabel('file', section.value)
 })
 
@@ -89,6 +90,8 @@ useTrail(() => [{ label: title.value }])
       <ChainView v-else-if="section === 'chain'" :workspace="workspace" />
       <ReportView v-else-if="section === 'report'" :workspace="workspace" @changed="reloadStatus" />
       <FilesView v-else-if="section === 'files'" :workspace="workspace" @changed="reload" />
+      <SkillsView v-else-if="section === 'skills'" :workspace="workspace" @changed="reload" />
+      <EngagementSetupView v-else-if="section === 'setup'" :workspace="workspace" @changed="reload" />
       <ReviewQueue v-else-if="section === 'review'" :workspace="workspace" @changed="reloadStatus" />
       <BinderStart v-else-if="section === 'start'" :workspace="workspace" />
     </div>

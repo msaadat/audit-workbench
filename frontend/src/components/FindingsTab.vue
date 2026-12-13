@@ -57,8 +57,6 @@ const anchor = ref<EvidenceRef | null>(null)
 const anchorOpen = ref(false)
 const search = ref('')
 const statusFilter = ref<FindingsFilter[]>([])
-const template = ref<{ markdown: string; source: string } | null>(null)
-const templateOpen = ref(false)
 /** The finding header (title & severity) is read-first; editing opens on ask. */
 const editingHeader = ref(false)
 /** The narrative is a document until somebody says otherwise. */
@@ -532,17 +530,8 @@ async function draftFromRcm() {
   finally { generatingFindings.value = false }
 }
 
-async function openTemplate() {
-  try { template.value = await api.get(`/api/workspaces/${props.workspace.id}/templates/finding`); templateOpen.value = true }
-  catch (error) { fail('Could not load the finding template', error) }
-}
-async function saveTemplate(reset = false) {
-  if (!template.value) return
-  try {
-    template.value = await api.put(`/api/workspaces/${props.workspace.id}/templates/finding`, reset ? { reset: true } : { markdown: template.value.markdown })
-    await reload(selectedId.value ?? undefined)
-    toast.add({ severity: 'success', summary: reset ? 'Default finding template restored' : 'Finding template saved', life: 1800 })
-  } catch (error) { fail('Could not save the finding template', error) }
+function openTemplate() {
+  void nav.push('setup', { tab: 'templates', template: 'finding' })
 }
 
 function copyMarkdown() {
@@ -1099,23 +1088,6 @@ const staleSentence = computed(() => {
         @consolidate="consolidateSelected"
         @closeManual="manualConsolidation = false; if (!undecidedConsolidations.length) consolidationOpen = false"
       />
-    </Drawer>
-    <Drawer
-      v-model:visible="templateOpen"
-      position="right"
-      header="Finding template"
-      :style="{ width: 'min(45rem, 96vw)' }"
-    >
-      <p class="template-note">
-        The <code>##</code> headings below are the sections every finding must complete before it can
-        be confirmed for formal reporting. Comments are guidance for the auditor and the agent, and
-        never appear in a finding or the report.
-      </p>
-      <Textarea v-if="template" v-model="template.markdown" rows="24" spellcheck="false" class="template-editor" />
-      <div class="template-foot">
-        <Button label="Restore default" severity="secondary" text size="small" @click="saveTemplate(true)" />
-        <Button label="Save override" icon="aw-icon aw-icon-save" size="small" @click="saveTemplate(false)" />
-      </div>
     </Drawer>
   </div>
 </template>

@@ -31,7 +31,7 @@ onUnmounted(clear)
 
 async function search() {
   const query = term.value.trim()
-  if (!query || busy.value || props.scope === 'skills') return
+  if (!query || busy.value) return
   clear()
   busy.value = true
   request = new AbortController()
@@ -58,7 +58,6 @@ async function search() {
 const placeholder = computed(() => (
   props.scope === 'sources' ? 'Search documents'
     : props.scope === 'working' ? 'Search working files'
-    : props.scope === 'skills' ? 'Search skills'
     : 'Search file names'
 ))
 </script>
@@ -66,7 +65,7 @@ const placeholder = computed(() => (
 <template>
   <form class="search" role="search" @submit.prevent="search">
     <InputText v-model="term" type="search" size="small" :placeholder="placeholder" :aria-label="placeholder" maxlength="256" />
-    <Button v-if="term.trim() && scope !== 'skills'" type="submit" label="Search inside" icon="aw-icon aw-icon-search" severity="secondary" outlined size="small" :loading="busy" />
+    <Button v-if="term.trim()" type="submit" label="Search inside" icon="aw-icon aw-icon-search" severity="secondary" outlined size="small" :loading="busy" />
   </form>
   <div v-if="searched" class="matches" aria-live="polite">
     <div class="summary">

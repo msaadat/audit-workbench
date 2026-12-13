@@ -39,6 +39,8 @@ const stubs = {
   RegistersTab: { template: '<div class="stub-registers" />' },
   ReportView: { template: '<div class="stub-report" />' },
   FilesView: { template: '<div class="stub-files" />' },
+  SkillsView: { template: '<div class="stub-skills" />' },
+  EngagementSetupView: { template: '<div class="stub-setup" />' },
   BinderStart: { template: '<div class="stub-start" />' },
 }
 
@@ -73,6 +75,8 @@ describe('AuditFileView', () => {
     ['findings', '.stub-findings'],
     ['chain', '.stub-chain'],
     ['report', '.stub-report'],
+    ['skills', '.stub-skills'],
+    ['setup', '.stub-setup'],
   ])('renders %s, which a record door or the chain link opens', (section, selector) => {
     const wrapper = render(section)
     expect(wrapper.find(selector).exists()).toBe(true)
@@ -108,6 +112,8 @@ describe('AuditFileView', () => {
     ['findings', 'Findings'],
     ['chain', 'Chain'],
     ['report', 'Draft audit report'],
+    ['skills', 'Skills'],
+    ['setup', 'Engagement setup'],
   ])('names %s in the shell trail', (section, label) => {
     const wrapper = render(section)
 
@@ -135,12 +141,7 @@ describe('AuditFileView', () => {
     delete query.heading
   })
 
-  it('names the Skills scope as Skills in the shell trail and Files otherwise', () => {
-    query.scope = 'skills'
-    const skills = render('files')
-    expect(useShell().trail.value).toEqual([{ label: 'Skills' }])
-    skills.unmount()
-
+  it('names Files in the shell trail regardless of file scope', () => {
     query.scope = 'sources'
     const files = render('files')
     expect(useShell().trail.value).toEqual([{ label: 'Files' }])
