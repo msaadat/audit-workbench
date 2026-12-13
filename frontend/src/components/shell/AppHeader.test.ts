@@ -51,7 +51,7 @@ function kebabLabels(wrapper: ReturnType<typeof render>): string[] {
 
 afterEach(() => {
   resetShell()
-  useShellLayout().setLayout('classic')
+  useShellLayout().closeRailOverlay()
   session.state.user = null
   session.state.singleUser = true
   routeState.path = '/'
@@ -131,81 +131,10 @@ describe('AppHeader', () => {
     expect(kebabLabels(render())).toContain('Theme · System')
   })
 
-  /**
-   * The rails that used to list a surface's sections beside it went with the
-   * rails. This is the control that replaced them: one menu, on every page,
-   * naming every view in the engagement.
-   */
-  it('lists every view in the engagement, grouped as the record groups them', async () => {
+  it('draws binder hierarchical crumbs and the narrow-screen rail toggle inside an engagement', async () => {
     const wrapper = render()
-    useShell().setEngagement({ id: 'ws-1', name: 'Procurement' })
-    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.app-shell__rail-toggle').exists()).toBe(false)
 
-    await wrapper.find('.app-shell__switch').trigger('click')
-
-    const names = wrapper.findAll('.switcher__name').map(node => node.text())
-    expect(names).toEqual([
-      'Engagement record',
-      'Audit planning memorandum', 'Cycle design', 'Risk and control matrix', 'Requirement registers',
-      'Data tests', 'Document tests', 'Findings', 'Chain', 'Draft audit report', 'Files', 'Review',
-      'Source tables', 'Query', 'Analysis',
-    ])
-  })
-
-  it('links each view at its own path', async () => {
-    const wrapper = render()
-    useShell().setEngagement({ id: 'ws-1', name: 'Procurement' })
-    await wrapper.vm.$nextTick()
-    await wrapper.find('.app-shell__switch').trigger('click')
-
-    const hrefs = wrapper.findAll('.switcher__row').map(node => node.attributes('href'))
-    expect(hrefs[0]).toBe('/workspace/ws-1')
-    expect(hrefs).toContain('/workspace/ws-1/coverage')
-    expect(hrefs).toContain('/workspace/ws-1/bench/analysis')
-  })
-
-  /**
-   * A row page lives under the matrix's own section, so the matrix is what it
-   * marks — the same thing its trail names.
-   */
-  it('marks the view you are on, including from one of its rows', async () => {
-    routeState.path = '/workspace/ws-1/coverage/RCM-A'
-    const wrapper = render()
-    useShell().setEngagement({ id: 'ws-1', name: 'Procurement' })
-    await wrapper.vm.$nextTick()
-    await wrapper.find('.app-shell__switch').trigger('click')
-
-    const current = wrapper.findAll('.switcher__row--current')
-    expect(current).toHaveLength(1)
-    expect(current[0].text()).toBe('Risk and control matrix')
-  })
-
-  it('does not mark the record from a page under it', async () => {
-    routeState.path = '/workspace/ws-1/apm'
-    const wrapper = render()
-    useShell().setEngagement({ id: 'ws-1', name: 'Procurement' })
-    await wrapper.vm.$nextTick()
-    await wrapper.find('.app-shell__switch').trigger('click')
-
-    expect(wrapper.findAll('.switcher__row--current').map(node => node.text()))
-      .toEqual(['Audit planning memorandum'])
-  })
-
-  it('closes the menu on Escape', async () => {
-    const wrapper = render()
-    useShell().setEngagement({ id: 'ws-1', name: 'Procurement' })
-    await wrapper.vm.$nextTick()
-    await wrapper.find('.app-shell__switch').trigger('click')
-    expect(wrapper.find('.switcher').exists()).toBe(true)
-
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('.switcher').exists()).toBe(false)
-  })
-
-  it('draws binder hierarchical crumbs and the narrow-screen rail toggle in binder mode', async () => {
-    useShellLayout().setLayout('binder')
-    const wrapper = render()
     useShell().setEngagement({ id: 'ws-1', name: 'Procurement' })
     useShell().setBinderTrail([
       { label: 'Workpapers' },
@@ -215,6 +144,8 @@ describe('AppHeader', () => {
     await wrapper.vm.$nextTick()
 
     expect(wrapper.find('.app-shell__rail-toggle').exists()).toBe(true)
+    expect(kebabLabels(wrapper)).not.toContain('Classic layout')
+    expect(kebabLabels(wrapper)).not.toContain('Binder layout')
     const crumbs = wrapper.findAll('.app-shell__crumb')
     expect(crumbs.map(node => node.text())).toEqual(['Procurement', 'Workpapers', 'Criteria', 'ISO 27001 gap'])
     expect(crumbs[1].classes()).toContain('app-shell__crumb--group')

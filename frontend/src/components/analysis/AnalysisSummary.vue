@@ -7,7 +7,6 @@ import Select from 'primevue/select'
 import { api } from '../../api'
 import type { AnalysisMemo, AnalysisMemoSummary, SavedAnalysis, WorkspaceSummary } from '../../types'
 import { plural } from '../../format'
-import { useShellLayout } from '../../composables/useShellLayout'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import MemoView from './MemoView.vue'
 import UiDocumentPage from '../ui/UiDocumentPage.vue'
@@ -53,12 +52,11 @@ const nav = useWorkspaceNav()
 const memo = ref<AnalysisMemo | null>(null)
 const memos = ref<AnalysisMemoSummary[]>([])
 const route = useRoute()
-const { binder } = useShellLayout()
-/** `?memo=` names the memo shown: the binder's rail opens each memo so. */
+/** `?memo=` names the memo shown: the binder rail opens each memo so. */
 const selected = ref(String(route.query.memo || '') || 'current')
 watch(() => route.query.memo, value => { if (value) selected.value = String(value) })
 /** Named by the rail, which lists every memo, the page picks no other. */
-const memoNamed = computed(() => binder.value && Boolean(route.query.memo))
+const memoNamed = computed(() => Boolean(route.query.memo))
 const loading = ref(false)
 
 async function load() {

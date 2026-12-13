@@ -11,7 +11,6 @@ import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
 import { useAgentRun } from '../../composables/useAgentRun'
-import { useShellLayout } from '../../composables/useShellLayout'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import type {
   AgentRun,
@@ -80,12 +79,11 @@ const selectedId = computed(() => {
   return registers.value.some(entry => entry.id === asked) ? asked : registers.value[0]?.id ?? ''
 })
 /**
- * In the binder layout the rail lists every register, so one it names opens
- * alone: no second list, no page header over it. The heading itself, and its
- * `+`, still open the whole page, which is where a register is made.
+ * The binder rail lists every register, so one it names opens alone: no
+ * second list, no page header over it. The heading itself, and its `+`, still
+ * open the whole page, which is where a register is made.
  */
-const { binder } = useShellLayout()
-const alone = computed(() => binder.value && registers.value.some(entry => entry.id === route.query.register))
+const alone = computed(() => registers.value.some(entry => entry.id === route.query.register))
 
 function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })

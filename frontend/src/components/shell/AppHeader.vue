@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import Menu from 'primevue/menu'
 import type { MenuItem } from 'primevue/menuitem'
 
-import SectionSwitcher from './SectionSwitcher.vue'
 import VisionSettingsDrawer from './VisionSettingsDrawer.vue'
 import { useAppearance } from '../../composables/useAppearance'
 import { useSession } from '../../composables/useSession'
@@ -14,29 +13,9 @@ import { useShell } from '../../composables/useShell'
 /**
  * One bar, on every page.
  *
- * It replaces two headers and three crumb bars. The two headers said the same
- * things in different words — the index offered an account menu and `About`,
- * the workspace a sign-out icon and six more — and had to be kept apart by a
- * route allowlist in `App.vue` that nothing enforced. The crumb bar under them
- * spent a whole row on one link and one label.
- *
  * The trail is the whole of it: the brand mark reaches the index, the
- * engagement's name reaches its record, and the piece after it says which work
- * product you are reading. That is what the second header and the crumb bar
- * were both for, in 44 px rather than 99.
- *
- * The chevron beside the engagement's name opens the one navigation control in
- * the app: every view in the engagement, with the one you are on marked. The
- * surface rails that used to do that were removed when the record became the
- * index, which left moving between two work products a trip back to the record
- * — right the first time you open one, wrong the fifth.
- *
- * The right cluster holds one labelled button and a kebab. The eight icons it
- * had are things nobody does twice in a sitting — theme, size, diagnostics,
- * about, the index, sign out — and each of them cost exactly as much room as
- * `Assistant`, which is used constantly. They are in the kebab. `Assistant`
- * itself is not drawn here at all: it belongs to the engagement, so the
- * workspace shell teleports it in with its own state.
+ * engagement's name opens Overview, and the binder rail's path names where you
+ * are. On narrow viewports a left toggle opens the binder rail as an overlay.
  */
 
 const route = useRoute()
@@ -46,17 +25,15 @@ const { trail, binderTrail, engagement } = useShell()
 const { theme, presenting, cycleTheme } = useAppearance()
 const shellLayout = useShellLayout()
 
-/** In binder mode, prefer the rail's hierarchical path (e.g. Workpapers > Criteria > Register),
+/** Prefer the rail's hierarchical path (e.g. Workpapers > Criteria > Register),
  *  falling back to the page's own trail for sub-pages not listed in the rail. */
 const displayedTrail = computed(() => {
-  if (shellLayout.binder.value && route.name === 'workspace') return []
-  if (shellLayout.binder.value && binderTrail.value?.length) return binderTrail.value
+  if (route.name === 'workspace') return []
+  if (binderTrail.value?.length) return binderTrail.value
   return trail.value
 })
 
-const switcherOpen = ref(false)
 const visionSettingsOpen = ref(false)
-const engagementWrap = ref<HTMLElement | null>(null)
 const kebab = ref<InstanceType<typeof Menu> | null>(null)
 
 /** Single-user installations have nobody to switch to, so the account rows go. */
@@ -102,14 +79,6 @@ const kebabItems = computed<MenuItem[]>(() => {
     })
   }
   if (current) {
-    // The binder shell is built beside the classic one until it can do
-    // everything the classic one does (docs/ui-redesign.md §8), so which one
-    // draws the engagement is the viewer's choice.
-    items.push({
-      label: shellLayout.binder.value ? 'Classic layout' : 'Binder layout',
-      icon: shellLayout.binder.value ? 'aw-icon aw-icon-panel-left-close' : 'aw-icon aw-icon-panel-left',
-      command: () => shellLayout.setLayout(shellLayout.binder.value ? 'classic' : 'binder'),
-    })
     items.push({
       label: 'Diagnostics',
       icon: 'aw-icon aw-icon-code',
@@ -131,41 +100,13 @@ async function signOut() {
   await session.signOut()
   await router.replace({ name: 'login' })
 }
-
-function toggleSwitcher() {
-  switcherOpen.value = !switcherOpen.value
-}
-
-/** A popover closes on the next click outside it and on Escape. */
-function onDocumentPointerDown(event: PointerEvent) {
-  if (!engagementWrap.value?.contains(event.target as Node)) switcherOpen.value = false
-}
-function onDocumentKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') switcherOpen.value = false
-}
-
-watch(switcherOpen, open => {
-  if (open) {
-    document.addEventListener('pointerdown', onDocumentPointerDown)
-    document.addEventListener('keydown', onDocumentKeydown)
-  } else {
-    document.removeEventListener('pointerdown', onDocumentPointerDown)
-    document.removeEventListener('keydown', onDocumentKeydown)
-  }
-})
-// Navigating away from the page the menu was opened over closes it.
-watch(() => route.fullPath, () => { switcherOpen.value = false })
-onUnmounted(() => {
-  document.removeEventListener('pointerdown', onDocumentPointerDown)
-  document.removeEventListener('keydown', onDocumentKeydown)
-})
 </script>
 
 <template>
   <header class="app-shell">
     <div class="app-shell__trail">
       <button
-        v-if="shellLayout.binder.value && engagement"
+        v-if="engagement"
         type="button"
         class="app-shell__rail-toggle"
         :aria-label="shellLayout.railOverlayOpen.value ? 'Close engagement binder' : 'Open engagement binder'"
@@ -185,9 +126,8 @@ onUnmounted(() => {
       <template v-if="engagement">
         <i class="app-shell__sep aw-icon aw-icon-chevron-right" aria-hidden="true" />
         <span
-          ref="engagementWrap"
           class="app-shell__engagement"
-          :class="{ open: switcherOpen, 'app-shell__engagement--leaf': !displayedTrail.length }"
+          :class="{ 'app-shell__engagement--leaf': !displayedTrail.length }"
         >
           <RouterLink
             :to="`/workspace/${engagement.id}`"
@@ -195,37 +135,11 @@ onUnmounted(() => {
             :class="{ 'app-shell__crumb--current': !displayedTrail.length }"
             :aria-current="displayedTrail.length ? undefined : 'page'"
           >{{ engagement.name }}</RouterLink>
-          <!-- In the binder layout the rail is the navigation, so the
-               engagement's name is only a crumb. -->
-          <button
-            v-if="!shellLayout.binder.value"
-            type="button"
-            class="app-shell__switch"
-            aria-label="Go to another view in this engagement"
-            aria-haspopup="menu"
-            :aria-expanded="switcherOpen"
-            @click="toggleSwitcher"
-          >
-            <span class="app-shell__switch-icon">
-              <i class="aw-icon aw-icon-chevron-right app-shell__switch-icon--right" aria-hidden="true" />
-              <i class="aw-icon aw-icon-chevron-down app-shell__switch-icon--down" aria-hidden="true" />
-            </span>
-          </button>
-
-          <SectionSwitcher
-            v-if="switcherOpen && !shellLayout.binder.value"
-            class="app-shell__popover"
-            :workspaceId="engagement.id"
-            @close="switcherOpen = false"
-          />
         </span>
       </template>
 
       <template v-for="(crumb, index) in displayedTrail" :key="index">
-        <!-- Crumb 0 follows the engagement switcher, whose own icon already
-             reads as the separator into it; only later crumbs need one. The
-             binder layout has no switcher, so its crumb 0 needs one too. -->
-        <i v-if="index > 0 || shellLayout.binder.value" class="app-shell__sep aw-icon aw-icon-chevron-right" aria-hidden="true" />
+        <i class="app-shell__sep aw-icon aw-icon-chevron-right" aria-hidden="true" />
         <RouterLink
           v-if="crumb.to"
           :to="crumb.to"

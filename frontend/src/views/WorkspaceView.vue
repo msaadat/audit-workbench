@@ -17,7 +17,6 @@ import type { BrowserDrop } from '../composables/useFileDrop'
 import { collectDroppedFiles, dragHasFiles } from '../composables/useFileDrop'
 import { binderCreateKey, createBinderCreate } from '../composables/useBinderCreate'
 import { useEngagementCrumb } from '../composables/useShell'
-import { useShellLayout } from '../composables/useShellLayout'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import { workspaceContextKey } from '../composables/useWorkspaceContext'
 
@@ -40,7 +39,6 @@ const toast = useToast()
 const route = useRoute()
 const router = useRouter()
 const nav = useWorkspaceNav()
-const shellLayout = useShellLayout()
 
 const workspace = ref<WorkspaceSummary | null>(null)
 const folderImportOpen = ref(false)
@@ -68,7 +66,7 @@ const assistantOpen = computed(() => agent.state.panelMode !== 'closed')
  * the drawer and its toggle step aside there, and arriving with the drawer
  * open closes it — the conversation carries on docked.
  */
-const onOverview = computed(() => shellLayout.binder.value && route.name === 'workspace')
+const onOverview = computed(() => route.name === 'workspace')
 watch(onOverview, docked => { if (docked && agent.state.panelMode !== 'closed') agent.setPanelMode('closed') }, { immediate: true })
 // Never open a file link underneath a full-width assistant on a phone.
 const smallScreen = window.matchMedia?.('(max-width: 48rem)')
@@ -249,7 +247,7 @@ onUnmounted(() => {
          every page for it bought nothing and cost the bar its one-control
          right cluster. -->
     <Teleport to="#shell-actions">
-      <BinderNewMenu v-if="shellLayout.binder.value" :create="binderCreate" />
+      <BinderNewMenu :create="binderCreate" />
       <Button
         v-if="!onOverview"
         :label="assistantAttention ? 'Assistant · needs you' : assistantLive ? 'Assistant · working' : 'Assistant'"
@@ -265,10 +263,8 @@ onUnmounted(() => {
     </Teleport>
 
     <div class="workspace-layout">
-      <!-- The binder layout's one navigation: every heading of the audit file
-           in a left rail (docs/ui-redesign.md §3). The classic layout draws no
-           rail; the pages beside it are the same in both. -->
-      <BinderRail v-if="shellLayout.binder.value" :workspace="workspace" />
+      <!-- The binder's one navigation: every heading of the audit file in a left rail. -->
+      <BinderRail :workspace="workspace" />
       <!-- The assistant, expanded, covers this box and not the rail beside it:
            in the binder layout the rail is the one way to anywhere else. -->
       <div class="workspace-stage">
@@ -286,7 +282,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <BinderCreateHost v-if="shellLayout.binder.value" :workspace-id="props.id" :create="binderCreate" />
+    <BinderCreateHost :workspace-id="props.id" :create="binderCreate" />
     <ImportDialog
       ref="importDialogRef"
       v-model="folderImportOpen"

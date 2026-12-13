@@ -377,9 +377,11 @@ Done. All behind `aw.shell = binder`:
 - Surface local staleness banners and `"Make current"` (`/engagement/current`) directly on affected workpaper pages (e.g., Main RCM, Draft Report), extending `engagement_files.currency()` with moved-parent labels and native-file support as needed.
 
 ### Phase 4 — Cutover
-- **Parity, as a test:** every destination reachable from the rail, and every action the engagement record offers (per-stage runs and their alternates, run history) available somewhere in the binder shell.
-- Flip the default to `binder`, keeping `classic` as a fallback for one release.
-- Then retire the classic shell and its four record layouts, the section switcher, the fixed `_SPINE` and the shell toggle. Keep the shared Files browser.
+
+Done (ahead of Phase 3 so surface consolidations build directly on the single binder shell without parallel-shell branching):
+- **Retired the classic frontend shell:** deleted `SectionSwitcher.vue`, `EngagementRecordTab.vue` (+ test), and the `components/record/` layout views (`RecordBoardView`, `RecordPhasesView`, `RecordOverviewView`, `recordViewModel.ts`), removed the `aw.shell` layout toggle from `useShellLayout.ts` and `AppHeader.vue`, and removed classic-only branches from `EngagementRecordView`, `WorkspaceView`, `NewEngagementDialog`, `RcmMatrices`, `RegistersTab`, and `AnalysisSummary`.
+- **Kept backend readiness machinery:** `backend/app/engagement_record.py` remains for `stage_readiness()` / `_report_markdown()` used by `engagement_overview.py`, `stage_status.py`, and `assistant_chats.py`; the `_SPINE` projection can be trimmed once no diagnostics or tests depend on it.
+- **Kept the shared Files browser** (`FilesView.vue`) as the single unified `Files` rail entry.
 
 ---
 
