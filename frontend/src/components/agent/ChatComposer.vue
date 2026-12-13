@@ -14,6 +14,8 @@ const props = defineProps<{
   documents: AuditDocument[]
   selectedIds: string[]
   activeContext?: AssistantUiContext | null
+  /** Calm scope hint when no page-specific activeContext is present (e.g. Overview). */
+  defaultScope?: string
   mentions?: AssistantMention[]
   runActive?: boolean
   /** The active run reads what is sent to it (the steering loop); a workflow
@@ -208,10 +210,13 @@ function label(id: string) { return props.documents.find(doc => doc.id === id)?.
           <span v-if="item.detail" class="command-description">{{ item.detail }}</span>
         </li>
       </ul>
-      <div v-if="activeContext || selectedIds.length" class="chips">
+      <div v-if="activeContext || defaultScope || selectedIds.length" class="chips">
         <span v-if="activeContext" class="view-chip" :title="activeContext.ref || activeContext.label">
           <i class="aw-icon aw-icon-eye" />{{ activeContext.label }}
           <button type="button" aria-label="Dismiss active view context" @click="emit('dismissContext')"><i class="aw-icon aw-icon-x" /></button>
+        </span>
+        <span v-else-if="defaultScope" class="view-chip scope-chip">
+          <i class="aw-icon aw-icon-eye" />{{ defaultScope }}
         </span>
         <span v-for="id in selectedIds" :key="id"><i class="aw-icon aw-icon-file" />{{ label(id) }}<button :aria-label="`Remove ${label(id)}`" @click="emit('removeDocument', id)"><i class="aw-icon aw-icon-x" /></button></span>
       </div>
@@ -249,7 +254,7 @@ function label(id: string) { return props.documents.find(doc => doc.id === id)?.
 .command-description{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--aw-text-xs);color:var(--aw-muted)}
 .composer :deep(textarea){width:100%;min-height:1.6rem;padding:.18rem 0;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:var(--aw-text-sm);line-height:1.35;max-height:9rem;resize:none}
 .composer :deep(textarea:enabled:focus){border-color:transparent;outline:0;box-shadow:none}
-.toolbar{display:flex;align-items:center;gap:.35rem}.grow{flex:1}.control{font-size:var(--aw-text-xs)}.control :deep(.p-button-label){font-weight:600}.control :deep(.p-button-icon){font-size:var(--aw-text-xs)}.mode{min-width:3.15rem}.send{font-size:var(--aw-text-xs)}.send :deep(.p-button-label){font-weight:700}.send :deep(.p-button-icon){font-size:var(--aw-text-2xs)}.chips{display:flex;gap:.3rem;overflow:auto}.chips span{display:flex;align-items:center;gap:.25rem;flex:0 0 auto;max-width:11rem;padding:.25rem .4rem;border-radius:var(--aw-radius-pill);background:var(--aw-teal-soft);color:var(--aw-teal);font-size:var(--aw-text-2xs)}.chips span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.chips span.view-chip{background:var(--aw-raised);color:var(--aw-ink-soft);border:1px solid var(--aw-border)}.chips button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0}
+.toolbar{display:flex;align-items:center;gap:.35rem}.grow{flex:1}.control{font-size:var(--aw-text-xs)}.control :deep(.p-button-label){font-weight:600}.control :deep(.p-button-icon){font-size:var(--aw-text-xs)}.mode{min-width:3.15rem}.send{font-size:var(--aw-text-xs)}.send :deep(.p-button-label){font-weight:700}.send :deep(.p-button-icon){font-size:var(--aw-text-2xs)}.chips{display:flex;gap:.3rem;overflow:auto}.chips span{display:flex;align-items:center;gap:.25rem;flex:0 0 auto;max-width:11rem;padding:.25rem .4rem;border-radius:var(--aw-radius-pill);background:var(--aw-teal-soft);color:var(--aw-teal);font-size:var(--aw-text-2xs)}.chips span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.chips span.view-chip{background:var(--aw-raised);color:var(--aw-ink-soft);border:1px solid var(--aw-border)}.chips span.scope-chip{max-width:none;color:var(--aw-muted)}.chips button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0}
 .mode-item{display:flex;align-items:flex-start;gap:.5rem;padding:.5rem .7rem}.mode-item i{padding-top:.15rem;font-size:var(--aw-text-2xs);color:var(--aw-teal)}.mode-item span{display:grid;gap:.1rem}.mode-item strong{font-size:var(--aw-text-sm)}.mode-item small{max-width:18rem;color:var(--aw-muted);font-size:var(--aw-text-xs);line-height:1.35;white-space:normal}
 @media(max-width:520px){.composer{padding:.4rem}.control{padding-inline:.4rem}.control :deep(.p-button-label){display:none}.mode :deep(.p-button-label){display:inline}.send{padding-inline:.5rem}}
 </style>

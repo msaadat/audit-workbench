@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
+import Drawer from 'primevue/drawer'
+import InputText from 'primevue/inputtext'
 import Popover from 'primevue/popover'
+import Tag from 'primevue/tag'
+import { useToast } from 'primevue/usetoast'
 
-import { api } from '../../api'
+import { api, ApiError } from '../../api'
+import { sentenceCase } from '../../format'
+import type { AgentRunSummary } from '../../types'
 import { useAgentRun } from '../../composables/useAgentRun'
 import { useAssistantChat } from '../../composables/useAssistantChat'
 import { binderCreateKey } from '../../composables/useBinderCreate'
@@ -29,8 +37,9 @@ import type { OverviewPayload } from './overviewStatus'
  *   the conversation gets the full viewport height.
  */
 
-const { workspace, phases } = inject(workspaceContextKey)!
+const { workspace, phases, reload } = inject(workspaceContextKey)!
 const create = inject(binderCreateKey, null)
+const toast = useToast()
 const agent = useAgentRun(workspace.value.id)
 const chats = useAssistantChat(workspace.value.id)
 const { files, load: loadFiles } = useBinderFiles(workspace.value.id)
@@ -39,6 +48,70 @@ const payload = ref<OverviewPayload | null>(null)
 const failed = ref('')
 const threadRef = ref<InstanceType<typeof ConsoleThread> | null>(null)
 const chatMenu = ref<InstanceType<typeof Popover> | null>(null)
+
+const briefOpen = ref(false)
+const briefEntity = ref('')
+const briefPeriod = ref('')
+const briefBusy = ref(false)
+
+function openBrief() {
+  briefEntity.value = payload.value?.entity ?? ''
+  briefPeriod.value = payload.value?.period ?? ''
+  briefOpen.value = true
+}
+
+async function saveBrief() {
+  briefBusy.value = true
+  try {
+    await api.patch(`/api/workspaces/${workspace.value.id}/planning`, {
+      context: { entity: briefEntity.value.trim(), period: briefPeriod.value.trim() },
+    })
+    briefOpen.value = false
+    await Promise.all([load(), reload()])
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not save brief', detail: error instanceof ApiError ? error.message : String(error), life: 5000 })
+  } finally {
+    briefBusy.value = false
+  }
+}
+
+const runsOpen = ref(false)
+const runsLoading = ref(false)
+const runs = ref<AgentRunSummary[]>([])
+
+async function openRuns() {
+  runsOpen.value = true
+  runsLoading.value = true
+  try {
+    const data = await api.get<{ runs: AgentRunSummary[] }>(`/api/workspaces/${workspace.value.id}/agent/runs`)
+    runs.value = data.runs ?? []
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not load runs', detail: error instanceof ApiError ? error.message : String(error), life: 5000 })
+  } finally {
+    runsLoading.value = false
+  }
+}
+
+function runSeverity(status: string): 'success' | 'danger' | 'warn' | 'info' | 'secondary' {
+  if (status === 'completed') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'awaiting_approval' || status === 'awaiting_input' || status === 'interrupted') return 'warn'
+  if (status === 'running' || status === 'queued') return 'info'
+  return 'secondary'
+}
+
+function formatDuration(ms: number | null | undefined): string {
+  if (!ms || ms < 0) return ''
+  if (ms < 1000) return `${ms}ms`
+  const secs = Math.round(ms / 1000)
+  return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`
+}
+
+function formatRunDate(value: string | null | undefined): string {
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+}
 
 function pickChat(id: string) {
   void chats.switchChat(id)
@@ -129,6 +202,8 @@ function suggest(message: string) {
           :create="create"
           :recent-chat-title="recentChatTitle"
           @open-chat="chatOpen = true"
+          @open-brief="openBrief"
+          @open-runs="openRuns"
         />
         <p v-else class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the engagement…</p>
       </div>
@@ -141,6 +216,7 @@ function suggest(message: string) {
         :workspace="workspace"
         :hide-transcript="!chatOpen"
         hide-next-steps
+        default-scope="Looking at: whole engagement"
       >
         <template #head-actions>
           <Button
@@ -193,6 +269,51 @@ function suggest(message: string) {
         />
       </div>
     </Popover>
+
+    <Dialog v-model:visible="briefOpen" modal header="Engagement brief" :closable="!briefBusy" :style="{ width: 'min(28rem, 96vw)' }">
+      <form class="brief-form" @submit.prevent="saveBrief">
+        <label class="brief-field">
+          <span class="aw-label">Entity</span>
+          <InputText v-model="briefEntity" placeholder="e.g. Global Bank" :disabled="briefBusy" autofocus />
+        </label>
+        <label class="brief-field">
+          <span class="aw-label">Period</span>
+          <InputText v-model="briefPeriod" placeholder="e.g. FY26 (1 Apr 2025 – 31 Mar 2026)" :disabled="briefBusy" />
+        </label>
+        <div class="brief-actions">
+          <Button label="Cancel" size="small" outlined severity="secondary" :disabled="briefBusy" @click="briefOpen = false" />
+          <Button type="submit" label="Save" size="small" :loading="briefBusy" />
+        </div>
+      </form>
+    </Dialog>
+
+    <Drawer v-model:visible="runsOpen" position="right" header="All runs" :style="{ width: 'min(34rem, 96vw)' }">
+      <div v-if="runsLoading" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading runs…</div>
+      <p v-else-if="!runs.length" class="aw-type-meta">No runs yet in this engagement.</p>
+      <ul v-else class="runs-list">
+        <li v-for="run in runs" :key="run.id" class="run-row">
+          <div class="run-row__top">
+            <Tag :value="sentenceCase(run.status)" :severity="runSeverity(run.status)" />
+            <span class="run-row__kind">{{ sentenceCase(run.kind || 'audit') }}</span>
+            <span class="grow" />
+            <span class="aw-type-meta aw-type-mono">{{ run.task_counts.completed }}/{{ run.task_counts.total }}</span>
+            <span v-if="formatDuration(run.duration_ms)" class="aw-type-meta aw-type-mono">{{ formatDuration(run.duration_ms) }}</span>
+          </div>
+          <div class="run-row__meta aw-type-meta">
+            <span>{{ formatRunDate(run.created) }}</span>
+            <span class="aw-type-mono">{{ run.id }}</span>
+          </div>
+          <p v-if="run.error" class="run-row__error">{{ run.error }}</p>
+        </li>
+      </ul>
+      <template #footer>
+        <div class="runs-footer">
+          <RouterLink :to="`/workspace/${workspace.id}/debug`" class="runs-debug" @click="runsOpen = false">
+            Open diagnostics <i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
+          </RouterLink>
+        </div>
+      </template>
+    </Drawer>
   </div>
 </template>
 
@@ -336,4 +457,16 @@ function suggest(message: string) {
   font-size: var(--aw-text-sm);
 }
 .failed { color: var(--aw-danger); }
+.brief-form { display: flex; flex-direction: column; gap: 0.85rem; }
+.brief-field { display: flex; flex-direction: column; gap: 0.35rem; }
+.brief-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.25rem; }
+.runs-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.6rem; }
+.run-row { padding: 0.65rem 0.75rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); display: flex; flex-direction: column; gap: 0.3rem; }
+.run-row__top { display: flex; align-items: center; gap: 0.5rem; }
+.run-row__kind { font-size: var(--aw-text-sm); font-weight: 600; color: var(--aw-ink-strong); }
+.run-row__meta { display: flex; justify-content: space-between; gap: 0.5rem; font-size: var(--aw-text-xs); }
+.run-row__error { margin: 0; color: var(--aw-danger); font-size: var(--aw-text-xs); }
+.runs-footer { display: flex; justify-content: flex-end; }
+.runs-debug { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--aw-teal); font-size: var(--aw-text-sm); font-weight: 600; text-decoration: none; }
+.runs-debug:hover { text-decoration: underline; }
 </style>

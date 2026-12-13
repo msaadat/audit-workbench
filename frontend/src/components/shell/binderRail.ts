@@ -14,8 +14,10 @@
  * that table, and `binderRail.test.ts` holds it to the kinds the backend
  * declares, so a kind added there cannot fall out of the rail unnoticed.
  */
+import type { RouteLocationRaw } from 'vue-router'
 import { filesIn, viewerFor } from '../files/fileTree'
 import type { FileNode, FileTree } from '../files/fileTree'
+import type { Crumb } from '../../composables/useShell'
 import type { WorkspaceDestination } from '../../composables/useWorkspaceNavigation'
 
 export type RailHeading =
@@ -329,4 +331,40 @@ export function railEntries(sections: RailSection[]): RailEntry[] {
   }
   for (const section of sections) walk(section.entries)
   return out
+}
+
+/**
+ * Hierarchical header crumbs for the active rail path (e.g.
+ * `Workpapers > Criteria > ISO 27001 gap`). Overview returns `[]` because the
+ * engagement name itself is the Overview crumb.
+ */
+export function binderBreadcrumbs(
+  sections: RailSection[],
+  activePath: string[],
+  routeFor: (link: RailLink) => RouteLocationRaw,
+): Crumb[] {
+  if (!activePath.length || activePath[0] === 'overview') return []
+  for (const section of sections) {
+    let entries = section.entries
+    const chain: RailEntry[] = []
+    for (const id of activePath) {
+      const match = entries.find(entry => entry.id === id)
+      if (!match) { chain.length = 0; break }
+      chain.push(match)
+      entries = match.children ?? []
+    }
+    if (!chain.length) continue
+    const crumbs: Crumb[] = []
+    // Pulse has no visible section heading in the rail, so omit it from the trail.
+    if (section.id !== 'pulse') crumbs.push({ label: section.label })
+    chain.forEach((entry, index) => {
+      const isLeaf = index === chain.length - 1
+      crumbs.push({
+        label: entry.label,
+        ...(!isLeaf && entry.link ? { to: routeFor(entry.link) } : {}),
+      })
+    })
+    return crumbs
+  }
+  return []
 }

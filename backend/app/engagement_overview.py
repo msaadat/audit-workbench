@@ -252,3 +252,93 @@ def _overview(workspace: Workspace) -> dict:
         "next": next_id,
         "fork": fork,
     }
+
+
+def card_progress(workspace: Workspace) -> dict:
+    """Compact 4-segment progress summary for the engagement index card,
+    derived from :func:`overview` so Home and Overview never disagree."""
+
+    from . import projection_cache
+
+    data = projection_cache.cached(
+        workspace.root, "engagement_overview", lambda: overview(workspace)
+    )
+    rows: dict[str, dict] = {}
+    for section in data.get("sections") or []:
+        for row in section.get("rows") or []:
+            rows[str(row["id"])] = row
+            for child in row.get("children") or []:
+                rows[str(child["id"])] = child
+
+    docs = rows.get("documents") or {}
+    tables = rows.get("data") or {}
+    has_docs = bool(docs.get("figures"))
+    has_tables = bool(tables.get("figures"))
+    if docs.get("state") in ("attention", "next"):
+        sources_state = "attention"
+    elif has_docs or has_tables:
+        sources_state = "complete"
+    else:
+        sources_state = "not_started"
+
+    criteria_children = [
+        child for child in (rows.get("criteria") or {}).get("children") or []
+        if not child.get("empty")
+    ]
+    analysis = rows.get("analysis") or {}
+    planning = rows.get("planning") or {}
+    if criteria_children:
+        c_states = [str(child.get("state") or "not_started") for child in criteria_children]
+        work_label = "Criteria"
+        work_state = (
+            "attention" if "attention" in c_states
+            else "complete" if all(s == "done" for s in c_states)
+            else "in_progress"
+        )
+    elif analysis.get("state") == "done" or analysis.get("figures"):
+        work_label = "Analysis"
+        work_state = "complete" if analysis.get("state") == "done" else "in_progress"
+    elif planning.get("state") == "done":
+        work_label = "Planning"
+        work_state = "complete"
+    else:
+        work_label = "Planning"
+        work_state = "not_started"
+
+    testing = rows.get("testing") or {}
+    findings = rows.get("findings") or {}
+    has_tests = bool(testing.get("figures"))
+    has_findings = bool(findings.get("figures"))
+    if has_tests:
+        t_state = str(testing.get("state") or "not_started")
+        exec_label = "Testing"
+        exec_state = (
+            "attention" if t_state == "attention"
+            else "complete" if t_state == "done"
+            else "in_progress"
+        )
+    elif has_findings:
+        f_state = str(findings.get("state") or "not_started")
+        exec_label = "Findings"
+        exec_state = "complete" if f_state == "done" else "in_progress"
+    else:
+        exec_label = "Testing"
+        exec_state = "not_started"
+
+    report_row = rows.get("report") or {}
+    r_state = str(report_row.get("state") or "not_started")
+    report_state = (
+        "complete" if r_state == "done"
+        else "in_progress" if (r_state == "next" or has_findings)
+        else "not_started"
+    )
+
+    return {
+        "segments": [
+            {"id": "sources", "label": "Sources", "state": sources_state},
+            {"id": "work", "label": work_label, "state": work_state},
+            {"id": "execution", "label": exec_label, "state": exec_state},
+            {"id": "report", "label": "Report", "state": report_state},
+        ],
+        "awaiting_review": int((data.get("needs_a_person") or {}).get("count") or 0),
+    }

@@ -7,13 +7,14 @@ import type { MenuItem } from 'primevue/menuitem'
 
 import { binderCreateKey } from '../../composables/useBinderCreate'
 import { useBinderFiles } from '../../composables/useBinderFiles'
+import { useBinderTrail } from '../../composables/useShell'
 import { useShellLayout } from '../../composables/useShellLayout'
 import { workspaceRoute } from '../../composables/useWorkspaceNavigation'
 import { workspaceContextKey } from '../../composables/useWorkspaceContext'
 import type { WorkspaceSummary } from '../../types'
 import BinderRailEntry from './BinderRailEntry.vue'
 import { createOptions } from './binderCreate'
-import { buildRail } from './binderRail'
+import { binderBreadcrumbs, buildRail } from './binderRail'
 import type { RailEntry, RailLink, RailSection } from './binderRail'
 
 /**
@@ -41,19 +42,28 @@ const props = defineProps<{
 const route = useRoute()
 const router = useRouter()
 const shellLayout = useShellLayout()
-// On a narrow screen, entering Files leaves room for the list. Opening
-// the sidebar here should not change the desktop layout preference.
-const narrow = window.matchMedia?.('(max-width: 48rem)')
-const compact = ref(narrow?.matches ?? false)
-function resize(event: MediaQueryListEvent) { compact.value = event.matches }
-narrow?.addEventListener('change', resize)
-onUnmounted(() => narrow?.removeEventListener('change', resize))
-const compactFiles = computed(() => compact.value && route.params.section === 'files')
-const showSidebar = ref(false)
-watch(() => route.fullPath, () => { showSidebar.value = false })
-const railCollapsed = computed(() => compactFiles.value ? !showSidebar.value : shellLayout.railCollapsed.value)
+// Below 64rem the rail moves to a slide-over overlay opened from the header
+// toggle so wide workpapers keep full canvas width without touching desktop prefs.
+const narrowQuery = window.matchMedia?.('(max-width: 64rem)')
+const isNarrow = ref(narrowQuery?.matches ?? false)
+function onResize(event: MediaQueryListEvent) {
+  isNarrow.value = event.matches
+  if (!event.matches) shellLayout.closeRailOverlay()
+}
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && shellLayout.railOverlayOpen.value) shellLayout.closeRailOverlay()
+}
+narrowQuery?.addEventListener('change', onResize)
+window.addEventListener('keydown', onKeydown)
+onUnmounted(() => {
+  narrowQuery?.removeEventListener('change', onResize)
+  window.removeEventListener('keydown', onKeydown)
+})
+watch(() => route.fullPath, () => { shellLayout.closeRailOverlay() })
+const overlayOpen = computed(() => isNarrow.value && shellLayout.railOverlayOpen.value)
+const railCollapsed = computed(() => !isNarrow.value && shellLayout.railCollapsed.value)
 function toggleRail() {
-  if (compactFiles.value) showSidebar.value = !showSidebar.value
+  if (isNarrow.value) shellLayout.closeRailOverlay()
   else shellLayout.toggleRail()
 }
 
@@ -119,6 +129,9 @@ const activePath = computed(() => {
   return (best as { ids: string[] } | null)?.ids ?? []
 })
 const activeId = computed(() => activePath.value[activePath.value.length - 1] ?? null)
+if (!props.sections) {
+  useBinderTrail(() => binderBreadcrumbs(sections.value, activePath.value, routeFor))
+}
 
 /** Open by default: the lists a person scans. Closed: the interim page splits. */
 const expanded = ref(new Set<string>(['criteria', 'rcm', 'registers', 'analysis', 'testing']))
@@ -142,11 +155,28 @@ const iconRows = computed(() => sections.value.flatMap(section =>
 </script>
 
 <template>
-  <nav class="rail" :class="{ 'rail--collapsed': railCollapsed }" :aria-label="label || 'Engagement binder'">
+  <div
+    v-if="overlayOpen"
+    class="rail-backdrop"
+    aria-hidden="true"
+    @click="shellLayout.closeRailOverlay()"
+  />
+  <nav
+    v-if="!isNarrow || overlayOpen"
+    class="rail"
+    :class="{ 'rail--collapsed': railCollapsed, 'rail--overlay': overlayOpen }"
+    :aria-label="label || 'Engagement binder'"
+  >
     <template v-if="!railCollapsed">
       <div class="rail__head">
-        <button type="button" class="rail__collapse" aria-label="Collapse sidebar" title="Collapse sidebar" @click="toggleRail">
-          <i class="aw-icon aw-icon-panel-left-close" aria-hidden="true" />
+        <button
+          type="button"
+          class="rail__collapse"
+          :aria-label="overlayOpen ? 'Close sidebar' : 'Collapse sidebar'"
+          :title="overlayOpen ? 'Close sidebar' : 'Collapse sidebar'"
+          @click="toggleRail"
+        >
+          <i :class="overlayOpen ? 'aw-icon aw-icon-x' : 'aw-icon aw-icon-panel-left-close'" aria-hidden="true" />
         </button>
       </div>
       <div class="rail__body">
@@ -196,6 +226,21 @@ const iconRows = computed(() => sections.value.flatMap(section =>
   min-height: 0;
   border-right: 1px solid var(--aw-border);
   background: var(--aw-canvas);
+}
+.rail-backdrop {
+  position: fixed;
+  z-index: 1090;
+  inset: var(--aw-shell-height, 44px) 0 0;
+  background: rgb(7 22 43 / 32%);
+}
+.rail--overlay {
+  position: fixed;
+  z-index: 1100;
+  top: var(--aw-shell-height, 44px);
+  bottom: 0;
+  left: 0;
+  width: min(17rem, 84vw);
+  box-shadow: var(--aw-shadow-lg);
 }
 .rail--collapsed {
   overflow-y: auto;

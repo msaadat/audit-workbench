@@ -3450,6 +3450,7 @@ def list_workspaces(actor=None, *, kind: str | None = None) -> list[dict]:
                 # strip. Same rule as the folder above: a workspace whose
                 # status cannot be derived still lists, without one.
                 "progress": _listed_progress(ws),
+                "overview_progress": _listed_overview_progress(ws),
             }
         )
     return items
@@ -3469,6 +3470,15 @@ def _listed_progress(workspace: "Workspace") -> dict | None:
 
     try:
         return engagement_progress.progress(workspace)
+    except Exception:
+        return None
+
+
+def _listed_overview_progress(workspace: "Workspace") -> dict | None:
+    from . import engagement_overview
+
+    try:
+        return engagement_overview.card_progress(workspace)
     except Exception:
         return None
 

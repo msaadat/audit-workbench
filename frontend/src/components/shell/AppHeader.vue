@@ -42,9 +42,17 @@ import { useShell } from '../../composables/useShell'
 const route = useRoute()
 const router = useRouter()
 const session = useSession()
-const { trail, engagement } = useShell()
+const { trail, binderTrail, engagement } = useShell()
 const { theme, presenting, cycleTheme } = useAppearance()
 const shellLayout = useShellLayout()
+
+/** In binder mode, prefer the rail's hierarchical path (e.g. Workpapers > Criteria > Register),
+ *  falling back to the page's own trail for sub-pages not listed in the rail. */
+const displayedTrail = computed(() => {
+  if (shellLayout.binder.value && route.name === 'workspace') return []
+  if (shellLayout.binder.value && binderTrail.value?.length) return binderTrail.value
+  return trail.value
+})
 
 const switcherOpen = ref(false)
 const visionSettingsOpen = ref(false)
@@ -156,6 +164,16 @@ onUnmounted(() => {
 <template>
   <header class="app-shell">
     <div class="app-shell__trail">
+      <button
+        v-if="shellLayout.binder.value && engagement"
+        type="button"
+        class="app-shell__rail-toggle"
+        :aria-label="shellLayout.railOverlayOpen.value ? 'Close engagement binder' : 'Open engagement binder'"
+        :aria-expanded="shellLayout.railOverlayOpen.value"
+        @click="shellLayout.toggleRailOverlay()"
+      >
+        <i class="aw-icon aw-icon-panel-left" aria-hidden="true" />
+      </button>
       <RouterLink to="/" class="app-shell__mark" aria-label="All engagements">
         <i class="aw-icon aw-icon-badge-check" aria-hidden="true" />
       </RouterLink>
@@ -169,13 +187,13 @@ onUnmounted(() => {
         <span
           ref="engagementWrap"
           class="app-shell__engagement"
-          :class="{ open: switcherOpen, 'app-shell__engagement--leaf': !trail.length }"
+          :class="{ open: switcherOpen, 'app-shell__engagement--leaf': !displayedTrail.length }"
         >
           <RouterLink
             :to="`/workspace/${engagement.id}`"
             class="app-shell__crumb app-shell__crumb--engagement"
-            :class="{ 'app-shell__crumb--current': !trail.length }"
-            :aria-current="trail.length ? undefined : 'page'"
+            :class="{ 'app-shell__crumb--current': !displayedTrail.length }"
+            :aria-current="displayedTrail.length ? undefined : 'page'"
           >{{ engagement.name }}</RouterLink>
           <!-- In the binder layout the rail is the navigation, so the
                engagement's name is only a crumb. -->
@@ -203,7 +221,7 @@ onUnmounted(() => {
         </span>
       </template>
 
-      <template v-for="(crumb, index) in trail" :key="index">
+      <template v-for="(crumb, index) in displayedTrail" :key="index">
         <!-- Crumb 0 follows the engagement switcher, whose own icon already
              reads as the separator into it; only later crumbs need one. The
              binder layout has no switcher, so its crumb 0 needs one too. -->
@@ -214,6 +232,10 @@ onUnmounted(() => {
           class="app-shell__crumb"
           :class="{ 'app-shell__crumb--mono': crumb.mono }"
         >{{ crumb.label }}</RouterLink>
+        <span
+          v-else-if="index < displayedTrail.length - 1"
+          class="app-shell__crumb app-shell__crumb--group"
+        >{{ crumb.label }}</span>
         <span
           v-else
           class="app-shell__crumb app-shell__crumb--current"
@@ -382,6 +404,26 @@ a.app-shell__crumb:hover { background: var(--aw-on-dark-hover); color: var(--aw-
   cursor: pointer;
   font-size: var(--aw-text-sm);
 }
+.app-shell__rail-toggle {
+  display: none;
+  flex: 0 0 auto;
+  place-items: center;
+  width: var(--aw-shell-control);
+  height: var(--aw-shell-control);
+  border: 1px solid var(--aw-on-dark-line);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-on-dark-wash);
+  color: var(--aw-on-dark);
+  cursor: pointer;
+  font-size: var(--aw-text-sm);
+}
+.app-shell__rail-toggle:hover { background: var(--aw-on-dark-hover); }
+.app-shell__crumb--group {
+  color: var(--aw-on-navy-muted);
+  font-weight: 400;
+  cursor: default;
+}
+
 .app-shell__kebab:hover { background: var(--aw-on-dark-hover); }
 
 .app-shell :where(a, button):focus-visible { outline: 2px solid var(--aw-mint); outline-offset: 2px; }
@@ -439,6 +481,9 @@ a.app-shell__crumb:hover { background: var(--aw-on-dark-hover); color: var(--aw-
   .app-shell__actions :deep(.p-button .p-button-icon.p-button-icon-left) { margin: 0; }
   .app-shell__crumb--engagement { max-width: 11.25rem; }
   .app-shell__crumb { max-width: 14rem; }
+}
+@media (max-width: 64rem) {
+  .app-shell__rail-toggle { display: inline-grid; }
 }
 @media (max-width: 46rem) {
   .app-shell { padding-inline: var(--aw-space-3); }

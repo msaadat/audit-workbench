@@ -31,6 +31,8 @@ const props = defineProps<{
   hideTranscript?: boolean
   /** Overview renders its own suggested strip above the composer. */
   hideNextSteps?: boolean
+  /** Shown in the composer when no page-specific active view context applies. */
+  defaultScope?: string
 }>()
 const route = useRoute()
 const toast = useToast()
@@ -412,6 +414,7 @@ defineExpose({ rename, remove, send })
       :documents="documents"
       :selectedIds="activeChat.composer_context.document_ids"
       :activeContext="activeViewContext"
+      :defaultScope="defaultScope"
       :mentions="mentions"
       :runActive="runActive"
       :runSteerable="runSteerable"

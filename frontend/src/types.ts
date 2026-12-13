@@ -6,6 +6,17 @@ export interface WorkspaceProgress {
   report: EngagementPhase['state']
 }
 
+export interface WorkspaceOverviewSegment {
+  id: string
+  label: string
+  state: EngagementPhase['state']
+}
+
+export interface WorkspaceOverviewProgress {
+  segments: WorkspaceOverviewSegment[]
+  awaiting_review: number
+}
+
 export interface AuditPlanCardSummary {
   has_methodology: boolean
   methodology_version: number | null
@@ -29,6 +40,8 @@ export interface WorkspaceListItem {
   table_count: number
   /** Absent where the engagement's status could not be derived. */
   progress?: WorkspaceProgress | null
+  /** File-driven overview progress, shared with the binder Overview. */
+  overview_progress?: WorkspaceOverviewProgress | null
   /** Present on `audit_plan` workspaces. */
   plan_summary?: AuditPlanCardSummary | null
 }

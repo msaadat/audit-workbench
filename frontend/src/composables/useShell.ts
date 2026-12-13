@@ -41,6 +41,7 @@ export interface ShellEngagement {
  * and whose chevron opens the menu of the engagement's own views.
  */
 const trail = ref<Crumb[]>([])
+const binderTrail = ref<Crumb[] | null>(null)
 const engagement = ref<ShellEngagement | null>(null)
 
 /**
@@ -53,9 +54,9 @@ const engagement = ref<ShellEngagement | null>(null)
  * slot; a teardown only clears a slot it still holds.
  */
 let nextOwner = 0
-const owner = { trail: 0, engagement: 0 }
+const owner = { trail: 0, binderTrail: 0, engagement: 0 }
 
-function publish<T>(slot: 'trail' | 'engagement', target: Ref<T>, source: () => T) {
+function publish<T>(slot: 'trail' | 'binderTrail' | 'engagement', target: Ref<T>, source: () => T) {
   const id = ++nextOwner
   watchEffect(() => {
     target.value = source()
@@ -71,6 +72,11 @@ export function useTrail(source: () => Crumb[]) {
   publish('trail', trail, source)
 }
 
+/** Publish the binder rail's hierarchical trail (e.g. Workpapers > Criteria > Register). */
+export function useBinderTrail(source: () => Crumb[] | null) {
+  publish('binderTrail', binderTrail, source)
+}
+
 /** Publish which engagement the bar is inside, for as long as this is mounted. */
 export function useEngagementCrumb(source: () => ShellEngagement | null) {
   publish('engagement', engagement, source)
@@ -83,8 +89,10 @@ export function useEngagementCrumb(source: () => ShellEngagement | null) {
 export function useShell() {
   return {
     trail,
+    binderTrail,
     engagement,
     setTrail(crumbs: Crumb[]) { trail.value = crumbs },
+    setBinderTrail(crumbs: Crumb[] | null) { binderTrail.value = crumbs },
     setEngagement(value: ShellEngagement | null) { engagement.value = value },
   }
 }
@@ -92,7 +100,9 @@ export function useShell() {
 /** Drop everything the shell is holding. Only tests need this. */
 export function resetShell() {
   trail.value = []
+  binderTrail.value = null
   engagement.value = null
   owner.trail = 0
+  owner.binderTrail = 0
   owner.engagement = 0
 }

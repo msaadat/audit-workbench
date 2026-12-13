@@ -32,19 +32,29 @@ function remember(key: string, value: string) {
 
 const layout = ref<ShellLayout>(stored(LAYOUT_KEY) === 'binder' ? 'binder' : 'classic')
 const railCollapsed = ref(stored(RAIL_KEY) === '1')
+/** Narrow-viewport overlay state; never persisted to desktop rail preference. */
+const railOverlayOpen = ref(false)
 
 export function useShellLayout() {
   return {
     layout,
     binder: computed(() => layout.value === 'binder'),
     railCollapsed,
+    railOverlayOpen,
     setLayout(value: ShellLayout) {
       layout.value = value
+      railOverlayOpen.value = false
       remember(LAYOUT_KEY, value)
     },
     toggleRail() {
       railCollapsed.value = !railCollapsed.value
       remember(RAIL_KEY, railCollapsed.value ? '1' : '0')
+    },
+    toggleRailOverlay() {
+      railOverlayOpen.value = !railOverlayOpen.value
+    },
+    closeRailOverlay() {
+      railOverlayOpen.value = false
     },
   }
 }

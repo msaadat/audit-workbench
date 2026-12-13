@@ -128,3 +128,23 @@ async def test_the_route_serves_the_overview():
 
     assert response.status_code == 200
     assert response.json()["name"] == "Route"
+
+
+def test_card_progress_derives_adaptive_segments_from_overview():
+    empty = workspaces.create_workspace("Empty Card")
+    empty_card = engagement_overview.card_progress(workspaces.load_workspace(empty.id))
+    assert [seg["state"] for seg in empty_card["segments"]] == [
+        "not_started", "not_started", "not_started", "not_started"
+    ]
+
+    checklist = workspaces.create_workspace("Checklist Card")
+    requirement_registers.create(checklist, title="ISO 27001 Gap")
+    checklist.findings.append({"id": "F-1", "title": "Missing policy", "severity": "medium", "auditor_confirmed": True})
+    checklist.save()
+    card = engagement_overview.card_progress(workspaces.load_workspace(checklist.id))
+    assert [(seg["label"], seg["state"]) for seg in card["segments"]] == [
+        ("Sources", "not_started"),
+        ("Criteria", "in_progress"),
+        ("Findings", "complete"),
+        ("Report", "in_progress"),
+    ]

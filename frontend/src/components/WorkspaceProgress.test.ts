@@ -1,16 +1,10 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
-import type { WorkspaceProgress as Progress } from '../types'
+import type { WorkspaceOverviewProgress, WorkspaceProgress as Progress } from '../types'
 import WorkspaceProgress from './WorkspaceProgress.vue'
 
-/**
- * The index card's strip. It says four things and no more, so what these pin is
- * that each one is the backend's own answer rather than a second opinion, and
- * that a workspace the backend could not answer for says so.
- */
-
-function strip(props: { tables: number; progress?: Progress | null }) {
+function strip(props: { tables: number; progress?: Progress | null; overview?: WorkspaceOverviewProgress | null }) {
   const wrapper = mount(WorkspaceProgress, { props })
   return wrapper.findAll('.segment').map(segment => ({
     label: segment.text(),
@@ -61,5 +55,21 @@ describe('WorkspaceProgress', () => {
       'complete', 'unknown', 'unknown', 'unknown',
     ])
     expect(segments[1].title).toBe('Planning: Unavailable')
+  })
+
+  it('prefers the file-driven overview derivation when supplied', () => {
+    const overview: WorkspaceOverviewProgress = {
+      segments: [
+        { id: 'sources', label: 'Sources', state: 'complete' },
+        { id: 'work', label: 'Criteria', state: 'in_progress' },
+        { id: 'execution', label: 'Findings', state: 'complete' },
+        { id: 'report', label: 'Report', state: 'not_started' },
+      ],
+      awaiting_review: 2,
+    }
+    const segments = strip({ tables: 0, progress: null, overview })
+    expect(segments.map(item => item.label)).toEqual(['Sources', 'Criteria', 'Findings', 'Report'])
+    expect(segments.map(item => item.state)).toEqual(['complete', 'in_progress', 'complete', 'not_started'])
+    expect(segments[1].title).toBe('Criteria: In progress')
   })
 })

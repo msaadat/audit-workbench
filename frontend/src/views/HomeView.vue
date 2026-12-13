@@ -140,7 +140,7 @@ onMounted(load)
         </template>
         <template #footer>
           <div class="card-actions">
-            <WorkspaceProgress :tables="ws.table_count" :progress="ws.progress" />
+            <WorkspaceProgress :tables="ws.table_count" :progress="ws.progress" :overview="ws.overview_progress" />
             <span @click.stop><UiOverflowMenu :items="workspaceActions(ws)" :tooltip="`Actions for ${ws.name}`" /></span>
           </div>
         </template>

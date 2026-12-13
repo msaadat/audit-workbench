@@ -5,6 +5,7 @@ import ToastService from 'primevue/toastservice'
 
 import AppHeader from './AppHeader.vue'
 import { resetShell, useShell } from '../../composables/useShell'
+import { useShellLayout } from '../../composables/useShellLayout'
 
 /**
  * The one bar. It replaced two headers that disagreed about what a header is
@@ -50,6 +51,7 @@ function kebabLabels(wrapper: ReturnType<typeof render>): string[] {
 
 afterEach(() => {
   resetShell()
+  useShellLayout().setLayout('classic')
   session.state.user = null
   session.state.singleUser = true
   routeState.path = '/'
@@ -199,5 +201,27 @@ describe('AppHeader', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.switcher').exists()).toBe(false)
+  })
+
+  it('draws binder hierarchical crumbs and the narrow-screen rail toggle in binder mode', async () => {
+    useShellLayout().setLayout('binder')
+    const wrapper = render()
+    useShell().setEngagement({ id: 'ws-1', name: 'Procurement' })
+    useShell().setBinderTrail([
+      { label: 'Workpapers' },
+      { label: 'Criteria' },
+      { label: 'ISO 27001 gap' },
+    ])
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.app-shell__rail-toggle').exists()).toBe(true)
+    const crumbs = wrapper.findAll('.app-shell__crumb')
+    expect(crumbs.map(node => node.text())).toEqual(['Procurement', 'Workpapers', 'Criteria', 'ISO 27001 gap'])
+    expect(crumbs[1].classes()).toContain('app-shell__crumb--group')
+    expect(crumbs[3].attributes('aria-current')).toBe('page')
+
+    await wrapper.find('.app-shell__rail-toggle').trigger('click')
+    expect(useShellLayout().railOverlayOpen.value).toBe(true)
+    wrapper.unmount()
   })
 })

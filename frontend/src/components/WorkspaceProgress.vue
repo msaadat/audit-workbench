@@ -1,22 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import type { EngagementPhase, WorkspaceProgress } from '../types'
+import type { EngagementPhase, WorkspaceOverviewProgress, WorkspaceProgress } from '../types'
 
 /**
  * Where an engagement stands, in four colours and no figures.
  *
- * The index asks a different question from the console rail. Not "how much of
- * the fieldwork is concluded" — that needs the rail's fractions and the page
- * they link to — but "which of these files is the one I meant to open, and
- * which one wants me". So this keeps the rail's states and its colours, since
- * a reader moving between the two must not have to learn a second meaning for
- * amber, and drops everything that would need a number to stay honest.
- *
- * Data is the strip's own segment rather than one of the backend's phases: the
- * listing already carries the table count, and an engagement with no folder
- * imported is the one case where nothing downstream has begun for a reason the
- * card can state.
+ * When `overview` is supplied (from `engagement_overview.card_progress`), the
+ * strip reads the same file-driven derivation as the binder Overview so Home
+ * and Overview never disagree across controls audits, checklists, gap
+ * assessments, or data reviews. Falls back to the legacy phase strip when
+ * only `progress` is supplied.
  */
 
 type State = EngagementPhase['state'] | 'unknown'
@@ -24,6 +18,7 @@ type State = EngagementPhase['state'] | 'unknown'
 const props = defineProps<{
   tables: number
   progress?: WorkspaceProgress | null
+  overview?: WorkspaceOverviewProgress | null
 }>()
 
 const PHASES = ['planning', 'fieldwork', 'report'] as const
@@ -40,27 +35,40 @@ const STATE_LABELS: Record<State, string> = {
   unknown: 'Unavailable',
 }
 
-const segments = computed(() => [
-  {
-    key: 'data',
-    label: 'Data',
-    state: (props.tables ? 'complete' : 'not_started') as State,
-    title: props.tables
-      ? `Data: ${props.tables} table${props.tables === 1 ? '' : 's'} imported`
-      : 'Data: nothing imported yet',
-  },
-  ...PHASES.map(phase => {
-    // A workspace whose status could not be derived still lists; its phases
-    // read as unavailable rather than as work nobody has started.
-    const state = (props.progress?.[phase] ?? 'unknown') as State
-    return {
-      key: phase,
-      label: PHASE_LABELS[phase],
-      state,
-      title: `${PHASE_LABELS[phase]}: ${STATE_LABELS[state]}`,
-    }
-  }),
-])
+const segments = computed(() => {
+  if (props.overview?.segments?.length) {
+    return props.overview.segments.map(seg => {
+      const state = (seg.state ?? 'unknown') as State
+      return {
+        key: seg.id,
+        label: seg.label,
+        state,
+        title: `${seg.label}: ${STATE_LABELS[state]}`,
+      }
+    })
+  }
+  return [
+    {
+      key: 'data',
+      label: 'Data',
+      state: (props.tables ? 'complete' : 'not_started') as State,
+      title: props.tables
+        ? `Data: ${props.tables} table${props.tables === 1 ? '' : 's'} imported`
+        : 'Data: nothing imported yet',
+    },
+    ...PHASES.map(phase => {
+      // A workspace whose status could not be derived still lists; its phases
+      // read as unavailable rather than as work nobody has started.
+      const state = (props.progress?.[phase] ?? 'unknown') as State
+      return {
+        key: phase,
+        label: PHASE_LABELS[phase],
+        state,
+        title: `${PHASE_LABELS[phase]}: ${STATE_LABELS[state]}`,
+      }
+    }),
+  ]
+})
 </script>
 
 <template>

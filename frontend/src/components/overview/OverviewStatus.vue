@@ -36,6 +36,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'open-chat': []
+  'open-brief': []
+  'open-runs': []
 }>()
 
 const to = (link: RailLink) => workspaceRoute(props.workspaceId, link.destination, link.state ?? {})
@@ -146,6 +148,14 @@ function rowText(row: OverviewRow): string {
         <p v-if="metaParts.length" class="subtitle">{{ metaParts.join(' · ') }}</p>
       </div>
       <div class="head-actions">
+        <button type="button" class="head-btn" @click="emit('open-brief')">
+          <i class="aw-icon aw-icon-file-text" aria-hidden="true" />
+          <span>Brief</span>
+        </button>
+        <button type="button" class="head-btn" @click="emit('open-runs')">
+          <i class="aw-icon aw-icon-history" aria-hidden="true" />
+          <span>All runs</span>
+        </button>
         <RouterLink
           class="review-pill"
           :class="queue.count ? 'review-pill--warn' : 'review-pill--ok'"
@@ -444,6 +454,26 @@ function rowText(row: OverviewRow): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+}
+.head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel);
+  color: var(--aw-ink-soft);
+  font: inherit;
+  font-size: var(--aw-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s, color 0.12s;
+}
+.head-btn:hover {
+  border-color: var(--aw-border-strong);
+  background: var(--aw-raised);
+  color: var(--aw-ink-strong);
 }
 .review-pill {
   display: inline-flex;

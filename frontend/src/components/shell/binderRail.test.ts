@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { WORKSPACE_DESTINATIONS } from '../../composables/useWorkspaceNavigation'
 import type { FileFolder, FileNode, FileTree } from '../files/fileTree'
 import { createFacts, createOptions } from './binderCreate'
-import { RAIL_HEADING, buildRail, railEntries } from './binderRail'
+import { RAIL_HEADING, binderBreadcrumbs, buildRail, railEntries } from './binderRail'
 import type { RailEntry, RailSection } from './binderRail'
 
 function node(id: string, kind: string, title: string, extra: Partial<FileNode> = {}): FileNode {
@@ -180,5 +180,30 @@ describe('binder rail', () => {
     expect(criteria.children?.map(entry => entry.id)).toEqual(['rcm.default', 'registers'])
     expect(find(rail, 'rcm.default').count).toBe(31)
     expect(find(rail, 'findings').count).toBe(18)
+  })
+
+  it('builds hierarchical header breadcrumbs from the active rail path', () => {
+    const rail = buildRail(FULL, 4)
+    const routeFor = (link: { destination: string; state?: Record<string, string> }) => ({
+      path: `/${link.destination}`,
+      query: link.state ?? {},
+    })
+
+    expect(binderBreadcrumbs(rail, ['overview'], routeFor)).toEqual([])
+    expect(binderBreadcrumbs(rail, ['review'], routeFor)).toEqual([{ label: 'Review' }])
+    expect(binderBreadcrumbs(rail, ['files'], routeFor)).toEqual([
+      { label: 'Sources' },
+      { label: 'Files' },
+    ])
+    expect(binderBreadcrumbs(rail, ['criteria', 'registers', 'requirement_register.R1'], routeFor)).toEqual([
+      { label: 'Workpapers' },
+      { label: 'Criteria' },
+      { label: 'Requirement registers', to: { path: '/registers', query: {} } },
+      { label: 'ISO 27001 gap' },
+    ])
+    expect(binderBreadcrumbs(rail, ['skills'], routeFor)).toEqual([
+      { label: 'Toolkit & setup' },
+      { label: 'Skills' },
+    ])
   })
 })
