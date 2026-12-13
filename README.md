@@ -69,6 +69,25 @@ engagement values.
   Runs support SSE replay, pause/resume/cancel, steering, editable approvals,
   restart recovery, and user-safe rerun reconciliation.
 
+## Working in chat
+
+Open **Chats** from Overview or the assistant panel to search titles and
+messages. Pin a conversation to keep it at the top of the workspace list.
+Switching chats preserves the draft and reading position in the current tab.
+Reloading the page or signing out clears that temporary state. **Edit and
+resend** copies an earlier request into the composer. Sending it adds a turn
+and preserves the original.
+
+Use **Context** to preview a document before attaching it. Select a page
+reference in an answer to check the quoted passage. A reference marked
+**Unverified** has no matching current source. Expand a tool call to inspect
+its input preview, timing and result summary.
+
+**Copy table** and **Export CSV** use the rows in the answer. A partial result
+labels those actions as previews. **Recompute and export Excel** runs the
+saved calculation on current workspace data, so the workbook can include
+more rows and can differ from an earlier answer if the data changed.
+
 ## Model context
 
 The workbench is optimized for a locally hosted model:

@@ -81,6 +81,10 @@ def test_artifact_sidecar_edit_rerun_and_revision_conflict(workspace_with_data):
         assistant_chats.update_artifact(ws, chat["id"], artifact["id"], {"title": "Stale"}, artifact["revision"])
 
     rerun = assistant_chats.rerun_artifact(ws, chat["id"], artifact["id"], updated["revision"])
+    with pytest.raises(assistant_chats.RevisionConflict):
+        assistant_chats.export_artifact_frame(ws, chat["id"], artifact_id, artifact["revision"])
+    exported = assistant_chats.export_artifact_frame(ws, chat["id"], artifact_id, rerun["revision"])
+    assert exported.height == 2
     assert rerun["total_rows"] == 2
     assert rerun["revision"] == updated["revision"] + 1
 
@@ -1304,3 +1308,45 @@ def test_workflow_shortcuts_are_starters_and_skip_work_awaiting_review(workspace
     write_json_atomic(assistant_chats._chat_path(ws, chat["id"]), record)
 
     assert assistant_chats.get_chat(ws, chat["id"])["guided_workflows"] == []
+
+
+def test_search_chat_messages_and_pin_before_pagination(workspace_with_data):
+    ws = workspace_with_data
+    first = assistant_chats.create_chat(ws)
+    second = assistant_chats.create_chat(ws)
+    assistant_chats.update_chat(ws, first["id"], {"pinned": True})
+    assistant_chats.update_chat(ws, second["id"], {"title": "Payments"})
+    page = assistant_chats.list_chats(ws, limit=1)
+    assert page["chats"][0]["id"] == first["id"]
+    assert page["chats"][0]["pinned"]
+    assert page["next_cursor"] == 1
+    with pytest.raises(workspaces.WorkspaceError, match="boolean"):
+        assistant_chats.update_chat(ws, second["id"], {"pinned": "false"})
+    assert assistant_chats.list_chats(ws, query="payMENT")["chats"][0]["id"] == second["id"]
+    run = store.new_command_run(ws, "auto", {"text": "test", "chat_id": first["id"]})
+    run["messages"] = [{"role": "agent", "content": "Three unpaid invoices."}]
+    run["status"] = "completed"
+    store.save_run(ws, run)
+    matches = assistant_chats.list_chats(ws, query="UNPAID   invoices")["chats"]
+    assert [row["id"] for row in matches] == [first["id"]]
+    assert matches[0]["match"] == "Three unpaid invoices."
+
+
+def test_trace_summary_omits_result_values():
+    from app.agent.agent_loop import _trace_result
+
+    assert _trace_result({"rows": [["private"]], "total_rows": 42, "truncated": True}) == (
+        "total rows: 42 · truncated: True · 1 row returned"
+    )
+    assert "private" not in _trace_result({"private": "private"})
+
+def test_chat_export_recomputes_beyond_saved_preview(workspace_with_data):
+    ws = workspace_with_data
+    chat = assistant_chats.create_chat(ws)
+    [aid] = assistant_chats._write_artifacts(ws, chat["id"], "msg-results", [{
+        "kind": "query", "title": "Customers", "table": "customers", "spec": {"page_size": 1},
+        "frame": {"columns": ["id"], "rows": [["C1"]]},
+    }])
+    revision = assistant_chats._artifact(ws, chat["id"], aid)["revision"]
+    full = assistant_chats.export_artifact_frame(ws, chat["id"], aid, revision)
+    assert full.height == 3

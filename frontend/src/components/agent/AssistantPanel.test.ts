@@ -98,12 +98,19 @@ describe('the assistant in three widths', () => {
     expect(wrapper.find('.resize-handle').exists()).toBe(false)
   })
 
-  it('goes back to docked on Escape, leaving the page underneath', async () => {
-    mountPanel('expanded')
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-
-    expect(setPanelMode).toHaveBeenCalledWith('docked')
+  it.each([
+    [EXPAND_BELOW, 'docked'],
+    [EXPAND_BELOW - 1, 'closed'],
+  ] as const)('reveals the page on Escape at width %i', (width, target) => {
+    vi.stubGlobal('innerWidth', width)
+    try {
+      mountPanel('expanded')
+      setPanelMode.mockClear()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(setPanelMode).toHaveBeenCalledWith(target)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('docks when a link out of the transcript navigates, so the page is visible', async () => {
@@ -179,6 +186,13 @@ describe('docking on a laptop', () => {
       // 1280 - 880 for the page.
       expect(style).toContain('width: 400px')
     })
+  })
+
+  it('expands on resize below the docking limit without changing the saved preference', () => {
+    withWidth(1280, () => mountPanel('docked'))
+    setPanelMode.mockClear()
+    withWidth(EXPAND_BELOW - 1, () => window.dispatchEvent(new Event('resize')))
+    expect(setPanelMode).toHaveBeenCalledWith('expanded', false)
   })
 
   it('offers no Dock button where docking would be answered with expansion', () => {

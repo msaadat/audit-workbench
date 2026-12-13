@@ -11,7 +11,7 @@ import Tag from 'primevue/tag'
 import { api, ApiError } from '../../api'
 import { sentenceCase } from '../../format'
 import { useAgentRun } from '../../composables/useAgentRun'
-import { ChatNotSentError, useAssistantChat } from '../../composables/useAssistantChat'
+import { chatView, ChatNotSentError, useAssistantChat } from '../../composables/useAssistantChat'
 import type { AgentApproval, AgentDecision, AgentInteraction, AssistantChat, AssistantMention, AssistantMessageIntent, AssistantSuggestion, AssistantUiContext, AuditDocument, WorkspaceSummary } from '../../types'
 import ChatComposer from './ChatComposer.vue'
 import ChatTranscript from './ChatTranscript.vue'
@@ -49,7 +49,9 @@ const baseMentions = ref<AssistantMention[]>([])
 const mentions = ref<AssistantMention[]>([])
 let mentionQueryTimer: number | undefined
 let mentionSearchSeq = 0
-const dismissedContextKey = ref('')
+const contextBusy = ref(false)
+const syncError = ref('')
+const view = computed(() => activeChat.value ? chatView(props.workspace.id, activeChat.value.id) : null)
 const mode = agent.launchMode
 // The shell owns the import dialog. Both places this thread renders — the
 // console surface and the sidecar drawer — sit under `WorkspaceView`, so the
@@ -65,7 +67,12 @@ const needsSources = computed(
   () => props.workspace.kind !== 'audit_plan' && !props.workspace.tables.length && !props.workspace.document_count,
 )
 
-const activeChat = computed(() => chats.state.chat)
+const activeChat = computed(() => chats.state.chat?.id === chats.state.activeChatId ? chats.state.chat : null)
+watch(() => activeChat.value?.id, () => {
+  pickerOpen.value = false
+  renameOpen.value = false
+  searchMentions('')
+})
 const headerRun = computed(() => activeChat.value?.active_workspace_run ?? null)
 const status = computed(() => headerRun.value?.status ?? '')
 const statusLabel = computed(() => headerRun.value?.status_label || (status.value ? sentenceCase(status.value) : ''))
@@ -140,11 +147,11 @@ const routeContextKey = computed(() => {
 })
 const activeViewContext = computed<AssistantUiContext | null>(() => {
   const ctx = routeContext.value
-  if (!ctx || dismissedContextKey.value === routeContextKey.value) return null
+  if (!ctx || view.value?.dismissed === routeContextKey.value) return null
   return ctx
 })
 function dismissActiveContext() {
-  dismissedContextKey.value = routeContextKey.value
+  if (view.value) view.value.dismissed = routeContextKey.value
 }
 
 // The watchers below answer changes to a run the panel already shows. The run
@@ -155,8 +162,12 @@ let opened = false
 
 onMounted(async () => {
   try {
+    const cached = chats.state.initialized
     await Promise.all([agent.init(), chats.init(), loadDocuments(), loadMentions()])
+    // A run can settle while the drawer is closed. Reconcile on remount.
+    if (cached || agent.state.run?.id !== headerRun.value?.run_id) await chats.refresh()
   } catch (error) {
+    syncError.value = 'Could not open the assistant.'
     fail('Could not open the assistant', error)
   } finally {
     opened = true
@@ -166,18 +177,47 @@ onMounted(async () => {
 // Mid-run ticks arrive in bursts (a stage settling emits a dozen events);
 // one transcript fetch per burst is enough to keep the thread current.
 let transcriptTimer: number | undefined
+async function sync(light = false) {
+  if (!light) {
+    window.clearTimeout(transcriptTimer)
+    transcriptTimer = undefined
+  }
+  try {
+    await chats.init()
+    if (light) await chats.refreshTranscript({ includeSuggestions: false })
+    else await chats.refresh()
+    syncError.value = ''
+  } catch { syncError.value = 'Chat updates unavailable.' }
+}
+async function retryUpdates() {
+  const runId = agent.state.retryRunId
+  try {
+    if (runId) await agent.openRun(runId)
+    await Promise.all([agent.init(), loadDocuments(), loadMentions()])
+    await sync()
+  } catch (error) {
+    syncError.value = 'Assistant updates unavailable.'
+    fail('Could not refresh the assistant', error)
+  }
+}
+let transcriptRevision = 0
+async function refreshAfterStatus() {
+  const revision = ++transcriptRevision
+  await Promise.resolve()
+  if (revision === transcriptRevision && opened) void sync()
+}
 function scheduleTranscriptRefresh() {
   if (transcriptTimer !== undefined) return
   transcriptTimer = window.setTimeout(() => {
     transcriptTimer = undefined
-    void chats.refreshTranscript({ includeSuggestions: false })
+    void sync(true)
   }, 400)
 }
 // Status transitions refresh suggestions and the chat list; mid-run activity
 // ticks only refresh the open transcript without recomputing 34-capability
 // readiness or re-scanning every chat in the workspace.
 watch(() => [agent.state.run?.id, agent.state.run?.status].join(':'), () => {
-  if (opened && chats.state.activeChatId) void chats.refresh()
+  if (opened && chats.state.activeChatId) void refreshAfterStatus()
 })
 
 watch(() => [
@@ -195,7 +235,7 @@ watch(() => [
 ].join(':'), () => {
   if (!opened || !chats.state.activeChatId) return
   if (runActive.value) scheduleTranscriptRefresh()
-  else void chats.refresh()
+  else void refreshAfterStatus()
 })
 
 // The watcher above only tracks a run. What the assistant should suggest next,
@@ -210,8 +250,8 @@ watch(() => [
 let invalidatedWhileActive = false
 function refreshWorkspaceViews({ chat = true } = {}) {
   invalidatedWhileActive = false
-  if (chat && chats.state.activeChatId) void chats.refresh()
-  void loadDocuments()
+  if (chat && chats.state.activeChatId) void sync()
+  void loadDocuments().catch(error => fail('Could not refresh documents', error))
   void loadMentions()
 }
 const unsubscribeInvalidated = agent.onWorkspaceInvalidated(() => {
@@ -222,6 +262,7 @@ const unsubscribeInvalidated = agent.onWorkspaceInvalidated(() => {
 // what waited is the rest.
 watch(runActive, active => { if (!active && invalidatedWhileActive) refreshWorkspaceViews({ chat: false }) })
 onUnmounted(() => {
+  opened = false
   unsubscribeInvalidated()
   if (mentionQueryTimer) window.clearTimeout(mentionQueryTimer)
   if (transcriptTimer !== undefined) window.clearTimeout(transcriptTimer)
@@ -259,7 +300,20 @@ function searchMentions(query: string) {
     }
   }, 150)
 }
+function editMessage(text: string) {
+  const current = view.value
+  if (!current) return
+  if (!current.draft.trim() || current.draft === text) return composerRef.value?.edit(text)
+  confirm.require({
+    header: 'Replace your draft?',
+    message: 'The original message will stay in the conversation. Send the revised text as a new message.',
+    acceptProps: { label: 'Replace draft' },
+    rejectProps: { label: 'Keep draft', outlined: true },
+    accept: () => { if (view.value === current) composerRef.value?.edit(text) },
+  })
+}
 async function send(content: string, sendIntent: AssistantMessageIntent = 'auto', command?: string, source: 'composer'|'shortcut'|'tab_button'|'folder_intake' = 'composer', requestedOutcomes?: string[]) {
+  const origin = view.value
   try {
     await chats.send(content, sendIntent, mode.value, {
       command,
@@ -270,19 +324,26 @@ async function send(content: string, sendIntent: AssistantMessageIntent = 'auto'
   } catch (error) {
     // The composer cleared its draft on submit; a message the server never
     // saw goes back into it rather than disappearing.
-    if (error instanceof ChatNotSentError && source === 'composer') composerRef.value?.restore(content)
+    if (error instanceof ChatNotSentError && source === 'composer' && origin && !origin.draft) origin.draft = content
     fail('Message not sent', error)
   }
 }
 async function sendFeedback(note: string) {
   const trimmed = note.trim()
-  if (!trimmed) return
+  const origin = view.value
+  if (!trimmed || !origin || !(await decisionResult)) return
+  const recoverFeedback = () => {
+    origin.draft = [origin.draft, trimmed].filter(Boolean).join('\n\n')
+    toast.add({ severity: 'warn', summary: 'Feedback saved in the original chat draft', life: 4500 })
+  }
+  if (origin !== view.value) return recoverFeedback()
   try {
     // Approval feedback carries its own approval/run context prefix; do not
     // attach the currently viewed page as uiContext.
     await chats.send(trimmed, 'auto', mode.value, { source: 'composer', uiContext: null })
   } catch (error) {
-    fail('Feedback not sent', error)
+    if (error instanceof ChatNotSentError) recoverFeedback()
+    else fail('Feedback not sent', error)
   }
 }
 function stopAction() {
@@ -357,22 +418,33 @@ function remove() {
     },
   })
 }
-async function applyDocuments(values: AuditDocument[]) { await chats.setDocuments(values) }
-async function respond(runId: string, interaction: AgentInteraction, response: Record<string, unknown>) {
-  actionBusy.value = true
-  try {
-    await api.post(`/api/workspaces/${props.workspace.id}/agent/runs/${runId}/interactions/${interaction.id}/respond`, response)
-    await chats.refresh()
-  } catch (error) { fail('Response failed', error) }
-  finally { actionBusy.value = false }
+async function applyDocuments(values: Array<AuditDocument | string>) {
+  contextBusy.value = true
+  try { await chats.setDocuments(values) }
+  catch (error) { fail('Could not update document context', error) }
+  finally { contextBusy.value = false }
 }
-async function decide(runId: string, approval: AgentApproval, decisions: AgentDecision[]) {
+function removeDocument(id: string) {
+  void applyDocuments((activeChat.value?.composer_context.document_ids ?? []).filter(value => value !== id))
+}
+// Feedback is emitted immediately after the decision. Only send it once
+// rejection has succeeded, and only to the originating conversation.
+let decisionResult = Promise.resolve(false)
+function submitDecision(path: string, body: object) {
+  if (actionBusy.value) return
   actionBusy.value = true
-  try {
-    await api.post(`/api/workspaces/${props.workspace.id}/agent/runs/${runId}/approvals/${approval.id}`, { decisions })
-    await chats.refresh()
-  } catch (error) { fail('Decision failed', error) }
-  finally { actionBusy.value = false }
+  decisionResult = api.post(path, body).then(() => {
+    return sync().then(() => true)
+  }).catch(error => {
+    fail('Decision failed', error)
+    return false
+  }).finally(() => { actionBusy.value = false })
+}
+function respond(runId: string, interaction: AgentInteraction, response: Record<string, unknown>) {
+  submitDecision(`/api/workspaces/${props.workspace.id}/agent/runs/${runId}/interactions/${interaction.id}/respond`, response)
+}
+function decide(runId: string, approval: AgentApproval, decisions: AgentDecision[]) {
+  submitDecision(`/api/workspaces/${props.workspace.id}/agent/runs/${runId}/approvals/${approval.id}`, { decisions })
 }
 function fail(summary: string, error: unknown) { toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6500 }) }
 // The chat list belongs to the frame; renaming and removing stay here, because
@@ -390,23 +462,30 @@ defineExpose({ rename, remove, send })
            running, and `--aw-warn` on it says the connection dropped. -->
       <Tag
         v-if="status"
-        :value="statusLabel"
+        :value="runActive && !agent.state.connected && !agent.state.retryRunId ? 'Reconnecting…' : statusLabel"
         :severity="status === 'failed' ? 'danger'
           : ['awaiting_approval','awaiting_input','interrupted'].includes(status) ? 'warn'
           : runActive && !agent.state.connected ? 'warn' : 'info'"
       />
       <span class="grow" />
-      <Button icon="aw-icon aw-icon-plus" text size="small" severity="secondary" aria-label="New chat" @click="chats.createChat()" />
+      <Button icon="aw-icon aw-icon-plus" text size="small" severity="secondary" aria-label="New chat" @click="chats.createChat().catch(error => fail('Could not open chat', error))" />
       <slot name="head-actions" />
     </header>
+    <div v-if="syncError || agent.state.retryRunId" class="sync-error" role="alert">
+      {{ syncError || 'Live updates unavailable.' }}
+      <Button label="Retry" size="small" text @click="retryUpdates" />
+    </div>
     <template v-if="!hideTranscript">
       <div v-if="chats.state.loading && !displayChat" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading chat…</div>
-      <ChatTranscript v-else-if="displayChat" :workspaceId="workspace.id" :chat="displayChat" :documents="documents" :actionBusy="actionBusy" :busy="chats.state.busy" :needsSources="needsSources" :hideNextSteps="hideNextSteps" @shortcut="shortcut" @suggestion="nextStep" @command="send($event, 'act')" @feedback="sendFeedback" @import="shell?.requestImport()" @retry="chats.retry($event, mode).catch(error => fail('Message failed', error))" @changed="chats.refresh" @respond="respond" @decide="decide" />
+      <ChatTranscript v-else-if="displayChat" :key="displayChat.id" @edit="editMessage" :workspaceId="workspace.id" :chat="displayChat" :documents="documents" :actionBusy="actionBusy" :busy="chats.state.busy" :needsSources="needsSources" :hideNextSteps="hideNextSteps" @shortcut="shortcut" @suggestion="nextStep" @command="send($event, 'act')" @feedback="sendFeedback" @import="shell?.requestImport()" @retry="chats.retry($event, mode).catch(error => fail('Message failed', error))" @changed="sync()" @respond="respond" @decide="decide" />
     </template>
     <!-- What a frame offers above the composer: Overview's suggestions. -->
     <slot name="above-composer" />
     <ChatComposer
-      v-if="activeChat"
+      v-if="activeChat && view"
+      :key="activeChat.id"
+      :view="view"
+      :contextBusy="contextBusy"
       ref="composerRef"
       v-model:mode="mode"
       :busy="chats.state.busy"
@@ -421,7 +500,7 @@ defineExpose({ rename, remove, send })
       :runPaused="runPaused"
       @send="send"
       @documents="pickerOpen = true"
-      @removeDocument="chats.removeDocument"
+      @removeDocument="removeDocument"
       @dismissContext="dismissActiveContext"
       @stop="stopAction"
       @mention-query="searchMentions"
@@ -445,6 +524,7 @@ defineExpose({ rename, remove, send })
 </template>
 
 <style scoped>
+.sync-error { padding:.4rem .8rem; font-size:var(--aw-text-sm); color:var(--aw-warn-ink); background:var(--aw-warn-soft); }
 /* Positioned so the chat-history panel, which pins itself below the head, has a
    containing block in both the console and the drawer. */
 .console-thread{position:relative;flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--aw-panel)}

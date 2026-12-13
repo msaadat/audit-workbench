@@ -11,6 +11,7 @@ import AgentInteractionCard from './AgentInteractionCard.vue'
 const props = defineProps<{ workspaceId: string }>()
 const agent = useAgentRun(props.workspaceId)
 const busy = ref(false)
+const errorMessage = ref('')
 
 const run = computed(() => agent.state.run)
 const approvals = computed(() => (run.value?.approvals ?? []).filter(item => item.status === 'pending'))
@@ -41,20 +42,25 @@ const blockers = computed(() => {
 const total = computed(() => approvals.value.length + interactions.value.length + blockers.value.length)
 
 async function decide(approval: AgentApproval, decisions: AgentDecision[]) {
+  errorMessage.value = ''
   busy.value = true
   try { await agent.decide(approval.id, decisions) }
+  catch (error) { errorMessage.value = String(error) }
   finally { busy.value = false }
 }
 
 async function respond(interaction: AgentInteraction, response: Record<string, unknown>) {
+  errorMessage.value = ''
   busy.value = true
   try { await agent.respond(interaction, response) }
+  catch (error) { errorMessage.value = String(error) }
   finally { busy.value = false }
 }
 </script>
 
 <template>
   <section class="action-required" :class="{ clear: !total }">
+    <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
     <div class="head">
       <div>
         <p class="rail-label">Action required</p>
@@ -64,14 +70,14 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
       <i v-else class="aw-icon aw-icon-circle-check" aria-hidden="true" />
     </div>
 
-    <AgentApprovalCard
+    <AgentApprovalCard hideFeedback :workspaceId="workspaceId" :runId="run?.id"
       v-for="approval in approvals"
       :key="approval.id"
       :approval="approval"
       :busy="busy"
       @decide="decide(approval, $event)"
     />
-    <AgentInteractionCard
+    <AgentInteractionCard hideFeedback
       v-for="interaction in interactions"
       :key="interaction.id"
       :interaction="interaction"

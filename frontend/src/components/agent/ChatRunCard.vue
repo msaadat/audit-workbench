@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Tag from 'primevue/tag'
 
 import { api } from '../../api'
@@ -8,6 +8,7 @@ import type { AgentDecision, AgentInteraction, AgentRun, AssistantRunProjection 
 import AgentApprovalCard from './AgentApprovalCard.vue'
 import AgentBlockerCard from './AgentBlockerCard.vue'
 import AgentInteractionCard from './AgentInteractionCard.vue'
+import ToolTrace from './ToolTrace.vue'
 import AgentNarration from './AgentNarration.vue'
 
 // showAttention: pending interactions/approvals normally render as their own
@@ -29,8 +30,7 @@ const agent = useAgentRun(props.workspaceId)
 // strip of identity and status plus the blockers that still need answering.
 const run = ref<AgentRun | null>(null)
 const busy = ref(false)
-const clock = ref(Date.now())
-let clockTimer: number | undefined
+const controlError = ref('')
 // A request waiting on another run. The projection fills the card from the run
 // it waits behind, so judged by status alone it drew that run's spinner, live
 // border and Pause/Stop buttons — up to five sets of them for one paused run —
@@ -50,11 +50,6 @@ function duration(value: number | null | undefined) {
   const remainder = seconds % 60
   return remainder ? `${minutes}m ${remainder}s` : `${minutes}m`
 }
-const runElapsedMs = computed(() => {
-  if (props.projection.duration_ms != null && !active.value) return props.projection.duration_ms
-  const started = props.projection.started ? Date.parse(props.projection.started) : NaN
-  return Number.isFinite(started) ? clock.value - started : null
-})
 // Status, counts and elapsed on one line. While the run is working the phase
 // and its timer are stated directly above the card, so repeating them here just
 // gave the same wait two labels and two clocks.
@@ -72,7 +67,7 @@ const subline = computed(() => {
   // The status label already carries the verb, so the counts are just counts.
   if (counts.total) parts.push(`${counts.completed}/${counts.total}`)
   if (counts.failed) parts.push(`${counts.failed} failed`)
-  if (!working.value && runElapsedMs.value != null) parts.push(duration(runElapsedMs.value))
+  if (!working.value && props.projection.duration_ms != null) parts.push(duration(props.projection.duration_ms))
   return parts.filter(Boolean).join(' · ')
 })
 // A blocker is already stated in full on the run's closing message; the card
@@ -91,18 +86,6 @@ const canRetry = computed(
   () => ['failed', 'completed_with_failures'].includes(props.projection.status),
 )
 
-function syncClock() {
-  if (active.value && !clockTimer) {
-    clockTimer = window.setInterval(() => { clock.value = Date.now() }, 1000)
-  } else if (!active.value && clockTimer) {
-    window.clearInterval(clockTimer)
-    clockTimer = undefined
-  }
-}
-onMounted(syncClock)
-watch(active, syncClock)
-onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer) })
-
 // The full record is fetched only for a run owned by another chat, whose
 // attention items are not projected here.
 const needsDetail = computed(() => props.showAttention === true)
@@ -120,8 +103,16 @@ function resend() {
   if (queued.value?.resend_text) emit('command', queued.value.resend_text)
 }
 async function control(action: 'pause'|'resume'|'cancel') {
+  controlError.value = ''
   busy.value = true
-  try { await api.post(`/api/workspaces/${props.workspaceId}/agent/runs/${props.projection.run_id}/${action}`); await load(); emit('changed') }
+  try {
+    const id = props.projection.run_id
+    await api.post(`/api/workspaces/${props.workspaceId}/agent/runs/${id}/${action}`)
+    if (action === 'resume') await agent.openRun(id)
+    await load()
+    emit('changed')
+  }
+  catch (error) { controlError.value = error instanceof Error ? error.message : String(error) }
   finally { busy.value = false }
 }
 // A retry with nothing new to say repeats the ask that already failed. The
@@ -135,6 +126,7 @@ function openRetryPrompt() {
   retryPromptOpen.value = true
 }
 async function retryRun() {
+  controlError.value = ''
   busy.value = true
   try {
     const instruction = retryInstruction.value.trim()
@@ -146,24 +138,31 @@ async function retryRun() {
     retryInstruction.value = ''
     await agent.openRun(retried.id)
     emit('changed')
-  } finally { busy.value = false }
+  } catch (error) { controlError.value = error instanceof Error ? error.message : String(error) }
+  finally { busy.value = false }
 }
 async function continueAudit() {
+  controlError.value = ''
   busy.value = true
   try {
     const next = await api.post<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${props.projection.run_id}/continue`)
     await agent.openRun(next.id)
     emit('changed')
-  } finally { busy.value = false }
+  } catch (error) { controlError.value = error instanceof Error ? error.message : String(error) }
+  finally { busy.value = false }
 }
 async function decide(approvalId: string, decisions: AgentDecision[]) {
+  controlError.value = ''
   busy.value = true
   try { await api.post(`/api/workspaces/${props.workspaceId}/agent/runs/${props.projection.run_id}/approvals/${approvalId}`, { decisions }); await load(); emit('changed') }
+  catch (error) { controlError.value = error instanceof Error ? error.message : String(error) }
   finally { busy.value = false }
 }
 async function respond(interaction: AgentInteraction, response: Record<string, unknown>) {
+  controlError.value = ''
   busy.value = true
   try { await api.post(`/api/workspaces/${props.workspaceId}/agent/runs/${props.projection.run_id}/interactions/${interaction.id}/respond`, response); await load(); emit('changed') }
+  catch (error) { controlError.value = error instanceof Error ? error.message : String(error) }
   finally { busy.value = false }
 }
 </script>
@@ -174,7 +173,7 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
          card used to restate is already in the narration above it. -->
     <div class="head-row">
       <span class="run-head">
-        <span class="icon" :class="{ waiting: queued }"><i :class="queued ? (queued.state === 'not_run' ? 'aw-icon aw-icon-ban' : 'aw-icon aw-icon-clock') : active ? 'aw-icon aw-icon-spin aw-icon-loader-circle' : 'aw-icon aw-icon-sparkles'" /></span>
+        <span class="icon" :class="{ waiting: queued }"><i :class="queued ? (queued.state === 'not_run' ? 'aw-icon aw-icon-ban' : 'aw-icon aw-icon-clock') : working ? 'aw-icon aw-icon-spin aw-icon-loader-circle' : active ? 'aw-icon aw-icon-circle-pause' : 'aw-icon aw-icon-sparkles'" /></span>
         <span class="identity">
           <strong>{{ projection.title }}</strong>
           <small>{{ subline }}</small>
@@ -190,8 +189,8 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
         <button v-if="waitingOnPausedRun" type="button" class="retry-go" :disabled="busy" @click="control('resume')">Resume that run</button>
         <button v-else-if="canResend" type="button" class="retry-go" :disabled="busy" @click="resend">Send again</button>
         <template v-else-if="active">
-          <button v-if="!['paused','interrupted'].includes(projection.status)" class="control" :disabled="busy" title="Pause" aria-label="Pause the run" @click="control('pause')"><i class="aw-icon aw-icon-pause" /></button>
-          <button v-else class="control" :disabled="busy" title="Resume" aria-label="Resume the run" @click="control('resume')"><i class="aw-icon aw-icon-play" /></button>
+          <button v-if="working" class="control" :disabled="busy" title="Pause" aria-label="Pause the run" @click="control('pause')"><i class="aw-icon aw-icon-pause" /></button>
+          <button v-else-if="['paused','interrupted'].includes(projection.status)" class="control" :disabled="busy" title="Resume" aria-label="Resume the run" @click="control('resume')"><i class="aw-icon aw-icon-play" /></button>
           <button class="control danger" :disabled="busy" title="Stop" aria-label="Stop the run" @click="control('cancel')"><i class="aw-icon aw-icon-circle-stop" /></button>
         </template>
         <!-- Continue is offered first wherever the run named what is left: it
@@ -201,6 +200,7 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
       </template>
     </div>
 
+    <p v-if="controlError" role="alert" style="color: var(--aw-danger)">{{ controlError }}</p>
     <!-- Optional, and skippable in one click: most retries have nothing to add,
          and the ones that do are the ones a person already knows the fix for. -->
     <form v-if="retryPromptOpen" class="retry-prompt" @submit.prevent="retryRun">
@@ -228,14 +228,7 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
       :active="active"
     />
 
-    <details v-if="!showAttention && projection.tool_trace?.length" class="run-trace">
-      <summary>{{ projection.tool_trace.length }} step{{ projection.tool_trace.length === 1 ? '' : 's' }}</summary>
-      <div v-for="(step, index) in projection.tool_trace" :key="index" class="run-trace-row" :class="{ failed: !step.ok }">
-        <i :class="step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
-        <span>{{ step.label || step.tool }}</span>
-        <small v-if="step.duration_ms != null" class="aw-figure">{{ step.duration_ms < 1000 ? `${Math.round(step.duration_ms)}ms` : `${(step.duration_ms / 1000).toFixed(1)}s` }}</small>
-      </div>
-    </details>
+    <ToolTrace v-if="!showAttention && projection.tool_trace?.length" :steps="projection.tool_trace" />
 
     <!-- A run owned by another chat has neither its narration nor its closing
          message projected here, so its card carries the one-line result. -->
@@ -247,8 +240,8 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
 
     <div v-if="needsDetail && run" class="run-detail">
       <template v-if="showAttention">
-        <AgentApprovalCard v-for="approval in run.approvals.filter(item => item.status === 'pending')" :key="approval.id" :approval="approval" :busy="busy" @decide="decide(approval.id, $event)" />
-        <AgentInteractionCard v-for="interaction in (run.interactions ?? []).filter(item => item.status === 'pending')" :key="interaction.id" :interaction="interaction" :busy="busy" :workspaceId="workspaceId" :runId="run.id" @respond="respond(interaction, $event)" />
+        <AgentApprovalCard hideFeedback :workspaceId="workspaceId" :runId="run.id" v-for="approval in run.approvals.filter(item => item.status === 'pending')" :key="approval.id" :approval="approval" :busy="busy" @decide="decide(approval.id, $event)" />
+        <AgentInteractionCard hideFeedback v-for="interaction in (run.interactions ?? []).filter(item => item.status === 'pending')" :key="interaction.id" :interaction="interaction" :busy="busy" :workspaceId="workspaceId" :runId="run.id" @respond="respond(interaction, $event)" />
       </template>
     </div>
   </article>
@@ -282,12 +275,6 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
 .control.danger:hover:not(:disabled){color:var(--aw-danger)}
 .control i{font-size:var(--aw-text-xs)}
 .head-row :deep(.p-tag){flex:0 0 auto;padding:.1rem .35rem;font-size:var(--aw-text-2xs)}
-.run-trace{padding:0 .55rem .45rem;font-size:var(--aw-text-xs);color:var(--aw-muted)}
-.run-trace summary{cursor:pointer}
-.run-trace-row{display:flex;align-items:baseline;gap:.35rem;padding:.1rem .25rem}
-.run-trace-row.failed>i{color:var(--aw-danger)}
-.run-trace-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.run-trace-row small{flex:none;color:var(--aw-muted);font-size:var(--aw-text-2xs)}
 
 /* Wide: the card is a row of the thread, not a strip in a sidecar. */
 @container thread (min-width: 44rem) {
@@ -298,8 +285,6 @@ async function respond(interaction: AgentInteraction, response: Record<string, u
   .summary-line { padding: 0 .75rem .55rem; }
   .run-detail { padding: .9rem 1rem; }
   .blockers, .retry-prompt { padding-inline: .75rem; }
-  .run-trace { padding: 0 .75rem .55rem; font-size: var(--aw-text-sm); }
-  .run-trace-row small { font-size: var(--aw-text-xs); }
   .retry-go, .retry-cancel { font-size: var(--aw-text-xs); }
 }
 </style>

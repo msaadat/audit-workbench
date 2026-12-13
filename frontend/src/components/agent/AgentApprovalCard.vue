@@ -4,13 +4,14 @@ import Button from 'primevue/button'
 import Tag from 'primevue/tag'
 import Textarea from 'primevue/textarea'
 
+import { clearDecision, decisionDraft } from '../../composables/useAssistantChat'
 import type { AgentApproval, AgentDecision } from '../../types'
 import { diffLines, type DiffLine } from './textDiff'
 
 // One editable approval batch. Every item starts approved (the agent only
 // proposes what passed local validation); the auditor can reject items, request
 // changes with feedback, or open an item's exact spec to edit as JSON.
-const props = defineProps<{ approval: AgentApproval; busy: boolean; runId?: string }>()
+const props = defineProps<{ approval: AgentApproval; busy: boolean; runId?: string; workspaceId?: string; hideFeedback?: boolean }>()
 const emit = defineEmits<{ decide: [AgentDecision[]]; feedback: [string] }>()
 
 const kindLabel: Record<string, string> = {
@@ -44,22 +45,45 @@ interface ItemState {
   editing: boolean
   draft: string
   error: string | null
-  edited: boolean
+  original: string
+  committed: Record<string, unknown> | null
 }
 
-const items = reactive<Record<string, ItemState>>({})
-for (const item of props.approval.items) {
-  items[item.id] = {
-    action: 'approve',
-    editing: false,
-    draft: JSON.stringify(item.spec, null, 2),
-    error: null,
-    edited: false,
+const key = props.workspaceId && props.runId ? JSON.stringify([props.workspaceId, props.runId, 'batch', props.approval.id]) : ''
+const { items, feedbackOpen, feedbackNote } = decisionDraft(key, () => ({
+  items: reactive<Record<string, ItemState>>({}),
+  feedbackOpen: ref(false),
+  feedbackNote: ref(''),
+}))
+watch(() => props.approval, approval => {
+  if (approval.status !== 'pending') clearDecision(key)
+  const ids = new Set(approval.items.map(item => item.id))
+  for (const id of Object.keys(items)) if (!ids.has(id)) delete items[id]
+  for (const item of approval.items) {
+    const original = JSON.stringify(item.spec, null, 2)
+    if (items[item.id]?.original === original) continue
+    items[item.id] = {
+      action: 'approve', editing: false, draft: original, error: null, original, committed: null,
+    }
   }
+}, { immediate: true, deep: true })
+const displayed = computed(() => props.approval.items.map(item => ({
+  ...item, spec: items[item.id]?.committed ?? item.spec,
+})))
+const editing = computed(() => Object.values(items).some(state => state.editing))
+const summary = computed(() => {
+  const states = Object.values(items)
+  const rejected = states.filter(s => s.action === 'reject').length
+  const edited = states.filter(s => s.action === 'approve' && s.committed).length
+  return [`${states.length - rejected - edited} approve`, `${edited} edited`, `${rejected} reject`].join(' · ')
+})
+function discard(id: string) {
+  const state = items[id]
+  state.draft = state.committed ? JSON.stringify(state.committed, null, 2) : state.original
+  state.editing = false
+  state.error = null
 }
 const submitting = ref(false)
-const feedbackOpen = ref(false)
-const feedbackNote = ref('')
 // Reset the local loading state when the parent's busy flag clears, so a
 // failed decide call doesn't leave the Apply button spinning forever.
 watch(() => props.busy, (value) => { if (!value) submitting.value = false })
@@ -82,9 +106,12 @@ function toggle(itemId: string) {
 function commitEdit(itemId: string) {
   const state = items[itemId]
   try {
-    JSON.parse(state.draft)
+    const value = JSON.parse(state.draft)
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length) {
+      throw new Error('Enter a non-empty object.')
+    }
+    state.committed = JSON.stringify(value, null, 2) === state.original ? null : value
     state.error = null
-    state.edited = true
     state.editing = false
     state.action = 'approve'
   } catch (error) {
@@ -93,11 +120,12 @@ function commitEdit(itemId: string) {
 }
 
 function apply() {
+  if (editing.value || submitting.value || props.busy || feedbackOpen.value) return
   const decisions: AgentDecision[] = props.approval.items.map((item) => {
     const state = items[item.id]
     if (state.action === 'reject') return { item_id: item.id, action: 'reject' }
-    if (state.edited)
-      return { item_id: item.id, action: 'edit', spec: JSON.parse(state.draft) }
+    if (state.committed)
+      return { item_id: item.id, action: 'edit', spec: state.committed }
     return { item_id: item.id, action: 'approve' }
   })
   submitting.value = true
@@ -122,8 +150,6 @@ function submitFeedback() {
     titleSummary,
   ].filter(Boolean)
   submitting.value = true
-  feedbackOpen.value = false
-  feedbackNote.value = ''
   emit('decide', decisions)
   emit('feedback', `[${contextParts.join(' · ')}]: ${note}`)
 }
@@ -235,7 +261,7 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
 
     <template v-else>
     <div
-      v-for="item in approval.items"
+      v-for="item in displayed"
       :key="item.id"
       class="item"
       :class="{ rejected: items[item.id].action === 'reject' }"
@@ -254,6 +280,9 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
           :label="items[item.id].action === 'approve' ? 'Approve' : 'Rejected'"
           size="small"
           text
+          :disabled="busy || submitting || items[item.id].editing"
+          :aria-pressed="items[item.id].action === 'approve'"
+          :title="items[item.id].action === 'approve' ? 'Reject this item' : 'Approve this item'"
           @click="toggle(item.id)"
         />
         <Button
@@ -262,7 +291,8 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
           text
           severity="secondary"
           v-tooltip.left="'Edit JSON'"
-          @click="items[item.id].editing = !items[item.id].editing"
+          :aria-label="`Edit ${item.title}`" :disabled="busy || submitting"
+          @click="items[item.id].editing ? discard(item.id) : items[item.id].editing = true"
         />
       </div>
       <small v-if="item.rationale" class="rationale">{{ item.rationale }}</small>
@@ -338,7 +368,7 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
       </div>
       <pre v-else-if="approval.kind === 'apm_revision' && item.spec.markdown" class="section-preview">{{ item.spec.markdown }}</pre>
       <pre v-else-if="codePreview(item.spec)" class="code-preview">{{ codePreview(item.spec) }}</pre>
-      <small v-if="items[item.id].edited" class="edited">
+      <small v-if="items[item.id].committed" class="edited">
         <i class="aw-icon aw-icon-pencil" /> Edited
       </small>
       <div v-if="items[item.id].editing" class="editor">
@@ -351,7 +381,7 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
             size="small"
             text
             severity="secondary"
-            @click="items[item.id].editing = false"
+            @click="discard(item.id)"
           />
         </div>
       </div>
@@ -371,14 +401,15 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
       </div>
     </form>
 
-    <div class="footer-actions">
-      <Button
+    <p class="decision-state" role="status">{{ editing ? 'Apply or discard open edits before submitting.' : summary }}</p>
+    <div v-if="!feedbackOpen" class="footer-actions">
+      <Button v-if="!hideFeedback"
         label="Request changes"
         icon="aw-icon aw-icon-pencil"
         severity="secondary"
         outlined
         size="small"
-        :disabled="busy || submitting"
+        :disabled="busy || submitting || editing"
         @click="feedbackOpen = !feedbackOpen"
       />
       <Button
@@ -386,6 +417,7 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
         label="Apply decisions"
         icon="aw-icon aw-icon-play"
         :loading="busy || submitting"
+        :disabled="editing || !displayed.length"
         @click="apply"
       />
     </div>
@@ -394,6 +426,10 @@ function readableSpec(spec: Record<string, unknown>): Array<{ label: string; val
 </template>
 
 <style scoped>
+.decision-state { font-size:var(--aw-text-xs); margin:.5rem 0; color:var(--aw-ink-soft); }
+.approval .item-head { flex-wrap:wrap; }
+.approval .item-title { min-width:7rem; flex:1; overflow-wrap:anywhere; }
+.approval .footer-actions { flex-wrap:wrap; }
 .approval {
   border: 1px solid var(--aw-warn-line);
   background: var(--aw-warn-soft);

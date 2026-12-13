@@ -26,6 +26,7 @@ const props = defineProps<{
    * (`agent/refLinks.ts`). Only inside a workspace, where there is a router.
    */
   linkRefs?: boolean
+  decorate?: (html: string) => string
   documents?: LinkableDocument[]
 }>()
 
@@ -35,7 +36,7 @@ const route = props.linkRefs ? useRoute() : null
 const options = computed(() => props.document
   ? { document: props.document === true ? {} : props.document }
   : {})
-const html = computed(() => {
+const linked = computed(() => {
   const rendered = markdownToHtml(props.markdown, options.value)
   const workspaceId = String(route?.params?.id ?? '')
   if (!router || !workspaceId) return rendered
@@ -45,6 +46,8 @@ const html = computed(() => {
     return target ? router.resolve(workspaceRoute(workspaceId, target.destination, target.state)).href : null
   }, documents)
 })
+
+const html = computed(() => props.decorate ? props.decorate(linked.value) : linked.value)
 
 /** A ref opens in the app, not as a page load; a modified click is the browser's. */
 function onClick(event: MouseEvent) {

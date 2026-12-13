@@ -113,14 +113,17 @@ function formatRunDate(value: string | null | undefined): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
+function chatFailed(error: unknown) {
+  toast.add({ severity: 'error', summary: 'Could not open chat', detail: String(error), life: 5000 })
+}
 function pickChat(id: string) {
-  void chats.switchChat(id)
+  void chats.switchChat(id).catch(chatFailed)
   chatOpen.value = true
   chatMenu.value?.hide()
 }
 
 function startNewChat() {
-  void chats.createChat()
+  void chats.createChat().catch(chatFailed)
   chatOpen.value = true
   chatMenu.value?.hide()
 }
@@ -264,8 +267,8 @@ function suggest(message: string) {
           :activeId="chats.state.activeChatId"
           @select="pickChat"
           @create="startNewChat"
-          @rename="threadRef?.rename()"
-          @remove="threadRef?.remove()"
+          @rename="chatMenu?.hide(); threadRef?.rename()"
+          @remove="chatMenu?.hide(); threadRef?.remove()"
         />
       </div>
     </Popover>

@@ -28,6 +28,33 @@ interface ChatState {
 
 const ACTIVE_KEY = 'audit-workbench:assistant-chat:'
 const stores = new Map<string, ChatState>()
+// Per-login UI state stays in memory. Keep drafts out of browser storage.
+export interface ChatView {
+  draft: string
+  scrollTop: number | null
+  dismissed: string
+}
+// Approval edits survive drawer remounts, scoped to one proposal and login.
+const decisions = new Map<string, object>()
+export function decisionDraft<T extends object>(key: string, create: () => T): T {
+  if (!key) return create()
+  if (!decisions.has(key)) decisions.set(key, create())
+  return decisions.get(key) as T
+}
+export function clearDecision(key: string) { decisions.delete(key) }
+
+const views = new Map<string, Map<string, ChatView>>()
+export function chatView(workspaceId: string, chatId: string): ChatView {
+  let workspace = views.get(workspaceId)
+  if (!workspace) views.set(workspaceId, workspace = new Map())
+  let view = workspace.get(chatId)
+  if (!view) {
+    view = reactive({ draft: '', scrollTop: null, dismissed: '' }) as ChatView
+    workspace.set(chatId, view)
+  }
+  return view
+}
+
 const initializers = new Map<string, Promise<void>>()
 
 /**
@@ -66,6 +93,9 @@ function track(workspaceId: string): ChatTracking {
  * nothing reads any more, so an in-flight response cannot leak across.
  */
 export function resetAssistantChatState(): void {
+  for (const value of tracking.values()) value.abortController?.abort()
+  views.clear()
+  decisions.clear()
   stores.clear()
   initializers.clear()
   tracking.clear()
@@ -110,12 +140,20 @@ export function useAssistantChat(workspaceId: string) {
   const store = state(workspaceId)
   const tracked = track(workspaceId)
   const agent = useAgentRun(workspaceId)
+  // A sign-out can land between reading the list and opening or creating a
+  // chat. Never continue that operation in a subsequent login.
+  const currentSession = () => stores.get(workspaceId) === store
 
   async function loadSummaries() {
     const seq = ++tracked.summarySeq
-    const result = await api.get<{ chats: AssistantChatSummary[] }>(
+    const result = await api.get<{ chats: AssistantChatSummary[]; next_cursor?: number | null }>(
       `/api/workspaces/${workspaceId}/assistant/chats?limit=100`,
     )
+    while (result.next_cursor != null && seq === tracked.summarySeq) {
+      const page = await api.get<typeof result>(`/api/workspaces/${workspaceId}/assistant/chats?limit=100&cursor=${result.next_cursor}`)
+      result.chats.push(...page.chats)
+      result.next_cursor = page.next_cursor
+    }
     if (seq === tracked.summarySeq) store.summaries = result.chats
     return result.chats
   }
@@ -152,6 +190,10 @@ export function useAssistantChat(workspaceId: string) {
 
   async function refreshTranscript(options: { includeSuggestions?: boolean } = {}) {
     if (!store.activeChatId) return
+    if (tracked.refreshing?.chatId === store.activeChatId) {
+      await tracked.refreshing.task
+      if (!store.activeChatId) return
+    }
     await fetchChat(store.activeChatId, options.includeSuggestions ?? false)
   }
 
@@ -187,13 +229,24 @@ export function useAssistantChat(workspaceId: string) {
       store.activeChatId = chatId
       remember(workspaceId, chatId)
       await refresh()
-    } finally { store.loading = false }
+    } catch (error) {
+      if (currentSession() && store.activeChatId === chatId) {
+        store.activeChatId = store.chat?.id ?? null
+        remember(workspaceId, store.activeChatId)
+        store.error = String(error)
+      }
+      throw error
+    } finally {
+      if (store.activeChatId === chatId || store.activeChatId === store.chat?.id) store.loading = false
+    }
   }
 
   async function createChat() {
     const chat = await api.post<AssistantChat>(`/api/workspaces/${workspaceId}/assistant/chats`)
+    if (!currentSession()) return chat
     // A newer chat supersedes whatever load was in flight for the old one.
     tracked.chatSeq++
+    store.loading = false
     store.chat = chat
     store.capabilities = chat.capabilities
     store.activeChatId = chat.id
@@ -205,13 +258,14 @@ export function useAssistantChat(workspaceId: string) {
   async function init() {
     // Idempotent: sends and document changes await this freely without
     // re-fetching summaries and the active chat on every call.
-    if (store.initialized) return
+    if (!currentSession() || store.initialized) return
     const existing = initializers.get(workspaceId)
     if (existing) return existing
     const task = (async () => {
       store.loading = true
       try {
         const summaries = await loadSummaries()
+        if (!currentSession()) return
         const remembered = savedChatId(workspaceId)
         const target = summaries.find(item => item.id === remembered)?.id ?? summaries[0]?.id
         if (target) await switchChat(target)
@@ -221,7 +275,7 @@ export function useAssistantChat(workspaceId: string) {
     })()
     initializers.set(workspaceId, task)
     try { await task }
-    finally { initializers.delete(workspaceId) }
+    finally { if (initializers.get(workspaceId) === task) initializers.delete(workspaceId) }
   }
 
   async function rename(title: string) {
@@ -238,6 +292,8 @@ export function useAssistantChat(workspaceId: string) {
     const chatId = store.activeChatId
     if (!chatId) return
     await api.del(`/api/workspaces/${workspaceId}/assistant/chats/${chatId}`)
+    if (!currentSession()) return
+    views.get(workspaceId)?.delete(chatId)
     if (store.activeChatId !== chatId) {
       await loadSummaries()
       return
@@ -246,12 +302,14 @@ export function useAssistantChat(workspaceId: string) {
     store.chat = null
     remember(workspaceId, null)
     const summaries = await loadSummaries()
+    if (!currentSession() || store.activeChatId) return
     if (summaries[0]) await switchChat(summaries[0].id)
     else await createChat()
   }
 
   async function setDocuments(values: Array<AuditDocument | string>) {
     await init()
+    if (!currentSession()) return
     const chatId = store.activeChatId
     if (!chatId) return
     const document_ids = values.map(value => typeof value === 'string' ? value : value.id)
@@ -293,12 +351,17 @@ export function useAssistantChat(workspaceId: string) {
       requestId?: string
     } = {},
   ) {
+    const intendedChat = store.activeChatId
     await init()
+    if (!currentSession() || (intendedChat && intendedChat !== store.activeChatId)) {
+      throw new ChatNotSentError('The open conversation changed. Send again from the original chat.')
+    }
     // Never a silent return: the composer has already cleared its draft by the
     // time this runs, so returning nothing here lost the auditor's message
     // with no bubble, no error and no Retry. Refusing says why, and the caller
     // hands the text back to the composer.
     if (!store.activeChatId) await createChat()
+    if (!currentSession() || store.activeChatId !== store.chat?.id) throw new ChatNotSentError('Wait for the conversation to open before sending.')
     if (store.busy) throw new ChatNotSentError('The previous message is still being sent. Send this one again in a moment.')
     // The chat this message belongs to, fixed now: switching chats while it is
     // in flight must neither post it to the new chat nor show its reply there.
@@ -340,7 +403,8 @@ export function useAssistantChat(workspaceId: string) {
         { signal: controller.signal },
       )
       settle()
-      tracked.chatSeq++
+      if (!currentSession()) return undefined
+      if (store.activeChatId === chatId) tracked.chatSeq++
       applyChat(chatId, result.chat)
       const runId = String(result.outcome?.run_id ?? '')
       if (runId) await agent.openRun(runId).catch(() => undefined)
@@ -352,6 +416,7 @@ export function useAssistantChat(workspaceId: string) {
       return result
     } catch (error) {
       settle()
+      if (!currentSession()) return undefined
       const aborted = error instanceof DOMException && error.name === 'AbortError'
       if (aborted) {
         if (store.activeChatId === chatId) {
@@ -426,7 +491,7 @@ export function useAssistantChat(workspaceId: string) {
     state: readonly(store) as Readonly<ChatState>,
     activeChat: computed(() => store.chat),
     documentIds: computed(() => store.chat?.composer_context.document_ids ?? []),
-    init, refresh, refreshTranscript, createChat, switchChat, rename, deleteActive,
+    init, loadSummaries, refresh, refreshTranscript, createChat, switchChat, rename, deleteActive,
     setDocuments, addDocument, removeDocument, send, abortSend, retry,
     updateArtifact, rerunArtifact,
   }

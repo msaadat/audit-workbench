@@ -205,6 +205,9 @@ async function onWindowDrop(event: DragEvent) {
   }
 }
 
+const releaseRun = agent.acquire()
+onUnmounted(releaseRun)
+
 onMounted(async () => {
   window.addEventListener('dragenter', onWindowDragEnter)
   window.addEventListener('dragover', onWindowDragOver)

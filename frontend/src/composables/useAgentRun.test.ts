@@ -19,6 +19,7 @@ class FakeEventSource {
   onopen: (() => void) | null = null
   onerror: (() => void) | null = null
   closed = false
+  readyState = 1
 
   constructor(url: string) {
     this.url = url
@@ -34,9 +35,9 @@ class FakeEventSource {
     set.add(fn)
   }
 
-  emit(type: string, data: unknown = {}) {
+  emit(type: string, data: unknown = {}, lastEventId = "") {
     for (const fn of this.listeners.get(type) ?? []) {
-      fn({ data: JSON.stringify(data) } as MessageEvent)
+      fn({ data: JSON.stringify(data), lastEventId } as MessageEvent)
     }
   }
 
@@ -86,6 +87,78 @@ describe('useAgentRun fetchRun cache and context_read SSE', () => {
     resetAgentState()
     vi.useRealTimers()
     globalThis.EventSource = originalEventSource
+  })
+
+  it('shares a connection, retains its cursor and ignores late events from a closed stream', async () => {
+    const { useAgentRun } = await import('./useAgentRun')
+    const run = makeRun('R1', 'executing')
+    get.mockImplementation(async (url: string) => url.endsWith('/runs') ? { runs: [run] } : run)
+    const agent = useAgentRun('WS-1')
+    const leave = agent.acquire()
+    const other = useAgentRun('WS-1').acquire()
+    await Promise.all([agent.init(), agent.init()])
+    expect(get).toHaveBeenCalledTimes(3)
+    const source = FakeEventSource.instances[0]
+    source.emit('model_stream', { data: { call_id: 'call', text: 'hello' } }, '37')
+    await agent.openRun('R1')
+    expect(agent.state.stream?.reply).toBe('hello')
+    expect(FakeEventSource.instances).toHaveLength(1)
+    leave()
+    expect(source.closed).toBe(false)
+    source.emit('workspace_revision', {}, '38')
+    other()
+    expect(source.closed).toBe(true)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(get).toHaveBeenCalledTimes(4)
+    const release = agent.acquire()
+    await agent.init()
+    expect(FakeEventSource.instances.at(-1)?.url).toContain('cursor=38')
+    source.emit('stream_end')
+    expect(FakeEventSource.instances.at(-1)?.closed).toBe(false)
+    release()
+  })
+
+  it('retries a failed final read even with no more events', async () => {
+    const { useAgentRun } = await import('./useAgentRun')
+    const agent = useAgentRun('WS-1')
+    get.mockResolvedValueOnce(makeRun('R1', 'executing'))
+    await agent.openRun('R1')
+    get.mockResolvedValueOnce({ runs: [] }).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(makeRun('R1'))
+    FakeEventSource.instances[0].emit('stream_end')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(agent.state.run?.status).toBe('completed')
+    expect(agent.state.retryRunId).toBeNull()
+  })
+
+  it('can reconnect a permanently closed stream without starting new work', async () => {
+    const { useAgentRun } = await import('./useAgentRun')
+    const agent = useAgentRun('WS-1')
+    get.mockResolvedValue(makeRun('R1', 'executing'))
+    await agent.openRun('R1')
+    const source = FakeEventSource.instances[0]
+    source.emit('task_update', {}, '12')
+    source.readyState = 2
+    source.onerror?.()
+    expect(agent.state.retryRunId).toBe('R1')
+    await agent.openRun('R1')
+    expect(FakeEventSource.instances[1].url).toContain('cursor=12')
+    expect(agent.state.retryRunId).toBeNull()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('does not let a late run open replace a newer selection or reconnect after exit', async () => {
+    const { useAgentRun } = await import('./useAgentRun')
+    const agent = useAgentRun('WS-1')
+    let resolve!: (run: AgentRun) => void
+    get.mockImplementationOnce(() => new Promise<AgentRun>(done => { resolve = done }))
+    const older = agent.openRun('old')
+    get.mockResolvedValueOnce(makeRun('new', 'completed'))
+    await agent.openRun('new')
+    resolve(makeRun('old', 'executing'))
+    await older
+    expect(agent.state.run?.id).toBe('new')
+    expect(FakeEventSource.instances).toHaveLength(0)
   })
 
   it('deduplicates concurrent fetchRun calls and caches by cacheKey', async () => {

@@ -251,8 +251,9 @@ def test_a_citation_stands_only_where_its_excerpt_is_on_the_page(monkeypatch, wo
     fake = FakeAgentLLM({"agent:loop": _turns({"content": "", "tool_calls": [{
         "id": "call_finish", "type": "function",
         "function": {"name": "finish", "arguments": json.dumps({
-            "summary": "The finance director approves invoices.",
+            "summary": "The finance director approves invoices [c2].",
             "citations": [
+                {"document_id": doc["id"], "page": 1, "excerpt": "Text not on this page."},
                 {"document_id": doc["id"], "page": 1,
                  "excerpt": "The finance director approves invoices before payment."},
                 {"document_id": doc["id"], "page": 1, "excerpt": "The board approves all payments."},
@@ -276,6 +277,8 @@ def test_a_citation_stands_only_where_its_excerpt_is_on_the_page(monkeypatch, wo
     [citation] = reply["citations"]
     assert citation["source_id"] == doc["id"]
     assert "finance director" in citation["excerpt"]
+    assert citation["chat_marker"] == "c2"
+    assert citation["available"] is True
 
 
 def test_an_answer_in_prose_is_stored_once(monkeypatch, workspace_with_data):

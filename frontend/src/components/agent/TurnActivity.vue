@@ -51,6 +51,25 @@ const open = computed(() => opened.value ?? (active.value || attention.value))
 // Quick controls for the primary run live directly on the TurnActivity bar so
 // Pause, Stop, Continue, and Retry stay one click away even when folded.
 const controlBusy = ref(false)
+const controlError = ref('')
+const workingNow = computed(() => Boolean((props.working || primary.value?.foreign) && active.value && !attention.value
+  && !['paused', 'interrupted', 'awaiting_input', 'awaiting_approval'].includes(primary.value?.status ?? '')))
+// Subscribe only in the live turn. A child workflow can stream progress
+// through its parent, but its raw draft must never become the chat reply.
+const stream = computed(() => {
+  if (!workingNow.value) return null
+  if (props.stream !== undefined) return props.stream
+  const value = agent.state.stream
+  if (!value || !props.turn.runs.some(r => r.run_id === value.runId || r.children?.includes(value.runId))) return null
+  if (props.working?.conversational && value.runId === props.working.run_id) return null
+  return value.text
+})
+const progress = computed(() => {
+  if (!workingNow.value) return null
+  if (props.progress !== undefined) return props.progress
+  const value = agent.state.progress
+  return value && props.turn.runs.some(r => r.run_id === value.runId || r.children?.includes(value.runId)) ? value.items : null
+})
 const retryPromptOpen = ref(false)
 const retryInstruction = ref('')
 const barOwnsControls = computed(() => Boolean(
@@ -67,20 +86,28 @@ const primaryCanRetry = computed(() => Boolean(
   && ['failed', 'completed_with_failures'].includes(primary.value?.status ?? ''),
 ))
 async function controlPrimary(action: 'pause' | 'resume' | 'cancel') {
-  if (!primary.value) return
+  if (!primary.value || controlBusy.value) return
+  controlError.value = ''
   controlBusy.value = true
   try {
-    await api.post(`/api/workspaces/${props.workspaceId}/agent/runs/${primary.value.run_id}/${action}`)
+    const id = primary.value.run_id
+    await api.post(`/api/workspaces/${props.workspaceId}/agent/runs/${id}/${action}`)
+    if (action === 'resume') await agent.openRun(id)
     emit('changed')
+  } catch (error) {
+    controlError.value = error instanceof Error ? error.message : String(error)
   } finally { controlBusy.value = false }
 }
 async function continuePrimary() {
-  if (!primary.value) return
+  if (!primary.value || controlBusy.value) return
+  controlError.value = ''
   controlBusy.value = true
   try {
     const next = await api.post<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${primary.value.run_id}/continue`)
     await agent.openRun(next.id)
     emit('changed')
+  } catch (error) {
+    controlError.value = error instanceof Error ? error.message : String(error)
   } finally { controlBusy.value = false }
 }
 function openRetryPrompt() {
@@ -88,7 +115,8 @@ function openRetryPrompt() {
   retryPromptOpen.value = true
 }
 async function retryPrimary() {
-  if (!primary.value) return
+  if (!primary.value || controlBusy.value) return
+  controlError.value = ''
   controlBusy.value = true
   try {
     const instruction = retryInstruction.value.trim()
@@ -100,6 +128,8 @@ async function retryPrimary() {
     retryInstruction.value = ''
     await agent.openRun(retried.id)
     emit('changed')
+  } catch (error) {
+    controlError.value = error instanceof Error ? error.message : String(error)
   } finally { controlBusy.value = false }
 }
 
@@ -118,13 +148,16 @@ watch(
     if (!run || !open.value || agent.state.run?.id === run.run_id) return ''
     return [run.run_id, run.status, run.activity_revision ?? 0, run.task_counts.completed].join(':')
   },
-  async key => {
+  async (key, _, cleanup) => {
     if (!key) return
+    let stale = false
+    cleanup(() => { stale = true })
     const runId = key.split(':')[0]
     try {
-      fetched.value = typeof agent.fetchRun === 'function'
+      const result = typeof agent.fetchRun === 'function'
         ? await agent.fetchRun(runId, key)
         : await api.get<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${runId}`)
+      if (!stale) fetched.value = result
     }
     catch { /* the next change retries */ }
   },
@@ -132,11 +165,13 @@ watch(
 )
 const plan = computed(() => record.value?.execution_plan ?? null)
 const stepCount = computed(() => plan.value?.steps.length ?? 0)
+const calls = computed(() => props.turn.runs.reduce((n, r) => n + (r.tool_trace?.length ?? 0), 0))
+const settledCount = computed(() => (plan.value?.steps ?? []).filter(step => ['done', 'skipped'].includes(step.status)).length)
 
 // A clock of its own, so the elapsed time moves without the run emitting.
 const now = ref(Date.now())
 let timer: number | undefined
-watch(active, value => {
+watch(workingNow, value => {
   window.clearInterval(timer)
   if (value) timer = window.setInterval(() => { now.value = Date.now() }, 1000)
 }, { immediate: true })
@@ -178,14 +213,20 @@ const summary = computed(() => {
   const planned = run?.plan_steps
   if (planned?.count) parts.push(plural(planned.count, planned.source === 'agent' ? 'step' : 'stage'))
   else if (props.turn.runs.length > 1) parts.push(plural(props.turn.runs.length, 'run'))
-  if (duration.value) parts.push(duration.value)
+  if (!active.value && duration.value) parts.push(duration.value)
+  if (calls.value) parts.push(plural(calls.value, 'tool call') + (calls.value >= 30 ? ' shown' : ''))
   if (reads.value) parts.push(`${plural(reads.value, 'source')} read`)
   return parts.join(' · ')
 })
-const icon = computed(() => active.value
+const activity = computed(() => {
+  if (!workingNow.value) return summary.value
+  return props.working?.current_activity || primary.value?.current_activity || 'Working'
+})
+const icon = computed(() => workingNow.value
   ? 'aw-icon aw-icon-spin aw-icon-loader-circle'
   : failed.value ? 'aw-icon aw-icon-circle-x'
-    : attention.value ? 'aw-icon aw-icon-circle-pause' : 'aw-icon aw-icon-circle-check')
+    : attention.value || active.value ? 'aw-icon aw-icon-circle-pause'
+      : primary.value?.status === 'cancelled' ? 'aw-icon aw-icon-circle-stop' : 'aw-icon aw-icon-circle-check')
 </script>
 
 <template>
@@ -193,19 +234,19 @@ const icon = computed(() => active.value
     <div class="bar-row">
       <button type="button" class="bar" :aria-expanded="open" @click="opened = !open">
         <i :class="icon" aria-hidden="true" />
-        <span class="title">{{ active ? (working?.current_activity || 'Working') : summary }}</span>
-        <span v-if="active && duration" class="clock aw-figure">{{ duration }}</span>
+        <span class="title" :title="activity">{{ activity }}</span>
+        <span v-if="workingNow && duration" class="clock aw-figure">{{ duration }}</span>
         <i class="chevron aw-icon" :class="open ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
       </button>
       <div v-if="barOwnsControls && (primaryActive || primaryCanContinue || primaryCanRetry)" class="bar-controls">
         <template v-if="primaryActive">
           <button
-            v-if="!['paused','interrupted'].includes(primary?.status ?? '')"
+            v-if="!['paused','interrupted','awaiting_input','awaiting_approval'].includes(primary?.status ?? '')"
             type="button" class="bar-control" :disabled="controlBusy" title="Pause" aria-label="Pause the run"
             @click="controlPrimary('pause')"
           ><i class="aw-icon aw-icon-pause" /></button>
           <button
-            v-else
+            v-else-if="['paused','interrupted'].includes(primary?.status ?? '')"
             type="button" class="bar-control" :disabled="controlBusy" title="Resume" aria-label="Resume the run"
             @click="controlPrimary('resume')"
           ><i class="aw-icon aw-icon-play" /></button>
@@ -227,6 +268,15 @@ const icon = computed(() => active.value
       </div>
     </div>
 
+    <div v-if="workingNow && (stepCount || calls || reads)" class="progress-line aw-figure">
+      <template v-if="stepCount">
+        <progress :value="settledCount" :max="stepCount" aria-label="Plan progress" />
+        <span>{{ settledCount }}/{{ stepCount }} {{ plan?.source === 'graph' ? 'stages' : 'steps' }} settled</span>
+      </template>
+      <span v-if="calls">{{ plural(calls, 'tool call') }}{{ calls >= 30 ? ' shown' : '' }}</span>
+      <span v-if="reads">{{ plural(reads, 'source') }} read</span>
+    </div>
+    <p v-if="controlError" class="control-error" role="alert">{{ controlError }}</p>
     <form v-if="retryPromptOpen" class="retry-prompt" @submit.prevent="retryPrimary">
       <label :for="`turn-retry-${primary?.run_id}`">Retry instruction (optional)</label>
       <input
@@ -247,7 +297,7 @@ const icon = computed(() => active.value
       <!-- The bar already says what it is doing; this adds only what the bar
            cannot: the text streaming in, and progress through a batch. -->
       <AgentThinking
-        v-if="working && (stream || progress?.length)"
+        v-if="workingNow && working && (stream || progress?.length)"
         inline
         :label="working.current_activity"
         :startedAt="working.activity?.model_started_at ?? working.activity?.started_at ?? working.started"
@@ -279,6 +329,16 @@ const icon = computed(() => active.value
 </template>
 
 <style scoped>
+.progress-line { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .65rem; padding:0 .75rem .55rem; color:var(--aw-muted); font-size:var(--aw-text-xs); }
+.progress-line progress { width:4rem; height:.38rem; accent-color:var(--aw-teal); }
+.progress-line span { white-space:nowrap; }
+.control-error { margin: .5rem .7rem; color: var(--aw-danger); }
+.turn-activity { grid-template-columns: minmax(0,1fr); transition: border-color .18s; }
+.turn-activity .body { min-width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .body { animation: reveal .16s ease-out; }
+  @keyframes reveal { from { opacity: 0; transform: translateY(-3px); } }
+}
 .turn-activity { display: grid; width: 100%; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-panel); font-size: var(--aw-text-sm); }
 .turn-activity.active { border-color: var(--aw-teal-line); }
 .turn-activity.attention { border-color: var(--aw-warn-line); }

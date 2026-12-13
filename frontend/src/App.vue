@@ -32,7 +32,7 @@ const inWorkspace = computed(() =>
 <template>
   <AppHeader />
   <main :class="{ 'workspace-main': inWorkspace }">
-    <router-view />
+    <router-view :key="route.params.id ? String(route.params.id) : undefined" />
   </main>
   <Toast position="bottom-right" />
   <ConfirmDialog />

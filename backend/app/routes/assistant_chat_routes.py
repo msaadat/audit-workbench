@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .. import assistant_chats, workspaces
+from .analysis_routes import excel_response
 
 WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api", tags=["assistant-chats"])
@@ -22,8 +23,13 @@ def chat_capabilities(workspace_kind: str = Query("audit")):
 
 
 @router.get("/workspaces/{workspace_id}/assistant/chats")
-def list_chats(workspace_id: str, limit: int = Query(50, ge=1, le=100), cursor: int = Query(0, ge=0)):
-    return assistant_chats.list_chats(workspaces.load_workspace(workspace_id), limit=limit, cursor=cursor)
+def list_chats(
+    workspace_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: int = Query(0, ge=0),
+    q: str = Query("", max_length=200),
+):
+    return assistant_chats.list_chats(workspaces.load_workspace(workspace_id), limit=limit, cursor=cursor, query=q)
 
 
 @router.post("/workspaces/{workspace_id}/assistant/chats")
@@ -142,6 +148,17 @@ def patch_artifact(workspace_id: str, chat_id: str, artifact_id: str, payload: d
         )
     except assistant_chats.RevisionConflict as error:
         raise HTTPException(409, detail=str(error)) from error
+
+
+@router.post("/workspaces/{workspace_id}/assistant/chats/{chat_id}/artifacts/{artifact_id}/export")
+def export_artifact(workspace_id: str, chat_id: str, artifact_id: str, revision: int = Body(..., embed=True)):
+    try:
+        frame = assistant_chats.export_artifact_frame(
+            workspaces.load_workspace(workspace_id), chat_id, artifact_id, revision
+        )
+    except assistant_chats.RevisionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return excel_response(frame, f"{artifact_id}.xlsx")
 
 
 @router.post("/workspaces/{workspace_id}/assistant/chats/{chat_id}/artifacts/{artifact_id}/rerun")

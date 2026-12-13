@@ -535,7 +535,9 @@ def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
                         "type": "array",
                         "description": (
                             "Pages your summary relies on, as buttons that "
-                            "open the page. The excerpt must be exact text "
+                            "open the page. Put [c1], [c2], etc. inline after "
+                            "the claims they support, matching the order here. "
+                            "The excerpt must be exact text "
                             "from that page, or the citation is dropped."
                         ),
                         "items": {

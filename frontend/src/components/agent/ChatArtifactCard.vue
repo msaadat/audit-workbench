@@ -8,12 +8,26 @@ import { api, ApiError } from '../../api'
 import { useAssistantChat } from '../../composables/useAssistantChat'
 import type { AssistantArtifact, SavedAnalysis } from '../../types'
 import ChartView from '../ChartView.vue'
+import TableActions from './TableActions.vue'
 import CodeEditor from '../CodeEditor.vue'
 
 const props = defineProps<{ workspaceId: string; artifact: AssistantArtifact }>()
 const chat = useAssistantChat(props.workspaceId)
 const toast = useToast()
 const code = ref(props.artifact.code ?? '')
+const exporting = ref(false)
+async function exportResult() {
+  const item = props.artifact
+  if (!item.chat_id || exporting.value) return
+  exporting.value = true
+  try {
+    await api.download(
+      `/api/workspaces/${props.workspaceId}/assistant/chats/${item.chat_id}/artifacts/${item.id}/export`,
+      { revision: item.revision }, `${item.title.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 90) || 'result'}.xlsx`,
+    )
+  } catch (error) { fail('Could not export result', error) }
+  finally { exporting.value = false }
+}
 const saving = ref(false)
 const rerunning = ref(false)
 
@@ -97,10 +111,24 @@ function fail(summary: string, error: unknown) {
       <pre v-if="artifact.stdout">{{ artifact.stdout }}</pre>
     </details>
     <p v-if="artifact.last_error" class="error"><i class="aw-icon aw-icon-triangle-alert" /> {{ artifact.last_error }}</p>
+    <div v-if="artifact.frame" class="result-actions">
+      <Button v-if="artifact.chat_id" text size="small" icon="aw-icon aw-icon-download" label="Recompute and export Excel"
+        title="Run the saved calculation on current workspace data and download the full result"
+        :loading="exporting" :disabled="rerunning || saving || (artifact.code ?? '') !== code" @click="exportResult" />
+      <small v-if="(artifact.code ?? '') !== code">Run your edits before exporting the full result.</small>
+      <small v-if="rows > artifact.frame.rows.length">Showing {{ artifact.frame.rows.length }} of {{ rows }} rows</small>
+      <TableActions :rows="[artifact.frame.columns, ...artifact.frame.rows]" :name="artifact.title" :partial="rows > artifact.frame.rows.length" />
+    </div>
     <ChartView v-if="artifact.frame" :frame="artifact.frame" :viz="artifact.viz" height="230px" />
   </article>
 </template>
 
 <style scoped>
+.result-actions {
+  display:flex; align-items:center; flex-wrap:wrap; gap:.2rem .6rem;
+  padding:0 .65rem; color:var(--aw-muted);
+}
+.result-actions small { font-size:var(--aw-text-xs); }
+.artifact-card header strong { overflow-wrap:anywhere; }
 .artifact-card{margin-top:.55rem;border:1px solid var(--aw-border);border-radius:var(--aw-radius-control);background:var(--aw-panel);overflow:hidden}.artifact-card header{display:flex;align-items:center;gap:.4rem;padding:.5rem .65rem;border-bottom:1px solid var(--aw-raised);font-size:var(--aw-text-sm)}.grow{flex:1}.stats{display:flex;flex-wrap:wrap;gap:.4rem;padding:.55rem}.stats span{display:grid;gap:.1rem;padding:.35rem .5rem;border-radius:var(--aw-radius-control);background:var(--aw-canvas);font-size:var(--aw-text-xs)}.stats small{color:var(--aw-muted)}.code>summary{display:flex;align-items:center;justify-content:space-between;padding:.3rem .55rem;font-size:var(--aw-text-xs);color:var(--aw-muted);cursor:pointer}.query{display:flex;align-items:baseline;gap:.35rem;margin:0;padding:.35rem .65rem;color:var(--aw-muted);font-size:var(--aw-text-xs)}.query code{font-family:var(--aw-font-mono);overflow-wrap:anywhere}.query .rows{margin-left:auto;flex:none}.code pre{margin:0;padding:.5rem;white-space:pre-wrap;background:var(--aw-ink-strong);color:var(--aw-on-navy);font-size:var(--aw-text-xs)}.error{margin:.45rem;color:var(--aw-danger);font-size:var(--aw-text-xs)}
 </style>

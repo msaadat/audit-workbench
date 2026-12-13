@@ -329,10 +329,13 @@ function toggleGroup(group: SourceGroup) {
     : [...expanded.value, group.key]
 }
 
+let loadRevision = 0
 async function load() {
-  if (!props.artifactRef) return
-  loading.value = true
+  const revision = ++loadRevision
+  payload.value = null
   error.value = ''
+  loading.value = Boolean(props.artifactRef)
+  if (!props.artifactRef) return
   try {
     // The document list only supplies display names. A failure to load it
     // leaves refs showing as ids, which is the old behaviour, so it must not
@@ -345,13 +348,15 @@ async function load() {
         .then(result => result.items)
         .catch(() => [] as AuditDocument[]),
     ])
+    if (revision !== loadRevision) return
     payload.value = provenance
     documents.value = catalogue
   } catch (failure) {
+    if (revision !== loadRevision) return
     error.value = failure instanceof ApiError ? failure.message : String(failure)
     payload.value = null
   } finally {
-    loading.value = false
+    if (revision === loadRevision) loading.value = false
   }
 }
 

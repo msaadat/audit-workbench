@@ -230,6 +230,7 @@ def _summary(record: dict, runs: dict[str, list[dict]] | None = None) -> dict:
     return {key: record.get(key) for key in (
         "id", "workspace_id", "title", "title_source", "created_at", "updated_at"
     )} | {
+        "pinned": bool(record.get("pinned")),
         "message_count": len(record.get("messages") or []),
         "last_run_status": str(chat_runs[0].get("status")) if chat_runs else None,
         "failed_run_count": failed,
@@ -249,7 +250,30 @@ def _runs_by_chat(workspace: Workspace) -> dict[str, list[dict]]:
     return grouped
 
 
-def list_chats(workspace: Workspace, *, limit: int = 50, cursor: int = 0) -> dict:
+def _chat_match(workspace: Workspace, record: dict, runs: list[dict], query: str) -> str | None:
+    """Search visible messages (including replies stored on runs), never tool payloads."""
+    if query in str(record.get("title", "")).casefold():
+        return ""
+
+    def messages():
+        yield from record.get("messages") or []
+        for summary in runs:
+            try:
+                run = store.load_run(workspace, summary["id"])
+            except WorkspaceError:
+                continue
+            yield from run.get("messages") or []
+
+    for message in messages():
+        content = " ".join(str(message.get("content") or "").split())
+        index = content.casefold().find(query)
+        if index >= 0:
+            start = max(0, index - 36)
+            return ("…" if start else "") + content[start:start + 130] + ("…" if len(content) > start + 130 else "")
+    return None
+
+
+def list_chats(workspace: Workspace, *, limit: int = 50, cursor: int = 0, query: str = "") -> dict:
     limit = min(max(int(limit), 1), 100)
     cursor = max(int(cursor), 0)
     root = chats_dir(workspace)
@@ -262,15 +286,30 @@ def list_chats(workspace: Workspace, *, limit: int = 50, cursor: int = 0) -> dic
                 records.append(_read(workspace, folder.name))
             except WorkspaceError:
                 continue
-    records.sort(key=lambda item: (str(item.get("updated_at") or ""), item["id"]), reverse=True)
+    runs = _runs_by_chat(workspace)
+    records.sort(key=lambda item: (
+        bool(item.get("pinned")), str(item.get("updated_at") or ""), item["id"],
+    ), reverse=True)
+    query = " ".join(query.casefold().split())
+    excerpts = {}
+    if query:
+        for record in records:
+            chat_id = record["id"]
+            match = _chat_match(workspace, record, runs.get(chat_id, []), query)
+            if match is not None:
+                excerpts[chat_id] = match
+        records = [record for record in records if record["id"] in excerpts]
     page = records[cursor:cursor + limit]
     next_cursor = cursor + limit if cursor + limit < len(records) else None
-    runs = _runs_by_chat(workspace)
-    return {"chats": [_summary(item, runs) for item in page], "next_cursor": next_cursor}
+    chats = [_summary(item, runs) for item in page]
+    for chat in chats:
+        if excerpt := excerpts.get(chat["id"]):
+            chat["match"] = excerpt
+    return {"chats": chats, "next_cursor": next_cursor}
 
 
 def _clean_title(content: str) -> str:
-    value = " ".join("".join(ch for ch in str(content) if ch >= " " and ch != "\x7f").split())
+    value = " ".join("".join(ch for ch in " ".join(str(content).split()) if ch >= " " and ch != "\x7f").split())
     if len(value) <= 60:
         return value or "New chat"
     return value[:59].rstrip() + "…"
@@ -288,6 +327,14 @@ def _auto_title(workspace: Workspace, content: str, command_id: str | None) -> s
     """
     command = commands.COMMANDS.get(str(command_id or "")) if command_id else None
     if command is None:
+        # Leave short questions intact. Give the subject of long prompts the
+        # available space instead of spending it on a salutation or a preamble.
+        first = next((line.strip() for line in content.splitlines() if line.strip()), "")
+        if len(first) >= 24 or first.startswith("#"):
+            content = first.lstrip("# ").strip() or content
+        if len(content) > 60:
+            content = re.sub(r"^(?:(?:hi|hello)[,!.]?\s+)?(?:(?:can|could|would) you |please )+", "", content, flags=re.I)
+            content = content[:1].upper() + content[1:]
         return _clean_title(content)
     taken = {str(item.get("title") or "") for item in list_chats(workspace, limit=200)["chats"]}
     if command.label not in taken:
@@ -299,12 +346,16 @@ def _auto_title(workspace: Workspace, content: str, command_id: str | None) -> s
 
 
 def update_chat(workspace: Workspace, chat_id: str, changes: dict) -> dict:
-    allowed = {"title", "document_ids"}
+    allowed = {"title", "document_ids", "pinned"}
     if set(changes) - allowed:
         raise WorkspaceError("Unknown assistant chat field.")
     path = _chat_path(workspace, chat_id)
     with _lock(path):
         record = _read(workspace, chat_id, recover=False)
+        if "pinned" in changes:
+            if not isinstance(changes["pinned"], bool):
+                raise WorkspaceError("Pinned must be a boolean.")
+            record["pinned"] = changes["pinned"]
         if "title" in changes:
             title = _clean_title(changes["title"])
             if not str(changes["title"] or "").strip():
@@ -587,6 +638,21 @@ def update_artifact(workspace: Workspace, chat_id: str, artifact_id: str, change
         write_json_atomic(path, value)
     _touch(workspace, chat_id)
     return value
+
+
+def export_artifact_frame(workspace: Workspace, chat_id: str, artifact_id: str, revision: int):
+    """Recompute the saved spec against current data, without the chat preview cap."""
+    from . import analysis_payloads, explore
+
+    artifact = _artifact(workspace, chat_id, artifact_id)
+    if revision != artifact.get("revision"):
+        raise RevisionConflict("The result changed. Refresh the chat before exporting.")
+    if artifact["kind"] == "query":
+        frame = workspace.get_frame(artifact["table"])
+        return explore.run_query_full(frame, artifact["spec"])[0]
+    if artifact["kind"] in {"python", "analytics"}:
+        return analysis_payloads.analysis_export_frame(workspace, artifact)
+    raise WorkspaceError("This chat result cannot be exported.")
 
 
 def rerun_artifact(workspace: Workspace, chat_id: str, artifact_id: str, revision: int) -> dict:
@@ -2323,15 +2389,6 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
     plan_line_seen: set[str] = set()
     transcript = [dict(item, type="message", derived=False) for item in record.get("messages") or []]
     documents_by_id = {str(item.get("id")): item for item in workspace.documents}
-    for item in transcript:
-        for citation in item.get("citations") or []:
-            document = documents_by_id.get(str(citation.get("source_id") or ""))
-            citation["available"] = bool(
-                document and (
-                    not citation.get("source_sha1")
-                    or citation.get("source_sha1") == document.get("sha1")
-                )
-            )
     for item in record.get("messages") or []:
         outcome = item.get("outcome") or {}
         run_id = outcome.get("run_id")
@@ -2544,6 +2601,15 @@ def get_chat(workspace: Workspace, chat_id: str, *, include_suggestions: bool = 
     # client draws a turn by kind (its activity block, decisions, milestones,
     # answer), not as one timeline, so which of two derived items sharing a
     # millisecond comes first no longer decides where anything is drawn.
+    for item in transcript:
+        for citation in item.get("citations") or []:
+            document = documents_by_id.get(str(citation.get("source_id") or ""))
+            citation["available"] = bool(
+                document and (
+                    not citation.get("source_sha1")
+                    or citation.get("source_sha1") == document.get("sha1")
+                )
+            )
     transcript.sort(key=lambda item: (
         turn_position.get(item.get("turn_id"), -1),
         0 if item.get("id") == item.get("turn_id") else 1,

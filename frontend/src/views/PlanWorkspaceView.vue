@@ -574,6 +574,9 @@ watch(() => props.id, () => {
   void loadWorkspace()
 })
 
+const releaseRun = agent.value.acquire()
+onUnmounted(releaseRun)
+
 onMounted(() => {
   hasShellActions.value = typeof document !== 'undefined' && Boolean(document.querySelector('#shell-actions'))
   subscribeInvalidation()

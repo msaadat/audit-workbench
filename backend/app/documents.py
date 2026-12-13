@@ -1659,7 +1659,7 @@ def chat_citations(workspace: Workspace, citations: list[dict]) -> list[dict]:
     """
     anchors: list[dict] = []
     seen: set[tuple[str, int]] = set()
-    for citation in citations or []:
+    for number, citation in enumerate(citations or [], start=1):
         doc = _citation_document(workspace, citation.get("document_id"))
         try:
             page = int(citation.get("page"))
@@ -1684,7 +1684,9 @@ def chat_citations(workspace: Workspace, citations: list[dict]) -> list[dict]:
         if not any(needle in _citation_text(text) for text in texts if text):
             continue
         try:
-            anchors.append(document_anchor(doc, page, excerpt[:400], generated_by="assistant-chat"))
+            anchor = document_anchor(doc, page, excerpt[:400], generated_by="assistant-chat")
+            # Preserve the original slot even if an earlier excerpt failed verification.
+            anchors.append({**anchor, "chat_marker": f"c{number}"})
         except (WorkspaceError, ValueError):
             continue
         seen.add((str(doc["id"]), page))

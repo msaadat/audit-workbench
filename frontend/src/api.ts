@@ -247,7 +247,7 @@ export const api = {
     link.href = URL.createObjectURL(blob)
     link.download = filename
     link.click()
-    URL.revokeObjectURL(link.href)
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   },
 
   /** GET that streams back a file and triggers a browser download. */

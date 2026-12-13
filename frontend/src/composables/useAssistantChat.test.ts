@@ -41,3 +41,28 @@ describe('sending a chat message', () => {
     expect(chats.state.busy).toBe(false)
   })
 })
+
+describe('assistant session', () => {
+  it('keeps drafts and reading position per chat and forgets them on sign-out', async () => {
+    const { chatView, resetAssistantChatState } = await import('./useAssistantChat')
+    const original = chatView('first', 'chat')
+    original.draft = 'Check this'
+    original.scrollTop = 123
+    expect(chatView('first', 'chat')).toBe(original)
+    expect(chatView('second', 'chat').draft).toBe('')
+    expect(chatView('first', 'other').scrollTop).toBeNull()
+    resetAssistantChatState()
+    expect(chatView('first', 'chat')).toMatchObject({ draft: '', scrollTop: null })
+  })
+
+  it('does not create a chat if signed out while loading an empty list', async () => {
+    const { api } = await import('../api')
+    const { useAssistantChat, resetAssistantChatState } = await import('./useAssistantChat')
+    vi.mocked(api.get).mockResolvedValueOnce({ chats: [] })
+    post.mockClear()
+    const pending = useAssistantChat('signed-out').init()
+    resetAssistantChatState()
+    await pending
+    expect(post).not.toHaveBeenCalled()
+  })
+})

@@ -33,6 +33,28 @@ function render(value: AgentApproval, runId?: string) {
 }
 
 describe('AgentApprovalCard', () => {
+  it('submits the applied spec after discarding invalid edits and reconciles added items', async () => {
+    const original = item('i1', 'First', { title: 'Original' })
+    const wrapper = render(approval('tests', [original]))
+    const button = (text: string) => wrapper.findAll('button').find(b => b.text() === text)!
+    await wrapper.get('[aria-label="Edit First"]').trigger('click')
+    await wrapper.get('textarea').setValue('{"title":"Kept"}')
+    await button('Apply JSON').trigger('click')
+    expect(wrapper.text()).toContain('Kept')
+    await wrapper.get('[aria-label="Edit First"]').trigger('click')
+    await wrapper.get('textarea').setValue('{broken')
+    await button('Apply JSON').trigger('click')
+    expect(wrapper.text()).toContain('Not valid JSON')
+    expect(button('Apply decisions').attributes('disabled')).toBeDefined()
+    await button('Discard').trigger('click')
+    await wrapper.setProps({ approval: approval('tests', [original, item('i2', 'Added', {})]) })
+    await button('Apply decisions').trigger('click')
+    expect(wrapper.emitted('decide')?.[0]?.[0]).toEqual([
+      { item_id: 'i1', action: 'edit', spec: { title: 'Kept' } },
+      { item_id: 'i2', action: 'approve' },
+    ])
+  })
+
   it('labels a matrix revision and shows before/after field diffs', () => {
     const wrapper = render(approval('rcm_revision', [
       item('i1', 'Retire RCM-1: Duplicate payments', { rcm_id: 'RCM-1', decision: 'retire', reason: 'Out of scope.', tests: 2 }),

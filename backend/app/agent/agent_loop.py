@@ -158,6 +158,33 @@ def _take(placed: list[tuple[str, str]], result_id: str) -> str | None:
     return None
 
 
+def _trace_result(result: object) -> str:
+    """A bounded receipt. No row values, document bodies or connector payloads."""
+    if isinstance(result, list):
+        return f"{len(result)} items returned"
+    if not isinstance(result, dict):
+        return "Completed"
+    for name in ("result", "summary"):
+        frame = result.get(name)
+        shape = frame.get("shape") if isinstance(frame, dict) else None
+        if isinstance(shape, list) and len(shape) == 2 and all(type(n) is int for n in shape):
+            height, width = shape
+            return f"{height:,} rows × {width:,} columns" + (" · preview limited" if frame.get("truncated") else "")
+    facts = []
+    for key in ("total_rows", "row_count", "count", "total", "rows_withheld", "truncated"):
+        value = result.get(key)
+        if type(value) is int or value is True:
+            facts.append(f"{key.replace('_', ' ')}: {value}")
+    for key in ("items", "matches", "results", "documents", "tables", "columns", "rows"):
+        if isinstance(result.get(key), list):
+            count = len(result[key])
+            name = ("match" if key == "matches" else key.removesuffix("s")) if count == 1 else key
+            facts.append(f"{count} {name} returned")
+    if facts:
+        return " · ".join(facts[:4])
+    return f"Returned {len(result)} fields" if result else "No data returned"
+
+
 class AgentLoop(BaseRunner):
     """One request, carried out by a model steering gated capabilities."""
 
@@ -709,6 +736,7 @@ class AgentLoop(BaseRunner):
             "tool": name,
             "label": label,
             "args": safe_args,
+            "summary": _trace_result(result) if ok else "Failed",
             "ok": ok,
             "duration_ms": duration_ms,
             "error": error_text,

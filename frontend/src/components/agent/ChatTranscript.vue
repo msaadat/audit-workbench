@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 
-import { TERMINAL_STATUSES, useAgentRun } from '../../composables/useAgentRun'
-import type { AgentDecision, AssistantApprovalProjection, AssistantChat, AssistantChatMessage, AssistantInteractionProjection, AssistantMilestoneProjection, AssistantRunProjection, AssistantStep, AssistantSuggestion, AuditDocument, EvidenceRef } from '../../types'
+import { chatView } from '../../composables/useAssistantChat'
+import { TERMINAL_STATUSES } from '../../composables/useAgentRun'
+import type { AgentDecision, AssistantApprovalProjection, AssistantChat, AssistantChatMessage, AssistantInteractionProjection, AssistantMilestoneProjection, AssistantRunProjection, AssistantSuggestion, AuditDocument, EvidenceRef } from '../../types'
 import EvidenceAnchorDialog from '../EvidenceAnchorDialog.vue'
-import MarkdownView from '../MarkdownView.vue'
+import LiveReply from './LiveReply.vue'
+import ToolTrace from './ToolTrace.vue'
 import AgentApprovalCard from './AgentApprovalCard.vue'
 import AgentInteractionCard from './AgentInteractionCard.vue'
 import AgentMilestoneCard from './AgentMilestoneCard.vue'
@@ -16,13 +18,13 @@ import TurnActivity from './TurnActivity.vue'
 import { groupTurns, receiptLine } from './chatTurns'
 import type { ChatTurn } from './chatTurns'
 import { isReplyTurn } from './replyTurn'
-import { plural } from '../../format'
 
 const props = defineProps<{ workspaceId: string; chat: AssistantChat; documents: AuditDocument[]; actionBusy?: boolean; busy?: boolean; needsSources?: boolean; hideNextSteps?: boolean }>()
 const emit = defineEmits<{
   shortcut: [string, string]
   command: [string]
   suggestion: [AssistantSuggestion]
+  edit: [string]
   retry: [AssistantChatMessage]
   changed: []
   import: []
@@ -30,7 +32,8 @@ const emit = defineEmits<{
   decide: [string, AssistantApprovalProjection['approval'], AgentDecision[]]
   feedback: [string]
 }>()
-const agent = useAgentRun(props.workspaceId)
+// The parent keys the transcript by chat id so unmount saves the old position.
+const view = chatView(props.workspaceId, props.chat.id)
 const scroller = ref<HTMLElement | null>(null)
 const inner = ref<HTMLElement | null>(null)
 const anchor = ref<EvidenceRef | null>(null)
@@ -44,24 +47,37 @@ const empty = computed(() => props.chat.transcript.every(item => item.type === '
 // "Stick to bottom" tracks the user's own scrolling: any content growth
 // (new items, run cards updating in place, artifacts rendering) keeps the
 // view pinned unless the user has scrolled up to read history.
-const stick = ref(true)
+const stick = ref(view.scrollTop === null)
 let observer: ResizeObserver | null = null
 function nearBottom() {
   const node = scroller.value
-  return !node || node.scrollHeight - node.scrollTop - node.clientHeight < 100
+  return !node || node.scrollHeight - node.scrollTop - node.clientHeight < 48
 }
-function onScroll() { stick.value = nearBottom() }
-function scrollBottom() { nextTick(() => { if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight }) }
-onMounted(() => {
+function onScroll() {
+  stick.value = nearBottom()
+  view.scrollTop = stick.value ? null : scroller.value?.scrollTop ?? null
+}
+function jump() {
+  stick.value = true
+  view.scrollTop = null
   scrollBottom()
+}
+function scrollBottom() {
+  const node = scroller.value
+  if (node && stick.value) node.scrollTop = node.scrollHeight
+}
+onMounted(() => {
+  if (view.scrollTop !== null && scroller.value) scroller.value.scrollTop = view.scrollTop
+  else scrollBottom()
   if (inner.value && 'ResizeObserver' in window) {
     observer = new ResizeObserver(() => { if (stick.value) scrollBottom() })
     observer.observe(inner.value)
+    if (scroller.value) observer.observe(scroller.value)
   }
 })
 onBeforeUnmount(() => { observer?.disconnect(); observer = null })
-watch(() => props.chat.id, () => { stick.value = true; scrollBottom() })
-watch(() => props.chat.transcript.length, () => { if (stick.value) scrollBottom() })
+watch(() => props.busy, value => { if (value) jump() })
+watch(() => props.chat.transcript.length, scrollBottom, { flush: 'post' })
 
 type TranscriptItem = AssistantChat['transcript'][number]
 function isRun(item: TranscriptItem): item is AssistantRunProjection { return item.type === 'run' }
@@ -93,9 +109,6 @@ function isEmptyMilestone(item: AssistantMilestoneProjection): boolean {
  * what is owed and delivered, and the answer.
  */
 const turns = computed(() => groupTurns(props.chat.transcript, { isReply: asReply, isEmptyMilestone }))
-function turnOf(run: AssistantRunProjection): ChatTurn | null {
-  return turns.value.find(turn => turn.runs.some(item => item.run_id === run.run_id)) ?? null
-}
 /** The working run, where it belongs to this turn's block. */
 function workingIn(turn: ChatTurn): AssistantRunProjection | null {
   const run = working.value
@@ -117,18 +130,6 @@ const working = computed<AssistantRunProjection | null>(() => {
   }
   return null
 })
-// Live model text belongs to the run this transcript is showing (or a child
-// run driven by the watched loop), and only while that run is the one working.
-const liveStream = computed(() => {
-  const stream = agent.state.stream
-  if (!stream || !working.value) return null
-  const activeRunId = working.value.run_id
-  return (
-    stream.runId === activeRunId
-    || agent.state.run?.id === activeRunId
-    || Boolean(agent.state.run?.children?.includes(activeRunId))
-  ) ? stream.text : null
-})
 /**
  * A turn of the chat's own agent that has, so far, only read.
  *
@@ -146,37 +147,6 @@ function asReply(item: AssistantRunProjection): boolean {
 const replyTurn = computed<AssistantRunProjection | null>(() => {
   const item = working.value
   return item && item.conversational ? item : null
-})
-const liveReply = computed(() => {
-  const stream = agent.state.stream
-  const turn = replyTurn.value
-  if (!stream || !turn) return ''
-  return stream.runId === turn.run_id || agent.state.run?.id === turn.run_id ? stream.reply : ''
-})
-// The stream is dropped when the run settles, a moment before the refresh that
-// brings the saved reply lands; holding the last text keeps the bubble from
-// blinking back to "Thinking" in between.
-const heldReply = ref<{ runId: string; text: string } | null>(null)
-watch(liveReply, (text) => {
-  if (text && replyTurn.value) heldReply.value = { runId: replyTurn.value.run_id, text }
-})
-const replyText = computed(() => {
-  const turn = replyTurn.value
-  if (!turn) return ''
-  return liveReply.value || (heldReply.value?.runId === turn.run_id ? heldReply.value.text : '')
-})
-// Same attribution rule as liveStream: a structured progress read belongs to
-// the run this transcript is showing, and only while that run is the one
-// working.
-const liveProgress = computed(() => {
-  const progress = agent.state.progress
-  if (!progress || !working.value) return null
-  const activeRunId = working.value.run_id
-  return (
-    progress.runId === activeRunId
-    || agent.state.run?.id === activeRunId
-    || Boolean(agent.state.run?.children?.includes(activeRunId))
-  ) ? progress.items : null
 })
 // What this engagement still needs is already computed deterministically for
 // the empty-chat starting state; the same facts are worth repeating once a
@@ -205,26 +175,23 @@ const pendingIntent = computed(() => {
   return 'auto'
 })
 function openCitation(value: NonNullable<AssistantChatMessage['citations']>[number]) { anchor.value = value; anchorOpen.value = true }
+const documentsById = computed(() => new Map(props.documents.map(doc => [doc.id, doc])))
 function documentTitle(id: string) {
-  // The file as it arrived, not the slug intake derived from it.
-  const found = props.documents.find(item => item.id === id)
-  return found?.source || found?.title || 'Unavailable document'
+  const doc = documentsById.value.get(id)
+  return doc?.source || doc?.title || 'Unavailable document'
 }
-function stepMeta(step: AssistantStep): string {
-  const parts: string[] = []
-  if (step.summary && step.summary !== 'Done') parts.push(step.summary)
-  if (step.duration_ms != null) {
-    parts.push(step.duration_ms < 1000 ? `${Math.round(step.duration_ms)}ms` : `${(step.duration_ms / 1000).toFixed(1)}s`)
-  }
-  return parts.join(' · ')
-}
+const timestamps = new Map<string, string>()
 function messageTime(value: string) {
-  const time = new Date(value)
-  return Number.isNaN(time.getTime()) ? undefined : time.toLocaleString()
+  if (!timestamps.has(value)) {
+    const time = new Date(value)
+    timestamps.set(value, Number.isNaN(time.getTime()) ? '' : time.toLocaleString())
+  }
+  return timestamps.get(value)
 }
 </script>
 
 <template>
+  <div class="transcript-frame">
   <div ref="scroller" class="transcript" @scroll.passive="onScroll">
     <div ref="inner" class="transcript-inner">
     <!-- Nothing imported yet: every suggestion and workflow below would need
@@ -265,6 +232,9 @@ function messageTime(value: string) {
           <i v-if="turn.message.state === 'pending'" class="aw-icon aw-icon-spin aw-icon-loader-circle" />
           <p>{{ turn.message.content }}</p>
         </div>
+        <button v-if="turn.message.state !== 'pending'" class="edit-message" type="button" @click="emit('edit',turn.message.content)">
+          <i class="aw-icon aw-icon-pencil" /> Edit and resend
+        </button>
         <Button v-if="turn.message.state === 'failed'" label="Retry" icon="aw-icon aw-icon-refresh-cw" text size="small" @click="emit('retry', turn.message)" />
       </div>
 
@@ -276,8 +246,6 @@ function messageTime(value: string) {
         :workspaceId="workspaceId"
         :turn="turn"
         :working="workingIn(turn)"
-        :stream="workingIn(turn) && !(replyTurn && replyText && workingIn(turn)?.run_id === replyTurn.run_id) ? liveStream : null"
-        :progress="workingIn(turn) ? liveProgress : null"
         @changed="emit('changed')"
         @command="emit('command', $event)"
       />
@@ -288,7 +256,7 @@ function messageTime(value: string) {
       <AgentMilestoneCard v-for="item in turn.milestones" :key="item.id" :milestone="item.milestone" />
       <template v-for="item in turn.attention" :key="item.id">
         <AgentInteractionCard v-if="item.type === 'interaction'" :interaction="item.interaction" :busy="actionBusy ?? false" :workspaceId="workspaceId" :runId="item.run_id" @respond="emit('respond', item.run_id, item.interaction, $event)" @feedback="emit('feedback', $event)" />
-        <AgentApprovalCard v-else :approval="item.approval" :busy="actionBusy ?? false" :runId="item.run_id" @decide="emit('decide', item.run_id, item.approval, $event)" @feedback="emit('feedback', $event)" />
+        <AgentApprovalCard v-else :workspaceId="workspaceId" :approval="item.approval" :busy="actionBusy ?? false" :runId="item.run_id" @decide="emit('decide', item.run_id, item.approval, $event)" @feedback="emit('feedback', $event)" />
       </template>
 
       <div v-for="item in turn.answers" :key="item.id" class="message" :class="[item.role, item.kind, item.state]">
@@ -302,21 +270,16 @@ function messageTime(value: string) {
             :artifactIds="item.artifact_ids ?? []"
             :artifacts="chat.artifacts"
             :documents="documents"
+            :citations="item.citations"
+            @cite="openCitation"
           />
           <p v-else>{{ item.content }}</p>
         </div>
         <Button v-if="item.state === 'failed' && item.role === 'user'" label="Retry" icon="aw-icon aw-icon-refresh-cw" text size="small" @click="emit('retry', item)" />
-        <details v-if="item.tool_trace?.length" class="trace">
-          <summary>{{ plural(item.tool_trace.length, 'step') }}</summary>
-          <div v-for="(step,index) in item.tool_trace" :key="index" class="trace-row" :class="{ failed: !step.ok }">
-            <i :class="step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
-            <span class="trace-label">{{ step.label || step.tool }}</span>
-            <small v-if="stepMeta(step)" class="trace-meta aw-figure">{{ stepMeta(step) }}</small>
-          </div>
-        </details>
+        <ToolTrace v-if="item.tool_trace?.length" :steps="item.tool_trace" />
         <div v-if="item.document_manifest?.trimmed" class="warning"><i class="aw-icon aw-icon-triangle-alert" /> Attached document text was trimmed to fit.</div>
         <div v-if="item.citations?.length" class="citations">
-          <Button v-for="citation in item.citations" :key="citation.id" :label="`${documentTitle(citation.source_id)} · p. ${citation.page}`" icon="aw-icon aw-icon-link" size="small" severity="secondary" outlined :disabled="citation.available === false || !documents.some(doc => doc.id === citation.source_id)" @click="openCitation(citation)" />
+          <Button v-for="citation in item.citations" :key="citation.id" :title="citation.available === false ? 'Source changed or unavailable' : citation.excerpt" :label="`${documentTitle(citation.source_id)} · p. ${citation.page}`" icon="aw-icon aw-icon-link" size="small" severity="secondary" outlined :disabled="citation.available === false || !documentsById.has(citation.source_id)" @click="openCitation(citation)" />
         </div>
         <template v-if="item.role !== 'assistant' || item.kind !== 'text'">
           <template v-for="artifactId in item.artifact_ids" :key="artifactId">
@@ -326,37 +289,9 @@ function messageTime(value: string) {
       </div>
     </section>
 
-    <!-- Timed from the model call when there is one, so a long provider round
-         trip is what the counter actually reflects. Once TurnActivity owns the
-         turn (acted or planned), this bubble appears only for the streaming
-         answer itself so steps and spinners are never drawn twice. -->
-    <div v-if="replyTurn && (asReply(replyTurn) || replyText)" class="message assistant">
-      <div class="bubble typing live-turn">
-        <div v-if="asReply(replyTurn) && replyTurn.tool_trace?.length" class="live-steps">
-          <div v-for="(step, index) in replyTurn.tool_trace" :key="index" class="trace-row" :class="{ failed: !step.ok }">
-            <i :class="step.ok ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-x'" />
-            <span class="trace-label">{{ step.label || step.tool }}</span>
-            <small v-if="stepMeta(step)" class="trace-meta aw-figure">{{ stepMeta(step) }}</small>
-          </div>
-        </div>
-        <MarkdownView v-if="replyText" class="bubble-markdown" :markdown="replyText" linkRefs :documents="documents" />
-        <AgentThinking
-          v-else-if="asReply(replyTurn)"
-          :label="replyTurn.current_activity"
-          :startedAt="replyTurn.activity?.model_started_at ?? replyTurn.activity?.started_at ?? replyTurn.started"
-        />
-      </div>
-    </div>
-    <div v-else-if="working && !turnOf(working)" class="run-log">
-      <AgentThinking
-        :label="working.current_activity"
-        :startedAt="working.activity?.model_started_at ?? working.activity?.started_at ?? working.started"
-        :stream="liveStream"
-        :progress="liveProgress"
-      />
-    </div>
+    <LiveReply v-if="replyTurn" :key="replyTurn.run_id" :run="replyTurn" :workspaceId="workspaceId" :documents="documents" :replyOnly="asReply(replyTurn)" />
     <!-- Sending: the turn has not started yet. -->
-    <div v-else-if="busy" class="message assistant">
+    <div v-else-if="busy && !working" class="message assistant">
       <div class="bubble typing">
         <AgentThinking :intent="pendingIntent" />
       </div>
@@ -375,10 +310,19 @@ function messageTime(value: string) {
     </div>
     </div>
   </div>
+    <button v-if="!stick" type="button" class="jump" @click="jump"><i class="aw-icon aw-icon-arrow-down" /> Jump to latest</button>
+  </div>
   <EvidenceAnchorDialog v-model="anchorOpen" :anchor="anchor" :documents="documents" />
 </template>
 
 <style scoped>
+.transcript-frame { position:relative; display:flex; flex-direction:column; flex:1; min-height:0; }
+.jump { display:flex; align-items:center; gap:.4rem; position:absolute; bottom:.65rem; left:50%; transform:translateX(-50%); cursor:pointer; white-space:nowrap; color:var(--aw-teal); background:var(--aw-panel); border:1px solid var(--aw-teal-line); box-shadow:0 3px 12px rgb(0 0 0 / 12%); padding:.42rem .8rem; border-radius:var(--aw-radius-pill); font:inherit; font-size:var(--aw-text-xs); }
+.edit-message { display:flex; align-items:center; gap:.3rem; margin:.22rem 0 0 auto; padding:.18rem; cursor:pointer; color:var(--aw-muted); background:none; border:0; font:inherit; font-size:var(--aw-text-xs); }
+.edit-message:hover { color:var(--aw-teal); }
+.message.user .bubble { overflow-wrap:anywhere; }
+.turn .message.assistant { width:100%; max-width:100%; min-width:0; }
+.citations :deep(button) { min-width:0; overflow-wrap:anywhere; }
 /* A stage that ran and found nothing, at the size that fact deserves. */
 .quiet-line { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); line-height: 1.5; }
 /* One turn: the message and everything it brought about. */
@@ -400,7 +344,7 @@ function messageTime(value: string) {
 .next-steps .shortcuts{justify-content:flex-start}
 /* A run the loop drove for itself, shown as part of the request above it. */
 .loop-child{padding-left:.9rem;border-left:2px solid var(--aw-border)}
-.intent{align-self:flex-end;opacity:.65;font-size:var(--aw-text-2xs)}.trace{margin:.3rem 0;font-size:var(--aw-text-xs);color:var(--aw-muted)}.trace summary{cursor:pointer}.trace-row{display:flex;align-items:baseline;gap:.35rem;padding:.12rem .3rem;font-size:var(--aw-text-xs);color:var(--aw-muted)}.trace-row.running{color:var(--aw-ink)}.trace-row.running>i{color:var(--aw-teal)}.trace-row.failed>i{color:var(--aw-danger)}.trace-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.trace-meta{flex:none;color:var(--aw-muted);font-size:var(--aw-text-2xs)}.live-turn{display:grid;gap:.4rem;padding:.25rem 0;width:100%}.live-steps{display:grid;gap:.15rem;padding-left:.5rem;border-left:2px solid var(--aw-border)}.citations{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.4rem}.warning{margin-top:.35rem;padding:.4rem;border-radius:var(--aw-radius-control);background:var(--aw-warn-soft);color:var(--aw-warn-ink);font-size:var(--aw-text-xs)}
+.citations{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.4rem}.warning{margin-top:.35rem;padding:.4rem;border-radius:var(--aw-radius-control);background:var(--aw-warn-soft);color:var(--aw-warn-ink);font-size:var(--aw-text-xs)}
 
 /* Wide — docked on Overview, or the drawer expanded over a page. The drawer's
    proportions were for 440px: every card a different width (the briefing
@@ -414,7 +358,7 @@ function messageTime(value: string) {
   .message.user { max-width: 70%; }
   .bubble, .bubble-markdown { font-size: var(--aw-text-base); line-height: 1.55; }
   .bubble-markdown :deep(table) { font-size: var(--aw-text-sm); }
-  .quiet-line, .trace, .trace-row, .warning { font-size: var(--aw-text-sm); }
+  .quiet-line, .warning { font-size: var(--aw-text-sm); }
   .trace-meta { font-size: var(--aw-text-xs); }
   .next-steps .suggestions { grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }
   .empty-state .suggestions { max-width: 28rem; }

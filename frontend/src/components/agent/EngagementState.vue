@@ -118,15 +118,15 @@ function summary(row: PhaseRow) {
     >
       <i :class="stateIcon[row.state]" aria-hidden="true" />
       <div class="body">
-        <!-- The head is the toggle; the label inside it is the link. A resting
-             phase must be openable without navigating away from the console. -->
-        <button class="head-row" :aria-expanded="isOpen(row)" :title="summary(row)" @click="toggle(row)">
-          <router-link :to="nav.target(row.target)" class="name" @click.stop>{{ row.label }}</router-link>
+        <div class="phase-title">
+          <router-link :to="nav.target(row.target)" class="name">{{ row.label }}</router-link>
+          <button class="head-row" :aria-expanded="isOpen(row)" :aria-label="summary(row)" :title="summary(row)" @click="toggle(row)">
           <!-- The tail is the collapsed row's stand-in for the figure. Drawing
                both would state the same fraction twice on one row. -->
           <span v-if="row.tail && !(isOpen(row) && row.figure)" class="tail">{{ row.tail }}</span>
           <i class="chev" :class="isOpen(row) ? 'aw-icon aw-icon-chevron-up' : 'aw-icon aw-icon-chevron-down'" aria-hidden="true" />
-        </button>
+          </button>
+        </div>
 
         <template v-if="isOpen(row)">
           <p v-if="row.figure || row.caption" class="figure">
@@ -243,11 +243,13 @@ function summary(row: PhaseRow) {
 .phase[data-state='attention'] > i { color: var(--aw-warn); }
 .body { min-width: 0; }
 
+.phase-title { display:flex; align-items:baseline; gap:.35rem; }
 .head-row {
+  flex: 1;
+  justify-content: flex-end;
   display: flex;
   align-items: baseline;
   gap: 0.35rem;
-  width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
@@ -271,8 +273,6 @@ function summary(row: PhaseRow) {
   white-space: nowrap;
 }
 .chev { color: var(--aw-muted-strong); font-size: var(--aw-text-2xs); }
-.tail + .chev { margin-left: 0; }
-.head-row > .chev:nth-child(2) { margin-left: auto; }
 
 .figure { display: flex; align-items: baseline; gap: 0.3rem; margin: 0.15rem 0 0; }
 .figure b {

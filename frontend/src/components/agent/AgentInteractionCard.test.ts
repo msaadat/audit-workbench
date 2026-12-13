@@ -41,6 +41,29 @@ function mountCard(interaction: AgentInteraction) {
 }
 
 describe('AgentInteractionCard clarification options', () => {
+  it('retains a value-only target selection across a panel remount', async () => {
+    const question = clarification({ id: 'target', type: 'target_choice', options: [{ value: 'v1', label: 'Invoices' }] })
+    const first = mountCard(question)
+    await first.get('button.choice').trigger('click')
+    first.unmount()
+    const reopened = mountCard(question)
+    expect(reopened.get('button.choice').classes()).toContain('selected')
+    await reopened.findAll('button').find(b => b.text() === 'Use selected target')!.trigger('click')
+    expect(reopened.emitted('respond')).toEqual([[{ choice: 'v1' }]])
+  })
+
+  it('blocks approval of invalid arguments and allows a corrected object', async () => {
+    const wrapper = mountCard(clarification({ id: 'edit', type: 'proposal_approval' }))
+    const approve = wrapper.findAll('button').find(b => b.text() === 'Approve')!
+    await wrapper.get('textarea').setValue('[]')
+    await approve.trigger('click')
+    expect(wrapper.get('[role=alert]').text()).toContain('JSON object')
+    expect(wrapper.emitted('respond')).toBeUndefined()
+    await wrapper.get('textarea').setValue('{"limit":30}')
+    await approve.trigger('click')
+    expect(wrapper.emitted('respond')).toEqual([[{ decision: 'approve', args: { limit: 30 } }]])
+  })
+
   it('renders clickable option buttons and emits choice + option_id + text on click', async () => {
     const wrapper = mountCard(clarification())
     const choices = wrapper.findAll('button.choice')

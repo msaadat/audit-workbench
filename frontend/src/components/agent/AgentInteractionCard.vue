@@ -1,21 +1,24 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Textarea from 'primevue/textarea'
 import type { AgentInteraction } from '../../types'
+import { clearDecision, decisionDraft } from '../../composables/useAssistantChat'
 import { api } from '../../api'
 import { diffLines, type DiffLine } from './textDiff'
 
-const props = defineProps<{ interaction: AgentInteraction; busy: boolean; workspaceId: string; runId: string }>()
+const props = defineProps<{ interaction: AgentInteraction; busy: boolean; hideFeedback?: boolean; workspaceId: string; runId: string }>()
 const emit = defineEmits<{ respond: [Record<string, unknown>]; feedback: [string] }>()
-const text = ref('')
-const selected = ref('')
-const editedArgs = ref('')
-const feedbackOpen = ref(false)
-const feedbackNote = ref('')
+const draftKey = JSON.stringify([props.workspaceId, props.runId, 'interaction', props.interaction.id, props.interaction.type])
+const { text, selected, editedArgs, feedbackOpen, feedbackNote } = decisionDraft(
+  draftKey,
+  () => ({ text: ref(''), selected: ref(''), editedArgs: ref(''), feedbackOpen: ref(false), feedbackNote: ref('') }),
+)
+const argsError = ref('')
 const detail = ref<unknown>(null)
 
 onMounted(async () => {
+  if (resolved.value) return
   const ref = (props.interaction.payload.comparison_sidecar || props.interaction.payload.sidecar) as { sha1?: string } | undefined
   if (!ref?.sha1) return
   try {
@@ -33,6 +36,7 @@ const title = computed(() => ({
 
 
 const resolved = computed(() => props.interaction.status !== 'pending')
+watch(resolved, done => { if (done) clearDecision(draftKey) }, { immediate: true })
 const resolvedSummary = computed(() => {
   const response = props.interaction.response
   if (!response) return 'Resolved'
@@ -64,17 +68,23 @@ function answerClarificationOption(option: AgentInteraction['options'][number]) 
 
 function approve() {
   const response: Record<string, unknown> = { decision: 'approve' }
+  argsError.value = ''
   if (editedArgs.value.trim()) {
-    try { response.args = JSON.parse(editedArgs.value) } catch { return }
+    try {
+      const value = JSON.parse(editedArgs.value)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
+      response.args = value
+    } catch {
+      argsError.value = 'Enter a JSON object or clear the arguments before approving.'
+      return
+    }
   }
   emit('respond', response)
 }
 
 function submitProposalFeedback() {
   const note = feedbackNote.value.trim()
-  if (!note) return
-  feedbackOpen.value = false
-  feedbackNote.value = ''
+  if (!note || props.busy) return
   const preview = props.interaction.payload?.preview as Record<string, unknown> | undefined
   const target = typeof preview?.target === 'string' ? preview.target : ''
   const subject = typeof preview?.title === 'string' && preview.title
@@ -146,7 +156,7 @@ function readablePreview(value: unknown) {
           :disabled="busy"
           @click="answerClarificationOption(option)"
         >
-          <strong>{{ option.title || option.label || option.id }}</strong>
+          <strong>{{ option.title || option.label || option.id || option.value }}</strong>
           <small v-if="option.reason">{{ option.reason }}</small>
         </button>
       </div>
@@ -161,11 +171,11 @@ function readablePreview(value: unknown) {
 
     <template v-else-if="interaction.type === 'target_choice'">
       <button
-        v-for="option in interaction.options" :key="option.ref || option.id"
-        class="choice" :class="{ selected: selected === (option.ref || option.id) }"
+        v-for="option in interaction.options" :key="option.ref || option.id || option.value"
+        class="choice" :class="{ selected: selected === (option.ref || option.id || option.value) }"
         @click="choose(option)"
       >
-        <strong>{{ option.title || option.label || option.id }}</strong>
+        <strong>{{ option.title || option.label || option.id || option.value }}</strong>
         <small>{{ option.reason }}<span v-if="option.score"> · {{ Math.round(option.score * 100) }}%</span></small>
       </button>
       <Button label="Use selected target" size="small" :loading="busy" :disabled="!selected" @click="emit('respond', { choice: selected })" />
@@ -189,7 +199,8 @@ function readablePreview(value: unknown) {
         </div>
       </div>
       <div v-else-if="interaction.payload.preview" class="proposal-preview">{{ readablePreview(interaction.payload.preview) }}</div>
-      <details class="technical"><summary>JSON arguments</summary><Textarea v-model="editedArgs" rows="3" autoResize placeholder="Optional edited JSON arguments" /></details>
+      <details class="technical"><summary>JSON arguments</summary><Textarea v-model="editedArgs" @update:modelValue="argsError = ''" rows="3" autoResize placeholder="Optional edited JSON arguments" /></details>
+      <small v-if="argsError" role="alert">{{ argsError }}</small>
       <form v-if="feedbackOpen" class="feedback-form" @submit.prevent="submitProposalFeedback">
         <Textarea v-model="feedbackNote" rows="2" autoResize placeholder="What to change…" :disabled="busy" />
         <div class="buttons">
@@ -197,9 +208,9 @@ function readablePreview(value: unknown) {
           <Button type="submit" label="Send feedback" severity="secondary" outlined size="small" :loading="busy" :disabled="!feedbackNote.trim()" />
         </div>
       </form>
-      <div class="buttons">
+      <div v-if="!feedbackOpen" class="buttons">
         <Button label="Reject" severity="secondary" outlined size="small" :disabled="busy" @click="emit('respond', { decision: 'reject' })" />
-        <Button label="Request changes" severity="secondary" outlined size="small" :disabled="busy" @click="feedbackOpen = !feedbackOpen" />
+        <Button v-if="!hideFeedback" label="Request changes" severity="secondary" outlined size="small" :disabled="busy" @click="feedbackOpen = !feedbackOpen" />
         <Button label="Approve" size="small" :loading="busy" @click="approve" />
       </div>
     </template>

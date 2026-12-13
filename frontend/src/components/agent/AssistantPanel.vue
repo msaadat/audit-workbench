@@ -64,7 +64,14 @@ const dockedWidth = computed(() => {
   void windowWidth.value
   return clamp(width.value)
 })
-function onWindowResize() { windowWidth.value = window.innerWidth }
+function onWindowResize() {
+  windowWidth.value = window.innerWidth
+  if (mode.value === 'docked' && !canDock.value) {
+    stopResize()
+    // Keep the user's preferred width for the next time there is room.
+    agent.setPanelMode('expanded', false)
+  }
+}
 
 onMounted(() => {
   // Guarded like the write below: storage is unavailable in hardened and
@@ -83,15 +90,12 @@ onUnmounted(() => {
   window.removeEventListener('resize', onWindowResize)
 })
 
-/**
- * `Esc` in the expanded panel goes back to docked, which is the page you were
- * on with the conversation still open. In docked it does nothing — the
- * composer owns the key there.
- */
+// Escape reveals the workspace when a nested menu or dialog does not own it.
 function onKey(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || !expanded.value) return
+  if (event.defaultPrevented || event.key !== 'Escape' || !expanded.value) return
+  if (document.querySelector('[role="dialog"], [role="alertdialog"], .p-popover, .p-menu-overlay')) return
   event.preventDefault()
-  agent.setPanelMode('docked')
+  agent.setPanelMode(canDock.value ? 'docked' : 'closed')
 }
 
 /**
@@ -132,6 +136,7 @@ function startResize(event: PointerEvent) {
   document.body.classList.add('agent-drawer-resizing')
   window.addEventListener('pointermove', resize)
   window.addEventListener('pointerup', stopResize)
+  window.addEventListener('pointercancel', stopResize)
 }
 function resize(event: PointerEvent) { width.value = clamp(window.innerWidth - event.clientX) }
 function stopResize() {
@@ -140,11 +145,15 @@ function stopResize() {
   document.body.classList.remove('agent-drawer-resizing')
   window.removeEventListener('pointermove', resize)
   window.removeEventListener('pointerup', stopResize)
+  window.removeEventListener('pointercancel', stopResize)
   try { window.localStorage?.setItem(WIDTH_KEY, String(width.value)) } catch { /* private mode */ }
 }
 
-function pickChat(id: string) {
-  void chats.switchChat(id)
+const chatError = ref('')
+function pickChat(id?: string) {
+  chatError.value = ''
+  const task = id ? chats.switchChat(id) : chats.createChat()
+  void task.catch(error => { chatError.value = String(error) })
   chatMenu.value?.hide()
 }
 
@@ -199,17 +208,17 @@ const contextRead = computed(() => {
          engagement and the run stand at on the right. -->
     <div v-if="expanded" class="chats-column">
       <ChatList
-        searchable
         :chats="chats.state.summaries"
         :activeId="chats.state.activeChatId"
         @select="pickChat"
-        @create="chats.createChat()"
-        @rename="threadRef?.rename()"
-        @remove="threadRef?.remove()"
+        @create="pickChat()"
+        @rename="chatMenu?.hide(); threadRef?.rename()"
+        @remove="chatMenu?.hide(); threadRef?.remove()"
       />
     </div>
 
     <div class="thread-column">
+      <small role="alert" v-if="chatError">{{ chatError }}</small>
       <ConsoleThread ref="threadRef" :workspace="workspace">
         <template #head-actions>
           <Button
@@ -264,9 +273,9 @@ const contextRead = computed(() => {
           :chats="chats.state.summaries"
           :activeId="chats.state.activeChatId"
           @select="pickChat"
-          @create="chats.createChat()"
-          @rename="threadRef?.rename()"
-          @remove="threadRef?.remove()"
+          @create="pickChat()"
+          @rename="chatMenu?.hide(); threadRef?.rename()"
+          @remove="chatMenu?.hide(); threadRef?.remove()"
         />
       </div>
     </Popover>

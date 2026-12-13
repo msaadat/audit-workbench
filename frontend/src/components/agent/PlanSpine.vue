@@ -76,13 +76,16 @@ watch(
     return [item.run_id, item.status, item.activity_revision ?? 0,
       item.task_counts.completed, item.task_counts.failed].join(':')
   },
-  async key => {
+  async (key, _, cleanup) => {
     if (!key) return
+    let stale = false
+    cleanup(() => { stale = true })
     const runId = key.split(':')[0]
     try {
-      fetched.value = typeof agent.fetchRun === 'function'
+      const result = typeof agent.fetchRun === 'function'
         ? await agent.fetchRun(runId, key)
         : await api.get<AgentRun>(`/api/workspaces/${props.workspaceId}/agent/runs/${runId}`)
+      if (!stale) fetched.value = result
     }
     catch { /* transient — the next chat refresh retries */ }
   },

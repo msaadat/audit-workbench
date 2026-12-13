@@ -35,6 +35,7 @@ interface AgentState {
   panelMode: PanelMode
   panelAutoOpened: boolean
   connected: boolean
+  retryRunId: string | null
   starting: boolean
   /** Incremented when the watched run (or a child run forwarded through its SSE stream) emits state events. */
   eventRevision: number
@@ -152,6 +153,30 @@ const stores = new Map<string, AgentState>()
 const listeners = new Map<string, Set<ChangeListener>>()
 const invalidationListeners = new Map<string, Set<InvalidationListener>>()
 const sources = new Map<string, EventSource>()
+// The workspace shell owns the connection. Panels and tabs only observe it.
+interface Session {
+  owners: number
+  detached: boolean
+  initialized: boolean
+  initializing?: Promise<void>
+  selection: number
+  refresh: number
+  history: number
+  runId?: string
+  cursor: number
+}
+const sessions = new WeakMap<AgentState, Session>()
+function session(store: AgentState) {
+  let value = sessions.get(store)
+  if (!value) {
+    value = { owners: 0, detached: false, initialized: false, selection: 0, refresh: 0, history: 0, cursor: 0 }
+    sessions.set(store, value)
+  }
+  return value
+}
+function attached(store: AgentState) {
+  return stores.get(store.workspaceId) === store && !session(store).detached
+}
 const refetchTimers = new Map<string, number>()
 const invalidationTimers = new Map<string, number>()
 interface CachedRun {
@@ -162,7 +187,7 @@ interface CachedRun {
 const runCache = new Map<string, CachedRun>()
 const MAX_RUN_CACHE = 40
 
-const ACTIVE_STATUSES = new Set([
+export const ACTIVE_STATUSES = new Set([
   'queued',
   'interpreting',
   'executing',
@@ -204,6 +229,7 @@ function state(workspaceId: string): AgentState {
       panelMode: affordableMode(savedPanelState(workspaceId)),
       panelAutoOpened: false,
       connected: false,
+      retryRunId: null,
       starting: false,
       eventRevision: 0,
       childAttention: false,
@@ -223,7 +249,8 @@ function state(workspaceId: string): AgentState {
  * what `panelAutoOpened` means. An already-expanded panel stays expanded.
  */
 function showPanel(store: AgentState) {
-  if (store.panelMode === 'closed') store.panelMode = affordableMode('docked')
+  if (store.panelMode !== 'closed') return
+  store.panelMode = affordableMode('docked')
   store.panelAutoOpened = true
 }
 
@@ -248,6 +275,9 @@ function scheduleInvalidation(workspaceId: string) {
 }
 
 function disconnect(workspaceId: string) {
+  window.clearTimeout(refetchTimers.get(workspaceId))
+  refetchTimers.delete(workspaceId)
+  session(state(workspaceId)).refresh++
   sources.get(workspaceId)?.close()
   sources.delete(workspaceId)
   state(workspaceId).connected = false
@@ -256,7 +286,7 @@ function disconnect(workspaceId: string) {
   state(workspaceId).progress = null
 }
 
-function scheduleRefetch(workspaceId: string, runId: string) {
+function scheduleRefetch(workspaceId: string, runId: string, attempt = 0) {
   // Events arrive in bursts; one refetch ~150ms after the last event of a
   // burst keeps the record consistent without hammering the API.
   const existing = refetchTimers.get(workspaceId)
@@ -266,17 +296,20 @@ function scheduleRefetch(workspaceId: string, runId: string) {
     window.setTimeout(async () => {
       refetchTimers.delete(workspaceId)
       const store = state(workspaceId)
+      const life = session(store)
+      const seq = ++life.refresh
       try {
         const run = await api.get<AgentRun>(
           `/api/workspaces/${workspaceId}/agent/runs/${runId}`,
         )
-        if (store.run?.id === runId || !store.run) {
+        if (attached(store) && life.refresh === seq && store.run?.id === runId) {
           store.run = run
+          store.retryRunId = null
           store.eventRevision += 1
           if (
             run.status === 'awaiting_approval' ||
             run.status === 'awaiting_input' ||
-            run.status === 'failed' ||
+            FAILURE_STATUSES.includes(run.status) ||
             store.childAttention
           ) {
             showPanel(store)
@@ -289,25 +322,50 @@ function scheduleRefetch(workspaceId: string, runId: string) {
           }
         }
       } catch {
-        /* transient — the next event retries */
+        // stream_end has no next event. Retry the final read too, then
+        // offer a manual refresh without sending the command a second time.
+        if (!attached(store) || seq !== life.refresh || store.run?.id !== runId) return
+        if (attempt < 2) scheduleRefetch(workspaceId, runId, attempt + 1)
+        else store.retryRunId = runId
       }
-    }, 150),
+    }, 150 * 5 ** attempt),
   )
 }
 
 function connect(workspaceId: string, runId: string) {
-  disconnect(workspaceId)
   const store = state(workspaceId)
+  const life = session(store)
+  if (!attached(store) || (life.runId === runId && sources.has(workspaceId))) return
+  disconnect(workspaceId)
+  if (life.runId !== runId) life.cursor = 0
+  life.runId = runId
   const source = new EventSource(
-    `/api/workspaces/${workspaceId}/agent/runs/${runId}/events?cursor=0`,
+    `/api/workspaces/${workspaceId}/agent/runs/${runId}/events?cursor=${life.cursor}`,
   )
   sources.set(workspaceId, source)
+  function listen(type: string, handler: (event: MessageEvent) => void) {
+    source.addEventListener(type, event => {
+      if (sources.get(workspaceId) !== source) return
+      const message = event as MessageEvent
+      const seq = Number(message.lastEventId)
+      if (Number.isSafeInteger(seq)) life.cursor = Math.max(life.cursor, seq)
+      handler(message)
+    })
+  }
   source.onopen = () => {
+    if (sources.get(workspaceId) !== source) return
     store.connected = true
+    store.retryRunId = null
   }
   source.onerror = () => {
+    if (sources.get(workspaceId) !== source) return
     store.connected = false
-    // EventSource retries automatically with Last-Event-ID; nothing to do.
+    // Browsers retry transient failures with Last-Event-ID. A permanently
+    // closed stream needs an explicit reopen from the last observed cursor.
+    if (source.readyState === 2) {
+      disconnect(workspaceId)
+      store.retryRunId = runId
+    }
   }
   const refetch = () => scheduleRefetch(workspaceId, runId)
   for (const type of [
@@ -342,13 +400,13 @@ function connect(workspaceId: string, runId: string) {
     'plan_update',
     'context_read',
   ]) {
-    source.addEventListener(type, refetch)
+    listen(type, refetch)
   }
   // Track attention state on child runs forwarded through the parent loop's
   // stream so Ask-first approvals and interactions surface immediately instead
   // of stalling until a manual reload.
   for (const type of ['approval_request', 'interaction_request', 'checkpoint_request']) {
-    source.addEventListener(type, (event) => {
+    listen(type, (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data)
         if (payload?.data?.child_run_id) store.childAttention = true
@@ -356,25 +414,25 @@ function connect(workspaceId: string, runId: string) {
     })
   }
   for (const type of ['approval_resolved', 'interaction_resolved', 'checkpoint_resolved']) {
-    source.addEventListener(type, (event) => {
+    listen(type, (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data)
         if (payload?.data?.child_run_id) store.childAttention = false
       } catch { /* ignore malformed frame */ }
     })
   }
-  source.addEventListener('run_status', (event) => {
+  listen('run_status', (event) => {
     try {
       const payload = JSON.parse((event as MessageEvent).data)
       if (!payload?.data?.child_run_id) return
       const childStatus = String(payload.data.status ?? '')
-      store.childAttention = ['awaiting_approval', 'awaiting_input', 'failed'].includes(childStatus)
+      store.childAttention = ['awaiting_approval', 'awaiting_input', ...FAILURE_STATUSES].includes(childStatus)
     } catch { /* ignore malformed frame */ }
   })
   // Deliberately not in the list above: streamed text carries its own payload
   // and must never trigger a refetch of the run record, which is exactly the
   // cost this event exists to avoid.
-  source.addEventListener('model_stream', (event) => {
+  listen('model_stream', (event) => {
     try {
       const payload = JSON.parse((event as MessageEvent).data)
       const { call_id: callId, stage, label, text, child_run_id: childRunId } = payload.data as {
@@ -404,7 +462,7 @@ function connect(workspaceId: string, runId: string) {
   // Deliberately not in the refetch list either: a structured progress read is
   // a projection of the same in-flight call the text stream carries, not a
   // change to durable run state.
-  source.addEventListener('model_progress', (event) => {
+  listen('model_progress', (event) => {
     try {
       const payload = JSON.parse((event as MessageEvent).data)
       const { call_id: callId, stage, items, child_run_id: childRunId } = payload.data as {
@@ -421,16 +479,16 @@ function connect(workspaceId: string, runId: string) {
   // A settled unit or stage means the call that was streaming is over; leaving
   // its text on screen would attribute finished work to work still in flight.
   for (const type of ['unit_update', 'stage_update', 'run_status', 'stream_end']) {
-    source.addEventListener(type, () => {
+    listen(type, () => {
       store.stream = null
       store.progress = null
     })
   }
-  source.addEventListener('workspace_revision', () => {
+  listen('workspace_revision', () => {
     refetch()
     scheduleInvalidation(workspaceId)
   })
-  source.addEventListener('workspace_changed', (event) => {
+  listen('workspace_changed', (event) => {
     refetch()
     try {
       const payload = JSON.parse((event as MessageEvent).data)
@@ -439,20 +497,23 @@ function connect(workspaceId: string, runId: string) {
       /* malformed event — refetch still keeps state consistent */
     }
   })
-  source.addEventListener('stream_end', () => {
+  listen('stream_end', () => {
     disconnect(workspaceId)
     scheduleRefetch(workspaceId, runId)
-    void loadRuns(workspaceId)
+    void loadRuns(workspaceId).catch(() => undefined)
   })
 }
 
 async function loadRuns(workspaceId: string) {
   const store = state(workspaceId)
-  store.runs = (
+  const life = session(store)
+  const seq = ++life.history
+  const runs = (
     await api.get<{ runs: AgentRunSummary[] }>(
       `/api/workspaces/${workspaceId}/agent/runs`,
     )
   ).runs
+  if (attached(store) && life.history === seq) store.runs = runs
   return store.runs
 }
 
@@ -476,6 +537,27 @@ export function resetAgentState() {
 
 export function useAgentRun(workspaceId: string) {
   const store = state(workspaceId)
+
+  const life = session(store)
+  function acquire() {
+    life.owners++
+    life.detached = false
+    void init()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      if (--life.owners || !attached(store)) return
+      life.detached = true
+      life.initialized = false
+      life.initializing = undefined
+      life.selection++
+      life.history++
+      disconnect(workspaceId)
+      window.clearTimeout(invalidationTimers.get(workspaceId))
+      invalidationTimers.delete(workspaceId)
+    }
+  }
 
   const isActive = computed(
     () => !!store.run && ACTIVE_STATUSES.has(store.run.status),
@@ -502,28 +584,44 @@ export function useAgentRun(workspaceId: string) {
 
   /** Load history and reattach to a still-active run (e.g. after a reload). */
   async function init() {
-    await refreshStatus()
-    try {
-      const runs = await loadRuns(workspaceId)
-      const active = runs.find((r) => ACTIVE_STATUSES.has(r.status))
-      const latest = active ?? runs[0]
+    if (!attached(store) || life.initialized) return
+    if (life.initializing) return life.initializing
+    const selection = life.selection
+    const task = (async () => {
+      const [, runs] = await Promise.all([refreshStatus(), loadRuns(workspaceId)])
+      if (!attached(store) || selection !== life.selection) return
+      const latest = runs.find(r => ACTIVE_STATUSES.has(r.status)) ?? runs[0]
       if (latest) await openRun(latest.id)
-      if (active && ['awaiting_approval', 'awaiting_input'].includes(active.status)) {
-        showPanel(store)
-      }
+    })()
+    life.initializing = task
+    try {
+      await task
+      if (life.initializing === task) life.initialized = true
     } catch {
-      /* agent endpoints unavailable — the drawer shows the launch panel */
+      // Let the next open retry a failed initial request.
+    } finally {
+      if (life.initializing === task) life.initializing = undefined
     }
   }
 
   async function openRun(runId: string) {
-    store.run = await api.get<AgentRun>(
+    if (!attached(store)) return
+    const selection = ++life.selection
+    const refresh = ++life.refresh
+    const run = await api.get<AgentRun>(
       `/api/workspaces/${workspaceId}/agent/runs/${runId}`,
-    )
+    ).catch(error => {
+      if (attached(store) && selection === life.selection) store.retryRunId = runId
+      throw error
+    })
+    if (!attached(store) || selection !== life.selection) return
+    if (store.run?.id === runId && life.refresh !== refresh && sources.has(workspaceId)) return
+    store.run = run
+    store.retryRunId = null
     if (
       store.run.status === 'awaiting_approval' ||
       store.run.status === 'awaiting_input' ||
-      store.run.status === 'failed'
+      FAILURE_STATUSES.includes(store.run.status)
     ) {
       showPanel(store)
     }
@@ -537,36 +635,30 @@ export function useAgentRun(workspaceId: string) {
     goalTemplate?: string,
     source: 'chat' | 'goal_template' | 'tab_button' | 'follow_up' = goalTemplate ? 'goal_template' : 'chat',
   ) {
+    const selection = ++life.selection
     store.starting = true
     try {
       const run = await api.post<AgentRun>(
         `/api/workspaces/${workspaceId}/agent/runs`,
         { mode, command: { source, text: text.trim(), goal_template: goalTemplate || null } },
       )
+      if (!attached(store) || life.selection !== selection) return run
       store.run = run
+      store.retryRunId = null
       showPanel(store)
       connect(workspaceId, run.id)
-      void loadRuns(workspaceId)
+      void loadRuns(workspaceId).catch(() => undefined)
       return run
     } finally {
       store.starting = false
     }
   }
 
-  async function pause() {
-    if (!store.run) return
-    await api.post(`/api/workspaces/${workspaceId}/agent/runs/${store.run.id}/pause`)
-  }
-
-  async function resume() {
-    if (!store.run) return
-    await api.post(`/api/workspaces/${workspaceId}/agent/runs/${store.run.id}/resume`)
-    connect(workspaceId, store.run.id)
-  }
-
-  async function cancel() {
-    if (!store.run) return
-    await api.post(`/api/workspaces/${workspaceId}/agent/runs/${store.run.id}/cancel`)
+  async function control(action: 'pause' | 'resume' | 'cancel') {
+    const id = store.run?.id
+    if (!id) return
+    await api.post(`/api/workspaces/${workspaceId}/agent/runs/${id}/${action}`)
+    if (attached(store) && store.run?.id === id) await openRun(id)
   }
 
   /** Steer a live run, or spawn a linked follow-up run after completion. */
@@ -576,10 +668,12 @@ export function useAgentRun(workspaceId: string) {
       `/api/workspaces/${workspaceId}/agent/runs/${store.run.id}/messages`,
       { content },
     )
+    if (!attached(store)) return response
     if (response.handled === 'follow_up_run') {
+      life.selection++
       store.run = response.run
       connect(workspaceId, response.run.id)
-      void loadRuns(workspaceId)
+      void loadRuns(workspaceId).catch(() => undefined)
     } else {
       scheduleRefetch(workspaceId, store.run.id)
     }
@@ -674,9 +768,10 @@ export function useAgentRun(workspaceId: string) {
     fetchRun,
     openRun,
     startCommand,
-    pause,
-    resume,
-    cancel,
+    acquire,
+    pause: () => control('pause'),
+    resume: () => control('resume'),
+    cancel: () => control('cancel'),
     sendMessage,
     decide,
     respond,

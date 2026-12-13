@@ -676,6 +676,7 @@ export interface CriterionRef extends EvidenceRef {
 }
 
 export interface EvidenceRef {
+  chat_marker?: string
   id: string
   source_kind: 'document' | 'table' | 'analysis' | 'ruleset' | 'doctest' | 'procedure' | 'rcm' | 'datatest' | 'answer' | 'control_gap'
   source_id: string
@@ -2961,6 +2962,8 @@ export interface AssistantArtifact {
 export type AssistantMessageIntent = 'auto' | 'ask' | 'act'
 
 export interface AssistantChatSummary {
+  pinned?: boolean
+  match?: string
   id: string
   workspace_id: string
   title: string
