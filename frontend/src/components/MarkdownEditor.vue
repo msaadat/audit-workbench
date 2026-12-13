@@ -37,7 +37,10 @@ const props = withDefaults(defineProps<{
   placeholder: 'Start writing, or generate a draft.',
   document: false,
 })
-const emit = defineEmits<{ 'update:modelValue': [string] }>()
+const emit = defineEmits<{
+  'update:modelValue': [string]
+  ready: [HTMLElement]
+}>()
 
 const router = useRouter()
 const host = ref<HTMLElement>()
@@ -45,6 +48,18 @@ let crepe: MarkdownEditorInstance | null = null
 // Last value that originated inside the editor — lets the watcher below tell an
 // external change (agent regenerated the APM) apart from our own keystrokes.
 let lastEmitted = ''
+let initialMarkdown = ''
+let initialSource = ''
+let readyGeneration = 0
+
+// Return the live text even before the debounced listener fires. Preserve
+// original whitespace for untouched Markdown that the editor normalizes.
+function snapshot() {
+  if (!crepe || readyGeneration !== generation) return props.modelValue
+  const value = crepe.getMarkdown()
+  return value === initialMarkdown ? initialSource : value
+}
+defineExpose({ snapshot })
 let disposed = false
 let generation = 0
 let lifecycleQueue: Promise<void> = Promise.resolve()
@@ -86,7 +101,12 @@ function rebuild(value: string) {
       await instance.destroy().catch(() => undefined)
       return
     }
+    readyGeneration = gen
+    initialSource = value
+    initialMarkdown = instance.getMarkdown?.() ?? value
     crepe = instance
+    const target = host.value?.querySelector<HTMLElement>('.ProseMirror')
+    if (target) emit('ready', target)
   })
 }
 

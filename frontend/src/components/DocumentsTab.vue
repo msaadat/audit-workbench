@@ -25,6 +25,9 @@ import UiFileTile from './ui/UiFileTile.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
 import UiViewModeToggle from './ui/UiViewModeToggle.vue'
 import DocumentTypeReview from './documents/DocumentTypeReview.vue'
+import { findPassages } from './documents/documentFind'
+import DocumentControls from './documents/DocumentControls.vue'
+import { useDocumentViewport } from './documents/useDocumentViewport'
 import PdfHighlightViewer from './documents/PdfHighlightViewer.vue'
 import StructuredEvidenceSheet from './documents/StructuredEvidenceSheet.vue'
 import VisionSettingsDrawer from './shell/VisionSettingsDrawer.vue'
@@ -107,8 +110,38 @@ const busy = ref(false)
 const classificationBusy = ref(false)
 const activity = ref<AIActivityEvent[]>([])
 const analysis = ref<DocumentAnalysisDetail | null>(null)
+const summaryEditor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
+const notesEditor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
+function flushEditors() {
+  summaryDraft.value = summaryEditor.value?.snapshot?.() ?? summaryDraft.value
+  notesDraft.value = notesEditor.value?.snapshot?.() ?? notesDraft.value
+}
 const summaryDraft = ref('')
 const notesDraft = ref('')
+const dirtyReading = computed(() => Boolean(analysis.value) && (
+  summaryDraft.value !== (analysis.value?.effective?.summary_markdown || '')
+  || notesDraft.value !== (analysis.value?.effective?.audit_notes_markdown || '')
+))
+const readingChanged = ref(false)
+// While the viewer stays mounted, switching between files keeps each draft
+// with the revision it was written against.
+const drafts = new Map<string, {
+  summary: string
+  notes: string
+  reviewRevision: number
+  readingId?: string
+  editing: boolean
+  tab: typeof readingTab.value
+}>()
+function discardDraft() {
+  // Retire both editors before the reload. Their pending change notifications
+  // and snapshots belong to the discarded draft.
+  readingTab.value = 'reading'
+  summaryDraft.value = analysis.value?.effective?.summary_markdown || ''
+  notesDraft.value = analysis.value?.effective?.audit_notes_markdown || ''
+  editingReading.value = false
+  void nextTick(loadDetail)
+}
 const analysisBusy = ref(false)
 const compareCandidate = ref(false)
 /** The vocabulary's field table, behind the count that names it. */
@@ -126,6 +159,43 @@ const visionSettingsOpen = ref(false)
 const sourceSearch = ref('')
 const searchResults = ref<DocumentSearchResult[]>([])
 const sourceResults = ref<DocumentSearchResult[]>([])
+const searchedIndex = ref(false)
+const matchIndex = ref(-1)
+const matches = computed(() => findPassages(previewPages.value, sourceSearch.value))
+const activeMatch = computed(() => {
+  const match = matches.value[matchIndex.value]
+  return match?.page === currentPage.value && showTextView.value ? match : null
+})
+let searchSeq = 0
+watch(sourceSearch, () => {
+  searchSeq++
+  searchBusy.value = false
+  searchedIndex.value = false
+  sourceResults.value = []
+  matchIndex.value = -1
+}, { flush: 'sync' })
+async function stepMatch(direction: number) {
+  const hits = matches.value
+  if (!hits.length) return
+  let index = matchIndex.value
+  if (index < 0 || hits[index]?.page !== currentPage.value) {
+    const first = hits.findIndex(hit => hit.page >= currentPage.value)
+    index = first < 0 ? 0 : first
+    if (direction < 0) index = (index + hits.length - 1) % hits.length
+  } else index = (index + direction + hits.length) % hits.length
+  matchIndex.value = index
+  currentPage.value = hits[index].page
+  sourceView.value = 'text'
+  sourceResults.value = []
+  searchedIndex.value = false
+  await nextTick()
+  viewport.value?.querySelector('mark')?.scrollIntoView({ block: 'center' })
+}
+function findNext(event: KeyboardEvent) {
+  if (!sourceSearch.value.trim() || event.isComposing) return
+  if (matches.value.length && !isImage.value) void stepMatch(event.shiftKey ? -1 : 1)
+  else if (selected.value) void runContentSearch([selected.value.id])
+}
 const searchBusy = ref(false)
 const indexingStatus = ref<DocumentIndexingStatus | null>(null)
 let indexingTimer: number | undefined
@@ -745,7 +815,7 @@ function cycleGrouping() {
   groupBy.value = order[(order.indexOf(groupBy.value) + 1) % order.length]
 }
 
-const current = computed(() => previewPages.value.find(page => page.page === currentPage.value) || previewPages.value[0])
+const current = computed(() => previewPages.value.find(page => page.page === currentPage.value))
 /** The page's structured Markdown, or '' when the extraction has none (older or scanned pages). */
 /** A Markdown file (an uploaded note, a research brief) is its own Markdown: its text is drawn formatted. */
 const isMarkdownFile = computed(() => !!selected.value && /\.(md|markdown|html?)$/i.test(selected.value.file || selected.value.source || ''))
@@ -813,6 +883,45 @@ const totalViewerPages = computed(() => (
     ? Math.max(1, highlights.value?.page_count || selected.value?.pages || 1)
     : Math.max(1, selected.value?.pages || previewPages.value.length || 1)
 ))
+const focused = ref(false)
+const controls = ref<InstanceType<typeof DocumentControls> | null>(null)
+const sheet = computed(() => !showFields.value && !showTextView.value)
+const { viewport, zoom, measure, style: viewerStyle, scale } = useDocumentViewport(sheet, currentPage, selectedId)
+function onImageLoad(event: Event) {
+  const image = event.currentTarget as HTMLImageElement
+  measure(image.naturalWidth, image.naturalHeight)
+}
+function editNotes() {
+  focused.value = false
+  readingTab.value = 'notes'
+  pane.value = 'reading'
+}
+function onViewerKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.altKey || event.isComposing) return
+  if (event.ctrlKey || event.metaKey) {
+    if (event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      if (!showDocumentSearch.value) toggleFind()
+      else (findInput.value?.$el as HTMLInputElement | undefined)?.select()
+    }
+    return
+  }
+  if ((event.target as HTMLElement)?.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return
+  if (event.key === 'Escape' && activeNoteKey.value) {
+    activeNoteKey.value = null
+    event.preventDefault()
+    return
+  }
+  if (event.key === 'Escape' && showDocumentSearch.value) toggleFind()
+  else if (event.key === 'Escape' && focused.value) focused.value = false
+  else if (event.key === '+' || event.key === '=') controls.value?.step(1)
+  else if (event.key === '-') controls.value?.step(-1)
+  else if (event.key === '0') zoom.value = sheet.value ? 'width' : '100'
+  else if (showPageNav.value && event.key === 'PageDown') currentPage.value = Math.min(totalViewerPages.value, currentPage.value + 1)
+  else if (showPageNav.value && event.key === 'PageUp') currentPage.value = Math.max(1, currentPage.value - 1)
+  else return
+  event.preventDefault()
+}
 const showPageNav = computed(() => (showPdfSheet.value || showTextView.value) && totalViewerPages.value > 1)
 /** What the head still has to say once the viewer says the rest. */
 // Searching inside one document reads the content index, not the page on
@@ -826,6 +935,7 @@ function toggleFind() {
   // Closing clears, so the bar cannot reappear on its own from a stale query.
   if (showDocumentSearch.value) {
     findOpen.value = false
+    viewport.value?.focus({ preventScroll: true })
     sourceSearch.value = ''
     sourceResults.value = []
     return
@@ -946,11 +1056,12 @@ function scheduleIndexingPoll(delay = 800) {
 }
 
 async function refreshIndexingStatus() {
-  if (indexingPollRunning) return
+  if (disposed || indexingPollRunning) return
   indexingPollRunning = true
   const wasActive = indexingActive.value
   try {
     indexingStatus.value = await api.get<DocumentIndexingStatus>(`/api/workspaces/${props.workspace.id}/documents/indexing-status`)
+    if (disposed) return
     if (indexingStatus.value.state === 'indexing' || wasActive) await loadDocuments()
   } catch {
     // Indexing is best-effort background work; ordinary document actions remain available.
@@ -969,33 +1080,50 @@ function beginIndexingPolling() {
   scheduleIndexingPoll(150)
 }
 
+watch(selectedId, (_, previous) => {
+  flushEditors()
+  if (previous && dirtyReading.value && analysis.value?.document_id === previous) {
+    drafts.set(previous, {
+      summary: summaryDraft.value, notes: notesDraft.value, editing: editingReading.value,
+      reviewRevision: analysis.value.review_revision, readingId: analysis.value.effective?.id, tab: readingTab.value,
+    })
+  }
+  detailSeq++
+  analysisSeq++
+  searchSeq++
+  searchBusy.value = false
+  sourceView.value = 'original'
+  pane.value = 'original'
+  readingTab.value = 'reading'
+  findOpen.value = false
+  previewPages.value = []
+  activity.value = []
+  sourceSearch.value = ''
+  sourceResults.value = []
+  fullVisualCoverage.value = false
+  editingReading.value = false
+  readingChanged.value = false
+  compareCandidate.value = false
+  showAllObservations.value = false
+  hoveredHighlightKey.value = null
+  selectedHighlightKey.value = null
+  activeNoteKey.value = null
+  activeDocxCitationId.value = null
+  highlights.value = null
+  docxAnnotations.value = null
+  // The previous document's reading must not stay editable under this one:
+  // a Save before the new reading arrives would file it against this id.
+  analysis.value = null
+  summaryDraft.value = ''
+  notesDraft.value = ''
+}, { flush: 'sync' })
+
 async function selectDocument(id: string, page?: number) {
   const fromIndex = !selectedId.value
-  if (id !== selectedId.value) {
-    previewPages.value = []
-    activity.value = []
-    sourceSearch.value = ''
-    sourceResults.value = []
-    fullVisualCoverage.value = false
-    editingReading.value = false
-    compareCandidate.value = false
-    showAllObservations.value = false
-    hoveredHighlightKey.value = null
-    selectedHighlightKey.value = null
-    activeNoteKey.value = null
-    activeDocxCitationId.value = null
-    highlights.value = null
-    docxAnnotations.value = null
-    // The previous document's reading must not stay editable under this one:
-    // a Save before the new reading arrives would file it against this id.
-    analysis.value = null
-    summaryDraft.value = ''
-    notesDraft.value = ''
-  }
   selectedId.value = id
-  currentPage.value = page || Number(route.query.page || 1)
+  currentPage.value = validPage(page ?? route.query.page)
   await goToDocuments({ doc: id, page: currentPage.value }, fromIndex ? 'push' : 'replace')
-  await loadDetail()
+  if (selectedId.value === id) await loadDetail()
 }
 
 // Each load is numbered; a response belongs on screen only while it is the
@@ -1007,14 +1135,14 @@ let analysisSeq = 0
 
 async function loadDetail() {
   const docId = selectedId.value
-  if (!docId) return
+  if (!docId || disposed) return
   const seq = ++detailSeq
-  const current = () => seq === detailSeq && selectedId.value === docId
+  const current = () => !disposed && seq === detailSeq && selectedId.value === docId
   try {
     const data = await api.get<{ pages: DocumentPage[] }>(`/api/workspaces/${props.workspace.id}/documents/${docId}/preview`)
     if (!current()) return
     previewPages.value = data.pages
-    if (!data.pages.some(page => page.page === currentPage.value)) currentPage.value = data.pages[0]?.page || 1
+    currentPage.value = Math.min(currentPage.value, totalViewerPages.value)
     const items = (await api.get<{ items: AIActivityEvent[] }>(`/api/workspaces/${props.workspace.id}/ai-activity?document_id=${docId}`)).items
     if (!current()) return
     activity.value = items
@@ -1026,17 +1154,30 @@ async function loadDetail() {
 
 async function loadAnalysis() {
   const docId = selectedId.value
-  if (!docId) return
+  if (!docId || disposed) return
   const seq = ++analysisSeq
   const loaded = await api.get<DocumentAnalysisDetail>(`/api/workspaces/${props.workspace.id}/documents/${docId}/analysis`)
-  if (seq !== analysisSeq || selectedId.value !== docId) return
+  if (disposed || seq !== analysisSeq || selectedId.value !== docId) return
+  flushEditors()
+  if (dirtyReading.value && analysis.value?.document_id === docId) {
+    readingChanged.value = readingChanged.value || analysis.value.review_revision !== loaded.review_revision
+      || analysis.value.effective?.id !== loaded.effective?.id
+    return
+  }
+  const draft = drafts.get(docId)
+  drafts.delete(docId)
+  readingChanged.value = Boolean(draft && (draft.reviewRevision !== loaded.review_revision || draft.readingId !== loaded.effective?.id))
   analysis.value = loaded
-  summaryDraft.value = loaded.effective?.summary_markdown || ''
-  notesDraft.value = loaded.effective?.audit_notes_markdown || ''
-  await loadHighlights(docId)
+  summaryDraft.value = draft?.summary ?? loaded.effective?.summary_markdown ?? ''
+  notesDraft.value = draft?.notes ?? loaded.effective?.audit_notes_markdown ?? ''
+  if (draft) {
+    editingReading.value = draft.editing
+    readingTab.value = draft.tab
+  }
+  await loadHighlights(docId, seq)
 }
 
-async function loadHighlights(docId: string) {
+async function loadHighlights(docId: string, seq: number) {
   if (!isPdf.value || !analysis.value?.effective) {
     highlights.value = null
     if (sourceView.value === 'annotated') sourceView.value = 'original'
@@ -1046,7 +1187,7 @@ async function loadHighlights(docId: string) {
     const payload = await api.get<DocumentHighlightsPayload>(
       `/api/workspaces/${props.workspace.id}/documents/${docId}/analysis/highlights`,
     )
-    if (selectedId.value !== docId) return
+    if (disposed || seq !== analysisSeq || selectedId.value !== docId) return
     highlights.value = payload
     const hasAny = payload.items.length > 0 || (payload.notes?.length ?? 0) > 0
     if (hasAny && (sourceView.value === 'original' || sourceView.value === 'annotated')) {
@@ -1055,14 +1196,15 @@ async function loadHighlights(docId: string) {
       sourceView.value = 'original'
     }
   } catch {
-    if (selectedId.value !== docId) return
+    if (disposed || seq !== analysisSeq || selectedId.value !== docId) return
     highlights.value = null
     if (sourceView.value === 'annotated') sourceView.value = 'original'
   }
 }
 
-async function waitForAnalysis(runId: string) {
+async function waitForAnalysis(runId: string, docId: string) {
   for (let attempt = 0; attempt < 300; attempt++) {
+    if (disposed || selectedId.value !== docId) return
     const run = await api.get<AgentRun>(`/api/workspaces/${props.workspace.id}/agent/runs/${runId}`)
     if ([...TERMINAL_STATUSES, 'paused', 'interrupted'].includes(run.status)) return run
     await new Promise(resolve => window.setTimeout(resolve, 500))
@@ -1112,7 +1254,8 @@ async function startAnalysis(action: AnalysisAction) {
       toast.add({ severity: 'info', summary: 'Document analysis queued', detail: 'Progress is visible in the assistant.', life: 3000 })
       return
     }
-    const finished = await waitForAnalysis(outcome.run_id)
+    const finished = await waitForAnalysis(outcome.run_id, documentId)
+    if (!finished || disposed || selectedId.value !== documentId) return
     await loadDocuments(); await loadAnalysis()
     if (finished.status === 'failed') throw new Error(finished.error || 'Document analysis failed.')
     const open = finished.status === 'completed_with_open_items'
@@ -1123,7 +1266,9 @@ async function startAnalysis(action: AnalysisAction) {
 }
 
 async function saveAnalysis(reviewed = false): Promise<boolean> {
-  if (!selected.value || !analysis.value || analysis.value.document_id !== selected.value.id) return false
+  flushEditors()
+  if (readingChanged.value || !selected.value || !analysis.value || analysis.value.document_id !== selected.value.id) return false
+  const docId = selected.value.id
   analysisBusy.value = true
   try {
     const payload: Record<string, unknown> = {
@@ -1132,10 +1277,19 @@ async function saveAnalysis(reviewed = false): Promise<boolean> {
       review_state: reviewed ? 'reviewed' : 'needs_review',
     }
     if (!hasStructuredSummary.value) payload.summary_markdown = summaryDraft.value
-    analysis.value = await api.patch<DocumentAnalysisDetail>(`/api/workspaces/${props.workspace.id}/documents/${selected.value.id}/analysis/review`, payload)
+    const saved = await api.patch<DocumentAnalysisDetail>(`/api/workspaces/${props.workspace.id}/documents/${selected.value.id}/analysis/review`, payload)
+    if (disposed || docId !== selectedId.value) {
+      const draft = drafts.get(docId)
+      if (draft && draft.reviewRevision === payload.review_revision && draft.notes === payload.audit_notes_markdown
+        && (payload.summary_markdown == null || draft.summary === payload.summary_markdown)) drafts.delete(docId)
+      return false
+    }
+    analysisSeq++
+    analysis.value = saved
+    readingChanged.value = false
     await loadDocuments()
     toast.add({ severity: 'success', summary: reviewed ? 'Reading reviewed' : 'Reading edits saved', life: 2200 })
-    return true
+    return selectedId.value === docId && !dirtyReading.value
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Reading not saved', detail: String(error), life: 5000 })
     return false
@@ -1143,50 +1297,84 @@ async function saveAnalysis(reviewed = false): Promise<boolean> {
 }
 
 async function revertAnalysisField(field: 'summary' | 'notes') {
-  if (!selected.value || !analysis.value) return
+  if (!selected.value || !analysis.value || analysisBusy.value || readingChanged.value) return
+  const docId = selected.value.id
   const payload: Record<string, unknown> = { review_revision: analysis.value.review_revision }
   payload[field === 'summary' ? 'summary_markdown' : 'audit_notes_markdown'] = null
-  analysis.value = await api.patch<DocumentAnalysisDetail>(`/api/workspaces/${props.workspace.id}/documents/${selected.value.id}/analysis/review`, payload)
-  summaryDraft.value = analysis.value.effective?.summary_markdown || ''
-  notesDraft.value = analysis.value.effective?.audit_notes_markdown || ''
-  await loadDocuments()
+  analysisBusy.value = true
+  try {
+    const saved = await api.patch<DocumentAnalysisDetail>(`/api/workspaces/${props.workspace.id}/documents/${docId}/analysis/review`, payload)
+    if (disposed || selectedId.value !== docId) return
+    analysisSeq++
+    analysis.value = saved
+    if (field === 'summary') summaryDraft.value = saved.effective?.summary_markdown || ''
+    else notesDraft.value = saved.effective?.audit_notes_markdown || ''
+    await loadDocuments()
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not revert reading', detail: String(error), life: 5000 })
+  } finally { analysisBusy.value = false }
 }
 
 async function acceptCandidate() {
-  if (!selected.value || !analysis.value?.candidate) return
+  if (!selected.value || !analysis.value?.candidate || analysisBusy.value) return
+  if (dirtyReading.value) {
+    toast.add({ severity: 'warn', summary: 'Save or discard your edits before accepting a new reading.', life: 5000 })
+    return
+  }
+  const docId = selected.value.id
   analysisBusy.value = true
   try {
-    analysis.value = await api.post<DocumentAnalysisDetail>(`/api/workspaces/${props.workspace.id}/documents/${selected.value.id}/analysis/accept-candidate`, {
+    await api.post<DocumentAnalysisDetail>(`/api/workspaces/${props.workspace.id}/documents/${docId}/analysis/accept-candidate`, {
       index_revision: analysis.value.index_revision, review_revision: analysis.value.review_revision,
     })
-    compareCandidate.value = false; await loadDocuments(); await loadAnalysis()
+    if (disposed || selectedId.value !== docId) return
+    compareCandidate.value = false
+    await loadDocuments()
+    await loadAnalysis()
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Reading not accepted', detail: String(error), life: 5000 })
   } finally { analysisBusy.value = false }
 }
 
 async function runContentSearch(documentIds?: string[]) {
   const query = (documentIds ? sourceSearch.value : search.value).trim()
   if (!query) return
+  const seq = ++searchSeq
   searchBusy.value = true
   try {
     const result = await api.post<{ results: DocumentSearchResult[] }>(`/api/workspaces/${props.workspace.id}/documents/search`, { query, document_ids: documentIds, top_k: 6 })
-    if (documentIds) sourceResults.value = result.results
-    else searchResults.value = result.results
-  } catch (error) { toast.add({ severity: 'error', summary: 'Search failed', detail: String(error), life: 5000 }) }
-  finally { searchBusy.value = false }
+    if (seq !== searchSeq || disposed) return
+    if (documentIds) {
+      sourceResults.value = result.results
+      searchedIndex.value = true
+    } else searchResults.value = result.results
+  } catch (error) {
+    if (seq === searchSeq && !disposed) toast.add({ severity: 'error', summary: 'Search failed', detail: String(error), life: 5000 })
+  } finally { if (seq === searchSeq) searchBusy.value = false }
 }
 
 async function openSearchResult(result: DocumentSearchResult) {
-  await selectDocument(result.document_id, result.page)
-  pane.value = 'original'; sourceView.value = 'text'
+  if (result.document_id !== selectedId.value) await selectDocument(result.document_id, result.page)
+  if (result.document_id !== selectedId.value || disposed) return
+  currentPage.value = validPage(result.page)
+  pane.value = 'original'
+  sourceResults.value = []
+  searchedIndex.value = false
+  matchIndex.value = matches.value.findIndex(hit => hit.page === result.page)
+  if (matchIndex.value < 0 && (result.origin === 'vision_transcript' || result.origin === 'model_transcript')) showPage()
+  else sourceView.value = 'text'
+  await nextTick()
+  viewport.value?.querySelector('mark')?.scrollIntoView({ block: 'center' })
 }
 
 async function openCitation(citation: DocumentAnalysisCitation) {
   if (!selected.value) return
-  currentPage.value = citation.page
+  activeNoteKey.value = null
+  currentPage.value = validPage(citation.page)
   pane.value = 'original'
   if (hasHighlights.value) {
     const match = highlights.value?.items.find(item => item.citation_id === citation.id)
-    if (match) selectedHighlightKey.value = match.key
+    selectedHighlightKey.value = match?.key ?? null
     sourceView.value = 'annotated'
   } else if (isDocx.value) {
     activeDocxCitationId.value = citation.id
@@ -1202,6 +1390,7 @@ async function openCitation(citation: DocumentAnalysisCitation) {
 }
 
 async function focusField(payload: { key: string; citation: DocumentAnalysisCitation | null }) {
+  activeNoteKey.value = null
   selectedHighlightKey.value = payload.key
   if (hasHighlights.value) {
     const match = highlights.value?.items.find(item => item.key === payload.key)
@@ -1215,7 +1404,9 @@ async function focusField(payload: { key: string; citation: DocumentAnalysisCita
 }
 
 async function onHighlightSelect(item: DocumentHighlightItem) {
+  activeNoteKey.value = null
   selectedHighlightKey.value = item.key
+  focused.value = false
   readingTab.value = 'reading'
   await nextTick()
   const card = readingBodyRef.value?.querySelector<HTMLElement>(`[data-field-key="${CSS.escape(item.key)}"]`)
@@ -1223,6 +1414,7 @@ async function onHighlightSelect(item: DocumentHighlightItem) {
 }
 
 function onPdfNoteSelect(note: DocumentNoteMarker | null) {
+  if (note) selectedHighlightKey.value = null
   activeNoteKey.value = note ? note.key : null
   if (note && note.number > 3) showAllObservations.value = true
 }
@@ -1232,6 +1424,8 @@ async function focusObservation(index: number) {
   const next = activeNoteKey.value === key ? null : key
   activeNoteKey.value = next
   if (!next) return
+  selectedHighlightKey.value = null
+  activeDocxCitationId.value = null
   if (isPdf.value && hasHighlights.value) {
     const match = highlights.value?.notes?.find(note => note.key === key)
     if (match) currentPage.value = match.page
@@ -1341,15 +1535,21 @@ function remove() {
 
 async function attachToAssistant() {
   if (!selected.value) return
-  await assistantChat.addDocument(selected.value)
-  agent.openPanel()
-  toast.add({ severity: 'success', summary: 'Added to assistant', detail: selected.value.title, life: 2500 })
+  const doc = selected.value
+  try {
+    await assistantChat.addDocument(doc)
+    if (disposed) return
+    agent.openPanel()
+    toast.add({ severity: 'success', summary: 'Added to assistant', detail: doc.title, life: 2500 })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Could not attach document', detail: String(error), life: 5000 })
+  }
 }
 
 function applyDocxAnnotations() {
   if (!isDocx.value || sourceView.value !== 'original' || !docxContainer.value || docxLoading.value) return
   const citations = analysis.value?.effective?.citations ?? []
-  docxAnnotations.value = annotateDocxContainer(docxContainer.value, {
+  return docxAnnotations.value = annotateDocxContainer(docxContainer.value, {
     citations,
     notes: docxNotes.value,
     showCitations: docxShowCitations.value,
@@ -1363,67 +1563,80 @@ function applyDocxAnnotations() {
   })
 }
 
-let docxToken = 0
-async function renderDocx() {
-  if (!selected.value || !isDocx.value || sourceView.value !== 'original') return
-  const token = ++docxToken
-  docxLoading.value = true
+// Render away from the live DOM. A slow previous file cannot replace the
+// current preview and only sanitized nodes reach the viewer.
+watch([docxContainer, () => selected.value?.sha1], async ([container], _, cleanup) => {
+  docxAnnotations.value = null
+  docxLoading.value = Boolean(container)
+  if (!container) return
+  const request = new AbortController()
+  cleanup(() => request.abort())
+  container.replaceChildren()
   try {
     const [{ renderAsync }, response] = await Promise.all([
       import('docx-preview'),
-      fetch(fileUrl.value),
+      fetch(fileUrl.value, { signal: request.signal }),
     ])
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const data = await response.arrayBuffer()
-    const container = docxContainer.value
-    if (token !== docxToken || !container) return
-    await renderAsync(data, container, undefined, DOCX_RENDER_OPTIONS)
-    // Whatever the token says now, this container holds what was just
-    // rendered, and nothing from a client's file stays in it unsanitized.
-    sanitizeRenderedDocx(container)
+    if (request.signal.aborted) return
+    const rendered = document.createElement('div')
+    await renderAsync(data, rendered, undefined, DOCX_RENDER_OPTIONS)
+    if (request.signal.aborted || container !== docxContainer.value) return
+    sanitizeRenderedDocx(rendered)
+    container.replaceChildren(...rendered.childNodes)
+    docxLoading.value = false
+    const first = container.querySelector<HTMLElement>('section.docx')
+    if (first) {
+      const size = () => measure(first.offsetWidth, first.offsetHeight)
+      size()
+      const observer = new ResizeObserver(size)
+      observer.observe(first)
+      request.signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+    }
+    const annotations = applyDocxAnnotations()
+    const target = activeNoteKey.value
+      ? annotations?.elementByNoteKey.get(activeNoteKey.value)
+      : annotations?.elementByCitationId.get(activeDocxCitationId.value ?? '')
+    target?.scrollIntoView({ block: 'center' })
   } catch (error) {
-    if (token === docxToken) {
-      sourceView.value = 'text'
-      toast.add({ severity: 'warn', summary: 'Original view unavailable', detail: `Showing extracted text instead. ${error}`, life: 4000 })
-    }
-  } finally {
-    if (token === docxToken) {
-      docxLoading.value = false
-      await nextTick()
-      applyDocxAnnotations()
-    }
+    if (request.signal.aborted || container !== docxContainer.value) return
+    sourceView.value = 'text'
+    toast.add({ severity: 'warn', summary: 'Original view unavailable', detail: `Showing extracted text instead. ${error}`, life: 4000 })
   }
-}
-
-watch([() => selected.value?.id, sourceView], () => { void renderDocx() }, { flush: 'post' })
+}, { flush: 'post' })
 watch(
-  [() => analysis.value?.effective?.id, notesDraft, docxShowCitations, docxShowNotes, activeNoteKey, activeDocxCitationId],
-  () => { applyDocxAnnotations() },
+  [() => analysis.value?.effective?.id, docxShowCitations, docxShowNotes, activeNoteKey, activeDocxCitationId],
+  applyDocxAnnotations,
   { flush: 'post' },
 )
+watch(notesDraft, (_, __, cleanup) => {
+  if (!docxContainer.value) return
+  const timer = window.setTimeout(applyDocxAnnotations, 250)
+  cleanup(() => window.clearTimeout(timer))
+})
 // A document with nothing structured to show falls back to its original
 // rather than to a blank Fields view the toggle no longer offers.
 watch(hasRecords, has => { if (!has && sourceView.value === 'fields') sourceView.value = 'original' })
 
 
 
-/**
- * Whether the stored title says anything the filename does not.
- *
- * `title` is a slug derived from the file at intake — "Minutes of Meeting -
- * CFO.docx" becomes `minutes_of_meeting_cfo` — so showing it beside the file
- * repeats the same words in a worse form. It earns its place only once
- * someone has retitled the document to something genuinely different.
- */
-
-
+function validPage(raw: unknown) {
+  const page = Number(raw)
+  return Number.isInteger(page) && page > 0 ? Math.min(page, selected.value?.pages || page) : 1
+}
 watch([() => route.query.doc, () => route.query.page], ([id, page]) => {
   const nextId = String(id || '')
   if (nextId && nextId !== selectedId.value) void selectDocument(nextId, Number(route.query.page || 1))
   else if (!nextId && selectedId.value) selectedId.value = ''
-  else if (nextId && page) currentPage.value = Number(page) || 1
+  else if (nextId) currentPage.value = validPage(page)
 })
 watch(currentPage, page => {
+  if (isPdf.value) {
+    if (!highlights.value?.notes?.some(note => note.key === activeNoteKey.value && note.page === page)) activeNoteKey.value = null
+    if (!highlights.value?.items.some(item => item.key === selectedHighlightKey.value && item.page === page)) selectedHighlightKey.value = null
+    hoveredHighlightKey.value = null
+  }
   if (selectedId.value && selectedId.value === route.query.doc && Number(route.query.page) !== page) {
     void goToDocuments({ doc: selectedId.value, page })
   }
@@ -1704,7 +1917,7 @@ onUnmounted(() => {
 
     <!-- View 2: 2-Column Document Review (Original | Reading) -->
     <div v-else-if="documents.length && selected" class="document-layout">
-      <div class="document-grid" :data-pane="pane">
+      <div class="document-grid" :class="{ focused }" :data-pane="pane">
         <!-- Only drawn when the original and the reading share one column. -->
         <div class="pane-switch" role="group" aria-label="Show">
           <button type="button" :class="{ on: pane === 'original' }" :aria-pressed="pane === 'original'" @click="pane = 'original'">Original</button>
@@ -1715,14 +1928,39 @@ onUnmounted(() => {
 
         <!-- The original. One unified header for filename, page nav, overlay
              toggles, view mode, search, and document actions. -->
-        <main v-if="selected" class="viewer-pane">
+        <main v-if="selected" class="viewer-pane" @keydown="onViewerKey">
           <header class="viewer-head">
             <FileBadge :file="selected.file" />
             <h2 :title="selected.source">{{ selected.source }}</h2>
             <span class="grow" />
-            <span v-if="showPageNav" class="page-nav">
-              <Button icon="aw-icon aw-icon-chevron-left" text size="small" severity="secondary" :disabled="currentPage <= 1" aria-label="Previous page" @click="currentPage--" /><span class="aw-figure">{{ currentPage }} / {{ totalViewerPages }}</span><Button icon="aw-icon aw-icon-chevron-right" text size="small" severity="secondary" :disabled="currentPage >= totalViewerPages" aria-label="Next page" @click="currentPage++" />
-            </span>
+            <div v-if="hasOriginalView" class="source-toggle" role="group" aria-label="Preview mode">
+              <button :aria-pressed="pageView" :class="{ active: pageView }" @click="showPage">Page</button>
+              <button :aria-pressed="showTextView" :class="{ active: showTextView }" @click="sourceView = 'text'">Text</button>
+            </div>
+            <Button
+              icon="aw-icon aw-icon-search"
+              size="small"
+              text
+              severity="secondary"
+              :class="{ 'find-on': showDocumentSearch }"
+              aria-label="Find in this document"
+              v-tooltip.bottom="'Find in this document'"
+              @click="toggleFind"
+            />
+            <Button
+              class="focus-view" :icon="focused ? 'aw-icon aw-icon-minimize-2' : 'aw-icon aw-icon-maximize-2'"
+              :aria-label="focused ? 'Show reading pane' : 'Expand document'" :aria-pressed="focused"
+              v-tooltip.bottom="focused ? 'Show reading pane' : 'Expand document'"
+              text severity="secondary" @click="focused = !focused; pane = 'original'"
+            />
+            <UiOverflowMenu :items="documentActions" tooltip="Document actions" />
+          </header>
+
+          <DocumentControls
+            v-if="!showFields" ref="controls" :key="selected.id" v-model:page="currentPage" v-model:zoom="zoom"
+            :workspaceId="workspace.id" :document="selected" :pages="totalViewerPages" :pdf="showPdfSheet"
+            :paged="showPageNav" :sheet="sheet" :scale="scale"
+          >
             <div v-if="showPdfSheet && (pdfHighlightItems.length || pdfNoteItems.length)" class="viewer-layers" role="group" aria-label="Highlight overlays">
               <button
                 v-if="pdfHighlightItems.length"
@@ -1772,36 +2010,33 @@ onUnmounted(() => {
                 <span>Notes</span>
               </button>
             </div>
-            <div v-if="(hasOriginalView || isImage) && !isImage" class="source-toggle" role="group" aria-label="Preview mode">
-              <button :class="{ active: pageView }" @click="showPage">Page</button>
-              <button :class="{ active: showTextView }" @click="sourceView = 'text'">Text</button>
+          </DocumentControls>
+          <div v-if="showDocumentSearch" class="document-find" @keydown.esc.stop.prevent="toggleFind">
+            <div class="source-search-bar">
+              <InputText ref="findInput" v-model="sourceSearch" aria-label="Find text" maxlength="200"
+                placeholder="Find text…" @keydown.enter.prevent="findNext" />
+              <template v-if="!isImage">
+                <span v-if="sourceSearch.trim()" role="status" class="aw-figure">
+                  {{ matches.length ? (activeMatch ? (matchIndex + 1) + ' / ' + matches.length : plural(matches.length, 'match', 'matches')) : 'No text matches' }}
+                </span>
+                <Button icon="aw-icon aw-icon-chevron-up" aria-label="Previous match" severity="secondary" text
+                  :disabled="!matches.length" @click="stepMatch(-1)" />
+                <Button icon="aw-icon aw-icon-chevron-down" aria-label="Next match" severity="secondary" text
+                  :disabled="!matches.length" @click="stepMatch(1)" />
+              </template>
+              <Button label="Search index" severity="secondary" outlined :loading="searchBusy" :disabled="!sourceSearch.trim()"
+                v-tooltip.bottom="'Include transcripts and section notes'" @click="runContentSearch([selected.id])" />
+              <Button icon="aw-icon aw-icon-x" aria-label="Close search" text severity="secondary" @click="toggleFind" />
             </div>
-            <Button
-              icon="aw-icon aw-icon-search"
-              size="small"
-              text
-              severity="secondary"
-              :class="{ 'find-on': showDocumentSearch }"
-              aria-label="Find in this document"
-              v-tooltip.bottom="'Find in this document'"
-              @click="toggleFind"
-            />
-            <UiOverflowMenu :items="documentActions" tooltip="Document actions" />
-          </header>
-
-          <div class="detail-content preview-view">
-            <div v-if="showDocumentSearch" class="source-search-bar">
-              <InputText
-                ref="findInput"
-                v-model="sourceSearch"
-                placeholder="Search this document's text and transcripts"
-                @keyup.enter="runContentSearch(selected ? [selected.id] : [])"
-              />
-              <Button label="Search" icon="aw-icon aw-icon-search" severity="secondary" outlined :loading="searchBusy" @click="runContentSearch(selected ? [selected.id] : [])" />
+            <div v-if="searchedIndex" class="inline-search-results">
+              <span v-if="!sourceResults.length" role="status">No indexed passages found.</span>
+              <button v-for="result in sourceResults" :key="result.citation_id" @click="openSearchResult(result)">
+                <strong>Page {{ result.page }}<template v-if="result.heading_path?.length"> · {{ result.heading_path.join(' › ') }}</template></strong>
+                <span>{{ result.excerpt }}</span>
+              </button>
             </div>
-            <div v-if="sourceResults.length && sourceSearch" class="inline-search-results">
-              <button v-for="result in sourceResults" :key="result.citation_id" @click="openSearchResult(result)"><strong>Page {{ result.page }}<template v-if="result.heading_path?.length"> · {{ result.heading_path.join(' › ') }}</template></strong><span>{{ result.excerpt }}</span></button>
-            </div>
+          </div>
+          <div ref="viewport" class="detail-content preview-view" tabindex="0" aria-label="Document preview" :style="viewerStyle">
             <div v-if="current?.image_only && showTextView" class="scan-notice">
               <i class="aw-icon aw-icon-image" />
               <div>
@@ -1844,9 +2079,10 @@ onUnmounted(() => {
               @hover="hoveredHighlightKey = $event"
               @select="onHighlightSelect"
               @select-note="onPdfNoteSelect"
-              @edit-notes="readingTab = 'notes'"
+              @edit-notes="editNotes"
+              @loaded="measure"
             />
-            <img v-else-if="isImage" class="document-image" :src="fileUrl" :alt="selected.title" />
+            <img v-else-if="isImage" :key="selected.sha1" class="document-image" @load="onImageLoad" :src="fileUrl" :alt="selected.title" />
             <div v-else-if="isDocx && sourceView === 'original'" :key="selected.id" class="docx-stage" @click="activeNoteKey && (activeNoteKey = null)">
               <article v-if="openDocxNote" class="docx-callout" role="dialog" :aria-label="`Audit note ${openDocxNote.number}`" @click.stop>
                 <header class="docx-callout-head">
@@ -1868,13 +2104,15 @@ onUnmounted(() => {
                     </button>
                   </div>
                   <span class="grow" />
-                  <button type="button" class="docx-callout-edit" @click="readingTab = 'notes'">Edit in notes</button>
+                  <button type="button" class="docx-callout-edit" @click="editNotes">Edit in notes</button>
                 </footer>
               </article>
+              <span v-if="docxLoading" class="aw-type-meta" role="status">Loading document…</span>
               <div ref="docxContainer" class="docx-frame" :class="{ loading: docxLoading }" :aria-busy="docxLoading" />
             </div>
             <!-- The Text view renders the page's structured Markdown where the
                  extraction produced any, and the plain text where it did not. -->
+            <pre v-else-if="activeMatch && current" class="page-text">{{ current.text.slice(0, activeMatch.start) }}<mark>{{ current.text.slice(activeMatch.start, activeMatch.end) }}</mark>{{ current.text.slice(activeMatch.end) }}</pre>
             <MarkdownView v-else-if="currentMarkdown" class="page-text page-markdown" :markdown="currentMarkdown" />
             <pre v-else class="page-text">{{ current?.text || 'No extractable text on this page.' }}</pre>
           </div>
@@ -1891,7 +2129,14 @@ onUnmounted(() => {
             <span class="reading-where">{{ readingTab === 'notes' ? 'Audit notes' : 'Model activity' }}</span>
           </nav>
 
-          <!-- The two states that need a sentence. -->
+          <p v-if="readingChanged" class="strip warn" role="alert">
+            <span>The saved reading changed. Copy your edits before reloading.</span>
+            <button type="button" @click="discardDraft">Discard edits and reload</button>
+          </p>
+          <p v-else-if="dirtyReading" class="strip info" role="status">
+            <span>Unsaved edits</span>
+            <button type="button" :disabled="analysisBusy" @click="discardDraft">Discard edits</button>
+          </p>
           <p v-if="selected.analysis_validity_state === 'stale'" class="strip warn">
             <i class="aw-icon aw-icon-history" aria-hidden="true" />
             <span>This reading was made against an earlier version of the file. Refresh it before relying on it.</span>
@@ -2120,7 +2365,7 @@ onUnmounted(() => {
 
                 <!-- Prose summary for planning/policy/minutes documents -->
                 <template v-if="!hasStructuredSummary">
-                  <MarkdownEditor v-if="editingReading" v-model="summaryDraft" class="reading-editor" />
+                  <MarkdownEditor v-if="editingReading" ref="summaryEditor" v-model="summaryDraft" class="reading-editor" />
                   <MarkdownView v-else :markdown="summaryChipped" class="reading-text" @click="onChipClick" />
                 </template>
 
@@ -2210,11 +2455,11 @@ onUnmounted(() => {
 
             <template v-else-if="readingTab === 'notes'">
               <p class="aw-type-meta notes-hint">Auditor notes (not control-test evidence).</p>
-              <MarkdownEditor v-model="notesDraft" class="reading-editor" />
+              <MarkdownEditor ref="notesEditor" v-model="notesDraft" class="reading-editor" />
               <div class="notes-actions">
                 <Button v-if="analysis?.review.audit_notes_override != null" label="Revert to generated" text size="small" severity="secondary" @click="revertAnalysisField('notes')" />
                 <span class="grow" />
-                <Button label="Save notes" icon="aw-icon aw-icon-save" size="small" severity="secondary" outlined :disabled="!analysis?.effective" :loading="analysisBusy" @click="saveAnalysis(false)" />
+                <Button label="Save notes" icon="aw-icon aw-icon-save" size="small" severity="secondary" outlined :disabled="!analysis?.effective || readingChanged" :loading="analysisBusy" @click="saveAnalysis(false)" />
               </div>
             </template>
 
@@ -2266,7 +2511,7 @@ onUnmounted(() => {
               </span>
               <template v-if="editingReading">
                 <Button label="Cancel" size="small" text severity="secondary" @click="cancelReadingEdit" />
-                <Button label="Save edits" icon="aw-icon aw-icon-save" size="small" severity="secondary" outlined :loading="analysisBusy" @click="saveReadingEdit" />
+                <Button label="Save edits" icon="aw-icon aw-icon-save" size="small" severity="secondary" outlined :loading="analysisBusy" :disabled="readingChanged" @click="saveReadingEdit" />
               </template>
               <Button
                 v-else-if="readingTab === 'reading' && !hasStructuredSummary"
@@ -2284,6 +2529,7 @@ onUnmounted(() => {
               icon="aw-icon aw-icon-check"
               size="small"
               :loading="analysisBusy"
+              :disabled="readingChanged"
               @click="markReviewedAndNext"
             />
             <Button
@@ -2409,6 +2655,10 @@ onUnmounted(() => {
   grid-template-rows: minmax(0, 1fr);
   grid-template-areas: "viewer reading";
 }
+@container documents (width > 50rem) {
+  .document-grid.focused { grid-template-columns:minmax(0,1fr); grid-template-areas:"viewer"; }
+  .document-grid.focused .reading-pane { display:none; }
+}
 .viewer-pane { grid-area: viewer; }
 .reading-pane { grid-area: reading; }
 .pane-switch { display: none; }
@@ -2416,6 +2666,7 @@ onUnmounted(() => {
 /* Too narrow for two columns: the original and the reading share one, and
    a switch above it says which is showing. */
 @container documents (max-width: 50rem) {
+  .focus-view { display:none; }
   .document-grid {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -2494,10 +2745,10 @@ onUnmounted(() => {
 .viewer-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--aw-raised); }
 /* One row. A control keeps its label whole and the filename gives way. */
 .viewer-head { display: flex; align-items: center; gap: .375rem; min-height: 3rem; padding: .375rem .75rem; border-bottom: 1px solid var(--aw-border); background: var(--aw-panel); }
-.viewer-head > :deep(.p-button), .viewer-head > .source-toggle, .viewer-head > .page-nav, .viewer-head > .viewer-layers { flex: none; }
+.viewer-head > :deep(.p-button), .viewer-head > .source-toggle, .viewer-head > .viewer-layers { flex: none; }
 .viewer-head h2 { flex: 0 1 auto; min-width: 3rem; margin: 0 0 0 .25rem; overflow: hidden; color: var(--aw-ink-strong); font-size: var(--aw-text-base); font-weight: 600; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
 .viewer-head :deep(.find-on) { color: var(--aw-teal); }
-.viewer-layers { display: inline-flex; align-items: center; gap: .25rem; }
+.viewer-layers { margin-left:auto; display: inline-flex; align-items: center; gap: .25rem; }
 .layer-pill {
   display: inline-flex; align-items: center; gap: .25rem;
   height: 1.625rem; padding: 0 .5rem;
@@ -2510,22 +2761,26 @@ onUnmounted(() => {
 .layer-pill.on { border-color: var(--aw-accent-line); background: var(--aw-accent-soft); color: var(--aw-accent); }
 .layer-pill.warn.on { border-color: var(--aw-warn-line); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
 .layer-pill .aw-icon { font-size: var(--aw-text-2xs); }
-.page-nav { display: flex; align-items: center; gap: .125rem; color: var(--aw-muted); font-size: var(--aw-text-xs); white-space: nowrap; }
 .source-toggle { display: flex; padding: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
 .source-toggle button { height: 1.5rem; padding: 0 .625rem; border: 0; border-radius: 6px; background: transparent; color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); cursor: pointer; white-space: nowrap; }
 .source-toggle button.active { background: var(--aw-panel); color: var(--aw-ink-strong); font-weight: 600; box-shadow: var(--aw-shadow-sm); }
 .detail-content { flex: 1 1 auto; min-height: 0; padding: 1rem; overflow-y: auto; overscroll-behavior: contain; }
-.preview-view { display: flex; flex-direction: column; }
+.preview-view { display:flex; flex-direction:column; overflow:auto; scrollbar-gutter:stable; overflow-anchor:none; }
+.preview-view:focus-visible { outline:2px solid var(--aw-teal); outline-offset:-2px; }
+.preview-view .page-text { font-size:calc(1rem * var(--doc-scale)); overflow-wrap:anywhere; }
 .preview-view > * { flex: none; }
-.source-search-bar { display: flex; gap: .4rem; margin-bottom: .75rem; }
-.source-search-bar .p-inputtext { flex: 1; min-width: 12rem; max-width: 24rem; }
-.inline-search-results { display: grid; gap: .5rem; margin-bottom: .75rem; }
+.document-find { padding:.35rem .75rem; border-bottom:1px solid var(--aw-border); background:var(--aw-panel); font-size:var(--aw-text-xs); color:var(--aw-muted); }
+.source-search-bar { display:flex; align-items:center; flex-wrap:wrap; gap:.2rem; }
+.source-search-bar .p-inputtext { flex:1; min-width:7rem; }
+.source-search-bar .aw-figure { padding:0 .25rem; }
+.inline-search-results { display:grid; gap:.5rem; margin-top:.35rem; max-height:20vh; overflow:auto; }
+.page-text mark { background:var(--aw-warn-soft); color:var(--aw-warn-ink); outline:2px solid var(--aw-warn); }
 .inline-search-results button { display: grid; gap: .35rem; width: 100%; padding: .75rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-panel); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .inline-search-results button:hover { border-color: var(--aw-teal); }
 .inline-search-results span { color: var(--aw-muted); line-height: 1.45; }
 .scan-notice { display: flex; gap: .75rem; padding: .9rem; margin-bottom: .75rem; border: 1px solid var(--aw-warn-line); border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); }
 .scan-notice p { margin: .25rem 0 0; }
-.document-image { display: block; max-width: 100%; max-height: 34rem; margin: auto; }
+.document-image { display: block; width:var(--doc-page-width); max-width:none; margin:auto; }
 /* `flex: 1`, not a height guessed from the chrome above it. */
 .docx-stage { display: flex; flex-direction: column; gap: .625rem; flex: 1 1 auto; min-height: 0; position: relative; }
 .docx-hl-bar {
@@ -2564,8 +2819,9 @@ onUnmounted(() => {
 .docx-callout-step:hover { border-color: var(--aw-teal); color: var(--aw-teal); }
 .docx-callout-edit { padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 
-.docx-frame { flex: 1 1 auto; min-height: 24rem; overflow: auto; border-radius: var(--aw-radius-surface); }
+.docx-frame { width:fit-content; margin-inline:auto; zoom:var(--doc-scale); border-radius: var(--aw-radius-surface); }
 .docx-frame.loading { opacity: .5; }
+.docx-frame :deep(.docx-wrapper > section.docx:last-child) { margin-bottom:0; }
 .docx-frame :deep(.docx-wrapper) { background: transparent; padding: 0; }
 .docx-frame :deep(.docx-wrapper > section.docx) { margin: 0 auto 1rem; box-shadow: var(--aw-shadow-md); }
 .docx-frame :deep(.aw-docx-cited) {

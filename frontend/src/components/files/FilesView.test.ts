@@ -117,6 +117,45 @@ describe('Files browser', () => {
     wrapper.unmount()
   })
 
+  it('previews and saves Markdown source against the revision originally opened', async () => {
+    let content = 'Travel testing'
+    vi.mocked(api.get).mockImplementation(async url => (url.endsWith('/tree') ? tree
+      : { content_type: 'markdown', content, sha1: 'opened' }) as never)
+    const patch = vi.spyOn(api, 'patch').mockImplementation(async (_, payload) => {
+      content = (payload as { content: string }).content
+      return {} as never
+    })
+    const { wrapper } = await render({ file: 'F1' })
+    const click = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    await click('Continue writing')
+    await click('Markdown')
+    const value = '# Travel testing\n\n## Findings\n\nCheck **limits**.'
+    await wrapper.get('textarea').setValue(value)
+    expect(wrapper.text()).toContain('Unsaved edits')
+    await click('Preview')
+    expect(wrapper.get('markdown-view-stub').attributes('markdown')).toBe(value)
+    expect(patch).not.toHaveBeenCalled()
+    await click('Markdown')
+    await wrapper.get('textarea').trigger('keydown', { key: 's', ctrlKey: true })
+    await flushPromises()
+    expect(patch).toHaveBeenCalledWith('/api/workspaces/demo/files/F1', { content: value, sha1: 'opened' })
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.get('markdown-view-stub').attributes('markdown')).toBe(value)
+    wrapper.unmount()
+  })
+
+  it('keeps the editable draft when the server refuses a stale save', async () => {
+    vi.spyOn(api, 'patch').mockRejectedValueOnce(new Error('File changed'))
+    const { wrapper } = await render({ file: 'F1', edit: '1' })
+    await wrapper.findAll('button').find(button => button.text() === 'Markdown')!.trigger('click')
+    await wrapper.get('textarea').setValue('My pending changes')
+    await wrapper.get('.edit-actions button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('textarea').element.value).toBe('My pending changes')
+    expect(wrapper.text()).toContain('Unsaved edits')
+    wrapper.unmount()
+  })
+
   it('resolves old projected file links directly to their source', async () => {
     const { wrapper, router } = await render({ file: 'document.D1' })
     expect(router.currentRoute.value.query).toEqual({ doc: 'D1' })

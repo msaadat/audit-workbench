@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 
 import { plural } from '../../format'
@@ -33,6 +33,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  loaded: [width: number, height: number]
   'update:page': [page: number]
   hover: [key: string | null]
   select: [item: DocumentHighlightItem]
@@ -74,6 +75,8 @@ const fileUrl = computed(() => `/api/workspaces/${props.workspaceId}/documents/$
 const allNotes = computed(() => props.notes ?? [])
 const pageItems = computed(() => props.items.filter(item => item.page === props.page))
 const pageNotes = computed(() => allNotes.value.filter(note => note.page === props.page))
+const visibleNotes = computed(() => pageNotes.value.filter(note => notesVisible.value || note.key === props.activeNoteKey))
+const visibleItems = computed(() => pageItems.value.filter(item => fieldsVisible.value || item.key === props.activeKey))
 const openNote = computed(() =>
   allNotes.value.find(note => note.key === props.activeNoteKey) ?? null,
 )
@@ -89,27 +92,33 @@ const totalPages = computed(() => Math.max(1, props.pageCount || 1))
 watch(pageImageUrl, () => {
   imageLoading.value = true
   imageError.value = false
+  hoveredNoteKey.value = null
 })
 
-watch(() => props.activeKey, async key => {
-  if (!key) return
+function onLoad(event: Event) {
+  const image = event.currentTarget as HTMLImageElement
+  if (image.getAttribute('src') !== pageImageUrl.value) return
+  imageLoading.value = false
+  emit('loaded', image.naturalWidth * 96 / 180, image.naturalHeight * 96 / 180)
+}
+
+// Request the destination once. Scrolling waits for that page's image and
+// overlays to mount, including on a switch back from the extracted text.
+watch(() => props.activeKey, key => {
   const match = props.items.find(item => item.key === key)
-  if (!match) return
-  if (match.page !== props.page) emit('update:page', match.page)
-  await nextTick()
-  const el = stageRef.value?.querySelector<HTMLElement>(`[data-hl-key="${CSS.escape(key)}"]`)
-  el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  if (match && match.page !== props.page) emit('update:page', match.page)
 })
-
-watch(() => props.activeNoteKey, async key => {
-  if (!key) return
+watch(() => props.activeNoteKey, key => {
   const match = allNotes.value.find(note => note.key === key)
-  if (!match) return
-  if (match.page !== props.page) emit('update:page', match.page)
-  await nextTick()
-  const el = stageRef.value?.querySelector<HTMLElement>(`[data-note-key="${CSS.escape(key)}"]`)
-  el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  if (match && match.page !== props.page) emit('update:page', match.page)
 })
+watch([imageLoading, () => props.activeKey, () => props.activeNoteKey, pageImageUrl], () => {
+  if (imageLoading.value || imageError.value) return
+  const note = openNoteOnPage.value
+  const target = note ? '.note-callout' : '.hl-box.active'
+  if (!note && !props.activeKey) return
+  stageRef.value?.querySelector<HTMLElement>(target)?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+}, { flush: 'post' })
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && props.activeNoteKey) {
@@ -135,10 +144,10 @@ function pinStyle(note: DocumentNoteMarker) {
   }
 }
 
-function calloutClasses(note: DocumentNoteMarker) {
+function calloutStyle(note: DocumentNoteMarker) {
   return {
-    'flip-left': note.x > 0.52,
-    'flip-up': note.y > 0.62,
+    left: `clamp(.35rem, calc(${note.x * 100}% - var(--callout-width) / 2), 100% - var(--callout-width) - .35rem)`,
+    [note.y > .5 ? 'bottom' : 'top']: `calc(${(note.y > .5 ? 1 - note.y : note.y) * 100}% + 1.05rem)`,
   }
 }
 
@@ -202,19 +211,24 @@ function stepNote(delta: number) {
     <div ref="stageRef" class="pdf-hl-stage" @click="activeNoteKey && emit('select-note', null)">
       <div v-if="imageError" class="pdf-hl-fallback">
         <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
+        <Button label="Retry" text severity="secondary" @click.stop="imageError = false; imageLoading = true" />
         <span>Could not render this PDF page. <a :href="fileUrl" target="_blank" rel="noopener noreferrer">Open the original file</a> to view it.</span>
       </div>
-      <div v-else class="pdf-sheet" :class="{ loading: imageLoading }">
+      <div v-else class="pdf-sheet" :class="{ loading: imageLoading }" :aria-busy="imageLoading">
+        <div v-if="imageLoading" class="page-loading" role="status">
+          <i class="aw-icon aw-icon-loader-circle aw-icon-spin" /> Loading page {{ page }}…
+        </div>
         <img
+          :key="pageImageUrl"
           class="pdf-page-img"
           :src="pageImageUrl"
           :alt="`Page ${page}`"
-          @load="imageLoading = false"
+          @load="onLoad"
           @error="imageLoading = false; imageError = true"
         />
         <div v-if="!imageLoading" class="pdf-overlay" aria-label="AI field and audit note highlights">
           <!-- Layer 1: Purple AI-extracted field boxes -->
-          <template v-for="item in pageItems" :key="item.key">
+          <template v-for="item in visibleItems" :key="item.key">
             <button
               v-for="(box, boxIdx) in item.boxes"
               :key="`${item.key}:${boxIdx}`"
@@ -239,7 +253,7 @@ function stepNote(delta: number) {
           </template>
 
           <!-- Layer 2: Amber anchor highlight when a note pin is hovered or open -->
-          <template v-for="note in pageNotes" :key="`anchor:${note.key}`">
+          <template v-for="note in visibleNotes" :key="`anchor:${note.key}`">
             <span
               v-if="note.box && (hoveredNoteKey === note.key || activeNoteKey === note.key)"
               class="note-anchor-box"
@@ -251,7 +265,7 @@ function stepNote(delta: number) {
           <!-- Layer 3: Amber numbered audit-note pins -->
           <template v-if="notesVisible || activeNoteKey">
             <div
-              v-for="note in pageNotes"
+              v-for="note in visibleNotes"
               :key="note.key"
               class="note-pin-wrap"
               :class="{ open: activeNoteKey === note.key }"
@@ -268,40 +282,38 @@ function stepNote(delta: number) {
                 @mouseleave="hoveredNoteKey = null"
                 @click.stop="toggleNote(note)"
               >{{ note.number }}</button>
-
-              <!-- Floating callout popover for the active pin -->
-              <article
-                v-if="openNoteOnPage && openNoteOnPage.key === note.key"
-                class="note-callout"
-                :class="calloutClasses(note)"
-                role="dialog"
-                :aria-label="`Audit note ${note.number}`"
-                @click.stop
-              >
-                <header class="callout-head">
-                  <span class="callout-badge">Audit note #{{ note.number }}</span>
-                  <span class="callout-scope">{{ note.anchored ? 'Pinned to text' : 'Page-level observation' }}</span>
-                  <button type="button" class="callout-close" aria-label="Close callout" @click="emit('select-note', null)">
-                    <i class="aw-icon aw-icon-x" aria-hidden="true" />
-                  </button>
-                </header>
-                <p class="callout-body">{{ note.text }}</p>
-                <footer class="callout-foot">
-                  <div v-if="allNotes.length > 1" class="callout-nav">
-                    <button type="button" class="callout-step" aria-label="Previous note" @click="stepNote(-1)">
-                      <i class="aw-icon aw-icon-chevron-left" aria-hidden="true" /> Prev
-                    </button>
-                    <span class="aw-figure">{{ openNoteIndex + 1 }} / {{ allNotes.length }}</span>
-                    <button type="button" class="callout-step" aria-label="Next note" @click="stepNote(1)">
-                      Next <i class="aw-icon aw-icon-chevron-right" aria-hidden="true" />
-                    </button>
-                  </div>
-                  <span class="grow" />
-                  <button type="button" class="callout-edit" @click="emit('edit-notes')">Edit in notes</button>
-                </footer>
-              </article>
             </div>
           </template>
+          <article
+            v-if="openNoteOnPage"
+            class="note-callout"
+            :style="calloutStyle(openNoteOnPage)"
+            role="dialog"
+            :aria-label="`Audit note ${openNoteOnPage.number}`"
+            @click.stop
+          >
+            <header class="callout-head">
+              <span class="callout-badge">Audit note #{{ openNoteOnPage.number }}</span>
+              <span class="callout-scope">{{ openNoteOnPage.anchored ? 'Pinned to text' : 'Page-level observation' }}</span>
+              <button type="button" class="callout-close" aria-label="Close callout" @click="emit('select-note', null)">
+                <i class="aw-icon aw-icon-x" aria-hidden="true" />
+              </button>
+            </header>
+            <p class="callout-body">{{ openNoteOnPage.text }}</p>
+            <footer class="callout-foot">
+              <div v-if="allNotes.length > 1" class="callout-nav">
+                <button type="button" class="callout-step" aria-label="Previous note" @click="stepNote(-1)">
+                  <i class="aw-icon aw-icon-chevron-left" aria-hidden="true" /> Prev
+                </button>
+                <span class="aw-figure">{{ openNoteIndex + 1 }} / {{ allNotes.length }}</span>
+                <button type="button" class="callout-step" aria-label="Next note" @click="stepNote(1)">
+                  Next <i class="aw-icon aw-icon-chevron-right" aria-hidden="true" />
+                </button>
+              </div>
+              <span class="grow" />
+              <button type="button" class="callout-edit" @click="emit('edit-notes')">Edit in notes</button>
+            </footer>
+          </article>
         </div>
       </div>
     </div>
@@ -355,10 +367,7 @@ function stepNote(delta: number) {
 }
 
 .pdf-hl-stage {
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: .25rem 0 1.25rem;
+  display: block;
 }
 .pdf-hl-fallback {
   display: flex;
@@ -374,14 +383,16 @@ function stepNote(delta: number) {
 
 .pdf-sheet {
   position: relative;
-  width: min(100%, 46rem);
+  width: var(--doc-page-width, min(100%, 46rem));
+  margin-inline: auto;
   border: 1px solid var(--aw-border);
   border-radius: var(--aw-radius-control);
   background: var(--aw-sheet);
   box-shadow: var(--aw-sheet-shadow);
   overflow: visible;
 }
-.pdf-sheet.loading { min-height: 28rem; opacity: .6; }
+.pdf-sheet.loading { min-height: 22rem; width:min(100%,46rem); }
+.page-loading { position:absolute; inset:0; display:flex; justify-content:center; align-items:center; gap:.5rem; color:var(--aw-muted); font-size:var(--aw-text-sm); }
 .pdf-page-img {
   display: block;
   width: 100%;
@@ -490,9 +501,13 @@ function stepNote(delta: number) {
 /* Anchored callout card */
 .note-callout {
   position: absolute;
-  top: calc(100% + 8px);
-  left: -0.5rem;
-  width: min(21rem, 72vw);
+  z-index: 13;
+  pointer-events: auto;
+  --callout-width: min(21rem, 100% - .7rem, var(--doc-view-width, 100%));
+  width: var(--callout-width);
+  max-height: min(18rem, 45vh, 46%);
+  overflow: auto;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: .5rem;
@@ -504,8 +519,6 @@ function stepNote(delta: number) {
   box-shadow: var(--aw-shadow-lg);
   text-align: left;
 }
-.note-callout.flip-left { left: auto; right: -0.5rem; }
-.note-callout.flip-up { top: auto; bottom: calc(100% + 8px); }
 .callout-head {
   display: flex;
   align-items: center;
@@ -546,6 +559,7 @@ function stepNote(delta: number) {
 }
 .callout-foot {
   display: flex;
+  flex-wrap:wrap;
   align-items: center;
   gap: .5rem;
   padding-top: .45rem;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 
 import PdfHighlightViewer from './PdfHighlightViewer.vue'
@@ -47,6 +47,50 @@ const NOTES: DocumentNoteMarker[] = [
 ]
 
 describe('PdfHighlightViewer', () => {
+  it('removes disabled layers from hit testing and only reveals the selected note', async () => {
+    const wrapper = mount(PdfHighlightViewer, {
+      props: {
+        workspaceId: 'W', documentId: 'D', page: 1, pageCount: 1, items: ITEMS, notes: NOTES,
+        hideBar: true, showFields: false, showNotes: false,
+      },
+    })
+    await wrapper.get('img').trigger('load')
+    expect(wrapper.find('button.hl-box').exists()).toBe(false)
+    expect(wrapper.find('button.note-pin').exists()).toBe(false)
+    await wrapper.setProps({ activeNoteKey: NOTES[1].key })
+    expect(wrapper.findAll('button.note-pin').map(pin => pin.text())).toEqual(['2'])
+    wrapper.unmount()
+  })
+
+  it('waits for the destination page to render before scrolling to a note or field', async () => {
+    const wrapper = mount(PdfHighlightViewer, {
+      props: {
+        workspaceId: 'W', documentId: 'D', page: 1, pageCount: 2, hideBar: true,
+        items: ITEMS, notes: [{ ...NOTES[0], page: 2 }],
+      },
+    })
+    const original = HTMLElement.prototype.scrollIntoView
+    const scroll = vi.fn()
+    HTMLElement.prototype.scrollIntoView = scroll
+    try {
+      await wrapper.get('img').trigger('load')
+      await wrapper.setProps({ activeNoteKey: NOTES[0].key })
+      expect(wrapper.emitted('update:page')).toEqual([[2]])
+      await wrapper.setProps({ page: 2 })
+      expect(scroll).not.toHaveBeenCalled()
+      await wrapper.get('img').trigger('load')
+      expect(scroll.mock.instances[0]).toBe(wrapper.get('.note-callout').element)
+      await wrapper.setProps({ activeNoteKey: null, activeKey: ITEMS[1].key })
+      await wrapper.setProps({ page: 1 })
+      expect(scroll).toHaveBeenCalledTimes(1)
+      await wrapper.get('img').trigger('load')
+      expect(scroll.mock.instances[1]).toBe(wrapper.get('.hl-box.active').element)
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original
+      wrapper.unmount()
+    }
+  })
+
   it('renders highlight boxes after the page image loads and emits hover/select events', async () => {
     const wrapper = mount(PdfHighlightViewer, {
       props: {

@@ -10,7 +10,9 @@
  * that is not to the web, to an address, or to a place in the document itself.
  */
 
-export const DOCX_RENDER_OPTIONS = { renderAltChunks: false } as const
+// Embedded images and fonts live with this preview's DOM. The renderer
+// otherwise creates object URLs that outlive every opened document.
+export const DOCX_RENDER_OPTIONS = { renderAltChunks: false, useBase64URL: true } as const
 
 const ACTIVE_ELEMENTS = 'script, iframe, frame, frameset, object, embed, applet, base, meta, link, form, portal'
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])

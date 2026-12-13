@@ -20,7 +20,7 @@ import FileSearch from './FileSearch.vue'
 import { workspaceContextKey } from '../../composables/useWorkspaceContext'
 import { plural, sentenceCase } from '../../format'
 import FrameTable from '../FrameTable.vue'
-import MarkdownEditor from '../MarkdownEditor.vue'
+import WorkingNote from './WorkingNote.vue'
 import MarkdownView from '../MarkdownView.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
 import UiViewModeToggle from '../ui/UiViewModeToggle.vue'
@@ -151,7 +151,7 @@ async function loadDetail(preserve = false) {
   if (!preserve) detailLoading.value = true
   try {
     const result = await api.get<Record<string, unknown>>(`${base.value}/files/${encodeURIComponent(node.id)}`)
-    if (seq === detailSeq) detail.value = result
+    if (seq === detailSeq && !(preserve && editing.value)) detail.value = result
   } catch (error) {
     if (seq === detailSeq) fail('The file could not be read', error)
   } finally {
@@ -441,16 +441,22 @@ watch(selectedId, id => {
   editFor.value = ''
   if (fromQuery) void nav.replace('files', { scope: scope.value, file: id })
 }, { immediate: true })
-const edited = computed(() => editing.value && draft.value !== String(content.value ?? ''))
+function cancelEdit() {
+  editing.value = false
+  draft.value = String(content.value ?? '')
+}
 
-async function saveText() {
+async function saveText(value: string) {
   const node = selected.value
-  if (!node) return
+  if (!node || busy.value || !editing.value || !markdown.value) return
   busy.value = true
   try {
-    await api.patch(`${base.value}/files/${encodeURIComponent(node.id)}`, { content: draft.value, sha1: nativeSha.value })
-    editing.value = false
-    await Promise.all([load(), loadDetail(true)])
+    await api.patch(`${base.value}/files/${encodeURIComponent(node.id)}`, { content: value, sha1: nativeSha.value })
+    if (selectedId.value === node.id) {
+      editing.value = false
+      await loadDetail(true)
+    }
+    await load()
     emit('changed')
   } catch (error) {
     fail('The file was not saved', error)
@@ -478,7 +484,7 @@ function when(value: string | null | undefined): string {
 </script>
 
 <template>
-  <section class="files" :class="{ 'files--reading': sourceOpen }">
+  <section class="files" :class="{ 'files--reading': sourceOpen || markdown }">
     <header v-show="browsing" class="page-head">
       <h1>Files</h1>
       <FileSearch v-model="search" :scope="scope" :base="base" @document="openDocument" @file="openFile" />
@@ -533,6 +539,17 @@ function when(value: string | null | undefined): string {
       />
     </nav>
 
+    <WorkingNote
+      v-else-if="selected && !viewer && markdown && detail"
+      :key="selected.id"
+      v-model:editing="editing" v-model:draft="draft"
+      :file="selected" :saved="String(content ?? '')" :busy="busy"
+      :folder="currentFolder" :folders="paths" :updated="when(selected.updated)"
+      :incomplete="incomplete" :can-sign="canSign" :can-withdraw="canWithdraw"
+      :back-label="scope ? scopes.find(item => item.key === scope)?.label || 'Files' : 'All files'"
+      @close="closeFile" @save="saveText" @cancel="cancelEdit" @sign="signFile"
+      @withdraw="withdrawFile" @move="moveFile(selected.id, $event)" @remove="deleteFile"
+    />
     <!-- Detail View: Full-width file viewer -->
     <div v-else-if="selected && !viewer" class="detail">
       <div class="detail__nav">
@@ -588,16 +605,6 @@ function when(value: string | null | undefined): string {
           />
           <span class="grow" />
           <Button
-            v-if="markdown && !editing"
-            label="Edit"
-            icon="aw-icon aw-icon-pencil"
-            size="small"
-            outlined
-            severity="secondary"
-            :disabled="busy || detailLoading || !detail"
-            @click="editing = true"
-          />
-          <Button
             label="Delete"
             icon="aw-icon aw-icon-trash-2"
             size="small"
@@ -616,14 +623,7 @@ function when(value: string | null | undefined): string {
             <p v-if="incomplete" class="note">
               Partial coverage — see details below.
             </p>
-            <template v-if="contentType === 'markdown' && editing">
-              <MarkdownEditor v-model="draft" class="content" />
-              <div class="edit-actions">
-                <Button label="Save" icon="aw-icon aw-icon-save" size="small" outlined :disabled="busy || !edited" @click="saveText" />
-                <Button label="Cancel" size="small" outlined severity="secondary" :disabled="busy" @click="editing = false; draft = String(content ?? '')" />
-              </div>
-            </template>
-            <MarkdownView v-else-if="contentType === 'markdown' && String(content ?? '').trim()" class="content" :markdown="String(content ?? '')" />
+            <MarkdownView v-if="contentType === 'markdown' && String(content ?? '').trim()" class="content" :markdown="String(content ?? '')" />
             <p v-else-if="contentType === 'markdown'" class="aw-type-meta">Nothing written yet.</p>
             <template v-else-if="frame">
               <FrameTable :frame="frame" scroll-height="28rem" />
@@ -751,7 +751,6 @@ function when(value: string | null | undefined): string {
 .upload-input { display: none; }
 .placement { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .placement__folder { min-width: 14rem; }
-.edit-actions { display: flex; gap: .5rem; }
 .naming { display: flex; flex-direction: column; gap: .5rem; }
 .naming p { margin: 0; }
 .naming__actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .25rem; }
