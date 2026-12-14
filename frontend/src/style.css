@@ -61,7 +61,7 @@ body {
   --aw-control-height: 2rem;
   --aw-control-height-sm: 1.75rem;
   --aw-row-height: 2.5rem;
-  --aw-section-gap: 0.85rem;
+  --aw-section-gap: 0.75rem;
   /* The shell bar and the controls it carries. It is one bar on every page —
      44 px where a work product used to meet a 60 px header and a 39 px crumb
      row — and it scales with presentation density because its type does. */
@@ -113,7 +113,7 @@ body {
   --aw-on-accent: #ffffff;
 
   /* --- Surface layers -------------------------------------------------- */
-  --aw-canvas: #f6f8fb;       /* page background */
+  --aw-canvas: #f5f7fa;       /* page background */
   --aw-panel: #ffffff;        /* cards, rails, dialogs */
   --aw-raised: #eef2f7;       /* inset/tinted block inside a panel */
   /* A panel lifted just off the canvas. Was written four times as a literal
@@ -162,6 +162,9 @@ body {
   --aw-teal-strong: #0b625c;
   --aw-teal-soft: #e7f7f4;
   --aw-teal-line: #a7ded8;
+  --aw-focus-halo: color-mix(in srgb, var(--aw-teal) 20%, transparent);
+  --aw-row-hover: color-mix(in srgb, var(--aw-teal-soft) 55%, var(--aw-panel));
+  --aw-interaction: background-color .14s ease, border-color .14s ease, color .14s ease, box-shadow .14s ease;
   --aw-mint: #5eead4;
   --aw-mint-600: #2dd4bf;
 
@@ -210,7 +213,7 @@ body {
   /* An element takes a border OR a shadow, never both. A shadow means the
      element floats above the page (dialog, popover, active nav item); a
      border means it sits in the page. */
-  --aw-shadow-sm: 0 1px 2px rgb(13 35 64 / 6%), 0 1px 3px rgb(13 35 64 / 4%);
+  --aw-shadow-sm: 0 1px 2px rgb(13 35 64 / 5%), 0 2px 5px rgb(13 35 64 / 3%);
   --aw-shadow-md: 0 2px 6px rgb(13 35 64 / 7%), 0 10px 24px rgb(13 35 64 / 6%);
   --aw-shadow-lg: 0 8px 20px rgb(7 22 43 / 12%), 0 24px 60px rgb(7 22 43 / 10%);
 }
@@ -488,6 +491,7 @@ body {
 
 #app {
   height: 100vh;
+  height: 100dvh;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -553,8 +557,8 @@ h1 { font-size: var(--aw-text-2xl); line-height: 1.15; }
 /* The page header: one row, the title, what there is of it, and at most one
    filled button — the next step, not the most expensive action. It was
    written out in eleven scoped blocks, identically; it is written once here. */
-.page-head { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; min-height: 2.25rem; }
-.page-head h1 { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-xl); font-weight: var(--aw-weight-title); letter-spacing: -0.015em; line-height: 1.2; }
+.page-head { display: flex; align-items: center; gap: .5rem .625rem; flex-wrap: wrap; min-height: 2.25rem; }
+.page-head h1 { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-xl); font-weight: var(--aw-weight-title); letter-spacing: -0.02em; line-height: 1.25; overflow-wrap: anywhere; }
 
 /* Ledger figures: monospaced tabular numerals mark a value as a *figure*.
    This is opt-in — applying it to whole tables put vendor names and status
@@ -592,11 +596,10 @@ button, input, textarea, select { font: inherit; }
 }
 .aw-icon-spin { animation: aw-icon-spin 0.9s linear infinite; }
 @keyframes aw-icon-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .aw-icon-spin { animation-duration: 2.4s; }
-}
 
-:focus-visible { outline: 3px solid rgb(13 148 136 / 30%); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 2px; }
+:where(button, a, input, textarea, select, summary) { transition: var(--aw-interaction); }
+:where(input, textarea, select) { accent-color: var(--aw-teal); }
 
 .muted {
   color: var(--aw-muted);
@@ -624,13 +627,14 @@ button, input, textarea, select { font: inherit; }
 
 .stat-card {
   background: var(--aw-panel);
-  border-radius: var(--aw-radius-control);
+  border-radius: var(--aw-radius-surface);
+  box-shadow: var(--aw-shadow-sm);
   padding: var(--aw-space-3) var(--aw-space-5);
   min-width: 140px;
 }
 
 .stat-card .label {
-  font-size: var(--aw-text-2xs);
+  font-size: var(--aw-text-xs);
   color: var(--aw-muted);
   margin-bottom: var(--aw-space-1);
   font-weight: 600;
@@ -650,8 +654,8 @@ button, input, textarea, select { font: inherit; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--aw-space-3);
-  margin-bottom: var(--aw-space-4);
+  gap: var(--aw-space-2) var(--aw-space-3);
+  margin-bottom: var(--aw-space-3);
 }
 
 .field {
@@ -666,11 +670,10 @@ button, input, textarea, select { font: inherit; }
   color: var(--aw-ink);
 }
 
-/* A panel is a white fill on the canvas. The fill *is* the edge — it needs
-   neither a hairline nor a shadow to separate it from the page. */
-.surface-panel {
+.surface-panel, .ui-master-detail__rail {
   background: var(--aw-panel);
   border-radius: var(--aw-radius-surface);
+  box-shadow: var(--aw-shadow-sm);
 }
 
 /* The filter row under a list page's header: one segmented choice of what the
@@ -680,8 +683,8 @@ button, input, textarea, select { font: inherit; }
 .aw-filter-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
 .aw-segmented { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
 .aw-segmented > button { display: inline-flex; align-items: center; gap: .375rem; height: 1.75rem; padding: 0 .625rem; border: 0; border-radius: 6px; background: transparent; color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-sm); font-weight: 500; white-space: nowrap; cursor: pointer; }
-.aw-segmented > button:hover { color: var(--aw-ink-strong); }
-.aw-segmented > button.on { background: var(--aw-panel); color: var(--aw-ink-strong); font-weight: 600; box-shadow: var(--aw-shadow-sm); }
+.aw-segmented > button:hover { color: var(--aw-ink-strong); background: var(--aw-panel-wash); }
+.aw-segmented > button.on { background: var(--aw-panel); color: var(--aw-teal-strong); font-weight: 600; box-shadow: var(--aw-shadow-sm); }
 .aw-segmented .aw-figure { color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .aw-filter-check { display: inline-flex; align-items: center; gap: .4rem; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); cursor: pointer; }
 .aw-filter-check input { accent-color: var(--aw-accent); }
@@ -707,8 +710,6 @@ button, input, textarea, select { font: inherit; }
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  border-radius: var(--aw-radius-surface);
-  background: var(--aw-panel);
 }
 
 /* Workspace surfaces (audit file, workbench): a section rail beside one
@@ -802,26 +803,34 @@ button, input, textarea, select { font: inherit; }
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--aw-space-4) 1.25rem 1.35rem;
+  padding: var(--aw-space-4) clamp(.75rem, 2vw, 1.25rem) 1.25rem;
   background: var(--aw-canvas);
 }
 
 .ui-empty-state {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   align-content: center;
   min-height: 18rem;
-  padding: 2rem;
+  padding: clamp(1rem, 3vw, 2rem);
   border: 1px dashed var(--aw-border-strong);
   border-radius: var(--aw-radius-surface);
   background: var(--aw-panel-wash);
   text-align: center;
+  overflow-wrap: anywhere;
 }
-.ui-empty-state--compact { min-height: 10rem; padding: 1.25rem; }
-.ui-empty-state__icon { display: grid; place-items: center; width: 3rem; height: 3rem; margin-bottom: .65rem; border-radius: var(--aw-radius-control); color: var(--aw-teal); background: var(--aw-teal-soft); }
-.ui-empty-state h3 { margin: 0; font-size: var(--aw-text-lg); }
-.ui-empty-state p { max-width: 32rem; margin: .35rem 0 0; color: var(--aw-muted); }
-.ui-empty-state__actions { display: flex; gap: var(--aw-space-2); margin-top: .9rem; }
+.ui-empty-state--compact { min-height: 10rem; padding: 1rem; }
+.ui-empty-state__icon, .empty-state-icon {
+  display: grid; place-items: center; width: 3rem; height: 3rem;
+  margin: 0 auto .75rem; border-radius: var(--aw-radius-surface);
+  color: var(--aw-teal); background: var(--aw-teal-soft); font-size: var(--aw-text-xl);
+}
+.ui-empty-state h3, .empty-state h3 { margin: 0; font-size: var(--aw-text-lg); line-height: 1.35; text-wrap: balance; }
+.ui-empty-state--compact .ui-empty-state__icon { width: 2.25rem; height: 2.25rem; font-size: var(--aw-text-lg); margin-bottom: .5rem; }
+.ui-empty-state--compact h3 { font-size: var(--aw-text-md); }
+.ui-empty-state p, .empty-state p { max-width: 32rem; margin: .35rem 0 0; color: var(--aw-muted); line-height: 1.55; }
+.ui-empty-state__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--aw-space-2); margin-top: 1rem; }
 
 /* Tinted rather than outlined, and one step darker than the canvas so it reads
    as a distinct block whether it sits on the canvas or inside a white card —
@@ -900,10 +909,7 @@ button, input, textarea, select { font: inherit; }
   border-radius: var(--aw-radius-surface);
   background: var(--aw-panel-wash);
 }
-.empty-state-icon { display: grid; place-items: center; width: 3rem; height: 3rem; margin-bottom: var(--aw-space-3); border-radius: var(--aw-radius-control); background: var(--aw-teal-soft); color: var(--aw-teal); font-size: var(--aw-text-xl); }
-.empty-state-icon i { position: relative; top: -0.03em; left: -0.01em; }
-.empty-state h3 { margin: 0; font-size: var(--aw-text-lg); }
-.empty-state p { max-width: 32rem; margin: .4rem 0 1rem; color: var(--aw-muted); }
+.empty-state p { margin-bottom: 1rem; }
 
 /* PrimeVue: one restrained, audit-console visual language. Buttons and inputs
    share a radius so a toolbar reads as one row of controls rather than as a
@@ -927,15 +933,25 @@ html .p-button {
   border-radius: var(--aw-radius-control);
   font-size: var(--aw-text-sm);
   font-weight: 600;
-  letter-spacing: 0.005em;
+  letter-spacing: 0;
+  transition: var(--aw-interaction);
 }
+html .p-button:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 2px; }
+html .p-button.p-button-outlined:enabled:hover { border-color: currentColor; }
+html .p-button.p-button-outlined.p-button-danger { color: var(--aw-danger); border-color: var(--aw-danger-line); }
+html .p-button.p-button-outlined.p-button-danger:enabled:hover { background: var(--aw-danger-soft); border-color: var(--aw-danger); }
+html .p-button:enabled:active { box-shadow: inset 0 0 0 1px currentColor; }
+html .p-button.p-button-loading { cursor: progress; }
 html .p-button .p-button-label { font-weight: 600; }
 html .p-button.p-button-icon-only { width: var(--aw-control-height); height: var(--aw-control-height); padding: 0; }
 html .p-button.p-button-link { min-height: 0; padding: 0; }
 html .aw-dense .p-button { min-height: var(--aw-control-height-sm); padding: 0 0.5rem; }
 html .aw-dense .p-button.p-button-icon-only { width: var(--aw-control-height-sm); height: var(--aw-control-height-sm); padding: 0; }
 
-.p-inputtext, .p-select, .p-multiselect, .p-textarea { border-radius: var(--aw-radius-control); }
+html :is(.p-inputtext, .p-select, .p-multiselect, .p-textarea) {
+  border-radius: var(--aw-radius-control);
+  transition: var(--aw-interaction);
+}
 /* Inputs match buttons, so a toolbar is one row of equal-height controls
    rather than a stack of slightly different boxes — at one height, for the
    same reason buttons have one. Text is the body size, not PrimeVue's 16 px.
@@ -956,14 +972,51 @@ html .p-multiselect-sm .p-multiselect-label { font-size: var(--aw-text-sm); }
 html .aw-dense .p-inputtext:not(textarea),
 html .aw-dense .p-select,
 html .aw-dense .p-multiselect { min-height: var(--aw-control-height-sm); }
-.p-card, .p-dialog { border-radius: var(--aw-radius-surface); }
-/* Floating surfaces: shadow, no border. */
-.p-card { box-shadow: var(--aw-shadow-sm); border: 0; }
-.p-dialog { box-shadow: var(--aw-shadow-lg); }
-.p-tag { border-radius: var(--aw-radius-control); font-weight: 700; font-size: var(--aw-text-2xs); }
-.p-datatable { border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
-.p-datatable .p-datatable-thead > tr > th { background: var(--aw-raised); color: var(--aw-ink); font-weight: 600; letter-spacing: 0.02em; }
-.p-datatable .p-datatable-tbody > tr > td { border-color: var(--aw-border); font-size: var(--aw-text-sm); }
+html .p-card, html .p-dialog { border-radius: var(--aw-radius-surface); }
+html .p-card { box-shadow: var(--aw-shadow-sm); }
+html :is(.p-dialog, .p-drawer) { box-shadow: var(--aw-shadow-lg); max-width: 100%; }
+html .p-dialog { max-width: calc(100vw - 1.5rem); }
+.p-overlay-mask:is(.p-dialog-mask, .p-drawer-mask) { --p-mask-background: color-mix(in srgb, var(--aw-navy-950) 40%, transparent); }
+html :is(.p-popover, .p-menu-overlay, .p-select-overlay, .p-multiselect-overlay) {
+  border-radius: var(--aw-radius-surface);
+  box-shadow: var(--aw-shadow-md);
+  max-width: calc(100vw - 1rem);
+  font-size: var(--aw-text-sm);
+}
+html .p-tooltip .p-tooltip-text {
+  padding: .375rem .625rem;
+  border-radius: var(--aw-radius-control);
+  box-shadow: var(--aw-shadow-sm);
+  font-size: var(--aw-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+html .p-tag {
+  padding: .15rem .5rem;
+  border-radius: var(--aw-radius-pill);
+  font-size: var(--aw-text-xs);
+  line-height: 1.4;
+  font-weight: 600;
+}
+.p-tag.p-tag-secondary { background: var(--aw-raised); color: var(--aw-ink-soft); }
+.p-tag.p-tag-success { background: var(--aw-ok-soft); color: var(--aw-ok); }
+.p-tag.p-tag-warn { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
+.p-tag.p-tag-danger { background: var(--aw-danger-soft); color: var(--aw-danger); }
+.p-tag.p-tag-info { background: var(--aw-info-soft); color: var(--aw-info); }
+html .p-datatable { border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
+.p-datatable .p-datatable-thead > tr > th {
+  background: var(--aw-raised); color: var(--aw-ink-strong);
+  border-color: var(--aw-border-strong); font-size: var(--aw-text-xs); font-weight: 600;
+  line-height: 1.35; overflow-wrap: anywhere;
+}
+.p-datatable .p-datatable-thead > tr > th.p-datatable-column-sorted { color: var(--aw-teal-strong); background: var(--aw-teal-soft); }
+.p-datatable .num-col .p-datatable-column-header-content { justify-content: flex-end; }
+.p-datatable .p-datatable-tbody > tr > td {
+  border-color: var(--aw-border); font-size: var(--aw-text-sm); line-height: 1.4;
+}
+.p-datatable .p-datatable-tbody > tr:not(.p-datatable-row-expansion):hover > td { background: var(--aw-row-hover); }
+.p-datatable .p-datatable-tbody > tr.p-datatable-row-selected > td,
+.p-datatable .p-datatable-tbody > tr.p-datatable-row-selected:hover > td { background: var(--aw-teal-soft); color: var(--aw-teal-strong); }
 /* Numeric and identifier cells opt into the ledger face via .aw-figure; text
    columns stay in the sans face so a table reads as a table, not as code. */
 .p-datatable .p-datatable-tbody > tr > td.aw-figure { font-family: var(--aw-font-mono); }
@@ -977,17 +1030,41 @@ html .aw-dense .p-multiselect { min-height: var(--aw-control-height-sm); }
 .p-drawer.aw-drawer--bare > .p-drawer-header { display: none; }
 .p-drawer.aw-drawer--bare > .p-drawer-content { height: 100%; padding: 0; overflow: hidden; }
 
-/* Dialogs share a stable header/body/footer hierarchy. */
-.p-dialog .p-dialog-header { padding: .9rem var(--aw-space-4); border-bottom: 1px solid var(--aw-border); }
+/* Keep the full-bleed editor drawers in charge of their own padding. */
+.p-dialog .p-dialog-header,
+.p-drawer:not(.aw-drawer--bare) > .p-drawer-header {
+  padding: .8rem var(--aw-space-4); gap: .625rem;
+  border-bottom: 1px solid var(--aw-border);
+}
+html :is(.p-dialog-title, .p-drawer-title) {
+  color: var(--aw-ink-strong); font-size: var(--aw-text-lg); line-height: 1.35;
+  font-weight: var(--aw-weight-title); letter-spacing: -.015em; overflow-wrap: anywhere;
+}
+.p-drawer:not(.aw-drawer--bare) > .p-drawer-content { padding: var(--aw-space-4); }
 .p-dialog .p-dialog-content { padding: var(--aw-space-4); }
-.p-dialog .p-dialog-footer { position: sticky; bottom: 0; z-index: 1; padding: var(--aw-space-3) var(--aw-space-4); border-top: 1px solid var(--aw-border); background: var(--aw-panel); }
+.p-dialog .p-dialog-footer, .p-drawer > .p-drawer-footer {
+  padding: var(--aw-space-3) var(--aw-space-4);
+  border-top: 1px solid var(--aw-border);
+  background: var(--aw-panel);
+}
+.p-dialog .p-dialog-footer { position: sticky; bottom: 0; z-index: 1; gap: var(--aw-space-2); flex-wrap: wrap; }
 /* A confirmation is sized by its question, and PrimeVue sizes it by its text:
    the dialog is width:auto, so a message naming what an action will delete
    stretches into a band across the viewport instead of wrapping. Confirmations
    are the one dialog family with no layout of their own to set a width, so the
    measure is set here rather than at each call site. */
-.p-confirmdialog { max-width: min(34rem, 92vw); }
+html .p-confirmdialog { max-width: min(34rem, 92vw); }
 .p-confirmdialog .p-confirmdialog-message { line-height: 1.5; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --aw-interaction: none; }
+  .p-skeleton::after, .aw-icon-spin { animation: none; }
+  :is(.p-dialog, .p-drawer, .p-overlay-mask, .p-popover, .p-menu-overlay, .p-select-overlay),
+  :is(.ui-advanced__chevron, .review-bar .meter-track i, .ws-card) {
+    transition-duration: 0s !important;
+    animation-duration: .01ms !important;
+  }
+}
 
 /* The shell kebab's one checked row (presentation size). A popup menu is
    teleported to the body, so no scoped block can reach it. */

@@ -297,7 +297,7 @@ function rowOwesFinding(row: RcmRow): boolean {
 
 <style scoped>
 .rcm-grid {
-  display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  display: flex; flex-direction: column; min-width: 0; overflow: clip;
   border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
   background: var(--aw-panel);
 }
@@ -312,10 +312,13 @@ function rowOwesFinding(row: RcmRow): boolean {
   min-width: 0;
 }
 .head {
+  /* Follow the top of the scrolling panel, including its padding. */
+  position: sticky; top: calc(-1 * var(--aw-space-4)); z-index: 1;
+  box-shadow: 0 1px var(--aw-border-strong);
   padding: .5rem 1rem;
   background: var(--aw-raised);
   color: var(--aw-muted);
-  font-size: var(--aw-text-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  font-size: var(--aw-text-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
 }
 .head > :first-child { padding-left: 1.125rem; }
 
@@ -337,9 +340,10 @@ function rowOwesFinding(row: RcmRow): boolean {
   border: 0; border-top: 1px solid var(--aw-border);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.row:hover:not(.selected) { background: var(--aw-raised); }
+.row:hover:not(.selected) { background: var(--aw-row-hover); }
 .row:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
-.row.selected { background: var(--aw-teal-soft); }
+.row.selected { background: var(--aw-teal-soft); box-shadow: inset 3px 0 var(--aw-teal); }
+.row, .group { scroll-margin-top: var(--aw-row-height); transition: var(--aw-interaction); }
 
 /* The rating orders attention, so it is a mark rather than a word. */
 .risk-cell { display: flex; gap: .5rem; min-width: 0; }
@@ -412,5 +416,10 @@ function rowOwesFinding(row: RcmRow): boolean {
   .head, .row { grid-template-columns: minmax(0, 1fr) 8.5rem 8.5rem 6rem 1rem; }
   .head > :nth-child(2) { display: none; }
   .row .control-cell { grid-column: 1; grid-row: 2; margin: .375rem 0 0 1.125rem; }
+}
+@container workspace-panel (max-width: 46rem) {
+  .rcm-grid { overflow: auto; max-height: 70vh; }
+  .head { top: 0; }
+  .head, .group, .row { min-width: 46rem; flex-shrink: 0; }
 }
 </style>

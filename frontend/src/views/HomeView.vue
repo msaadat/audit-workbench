@@ -109,8 +109,8 @@ onMounted(load)
       <Button v-if="engagements.length" label="New engagement" icon="aw-icon aw-icon-plus" @click="showCreate = true" />
     </div>
 
-    <div v-if="loading" class="loading-grid">
-      <Skeleton v-for="n in 3" :key="n" height="12rem" borderRadius="8px" />
+    <div v-if="loading" class="loading-grid" role="status" aria-label="Loading engagements">
+      <Skeleton v-for="n in 3" :key="n" height="12rem" borderRadius="var(--aw-radius-surface)" />
     </div>
     <div v-else-if="engagements.length === 0" class="empty-state">
       <div>

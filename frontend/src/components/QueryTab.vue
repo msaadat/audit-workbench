@@ -953,16 +953,10 @@ async function exportExcel() {
   line-height: 1.2;
 }
 
-:deep(.query-table .p-column-header-content) {
-  display: inline-flex;
+:deep(.query-table .p-datatable-column-header-content) {
   align-items: center;
   gap: 0.35rem;
   max-width: 100%;
-}
-
-:deep(.query-table .num-col .p-column-header-content) {
-  justify-content: flex-end;
-  width: 100%;
 }
 
 :deep(.query-table .p-datatable-thead > tr > th:first-child) {
@@ -1004,6 +998,8 @@ async function exportExcel() {
   border-top: 1px solid var(--aw-border);
   background: var(--aw-canvas);
   gap: 0.15rem;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
 }
 
 :deep(.query-table .p-paginator .p-paginator-page),
@@ -1011,8 +1007,8 @@ async function exportExcel() {
 :deep(.query-table .p-paginator .p-paginator-prev),
 :deep(.query-table .p-paginator .p-paginator-next),
 :deep(.query-table .p-paginator .p-paginator-last) {
-  min-width: 2.1rem;
-  height: 2.1rem;
+  min-width: var(--aw-control-height);
+  height: var(--aw-control-height);
   border-radius: var(--aw-radius-control);
   color: var(--aw-muted);
 }
@@ -1025,13 +1021,12 @@ async function exportExcel() {
 }
 
 :deep(.query-table .p-paginator .p-select) {
-  height: 2.35rem;
+  min-height: var(--aw-control-height);
   border-radius: var(--aw-radius-control);
 }
 
 :deep(.query-table .p-paginator .p-select-label) {
-  padding-top: 0.42rem;
-  padding-bottom: 0.42rem;
+  font-size: var(--aw-text-sm);
 }
 
 :deep(.query-table .num-col) {

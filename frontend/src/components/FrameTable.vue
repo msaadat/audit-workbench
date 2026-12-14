@@ -107,7 +107,7 @@ function format(value: unknown, column: string): string {
    row, so a 43-row exception table showed four rows in a viewport. Rows are now
    uniform and roughly ten fit; the full value is in the row's expansion, and
    the title attribute carries it on hover. */
-:deep(.p-datatable-tbody > tr > td) {
+:deep(.p-datatable-tbody > tr:not(.p-datatable-row-expansion) > td) {
   max-width: 22rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -116,7 +116,7 @@ function format(value: unknown, column: string): string {
 
 .cell-null::after {
   content: '∅';
-  color: var(--aw-border-strong);
+  color: var(--aw-muted);
 }
 
 :deep(.expander-col) { width: 2.5rem; }
@@ -124,12 +124,13 @@ function format(value: unknown, column: string): string {
 /* The full record, for the one row the auditor asked to see it for. */
 .withheld {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  white-space: normal;
   gap: 0.2rem 0.9rem;
   margin: 0;
   padding: 0.35rem 0.2rem;
   font-size: var(--aw-text-xs);
 }
-.withheld dt { color: var(--aw-muted); font-weight: 600; }
+.withheld dt { color: var(--aw-muted); font-weight: 600; overflow-wrap: anywhere; }
 .withheld dd { margin: 0; overflow-wrap: anywhere; }
 </style>

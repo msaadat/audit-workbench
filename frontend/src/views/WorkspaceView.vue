@@ -13,6 +13,8 @@ import BinderCreateHost from '../components/shell/BinderCreateHost.vue'
 import BinderNewMenu from '../components/shell/BinderNewMenu.vue'
 import BinderRail from '../components/shell/BinderRail.vue'
 import ImportDialog from '../components/ImportDialog.vue'
+import UiLoading from '../components/ui/UiLoading.vue'
+import UiEmptyState from '../components/ui/UiEmptyState.vue'
 import type { BrowserDrop } from '../composables/useFileDrop'
 import { collectDroppedFiles, dragHasFiles } from '../composables/useFileDrop'
 import { binderCreateKey, createBinderCreate } from '../composables/useBinderCreate'
@@ -41,6 +43,7 @@ const router = useRouter()
 const nav = useWorkspaceNav()
 
 const workspace = ref<WorkspaceSummary | null>(null)
+const loadFailed = ref(false)
 const folderImportOpen = ref(false)
 const importDialogRef = ref<InstanceType<typeof ImportDialog> | null>(null)
 const dropActive = ref(false)
@@ -117,9 +120,11 @@ async function loadEngagementStatus() {
 }
 
 async function loadWorkspace() {
+  loadFailed.value = false
   try {
     workspace.value = await api.get<WorkspaceSummary>(`/api/workspaces/${props.id}`)
   } catch (error) {
+    loadFailed.value = true
     toast.add({ severity: 'error', summary: 'Engagement not found', detail: String(error), life: 5000 })
   }
 }
@@ -300,6 +305,13 @@ onUnmounted(() => {
         <span v-if="!browserDrop">Files, folders and zip archives import as soon as you drop them.</span>
       </div>
     </div>
+  </div>
+  <div v-else class="page">
+    <UiEmptyState v-if="loadFailed" title="Could not open this engagement" icon="aw-icon aw-icon-triangle-alert">
+      <Button label="All engagements" severity="secondary" outlined @click="router.push('/')" />
+      <Button label="Retry" icon="aw-icon aw-icon-refresh-cw" @click="reload" />
+    </UiEmptyState>
+    <UiLoading v-else label="Opening engagement…" />
   </div>
 </template>
 

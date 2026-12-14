@@ -135,8 +135,8 @@ function resultTitle(item: RegisterItem): string {
 </script>
 
 <template>
-  <div class="register-grid" role="table" :aria-label="`${register.title} requirements`">
-    <div class="rg-head" role="row" :style="{ '--rg-columns': columns.length }">
+  <div class="register-grid" role="table" :aria-label="`${register.title} requirements`" :style="{ '--rg-columns': columns.length }">
+    <div class="rg-head" role="row">
       <span role="columnheader" class="rg-col-id">Ref</span>
       <span role="columnheader">Requirement</span>
       <span v-for="column in columns" :key="column.id" role="columnheader" class="rg-col-cell" :title="column.title">
@@ -151,7 +151,7 @@ function resultTitle(item: RegisterItem): string {
         <span role="cell" class="aw-label">{{ run.section }}</span>
       </div>
       <div v-for="item in run.items" :key="item.id" class="rg-item" :class="{ open: expanded.has(item.id) }">
-        <div class="rg-row" role="row" :style="{ '--rg-columns': columns.length }">
+        <div class="rg-row" role="row">
           <button
             type="button"
             class="rg-col-id rg-toggle"
@@ -315,8 +315,12 @@ function resultTitle(item: RegisterItem): string {
   border: 1px solid var(--aw-border);
   border-radius: var(--aw-radius-surface);
   background: var(--aw-panel);
-  overflow: hidden;
+  overflow: auto;
+  max-height: 70vh;
+  scroll-padding-top: var(--aw-row-height);
 }
+/* Give every row the full width of the tracks, including offscreen cells. */
+.register-grid > * { min-width: calc(35rem + var(--rg-columns) * 10.25rem); }
 .rg-head,
 .rg-row {
   display: grid;
@@ -326,9 +330,10 @@ function resultTitle(item: RegisterItem): string {
   padding: 0 .75rem;
 }
 .rg-head {
+  position: sticky; top: 0; z-index: 1;
   min-height: 2.25rem;
   border-bottom: 1px solid var(--aw-border);
-  background: var(--aw-panel-wash);
+  background: var(--aw-raised);
   color: var(--aw-muted);
   font-size: var(--aw-text-xs);
   font-weight: 600;
@@ -344,7 +349,8 @@ function resultTitle(item: RegisterItem): string {
 }
 .rg-item { border-bottom: 1px solid var(--aw-border); }
 .rg-item:last-child { border-bottom: 0; }
-.rg-item.open { background: var(--aw-panel-wash); }
+.rg-item.open { background: var(--aw-row-hover); box-shadow: inset 3px 0 var(--aw-teal); }
+.rg-item:not(.open) .rg-row:hover { background: var(--aw-row-hover); }
 .rg-row { min-height: var(--aw-row-height, 2.75rem); padding-block: .375rem; }
 .rg-toggle {
   display: inline-flex;

@@ -132,6 +132,7 @@ async function signOut() {
           <RouterLink
             :to="`/workspace/${engagement.id}`"
             class="app-shell__crumb app-shell__crumb--engagement"
+            :title="engagement.name"
             :class="{ 'app-shell__crumb--current': !displayedTrail.length }"
             :aria-current="displayedTrail.length ? undefined : 'page'"
           >{{ engagement.name }}</RouterLink>
@@ -139,20 +140,23 @@ async function signOut() {
       </template>
 
       <template v-for="(crumb, index) in displayedTrail" :key="index">
-        <i class="app-shell__sep aw-icon aw-icon-chevron-right" aria-hidden="true" />
+        <i class="app-shell__sep aw-icon aw-icon-chevron-right" :class="{ 'trail-parent': index < displayedTrail.length - 1 }" aria-hidden="true" />
         <RouterLink
           v-if="crumb.to"
           :to="crumb.to"
+          :title="crumb.label"
           class="app-shell__crumb"
-          :class="{ 'app-shell__crumb--mono': crumb.mono }"
+          :class="{ 'app-shell__crumb--mono': crumb.mono, 'trail-parent': index < displayedTrail.length - 1 }"
         >{{ crumb.label }}</RouterLink>
         <span
           v-else-if="index < displayedTrail.length - 1"
-          class="app-shell__crumb app-shell__crumb--group"
+          class="app-shell__crumb app-shell__crumb--group trail-parent"
+          :title="crumb.label"
         >{{ crumb.label }}</span>
         <span
           v-else
           class="app-shell__crumb app-shell__crumb--current"
+          :title="crumb.label"
           :class="{ 'app-shell__crumb--mono': crumb.mono }"
           aria-current="page"
         >{{ crumb.label }}</span>
@@ -227,11 +231,11 @@ async function signOut() {
 }
 
 .app-shell__crumb {
-  display: inline-flex;
-  align-items: center;
+  display: block;
+  min-width: 0;
   max-width: 22.5rem;
   padding: 0.25rem 0.5rem;
-  border-radius: 6px;
+  border-radius: var(--aw-radius-control);
   overflow: hidden;
   color: var(--aw-on-navy);
   font-size: var(--aw-text-sm);
@@ -254,7 +258,7 @@ a.app-shell__crumb:hover { background: var(--aw-on-dark-hover); color: var(--aw-
   border-radius: 6px;
 }
 .app-shell__engagement.open { background: rgb(255 255 255 / 12%); }
-.app-shell__crumb--engagement { max-width: 17.5rem; padding-right: 0.25rem; border-radius: 6px 0 0 6px; }
+.app-shell__crumb--engagement { max-width: 17.5rem; }
 .app-shell__switch {
   display: inline-flex;
   align-items: center;
@@ -348,6 +352,7 @@ a.app-shell__crumb:hover { background: var(--aw-on-dark-hover); color: var(--aw-
    what a header looks like. */
 .app-shell__actions :deep(.p-button) {
   height: var(--aw-shell-control);
+  min-height: var(--aw-shell-control);
   padding: 0 0.7rem;
   border-radius: var(--aw-radius-control);
   font-size: var(--aw-text-sm);
@@ -401,7 +406,14 @@ a.app-shell__crumb:hover { background: var(--aw-on-dark-hover); color: var(--aw-
 }
 @media (max-width: 46rem) {
   .app-shell { padding-inline: var(--aw-space-3); }
+  .trail-parent { display: none; }
   .app-shell__crumb--engagement { max-width: 8rem; }
   .app-shell__crumb { max-width: 10rem; }
+}
+@media (max-width: 32rem) {
+  .app-shell, .app-shell__actions { gap: var(--aw-space-1); }
+  .app-shell__crumb { padding-inline: .125rem; }
+  .app-shell__engagement:not(.app-shell__engagement--leaf) { max-width: 38%; }
+  .app-shell__trail > .app-shell__crumb--current { flex: 1; }
 }
 </style>

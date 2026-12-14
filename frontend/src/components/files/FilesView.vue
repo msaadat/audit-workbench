@@ -23,6 +23,8 @@ import FrameTable from '../FrameTable.vue'
 import WorkingNote from './WorkingNote.vue'
 import MarkdownView from '../MarkdownView.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
+import UiLoading from '../ui/UiLoading.vue'
+import UiEmptyState from '../ui/UiEmptyState.vue'
 import UiViewModeToggle from '../ui/UiViewModeToggle.vue'
 import FileTreeFolder from './FileTreeFolder.vue'
 import {
@@ -520,11 +522,15 @@ function when(value: string | null | undefined): string {
     >
       <template v-if="!scope" #inventory="{ documents, ready }">
         <AllFiles v-if="tree && ready !== false" :tree="tree" :documents="documents" :search="search" :view="viewMode" @select="select" />
-        <p v-else class="aw-type-meta">{{ loading || ready === false ? 'Loading files…' : 'Files unavailable. Refresh to try again.' }}</p>
+        <UiLoading v-else-if="loading || ready === false" label="Loading files…" />
+        <p v-else class="aw-type-meta">Files unavailable. Refresh to try again.</p>
       </template>
     </DocumentsTab>
     <nav v-else-if="browsing" class="tree" :class="{ 'tree--grid': viewMode === 'grid' }" aria-label="Folders">
-      <p v-if="!folders.length && !loading" class="aw-type-meta">No matching files.</p>
+      <UiLoading v-if="!folders.length && loading" label="Loading files…" />
+      <UiEmptyState v-else-if="!folders.length" compact icon="aw-icon aw-icon-folder-open"
+        :title="search.trim() ? 'No matching files' : 'No files here yet'"
+        :description="search.trim() ? 'Try another name or clear the search.' : undefined" />
       <FileTreeFolder
         v-for="folder in folders"
         :key="folder.id"
@@ -616,9 +622,7 @@ function when(value: string | null | undefined): string {
         </div>
 
         <!-- The generic viewer: what the file holds, for a file no page shows. -->
-        <template v-if="detailLoading">
-          <div class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
-        </template>
+        <UiLoading v-if="detailLoading" label="Loading file…" />
         <template v-else-if="detail">
             <p v-if="incomplete" class="note">
               Partial coverage — see details below.

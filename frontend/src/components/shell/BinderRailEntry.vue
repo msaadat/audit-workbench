@@ -48,7 +48,7 @@ const active = computed(() => props.activeId === props.entry.id)
         :aria-current="active ? 'page' : undefined"
       >
         <i :class="entry.icon" aria-hidden="true" />
-        <span class="rail-entry__label">{{ entry.label }}</span>
+        <span class="rail-entry__label" :title="entry.label">{{ entry.label }}</span>
         <span v-if="entry.awaiting" class="rail-entry__dot" title="Awaits sign-off" aria-label="Awaits sign-off" />
         <span v-if="entry.count" class="rail-entry__count">{{ entry.count }}</span>
       </RouterLink>
@@ -61,7 +61,7 @@ const active = computed(() => props.activeId === props.entry.id)
         @click="hasChildren && emit('toggle', entry.id)"
       >
         <i :class="entry.icon" aria-hidden="true" />
-        <span class="rail-entry__label">{{ entry.label }}</span>
+        <span class="rail-entry__label" :title="entry.label">{{ entry.label }}</span>
         <span v-if="entry.count" class="rail-entry__count">{{ entry.count }}</span>
       </button>
 
@@ -94,7 +94,11 @@ const active = computed(() => props.activeId === props.entry.id)
 
 <style scoped>
 .rail-entry { list-style: none; }
-.rail-entry__children { margin: 0; padding: 0; }
+.rail-entry__children { margin: 0; padding: 0; position: relative; }
+.rail-entry__children::before {
+  content: ''; position: absolute; inset-block: .25rem; pointer-events: none;
+  left: calc(.625rem + var(--depth) * .875rem); border-left: 1px solid var(--aw-border-strong);
+}
 
 .rail-entry__row {
   display: flex;
@@ -102,10 +106,11 @@ const active = computed(() => props.activeId === props.entry.id)
   min-height: 1.875rem;
   padding-left: calc(var(--depth) * 0.875rem);
   border-radius: var(--aw-radius-control);
+  transition: var(--aw-interaction);
 }
-.rail-entry__row:hover { background: var(--aw-panel-wash); }
+.rail-entry__row:hover { background: var(--aw-raised); }
 .rail-entry__row--active,
-.rail-entry__row--active:hover { background: color-mix(in srgb, var(--aw-ink) 7%, transparent); }
+.rail-entry__row--active:hover { background: var(--aw-teal-soft); box-shadow: inset 3px 0 var(--aw-teal); }
 
 .rail-entry__toggle {
   display: inline-grid;
@@ -140,18 +145,24 @@ const active = computed(() => props.activeId === props.entry.id)
 }
 .rail-entry__link > .aw-icon { flex: none; color: var(--aw-muted); font-size: var(--aw-text-sm); }
 .rail-entry__link--group { color: var(--aw-ink-strong); font-weight: 600; }
-.rail-entry__row--active .rail-entry__link { color: var(--aw-ink-strong); font-weight: 600; }
-.rail-entry__row--active .rail-entry__link > .aw-icon { color: var(--aw-ink-strong); }
 .rail-entry__row--empty .rail-entry__link,
 .rail-entry__row--empty .rail-entry__link > .aw-icon { color: var(--aw-muted); }
+.rail-entry__row--active .rail-entry__link { color: var(--aw-teal-strong); font-weight: 600; }
+.rail-entry__row--active .rail-entry__link > .aw-icon,
+.rail-entry__row--active .rail-entry__count { color: var(--aw-teal); }
 
 .rail-entry__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-entry__count {
   flex: none;
+  min-width: 1.25rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   color: var(--aw-muted);
   font-family: var(--aw-font-mono);
   font-size: var(--aw-text-xs);
 }
+/* Keep totals on one axis when the neighbouring row has an Add control. */
+.rail-entry__link:last-child .rail-entry__count { margin-right: 1.625rem; }
 .rail-entry__dot {
   flex: none;
   width: 0.4rem;
@@ -175,7 +186,7 @@ const active = computed(() => props.activeId === props.entry.id)
   cursor: pointer;
 }
 .rail-entry__add .aw-icon { font-size: var(--aw-text-xs); }
-.rail-entry__add:hover { background: var(--aw-panel); color: var(--aw-ink-strong); }
+.rail-entry__add:hover { background: var(--aw-panel); color: var(--aw-teal); box-shadow: var(--aw-shadow-sm); }
 
-.rail-entry :where(a, button):focus-visible { outline: 2px solid var(--aw-accent); outline-offset: -2px; }
+.rail-entry :where(a, button):focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
 </style>

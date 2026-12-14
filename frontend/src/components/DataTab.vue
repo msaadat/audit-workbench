@@ -17,6 +17,7 @@ import FrameTable from './FrameTable.vue'
 import TableValidation from './validation/TableValidation.vue'
 import JoinDrawer from './tables/JoinDrawer.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
+import UiLoading from './ui/UiLoading.vue'
 import UiOverflowMenu from './ui/UiOverflowMenu.vue'
 import {
   EMPTY_FACTS, TABLE_QUEUES, columnNotes, filterTables, isAgentBuilt, joinKeys, ruleSetsFor,
@@ -422,7 +423,7 @@ function openTest(id: string) { void nav.push('data-tests', { test: id }) }
         <div class="list-head">
           <IconField>
             <InputIcon class="aw-icon aw-icon-search" />
-            <InputText v-model="search" size="small" :placeholder="`Filter ${plural(visible.length, 'table')}`" />
+            <InputText v-model="search" size="small" aria-label="Filter tables" :placeholder="`Filter ${plural(visible.length, 'table')}`" />
           </IconField>
         </div>
         <div class="list-body">
@@ -580,7 +581,7 @@ function openTest(id: string) { void nav.push('data-tests', { test: id }) }
         </template>
 
         <template v-else-if="tab === 'preview'">
-          <p v-if="previewLoading" class="note"><i class="aw-icon aw-icon-loader-circle aw-icon-spin" /> Loading rows…</p>
+          <UiLoading v-if="previewLoading" label="Loading rows…" />
           <template v-else-if="preview">
             <p v-if="preview.total > 100" class="note">Showing first 100 of {{ preview.total.toLocaleString() }} rows.</p>
             <FrameTable :frame="preview.frame" scrollHeight="28rem" />
@@ -641,10 +642,10 @@ function openTest(id: string) { void nav.push('data-tests', { test: id }) }
 .list-head :deep(.p-iconfield), .list-head :deep(.p-inputtext) { width: 100%; }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
-.group { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: .5rem .75rem .35rem; background: var(--aw-canvas); border-top: 1px solid var(--aw-border); }
+.group { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: 0; padding: .5rem .75rem; background: var(--aw-canvas); border-top: 1px solid var(--aw-border); }
 .list-body > section:first-child .group { border-top: 0; }
 .group-name { color: var(--aw-ink-strong); font-size: var(--aw-text-xs); font-weight: 600; }
-.group-count { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+.group-count { color: var(--aw-muted); font-size: var(--aw-text-xs); }
 
 .row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .625rem;

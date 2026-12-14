@@ -23,6 +23,28 @@ import './icons.css'
 // fields, focus ring and text tokens so every component inherits the refreshed
 // language instead of reading as stock Aura. Values are kept in lock-step with
 // the CSS custom properties in style.css and the palette in public/about.html.
+// The app's properties resolve in the current theme, including in teleported
+// menus and dialogs. Override Aura at the same colorScheme level as its defaults.
+const overlaySurface = {
+  background: 'var(--aw-panel)', borderColor: 'var(--aw-border)', color: 'var(--aw-ink)',
+}
+const controls = {
+  text: { color: 'var(--aw-ink)', mutedColor: 'var(--aw-muted)', hoverColor: 'var(--aw-ink-strong)' },
+  content: { ...overlaySurface, hoverBackground: 'var(--aw-raised)', hoverColor: 'var(--aw-ink-strong)' },
+  overlay: { select: overlaySurface, popover: overlaySurface, modal: overlaySurface },
+  highlight: {
+    background: 'var(--aw-teal-soft)', color: 'var(--aw-teal-strong)',
+    focusBackground: 'var(--aw-teal-line)', focusColor: 'var(--aw-ink-strong)',
+  },
+  formField: {
+    background: 'var(--aw-panel)', color: 'var(--aw-ink)',
+    borderColor: 'var(--aw-border-strong)', hoverBorderColor: 'var(--aw-muted)',
+    focusBorderColor: 'var(--aw-teal)', invalidBorderColor: 'var(--aw-danger)',
+    placeholderColor: 'var(--aw-muted)', invalidPlaceholderColor: 'var(--aw-danger)',
+    iconColor: 'var(--aw-muted)', disabledBackground: 'var(--aw-raised)', disabledColor: 'var(--aw-muted)',
+  },
+}
+
 const WorkbenchPreset = definePreset(Aura, {
   semantic: {
     primary: {
@@ -54,37 +76,32 @@ const WorkbenchPreset = definePreset(Aura, {
       950: '#07162b',
     },
     formField: {
-      borderRadius: '8px',
+      borderRadius: 'var(--aw-radius-control)',
       focusRing: {
         width: '3px',
         style: 'solid',
-        color: 'rgba(13, 148, 136, 0.35)',
-        offset: '1px',
+        color: 'var(--aw-focus-halo)',
+        offset: '0',
       },
     },
     focusRing: {
-      width: '3px',
+      width: '2px',
       style: 'solid',
-      color: 'rgba(13, 148, 136, 0.35)',
+      color: 'var(--aw-teal)',
       offset: '2px',
     },
     colorScheme: {
       light: {
+        ...controls,
         surface: {
-          ground: '#f6f8fb',
-          border: '#dce5ee',
-        },
-        text: {
-          color: '#0d2340',
-          mutedColor: '#5f7088',
-        },
-        content: {
-          borderColor: '#dce5ee',
+          ground: 'var(--aw-canvas)',
+          border: 'var(--aw-border)',
         },
       },
       // The slate ramp the dark tokens in style.css are drawn from; without it
       // PrimeVue's own overlays, tables and inputs keep the navy ramp above.
       dark: {
+        ...controls,
         surface: {
           0: '#ffffff',
           50: '#f3f5f9',

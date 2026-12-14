@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import Popover from 'primevue/popover'
 
 import { toggleFilter } from './statusLanes'
-import type { ChipTone, ReviewChip, StatusFilterGroup, StatusLane } from './statusLanes'
+import type { ChipTone, ReviewChip, StatusFilterGroup, StatusFilterOption, StatusLane } from './statusLanes'
 
 /**
  * One row: what is outstanding on this page, and how far the work has got.
@@ -56,7 +56,7 @@ const METER_LABELS: Record<string, string> = {
 }
 
 const options = computed(() => {
-  const map = new Map<string, { label: string; value: number }>()
+  const map = new Map<string, StatusFilterOption>()
   for (const group of props.filters ?? []) {
     for (const option of group.options) map.set(option.key, option)
   }
@@ -93,9 +93,16 @@ const visible = computed(() => {
       tone: chip.tone,
     })
   }
+  // Menu-only filters need a visible pressed chip too. Reserve their places
+  // before the cap, keeping the order of the usual chips stable.
+  for (const key of props.filter) {
+    const option = options.value.get(key)
+    if (option && !named.some(chip => chip.key === key)) named.push(option)
+  }
+  let remaining = NAMED_CHIP_LIMIT - named.filter(chip => pressed(chip.key)).length
   return [
     { key: 'all', label: props.allLabel, value: props.total, tone: 'neutral' as ChipTone },
-    ...named.slice(0, NAMED_CHIP_LIMIT),
+    ...named.filter(chip => pressed(chip.key) || remaining-- > 0),
   ]
 })
 
@@ -128,6 +135,7 @@ const menu = computed(() => (props.filters ?? [])
 
 const meters = computed(() => props.lanes.map(lane => ({
   key: lane.key,
+  caption: lane.caption,
   label: METER_LABELS[lane.key] ?? lane.label,
   value: lane.total ? `${lane.value}/${lane.total}` : lane.value,
   // Clamped so a lane whose portions were derived against different
@@ -146,9 +154,11 @@ const meters = computed(() => props.lanes.map(lane => ({
         class="chip"
         :data-tone="chip.tone"
         :aria-pressed="pressed(chip.key)"
+        :title="pressed(chip.key) ? 'Show all filter options' : undefined"
         @click="activate(chip.key, $event)"
       >
         <b class="aw-figure">{{ chip.value }}</b>{{ chip.label }}
+        <i v-if="pressed(chip.key)" class="aw-icon aw-icon-chevron-down" aria-hidden="true" />
       </button>
       <!-- The settle action the page owns, beside the chip that counts what it
            settles. It writes to the file, so it stays a button rather than
@@ -157,7 +167,7 @@ const meters = computed(() => props.lanes.map(lane => ({
     </div>
 
     <div class="meters">
-      <p v-for="meter in meters" :key="meter.key" class="meter">
+      <p v-for="meter in meters" :key="meter.key" class="meter" :title="meter.caption">
         <span class="meter-label">{{ meter.label }} <b class="aw-figure">{{ meter.value }}</b></span>
         <span class="meter-track">
           <i
@@ -206,7 +216,7 @@ const meters = computed(() => props.lanes.map(lane => ({
 .review-bar[data-inline] {
   flex: 1 1 auto; padding: 0; border: 0; border-radius: 0; background: none;
 }
-.chips { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; flex: 1; min-width: 0; }
+.chips { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; flex: 1 1 21rem; min-width: 0; }
 
 /* The count leads: the chip is a number that happens to name itself, not a
    label that happens to carry one. */
@@ -216,10 +226,11 @@ const meters = computed(() => props.lanes.map(lane => ({
   border: 1px solid var(--aw-border); border-radius: var(--aw-radius-pill);
   background: var(--aw-panel); color: var(--aw-ink-soft);
   font: inherit; font-size: var(--aw-text-sm); font-weight: 600;
-  white-space: nowrap; cursor: pointer;
+  max-width: 100%; text-align: left; overflow-wrap: anywhere; cursor: pointer;
 }
+.chip .aw-icon { font-size: var(--aw-text-2xs); }
 .chip b { color: var(--aw-ink-strong); font-weight: 700; font-variant-numeric: tabular-nums; }
-.chip:hover { border-color: var(--aw-border-strong); }
+.chips .chip:hover { box-shadow: inset 0 0 0 1px currentColor; }
 .chip:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
 .chip[data-tone='bad'] { border-color: var(--aw-danger-line); background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
 .chip[data-tone='warn'] { border-color: var(--aw-warn-line); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
@@ -231,21 +242,21 @@ const meters = computed(() => props.lanes.map(lane => ({
 .chip[aria-pressed='true'] { border-color: var(--aw-teal); background: var(--aw-teal-soft); color: var(--aw-teal-strong); }
 .chip[aria-pressed='true'] b { color: inherit; }
 
-.meters { display: flex; align-items: center; gap: 1.125rem; flex: none; }
+.meters { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem 1rem; max-width: 100%; }
 .meter { display: flex; flex-direction: column; gap: .25rem; margin: 0; }
 .meter-label {
   color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .meter-label b { color: var(--aw-ink-strong); }
-.meter-track { display: flex; width: 4rem; height: 4px; overflow: hidden; border-radius: var(--aw-radius-pill); background: var(--aw-border); }
-.meter-track i { display: block; height: 100%; }
+.meter-track { display: flex; min-width: 4rem; height: 5px; overflow: hidden; border-radius: var(--aw-radius-pill); background: var(--aw-border); }
+.meter-track i { display: block; height: 100%; transition: width .18s ease; }
 .meter-track i[data-tone='ok'] { background: var(--aw-ok); }
 .meter-track i[data-tone='warn'] { background: var(--aw-warn); }
 .meter-track i[data-tone='bad'] { background: var(--aw-danger); }
 .meter-track i[data-tone='neutral'] { background: var(--aw-border-strong); }
 
-.menu { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0 var(--aw-space-4); min-width: 12rem; max-width: 40rem; }
+.menu { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0 var(--aw-space-4); min-width: 12rem; max-width: min(40rem, 100vw - 4rem); max-height: 65vh; overflow: auto; }
 .menu section { display: flex; flex-direction: column; gap: .1rem; min-width: 0; padding: .2rem 0 .5rem; }
 .menu h4 {
   margin: 0 0 .25rem; padding: 0 .4rem;
@@ -273,7 +284,4 @@ const meters = computed(() => props.lanes.map(lane => ({
   font: inherit; font-size: var(--aw-text-sm); font-weight: 600; text-align: left; cursor: pointer;
 }
 
-@container workspace-panel (max-width: 60rem) {
-  .meters { flex-wrap: wrap; }
-}
 </style>

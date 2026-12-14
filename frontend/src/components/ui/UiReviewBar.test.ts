@@ -95,6 +95,21 @@ describe('UiReviewBar chips', () => {
     expect(chipText(wrapper).some(text => text.includes('Blocked'))).toBe(true)
   })
 
+  it('keeps a menu-only filter visible even when all six chip positions are taken', async () => {
+    const options = Array.from({ length: 7 }, (_, index) => ({
+      key: String(index), label: `Option ${index}`, value: index + 1, tone: 'neutral',
+    }))
+    const wrapper = mountBar({
+      filters: [{ key: 'state', label: 'State', options }],
+      chips: options.slice(0, 6).map(option => ({ filter: option.key, tone: option.tone })),
+      filter: ['6'],
+    })
+    expect(wrapper.findAll('.chip')).toHaveLength(7)
+    expect(wrapper.get('.chip[aria-pressed="true"]').text()).toBe('7Option 6')
+    await wrapper.get('.chip').trigger('click')
+    expect(wrapper.emitted('filter')?.[0]).toEqual([[]])
+  })
+
   it('does not draw a chip counting every row, unless it is in force', () => {
     // It narrows nothing: `All` already is that list.
     expect(chipText(mountBar({ total: 29 })).some(text => text.includes('Agent-set'))).toBe(false)

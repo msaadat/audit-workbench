@@ -21,6 +21,7 @@ import ChatList from '../agent/ChatList.vue'
 import ConsoleThread from '../agent/ConsoleThread.vue'
 import { buildRail } from '../shell/binderRail'
 import UiStateIcon from '../ui/UiStateIcon.vue'
+import UiLoading from '../ui/UiLoading.vue'
 import OverviewStatus from './OverviewStatus.vue'
 import { nextRow, overviewSections, strip, suggestions } from './overviewStatus'
 import type { OverviewPayload } from './overviewStatus'
@@ -208,7 +209,7 @@ function suggest(message: string) {
           @open-brief="openBrief"
           @open-runs="openRuns"
         />
-        <p v-else class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Reading the engagement…</p>
+        <UiLoading v-else label="Reading the engagement…" />
       </div>
     </div>
 
@@ -291,7 +292,7 @@ function suggest(message: string) {
     </Dialog>
 
     <Drawer v-model:visible="runsOpen" position="right" header="All runs" :style="{ width: 'min(34rem, 96vw)' }">
-      <div v-if="runsLoading" class="loading"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading runs…</div>
+      <UiLoading v-if="runsLoading" label="Loading runs…" />
       <p v-else-if="!runs.length" class="aw-type-meta">No runs yet in this engagement.</p>
       <ul v-else class="runs-list">
         <li v-for="run in runs" :key="run.id" class="run-row">
@@ -452,15 +453,14 @@ function suggest(message: string) {
 
 .chat-popover { width: min(20rem, 80vw); max-height: 24rem; display: flex; }
 .chat-popover :deep(.chat-list) { flex: 1; min-height: 0; }
-.loading, .failed {
+.failed {
   margin: 0;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--aw-muted);
+  color: var(--aw-danger);
   font-size: var(--aw-text-sm);
 }
-.failed { color: var(--aw-danger); }
 .brief-form { display: flex; flex-direction: column; gap: 0.85rem; }
 .brief-field { display: flex; flex-direction: column; gap: 0.35rem; }
 .brief-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.25rem; }

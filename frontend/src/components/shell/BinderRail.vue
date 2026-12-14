@@ -210,6 +210,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
         :to="routeFor(row.entry.link!)"
         class="rail__icon"
         :class="{ 'rail__icon--active': activePath[0] === row.entry.id }"
+        :aria-current="activePath[0] === row.entry.id ? 'page' : undefined"
         :aria-label="row.entry.label"
         :title="row.entry.label"
       ><i :class="row.entry.icon" aria-hidden="true" /></RouterLink>
@@ -225,7 +226,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
   flex-direction: column;
   min-height: 0;
   border-right: 1px solid var(--aw-border);
-  background: var(--aw-canvas);
+  background: var(--aw-panel);
 }
 .rail-backdrop {
   position: fixed;
@@ -269,9 +270,9 @@ const iconRows = computed(() => sections.value.flatMap(section =>
   text-decoration: none;
 }
 .rail__collapse:hover,
-.rail__icon:hover { background: var(--aw-panel-wash); color: var(--aw-ink-strong); }
-.rail__icon--active { background: var(--aw-accent-soft); color: var(--aw-accent); }
-.rail :where(a, button):focus-visible { outline: 2px solid var(--aw-accent); outline-offset: -2px; }
+.rail__icon:hover { background: var(--aw-raised); color: var(--aw-ink-strong); }
+.rail__icon--active, .rail__icon--active:hover { background: var(--aw-teal-soft); color: var(--aw-teal); box-shadow: inset 3px 0 var(--aw-teal); }
+.rail :where(a, button):focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
 
 .rail__body {
   flex: 1;

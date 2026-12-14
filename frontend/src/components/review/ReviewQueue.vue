@@ -9,6 +9,7 @@ import type { WorkspaceSummary } from '../../types'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import { plural } from '../../format'
 import UiEmptyState from '../ui/UiEmptyState.vue'
+import UiLoading from '../ui/UiLoading.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
 import { ACT_BUTTON, GROUP_TITLE, narrowed, pageFor, preparedWords, standing } from './reviewQueue'
 import type { QueueItem, ReviewQueue } from './reviewQueue'
@@ -119,7 +120,7 @@ async function sign(item: QueueItem) {
       </button>
     </nav>
 
-    <div v-if="loading && !queue" class="aw-type-meta"><i class="aw-icon aw-icon-spin aw-icon-loader-circle" /> Loading…</div>
+    <UiLoading v-if="loading && !queue" label="Loading reviews…" />
     <UiEmptyState
       v-else-if="queue && !groups.length"
       icon="aw-icon aw-icon-clipboard-check"
