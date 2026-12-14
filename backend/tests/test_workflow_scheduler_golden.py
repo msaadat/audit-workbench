@@ -1218,3 +1218,90 @@ def test_named_targets_leave_upstream_about_other_things_as_it_stands():
     ):
         whole = workflow.materialize(registry, catalog, [PUBLISHED], scope)
         assert len(whole.stages) == 5 and not whole.reused
+
+
+def test_resuming_after_interruption_skips_already_blocked_stage_without_illegal_transition():
+    """When an earlier stage settled as review_required with blocked units and
+    a later stage was interrupted, resuming must not try blocked -> running."""
+    catalog = SyntheticCatalog(ready_outcomes=frozenset({SOURCES_READY}))
+    registry = synthetic_registry()
+    executed: list[str] = []
+
+    executions = CapabilityExecutionRegistry()
+    for capability in registry.all():
+        def make_exec(cap_id: str):
+            def run_unit(_subject, _run, _cap, _stage, unit):
+                executed.append(f"{cap_id}:{unit['id']}")
+                return DeterministicUnitResult("succeeded")
+            return run_unit
+
+        executions.register(
+            CapabilityExecution(
+                capability_id=capability.id,
+                implementation_hash="sha256:" + "9" * 64,
+                deterministic_executor=make_exec(capability.id),
+            )
+        )
+
+    run = {
+        "id": "run_resume_blocked",
+        "command": {"status": "interrupted"},
+        "status": "interrupted",
+        "events": [],
+        "limits": {"max_execution_attempts": 2},
+        "workflow": {
+            "id": workflow.DEFAULT_WORKFLOW_ID,
+            "requested_outcomes": [PUBLISHED],
+            "scope": {},
+            "generation_mode": "reuse_existing",
+            "stages": [
+                {
+                    "id": "records",
+                    "capability": RECORDS_READY,
+                    "title": "Records",
+                    "status": "review_required",
+                    "units": [
+                        {
+                            "id": "catalog-record:alpha",
+                            "kind": "catalog-record",
+                            "title": "Alpha",
+                            "status": "blocked",
+                            "attempts": 1,
+                            "error": "document_test_awaits_evidence",
+                        }
+                    ],
+                },
+                {
+                    "id": "publish",
+                    "capability": PUBLISHED,
+                    "title": "Publish",
+                    "status": "running",
+                    "units": [
+                        {
+                            "id": "publish:catalog",
+                            "kind": "publish",
+                            "title": "Publish catalog",
+                            "status": "running",
+                            "attempts": 1,
+                            "error": None,
+                        }
+                    ],
+                },
+            ],
+        },
+    }
+    runtime = SyntheticRuntime(run)
+    scheduler = WorkflowRunner(
+        subject=catalog,
+        run=run,
+        runtime=runtime,
+        registry=registry,
+        executions=executions,
+        dependency_policy=lambda _cap, _dep, dep_status: dep_status == "review_required",
+    )
+    scheduler.execute()
+
+    assert run["status"] == "completed_with_open_items", run.get("error")
+    assert run["workflow"]["stages"][0]["units"][0]["status"] == "blocked"
+    assert run["workflow"]["stages"][1]["status"] == "succeeded"
+    assert executed == [f"{PUBLISHED}:publish:catalog"]

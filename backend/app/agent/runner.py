@@ -40,6 +40,7 @@ class RunHandle:
         self.run_id = run_id
         self.parent_run_id: str | None = None
         self.thread: threading.Thread | None = None
+        self.starting = False
         self.cancel = threading.Event()
         self.cancel_context: dict = {}
         self.pause_requested = threading.Event()
@@ -117,8 +118,25 @@ def _admission_error(live: list["RunHandle"], owner_id: str) -> str | None:
     return None
 
 
+def _is_live(handle: RunHandle) -> bool:
+    return bool(handle.starting or (handle.thread and handle.thread.is_alive()))
+
+
+def _live_handles_locked() -> list[RunHandle]:
+    live = [h for h in _HANDLES.values() if _is_live(h)]
+    seen: set[int] = set()
+    distinct = []
+    for handle in live:
+        key = id(handle.thread) if handle.thread is not None else id(handle)
+        if key in seen:
+            continue
+        seen.add(key)
+        distinct.append(handle)
+    return distinct
+
+
 def live_handles() -> list[RunHandle]:
-    """One handle per live worker thread.
+    """One handle per live worker thread (or starting reservation).
 
     A child run driven in process by the steering loop registers its own handle
     on the loop's thread, so that it can be approved and answered by run id.
@@ -127,28 +145,47 @@ def live_handles() -> list[RunHandle]:
     """
 
     with _HANDLES_LOCK:
-        live = [h for h in _HANDLES.values() if h.thread and h.thread.is_alive()]
-    seen: set[int] = set()
-    distinct = []
-    for handle in live:
-        key = id(handle.thread)
-        if key in seen:
-            continue
-        seen.add(key)
-        distinct.append(handle)
-    return distinct
+        return _live_handles_locked()
+
+
+def _reserve_handle(
+    workspace: Workspace, run_id: str, *, busy_message: str
+) -> RunHandle:
+    """Atomically enforce per-workspace and process limits before routing/launch.
+
+    ``resolve_route`` can take several seconds before ``_launch`` starts the
+    worker thread. Holding a ``starting`` handle across that window closes the
+    race where two concurrent requests both pass admission on the same workspace.
+    """
+    with _HANDLES_LOCK:
+        live = _live_handles_locked()
+        if any(h.workspace_id == workspace.id for h in live):
+            raise AgentBusyError(busy_message)
+        refusal = _admission_error(live, workspace.owner_id)
+        if refusal:
+            raise AgentBusyError(refusal)
+        handle = RunHandle(workspace.id, run_id, owner_id=workspace.owner_id)
+        handle.starting = True
+        _HANDLES[run_id] = handle
+        return handle
+
+
+def _release_handle(run_id: str, handle: RunHandle) -> None:
+    with _HANDLES_LOCK:
+        if _HANDLES.get(run_id) is handle:
+            _HANDLES.pop(run_id, None)
 
 
 def get_handle(run_id: str) -> RunHandle | None:
     with _HANDLES_LOCK:
         handle = _HANDLES.get(run_id)
-    if handle and handle.thread and handle.thread.is_alive():
-        return handle
+        if handle and _is_live(handle):
+            return handle
     return None
 
 
 def live_run_ids() -> set[str]:
-    """Every run id with a live worker thread, child runs included.
+    """Every run id with a live worker thread or starting reservation, child runs included.
 
     Not :func:`live_handles`, which keeps one handle per *thread* for
     admission: a steering-loop child shares its parent's thread, so the dedupe
@@ -160,7 +197,7 @@ def live_run_ids() -> set[str]:
         return {
             run_id
             for run_id, handle in _HANDLES.items()
-            if handle.thread and handle.thread.is_alive()
+            if _is_live(handle)
         }
 
 
@@ -188,15 +225,6 @@ def start_run(
     recover_workspace(workspace)
     if kind not in store.PROTOCOL_RUN_KINDS:
         raise WorkspaceError("Unknown agent run kind.")
-    live = live_handles()
-    if any(h.workspace_id == workspace.id for h in live):
-        raise AgentBusyError(
-            "An agent run is already active in this workspace. Wait for it, "
-            "or pause/cancel it first."
-        )
-    refusal = _admission_error(live, workspace.owner_id)
-    if refusal:
-        raise AgentBusyError(refusal)
     model_profiles = llm.model_profile_snapshot()
     run = store.new_run(
         workspace, mode, context, parent_run_id, kind=kind,
@@ -204,9 +232,21 @@ def start_run(
     )
     run["model_profiles"] = model_profiles
     run["model_profiles_snapshotted"] = True
-    store.save_run(workspace, run)
-    store.append_event(workspace, run["id"], "run_status", {"status": "queued"})
-    _launch(workspace, run["id"])
+    handle = _reserve_handle(
+        workspace,
+        run["id"],
+        busy_message=(
+            "An agent run is already active in this workspace. Wait for it, "
+            "or pause/cancel it first."
+        ),
+    )
+    try:
+        store.save_run(workspace, run)
+        store.append_event(workspace, run["id"], "run_status", {"status": "queued"})
+        _launch(workspace, run["id"], handle=handle)
+    except Exception:
+        _release_handle(run["id"], handle)
+        raise
     return run
 
 
@@ -234,18 +274,6 @@ def start_command_run(
             "The agent's LLM is not configured. Set an API key for the "
             "assistant provider (or AGENT_PROVIDER/AGENT_MODEL) first."
         )
-    # One live run per workspace, a per-user limit, and a process-wide ceiling.
-    # Callers turn the busy signal into a queued command on the active run
-    # rather than an error.
-    live = live_handles()
-    if any(handle.workspace_id == workspace.id for handle in live):
-        raise AgentBusyError(
-            "An agent run is already active in this workspace. New chat commands "
-            "are queued on that run."
-        )
-    refusal = _admission_error(live, workspace.owner_id)
-    if refusal:
-        raise AgentBusyError(refusal)
     command = dict(command)
     context = dict(context or {})
     if not command.get("planning_basis_run_id") and not context.get("planning_basis_run_id"):
@@ -264,12 +292,27 @@ def start_command_run(
         # Written before the thread starts: a live worker holds its record in
         # memory and saves over anything added beside it.
         run["pending_commands"] = [dict(item) for item in pending_commands]
-    store.save_run(workspace, run)
-    from .routing import resolve_route
+    # One live run per workspace, a per-user limit, and a process-wide ceiling.
+    # Reserved before resolve_route so concurrent requests queue behind this run
+    # rather than launching a duplicate worker during routing.
+    handle = _reserve_handle(
+        workspace,
+        run["id"],
+        busy_message=(
+            "An agent run is already active in this workspace. New chat commands "
+            "are queued on that run."
+        ),
+    )
+    try:
+        store.save_run(workspace, run)
+        from .routing import resolve_route
 
-    resolve_route(workspace, run)
-    store.append_event(workspace, run["id"], "run_status", {"status": "queued"})
-    _launch(workspace, run["id"])
+        resolve_route(workspace, run)
+        store.append_event(workspace, run["id"], "run_status", {"status": "queued"})
+        _launch(workspace, run["id"], handle=handle)
+    except Exception:
+        _release_handle(run["id"], handle)
+        raise
     return run
 
 
@@ -284,7 +327,19 @@ def resume_run(workspace: Workspace, run_id: str) -> dict:
         raise WorkspaceError("This run has finished; start a follow-up run instead.")
     recover_workspace(workspace)
     run = store.load_run(workspace, run_id)
-    _launch(workspace, run_id)
+    reserved = _reserve_handle(
+        workspace,
+        run_id,
+        busy_message=(
+            "An agent run is already active in this workspace. Wait for it, "
+            "or pause/cancel it first."
+        ),
+    )
+    try:
+        _launch(workspace, run_id, handle=reserved)
+    except Exception:
+        _release_handle(run_id, reserved)
+        raise
     return run
 
 
@@ -949,7 +1004,9 @@ def _drive_child(
     return store.load_run(workspace, child["id"])
 
 
-def _launch(workspace: Workspace, run_id: str) -> None:
+def _launch(
+    workspace: Workspace, run_id: str, *, handle: RunHandle | None = None
+) -> None:
     """Start the run thread, handing it the workspace rather than an ID.
 
     A daemon thread has no request context, so in multi-user mode it has no
@@ -957,15 +1014,16 @@ def _launch(workspace: Workspace, run_id: str) -> None:
     caller already holds an authorized ``Workspace``, and re-reading it from
     disk is what ``reload()`` is for.
     """
-    handle = RunHandle(workspace.id, run_id, owner_id=workspace.owner_id)
+    handle = handle or RunHandle(workspace.id, run_id, owner_id=workspace.owner_id)
     thread = threading.Thread(
         target=_execute, args=(workspace, run_id, handle), daemon=True,
         name=f"agent-run-{run_id}",
     )
-    handle.thread = thread
     with _HANDLES_LOCK:
+        handle.thread = thread
         _HANDLES[run_id] = handle
-    thread.start()
+        thread.start()
+        handle.starting = False
 
 
 def _execute(seed: Workspace, run_id: str, handle: RunHandle) -> None:

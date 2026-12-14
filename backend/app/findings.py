@@ -527,6 +527,39 @@ def cover_description(workspace: Workspace, observation: Mapping) -> str:
     return f"a duplicate test's observation {cover_id} on the same row"
 
 
+def folded_control_gap_observations(
+    workspace: Workspace, gap_observation_id: str
+) -> list[dict]:
+    """Completed exception observations folded into a missing-control finding.
+
+    An incomplete test (for example a Document Test still awaiting review)
+    on a missing-control row cannot be cited as a completed execution ref;
+    filtering here keeps both the finding context and the committed finding
+    from failing support validation for an incomplete supplementary test.
+    """
+    folded: list[dict] = []
+    for item in workspace.observations:
+        if (
+            str(item.get("covered_by") or "") != gap_observation_id
+            or item.get("outcome") != "exception"
+        ):
+            continue
+        criterion = criteria.observation_ref(item)
+        test_id = str(item.get("test_id") or "")
+        execution_ref = str(item.get("execution_ref") or "")
+        if not criterion or not execution_ref:
+            continue
+        if _reference_issues(
+            workspace,
+            {criterion},
+            {test_id} if test_id else set(),
+            [execution_ref],
+        ):
+            continue
+        folded.append(item)
+    return folded
+
+
 def observation_support_issues(workspace: Workspace, observation: dict) -> list[str]:
     """Blockers a finding drafted from this observation would inherit.
 

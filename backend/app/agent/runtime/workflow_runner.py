@@ -62,6 +62,12 @@ OPEN_UNIT_STATUSES = frozenset(
     {"blocked", "awaiting_input", "awaiting_confirmation"}
 )
 SETTLED_UNIT_STATUSES = frozenset({"succeeded", "skipped"})
+# Units that cannot legally transition straight to ``running`` on resume:
+# settled ones, plus already-blocked/conflicted/cancelled units from an
+# earlier stage or earlier pass before an interruption.
+NON_RUNNABLE_UNIT_STATUSES = frozenset(
+    {"succeeded", "skipped", "blocked", "conflict", "cancelled"}
+)
 UNSETTLED_STAGE_STATUSES = frozenset({"failed", "blocked", "review_required"})
 
 # How many times a deterministic stage may re-expand after its units commit.
@@ -375,7 +381,17 @@ class WorkflowRunner:
                 str(stage["capability"]): stage for stage in state.get("stages") or []
             }
             for stage in state.get("stages") or []:
-                if stage.get("status") in {"succeeded", "skipped"}:
+                stage_status = stage.get("status")
+                if stage_status in {"succeeded", "skipped"}:
+                    continue
+                # On resume after recovery, a stage that already settled into
+                # review_required/blocked/cancelled with no runnable units left
+                # must not be re-entered (its blocked/conflict units cannot
+                # transition back to running).
+                if stage_status in {"review_required", "blocked", "cancelled"} and not any(
+                    unit.get("status") not in NON_RUNNABLE_UNIT_STATUSES
+                    for unit in stage.get("units") or []
+                ):
                     continue
                 self.runtime.checkpoint()
                 self._refresh()
@@ -680,7 +696,7 @@ class WorkflowRunner:
         pending = [
             unit
             for unit in sorted(units, key=lambda item: str(item["id"]))
-            if unit.get("status") not in {"succeeded", "skipped"}
+            if unit.get("status") not in NON_RUNNABLE_UNIT_STATUSES
         ]
         if capability.barrier == workflow.PARALLEL_BARRIER:
             self._run_parallel_pipeline_units(execution, capability, stage, pending)
@@ -1016,7 +1032,7 @@ class WorkflowRunner:
     ) -> None:
         assert execution.deterministic_executor is not None
         for unit in sorted(units, key=lambda item: str(item["id"])):
-            if unit.get("status") in {"succeeded", "skipped"}:
+            if unit.get("status") in NON_RUNNABLE_UNIT_STATUSES:
                 continue
             self.runtime.checkpoint()
             self.set_unit(stage, unit, "running")

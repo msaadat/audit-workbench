@@ -376,7 +376,7 @@ def _apm_for_model(workspace: Workspace, matrix: str = "default") -> str:
 def matrix_scope_names(workspace: Workspace, matrix: str) -> tuple[list[str] | None, list[str] | None]:
     """The tables and documents a matrix covers, ``None`` for every one."""
 
-    from ... import rcm_files
+    from ... import findings, rcm_files
 
     return rcm_files.scoped_tables(workspace, matrix), rcm_files.scoped_documents(workspace, matrix)
 
@@ -1319,7 +1319,7 @@ def rcm_current_row_candidates(
     """Expose each current RCM row as one bounded revision candidate: the rows
     of the matrix being drafted, the default's unless another is named
     (framework 4f)."""
-    from ... import rcm_files
+    from ... import findings, rcm_files
 
     candidates = []
     for row in rcm_files.drafted_rows(workspace, matrix):
@@ -1342,7 +1342,7 @@ def drafted_matrix_row_candidates(workspace: Workspace) -> tuple[ContextCandidat
     one matrix these are the default's rows exactly as before; with several,
     each row carries its matrix's title as ``matrix``.
     """
-    from ... import rcm_files
+    from ... import findings, rcm_files
 
     if not workspace.rcm_files:
         return rcm_current_row_candidates(workspace)
@@ -2468,7 +2468,7 @@ def test_generate_scope(
     )
     # The rules the row's own matrix has in force (framework 4f): the shared
     # manifest is the default's, computed once per stage.
-    from ... import rcm_files
+    from ... import findings, rcm_files
 
     matrix = rcm_files.instance_of(row)
     transaction_manifest = (
@@ -3309,7 +3309,7 @@ def _finding_control_gap_material(
     this finding, with the first flagged table as its exception rows.
     """
 
-    from ... import rcm_files
+    from ... import findings, rcm_files
 
     row_id = control_gaps.row_id_of(execution_ref)
     row = next((item for item in workspace.rcm if str(item.get("id")) == row_id), None) or {}
@@ -3335,11 +3335,9 @@ def _finding_control_gap_material(
             "not describe may still operate; a walkthrough confirms the gap."
         ),
     }
-    folded = [
-        item for item in workspace.observations
-        if str(item.get("covered_by") or "") == str(observation.get("id") or "")
-        and item.get("outcome") == "exception"
-    ]
+    folded = findings.folded_control_gap_observations(
+        workspace, str(observation.get("id") or "")
+    )
     tested = []
     exception_rows = None
     for item in folded:
@@ -3622,6 +3620,9 @@ CONSOLIDATION_KEY_LIMIT = 50
 CONSOLIDATION_SHARED_ID_LIMIT = 10
 #: Pairs the overlap table carries, strongest first.
 CONSOLIDATION_PAIR_LIMIT = 200
+#: Pairs per overlap candidate so large tables stay within the per-source
+#: character budget instead of being dropped wholesale as one oversized item.
+CONSOLIDATION_OVERLAP_CHUNK_SIZE = 10
 #: The key document-test observations contribute under: the documents whose
 #: items failed, which is the record a document test flags.
 DOCUMENT_KEY = "DOCUMENT_ID"
@@ -3870,23 +3871,55 @@ def finding_consolidation_scope(
             )
         )
     overlaps = observation_overlaps(keys_by_observation, processes)
-    table = {
-        "pairs": overlaps,
-        "entity_pairs": sum(pair["basis"] == "entity" for pair in overlaps),
-        "process_pairs": sum(pair["basis"] == "process" for pair in overlaps),
-    }
+    entity_pairs = sum(pair["basis"] == "entity" for pair in overlaps)
+    process_pairs = sum(pair["basis"] == "process" for pair in overlaps)
+    if not overlaps:
+        overlap_candidates: tuple[ContextCandidate, ...] = (
+            ContextCandidate(
+                source_ref="observations:overlaps",
+                source={
+                    "pairs": [],
+                    "entity_pairs": 0,
+                    "process_pairs": 0,
+                },
+                representations={
+                    "current_artifact": {
+                        "pairs": [],
+                        "entity_pairs": 0,
+                        "process_pairs": 0,
+                    }
+                },
+                metadata={"pairs": 0},
+            ),
+        )
+    else:
+        chunks = [
+            overlaps[offset : offset + CONSOLIDATION_OVERLAP_CHUNK_SIZE]
+            for offset in range(0, len(overlaps), CONSOLIDATION_OVERLAP_CHUNK_SIZE)
+        ]
+        built: list[ContextCandidate] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            payload: dict[str, object] = {"pairs": chunk}
+            if idx == 1:
+                payload["entity_pairs"] = entity_pairs
+                payload["process_pairs"] = process_pairs
+                if len(chunks) > 1:
+                    payload["total_pairs"] = len(overlaps)
+            ref = "observations:overlaps" if idx == 1 else f"observations:overlaps:{idx}"
+            built.append(
+                ContextCandidate(
+                    source_ref=ref,
+                    source=payload,
+                    representations={"current_artifact": payload},
+                    metadata={"pairs": len(chunk), "chunk": idx, "chunks": len(chunks)},
+                )
+            )
+        overlap_candidates = tuple(built)
     return ContextScope(
         candidates={
             CONSOLIDATION_OBSERVATIONS_SOURCE_ID: tuple(observation_candidates),
             CONSOLIDATION_KEYS_SOURCE_ID: tuple(key_candidates),
-            CONSOLIDATION_OVERLAPS_SOURCE_ID: (
-                ContextCandidate(
-                    source_ref="observations:overlaps",
-                    source=table,
-                    representations={"current_artifact": table},
-                    metadata={"pairs": len(overlaps)},
-                ),
-            ),
+            CONSOLIDATION_OVERLAPS_SOURCE_ID: overlap_candidates,
             INSTRUCTION_SOURCE_ID: instruction_candidates(instruction),
         },
         selector_context={},

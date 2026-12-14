@@ -689,3 +689,53 @@ def test_a_suggestion_the_exceptions_have_outgrown_cannot_be_decided(workspace_w
     assert actions.artifact_snapshot(ws, "consolidation", group["group_id"]) is None
     with pytest.raises(workspaces.WorkspaceError, match="review them again"):
         actions._execute(ws, _decision("accept_consolidation", group["group_id"]), {"id": "run-chat", "mode": "auto"})
+
+
+def test_large_overlap_table_chunks_within_budget_and_resolves(workspace_with_data):
+    """30+ observations in one process produce 200 pairs (>24k chars); chunking
+    keeps observation_overlaps admissible under the preset budget instead of
+    dropping the entire source."""
+    from app.agent.context import ContextResolver, PRESETS
+
+    ws = workspace_with_data
+    row = ws.add_rcm({
+        "process": "Procurement",
+        "risk": "Control exceptions across procurement",
+        "control": "Supervisory review",
+    })
+    ws.observations = [
+        {
+            "id": f"OBS-{i:03d}",
+            "rcm_id": row["id"],
+            "criterion_ref": f"rcm:{row['id']}",
+            "test_id": f"T-{i:03d}",
+            "execution_ref": f"datatest:T-{i:03d}:r1",
+            "outcome": "exception",
+            "exception_count": 3,
+            "summary": f"Exception summary {i} with detailed description of the control breach",
+        }
+        for i in range(25)
+    ]
+    ws.save()
+
+    scope = finding_consolidation_scope(ws, observation_ids=[item["id"] for item in ws.observations])
+    overlap_candidates = scope.candidates["observation_overlaps"]
+    assert len(overlap_candidates) > 1
+    assert overlap_candidates[0].source_ref == "observations:overlaps"
+    assert overlap_candidates[0].source["total_pairs"] == 200
+
+    resolver = ContextResolver()
+    manifest, bundle = resolver.resolve(
+        ws,
+        audit_capabilities.REGISTRY.get("findings.consolidated"),
+        {"id": "finding_consolidation"},
+        scope,
+    )
+    overlap_items = [item for item in bundle.items if item.source_id == "observation_overlaps"]
+    assert len(overlap_items) >= 1
+    assert any(item.content.get("pairs") for item in overlap_items)
+    assert not any(
+        omission.source_id == "observation_overlaps"
+        and "no permitted items" in omission.reason
+        for omission in manifest.omissions
+    )

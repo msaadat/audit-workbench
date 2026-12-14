@@ -471,16 +471,17 @@ def execute_finding(request: ExecutorRequest, raw_target: object) -> ExecutorRes
             ),
         }
         if observation.get("classification") == control_gaps.CLASSIFICATION:
-            # A risk with no control: what the row's tests flagged is the
-            # risk occurring, folded into this finding (``covered_by`` the
-            # gap), so it stands on those results as well as the gap.
+            # A risk with no control: what the row's completed tests flagged is
+            # the risk occurring, folded into this finding (``covered_by`` the
+            # gap), so it stands on those results as well as the gap without
+            # failing support validation over an incomplete supplementary test.
             findings.union_references(
                 item,
                 *(
                     findings.observation_references(fresh, value, run_id=target.run_id)
-                    for value in fresh.observations
-                    if str(value.get("covered_by") or "") == target.observation_id
-                    and value.get("outcome") == "exception"
+                    for value in findings.folded_control_gap_observations(
+                        fresh, target.observation_id
+                    )
                 ),
             )
         if target.group is not None:

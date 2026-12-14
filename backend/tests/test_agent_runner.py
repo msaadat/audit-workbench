@@ -712,3 +712,72 @@ def test_context_omission_warning_fires_only_for_budget_exhausted_sources():
         object(),
     )
     assert unmatched.warnings == []
+
+
+def test_start_command_run_reserves_workspace_during_routing_to_prevent_concurrent_runs(
+    workspace_with_data, monkeypatch
+):
+    """A second command arriving while the first is still inside resolve_route
+    must receive AgentBusyError instead of launching a second concurrent run."""
+    from app.agent import routing
+
+    monkeypatch.setattr(
+        llm,
+        "agent_status",
+        lambda: {"configured": True, "provider": "fake", "model": "fake"},
+    )
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_route(_workspace, run):
+        entered.set()
+        assert release.wait(timeout=5)
+        run["engine"] = store.WORKFLOW_ENGINE
+        run["route"] = {"kind": "workflow"}
+        store.save_run(_workspace, run)
+
+    launched = []
+    monkeypatch.setattr(routing, "resolve_route", slow_route)
+    monkeypatch.setattr(
+        runner,
+        "_launch",
+        lambda _ws, run_id, *, handle=None: (
+            launched.append(run_id),
+            runner._release_handle(run_id, handle) if handle else None,
+        ),
+    )
+
+    first_result = {}
+
+    def start_first():
+        first_result["run"] = runner.start_command_run(
+            workspace_with_data,
+            "auto",
+            {"source": "tab_button", "text": "Draft findings.", "requested_outcomes": ["findings.drafted"]},
+        )
+
+    thread = threading.Thread(target=start_first)
+    thread.start()
+    assert entered.wait(timeout=5)
+
+    with pytest.raises(runner.AgentBusyError):
+        runner.start_command_run(
+            workspace_with_data,
+            "auto",
+            {"source": "tab_button", "text": "Draft findings.", "requested_outcomes": ["findings.drafted"]},
+        )
+
+    release.set()
+    thread.join(timeout=5)
+    assert first_result["run"]["id"] in launched
+    assert not runner.live_handles()
+
+    # If resolve_route fails, the reservation must be released so the workspace is not wedged.
+    monkeypatch.setattr(routing, "resolve_route", lambda *_args: (_ for _ in ()).throw(RuntimeError("route boom")))
+    with pytest.raises(RuntimeError, match="route boom"):
+        runner.start_command_run(
+            workspace_with_data,
+            "auto",
+            {"source": "tab_button", "text": "Draft findings."},
+        )
+    assert not runner.live_handles()

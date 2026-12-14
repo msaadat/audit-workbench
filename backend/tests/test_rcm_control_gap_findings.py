@@ -321,3 +321,63 @@ def test_a_run_naming_the_row_drafts_the_gap_finding(monkeypatch):
     (call,) = fake.calls
     prompt = "\n".join(str(message.get("content") or "") for message in call["messages"][1:])
     assert "No control identified" in prompt and "An invoice is paid once." in prompt
+
+
+def test_incomplete_document_test_on_gap_row_does_not_fail_gap_finding_support(workspace_with_data):
+    """A Document Test in review_required on a missing-control row must not be
+    folded into the gap finding's execution_refs and trigger support failure."""
+    from app import doc_tests
+    from app.agent.executors import reporting as reporting_executor
+
+    ws = workspace_with_data
+    row = _gap_row(ws)
+    dt = doc_tests.create_test(
+        ws,
+        {
+            "title": "Review SOP safeguards",
+            "objective": "Check whether price reasonableness process is documented.",
+            "rcm_id": row["id"],
+            "procedure_type": "design_review",
+            "assertions": [{"id": "A1", "question": "Is price assessment documented?"}],
+        },
+    )
+    dt["status"] = "review_required"
+    doc_tests.save_test(ws, dt)
+    rcm_execution.rollup(ws)
+    (gap,) = _gaps(ws)
+    ws.observations.append(
+        {
+            "id": "OBS-INCOMPLETE-DT",
+            "rcm_id": row["id"],
+            "criterion_ref": f"rcm:{row['id']}",
+            "test_id": dt["id"],
+            "execution_ref": f"doctest:{dt['id']}",
+            "outcome": "exception",
+            "exception_count": 1,
+            "summary": "1 exception and 1 inconclusive item.",
+            "covered_by": gap["id"],
+        }
+    )
+    ws.save()
+
+    assert findings.folded_control_gap_observations(ws, gap["id"]) == []
+    material = adapters._finding_observation_material(ws, gap)
+    result = material["execution"]["immutable_execution_result"]
+    assert result["tests_completed_on_the_risk"] == 0
+    assert result["risk_occurred"] == []
+
+    target = reporting_executor.FindingExecutorTarget(ws, "run-gap-incomplete", gap["id"])
+    request = ExecutorRequest(
+        executor_id="reporting.finding",
+        capability_id="findings.drafted",
+        unit_id=f"finding:{gap['id']}",
+        proposal={"finding": DRAFT},
+        expected_revision=ws.revision,
+        expected_parents=parent_hashes(ws, [f"observation:{gap['id']}"]),
+        activity={"artifact_refs": [f"observation:{gap['id']}"]},
+    )
+    reporting_executor.execute_finding(request, target)
+    (committed,) = target.workspace.findings
+    assert committed["execution_refs"] == [control_gaps.ref(row["id"])]
+    assert not committed.get("test_refs")
+    assert findings.support_issues(target.workspace, committed) == []
