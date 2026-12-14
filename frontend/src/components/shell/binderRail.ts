@@ -191,6 +191,19 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
     ],
   }
 
+  const fileChildren: RailEntry[] = [
+    heading('files:sources', 'Sources', 'aw-icon aw-icon-file-text', { destination: 'files', state: { scope: 'sources' } }, {
+      count: documents || null,
+      empty: documents === 0,
+    }),
+    heading('files:working', 'Working papers', 'aw-icon aw-icon-folder-tree', { destination: 'files', state: { scope: 'working' } }, {
+      count: otherFiles || null,
+      empty: otherFiles === 0,
+      awaiting: filesAwaiting,
+    }),
+    ...unplaced,
+  ]
+
   const sources: RailSection = {
     id: 'sources',
     label: 'Sources',
@@ -201,7 +214,7 @@ export function buildRail(tree: FileTree | null, reviewCount: number | null): Ra
         create: 'files',
         multi: true,
         awaiting: filesAwaiting,
-        children: unplaced.length ? unplaced : undefined,
+        children: fileChildren,
       }),
       heading('data', 'Data', 'aw-icon aw-icon-database', { destination: 'data' }, {
         count: tables,

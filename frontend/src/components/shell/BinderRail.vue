@@ -134,7 +134,7 @@ if (!props.sections) {
 }
 
 /** Open by default: the lists a person scans. Closed: the interim page splits. */
-const expanded = ref(new Set<string>(['criteria', 'rcm', 'registers', 'analysis', 'testing']))
+const expanded = ref(new Set<string>(['files', 'criteria', 'rcm', 'registers', 'analysis', 'testing']))
 watch(activePath, path => {
   // The path to the page in view is always open.
   const next = new Set(expanded.value)

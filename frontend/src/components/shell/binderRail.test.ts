@@ -114,9 +114,14 @@ describe('binder rail', () => {
       const entry = find(rail, id)
       expect(entry.empty, id).toBe(true)
       expect(entry.create, id).toBeTruthy()
-      if (id === 'files') expect(entry.link).toEqual({ destination: 'files' })
-      else expect(entry.link, id).toEqual({ destination: 'start', state: { heading: entry.create } })
-      expect(entry.children, id).toBeUndefined()
+      if (id === 'files') {
+        expect(entry.link).toEqual({ destination: 'files' })
+        expect(entry.children?.map(child => child.label)).toEqual(['Sources', 'Working papers'])
+        expect(entry.children?.every(child => child.empty)).toBe(true)
+      } else {
+        expect(entry.link, id).toEqual({ destination: 'start', state: { heading: entry.create } })
+        expect(entry.children, id).toBeUndefined()
+      }
     }
     expect(find(rail, 'review').count).toBeNull()
   })
@@ -141,6 +146,10 @@ describe('binder rail', () => {
       awaiting: true,
       link: { destination: 'files' },
     })
+    expect(find(rail, 'files').children).toMatchObject([
+      { id: 'files:sources', label: 'Sources', count: 2, empty: false, link: { destination: 'files', state: { scope: 'sources' } } },
+      { id: 'files:working', label: 'Working papers', count: 2, empty: false, awaiting: true, link: { destination: 'files', state: { scope: 'working' } } },
+    ])
     expect(railEntries(rail).find(entry => entry.id === 'documents')).toBeUndefined()
     expect(railEntries(rail).find(entry => entry.id === 'other')).toBeUndefined()
     expect(find(rail, 'data').count).toBe(1)
@@ -160,7 +169,7 @@ describe('binder rail', () => {
     const tree: FileTree = { count: 1, folders: [folder('planning', [node('timeline.T1', 'timeline', 'Investigation timeline')])] }
     const files = find(buildRail(tree, 0), 'files')
     expect(files.empty).toBe(false)
-    expect(files.children?.map(entry => entry.label)).toEqual(['Investigation timeline'])
+    expect(files.children?.map(entry => entry.label)).toEqual(['Sources', 'Working papers', 'Investigation timeline'])
   })
 
   it('flattens a single matrix directly under Criteria and prefers item_count', () => {
@@ -194,6 +203,16 @@ describe('binder rail', () => {
     expect(binderBreadcrumbs(rail, ['files'], routeFor)).toEqual([
       { label: 'Sources' },
       { label: 'Files' },
+    ])
+    expect(binderBreadcrumbs(rail, ['files', 'files:sources'], routeFor)).toEqual([
+      { label: 'Sources' },
+      { label: 'Files', to: { path: '/files', query: {} } },
+      { label: 'Sources' },
+    ])
+    expect(binderBreadcrumbs(rail, ['files', 'files:working'], routeFor)).toEqual([
+      { label: 'Sources' },
+      { label: 'Files', to: { path: '/files', query: {} } },
+      { label: 'Working papers' },
     ])
     expect(binderBreadcrumbs(rail, ['criteria', 'registers', 'requirement_register.R1'], routeFor)).toEqual([
       { label: 'Workpapers' },
