@@ -253,7 +253,15 @@ function messageTime(value: string) {
       <p v-for="item in turn.receipts" :key="item.id" class="receipt">
         <i class="aw-icon aw-icon-check" aria-hidden="true" /> {{ receiptLine(item) }}
       </p>
-      <AgentMilestoneCard v-for="item in turn.milestones" :key="item.id" :milestone="item.milestone" />
+      <div v-if="turn.milestones.length > 1" class="milestone-stack">
+        <AgentMilestoneCard
+          v-for="item in turn.milestones"
+          :key="item.id"
+          :milestone="item.milestone"
+          collapsible
+        />
+      </div>
+      <AgentMilestoneCard v-else-if="turn.milestones.length === 1" :milestone="turn.milestones[0].milestone" />
       <template v-for="item in turn.attention" :key="item.id">
         <AgentInteractionCard v-if="item.type === 'interaction'" :interaction="item.interaction" :busy="actionBusy ?? false" :workspaceId="workspaceId" :runId="item.run_id" @respond="emit('respond', item.run_id, item.interaction, $event)" @feedback="emit('feedback', $event)" />
         <AgentApprovalCard v-else :workspaceId="workspaceId" :approval="item.approval" :busy="actionBusy ?? false" :runId="item.run_id" @decide="emit('decide', item.run_id, item.approval, $event)" @feedback="emit('feedback', $event)" />
@@ -327,6 +335,7 @@ function messageTime(value: string) {
 .quiet-line { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); line-height: 1.5; }
 /* One turn: the message and everything it brought about. */
 .turn { display: flex; flex-direction: column; gap: .65rem; }
+.milestone-stack { display: flex; flex-direction: column; gap: .35rem; width: 100%; }
 /* A decision already made, at the size of the fact. */
 .receipt { display: flex; gap: .35rem; align-items: baseline; margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .receipt i { color: var(--aw-ok); font-size: var(--aw-text-2xs); }

@@ -1,13 +1,20 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { useWorkspaceNav, type WorkspaceDestination } from '../../composables/useWorkspaceNavigation'
 import type { AgentMilestone } from '../../types'
 import MarkdownView from '../MarkdownView.vue'
+import { humanizeError } from './planSteps'
 
-const props = defineProps<{ milestone: AgentMilestone }>()
+const props = defineProps<{
+  milestone: AgentMilestone
+  /** Starts collapsed to a compact one-line row with links when a turn emits several milestones. */
+  collapsible?: boolean
+}>()
 const nav = useWorkspaceNav()
+const expanded = ref(false)
+const open = computed(() => !props.collapsible || expanded.value)
 
 function display(value: string | number | boolean | null) {
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
@@ -76,12 +83,34 @@ const links = computed(() => {
 </script>
 
 <template>
-  <article class="milestone" :data-status="props.milestone.status">
-    <span class="icon">
+  <article class="milestone" :class="{ compact: collapsible && !open, collapsible }" :data-status="props.milestone.status">
+    <div v-if="collapsible" class="compact-row">
+      <button type="button" class="compact-toggle" :aria-expanded="open" @click="expanded = !expanded">
+        <span class="icon">
+          <i :class="props.milestone.status === 'completed' ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-circle-alert'" />
+        </span>
+        <strong class="compact-headline">{{ props.milestone.headline }}</strong>
+        <i class="aw-icon compact-chevron" :class="open ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
+      </button>
+      <nav v-if="!open && links.length" class="artifact-links compact-links" aria-label="Related work products">
+        <RouterLink
+          v-for="link in links"
+          :key="link.destination"
+          :to="nav.to(link.destination, link.state)"
+          class="artifact-link"
+          :aria-label="link.label"
+        >
+          <i :class="link.icon" aria-hidden="true" />
+          <span>{{ link.label }}</span>
+          <i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
+        </RouterLink>
+      </nav>
+    </div>
+    <span v-else class="icon">
       <i :class="props.milestone.status === 'completed' ? 'aw-icon aw-icon-check' : 'aw-icon aw-icon-circle-alert'" />
     </span>
-    <div class="body">
-      <strong>{{ props.milestone.headline }}</strong>
+    <div v-if="open" class="body" :class="{ 'body--nested': collapsible }">
+      <strong v-if="!collapsible">{{ props.milestone.headline }}</strong>
       <!-- Summaries and details are written in Markdown (a document's name in
            bold, a ref in code): drawn as text they showed their asterisks. -->
       <MarkdownView class="summary" :markdown="props.milestone.summary" linkRefs />
@@ -94,7 +123,7 @@ const links = computed(() => {
       <ul v-if="props.milestone.highlights.length" class="highlights">
         <li v-for="item in props.milestone.highlights" :key="`${item.label}:${item.detail}`" :data-severity="item.severity">
           <i :class="item.severity === 'error' ? 'aw-icon aw-icon-circle-x' : 'aw-icon aw-icon-triangle-alert'" />
-          <span><b>{{ item.label }}</b><MarkdownView class="detail" :markdown="item.detail" linkRefs /></span>
+          <span><b>{{ item.label }}</b><MarkdownView class="detail" :markdown="humanizeError(item.detail)" linkRefs /></span>
         </li>
       </ul>
       <nav v-if="links.length" class="artifact-links" aria-label="Related work products">
@@ -121,6 +150,14 @@ const links = computed(() => {
    highlights smallest of all — so the most valuable text on the screen was
    the hardest to read. The scale below runs the other way. */
 .milestone{display:grid;grid-template-columns:2rem minmax(0,1fr);gap:.7rem;align-self:flex-start;width:min(92%,42rem);padding:.9rem 1rem;border:1px solid var(--aw-border);border-radius:var(--aw-radius-surface);background:var(--aw-panel);box-shadow:var(--aw-shadow-sm)}
+.milestone.collapsible{grid-template-columns:minmax(0,1fr);gap:0;padding:0;border-radius:var(--aw-radius-control);box-shadow:none}
+.compact-row{display:flex;align-items:center;gap:.45rem;min-width:0;padding:.45rem .65rem}
+.compact-toggle{display:flex;align-items:center;gap:.5rem;flex:1;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.compact-toggle .icon{width:1.45rem;height:1.45rem;flex:0 0 auto;font-size:var(--aw-text-xs)}
+.compact-headline{flex:1;min-width:0;font-size:var(--aw-text-sm);font-weight:600;color:var(--aw-ink-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.compact-chevron{flex:0 0 auto;color:var(--aw-muted);font-size:var(--aw-text-2xs)}
+.compact-links{margin-top:0;flex:0 0 auto}
+.body--nested{padding:.65rem .75rem .75rem 2.6rem;border-top:1px solid var(--aw-raised)}
 .icon{display:grid;place-items:center;width:2rem;height:2rem;border-radius:var(--aw-radius-control);background:var(--aw-teal-soft);color:var(--aw-teal);font-size:var(--aw-text-sm)}
 .milestone[data-status='completed_with_issues'] .icon,.milestone[data-status='needs_review'] .icon{background:var(--aw-warn-soft);color:var(--aw-warn)}
 .body{display:grid;gap:.4rem;min-width:0}
@@ -140,6 +177,8 @@ const links = computed(() => {
 
 @container thread (min-width: 44rem) {
   .milestone { width: 100%; padding: 1rem 1.25rem; }
+  .milestone.collapsible { padding: 0; }
+  .compact-row { padding: .5rem .75rem; }
   .metrics div { font-size: var(--aw-text-sm); }
 }
 </style>

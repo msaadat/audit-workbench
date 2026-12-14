@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 
 import type { ExecutionPlan, ExecutionStep, ExecutionStepStatus, ExecutionStepUnit, WorkflowUnitStatus } from '../../types'
 import { capabilityClause } from './capabilityLabels'
+import { groupStageUnits, humanizeError, statusLabel } from './planSteps'
 import { plural, verb } from '../../format'
 
 /**
@@ -89,11 +90,13 @@ const rows = computed(() => steps.value.map(step => {
   const state = STATE_BY_STATUS[step.status] ?? 'queued'
   const waitingOn = step.waiting_on ?? []
   const expandable = Boolean(units.length || (isGraph.value && state === 'queued'))
+  const grouped = groupStageUnits(units)
   return {
     id: step.id,
     title: step.title,
     state,
     units,
+    grouped,
     expandable,
     count: step.detail ?? '',
     attention,
@@ -107,20 +110,37 @@ const rows = computed(() => steps.value.map(step => {
 
 type SpineRow = (typeof rows.value)[number]
 
-// The stage in flight and anything holding a person up open themselves; a stage
-// the reader opened or closed by hand keeps that choice regardless of what the
-// run does next, so a fast-moving run cannot collapse something being read.
+// Only the stage currently in flight opens by default; settled stages (even
+// with blocked or failed items) stay collapsed to their one-line summary until
+// clicked, so a finished multi-stage run never dumps dozens of unit cards into
+// the chat thread.
 const overrides = ref<Record<string, boolean>>({})
+const expandedGroups = ref<Record<string, boolean>>({})
 // Stage ids are capability names, so they repeat across runs; carrying an
 // override into a different run would open a stage nobody opened.
-watch(() => props.resetKey, () => { overrides.value = {} })
+watch(() => props.resetKey, () => {
+  overrides.value = {}
+  expandedGroups.value = {}
+})
 function isOpen(row: SpineRow) {
   if (!row.expandable) return false
-  return overrides.value[row.id] ?? (row.state === 'running' || row.attention > 0)
+  return overrides.value[row.id] ?? (row.state === 'running')
 }
 function toggle(row: SpineRow) {
   if (!row.expandable) return
   overrides.value = { ...overrides.value, [row.id]: !isOpen(row) }
+}
+function isGroupOpen(rowId: string, groupKey: string) {
+  return Boolean(expandedGroups.value[`${rowId}::${groupKey}`])
+}
+function toggleGroup(rowId: string, groupKey: string) {
+  const id = `${rowId}::${groupKey}`
+  expandedGroups.value = { ...expandedGroups.value, [id]: !expandedGroups.value[id] }
+}
+function settledSummary(units: ExecutionStepUnit[]) {
+  const counts = new Map<WorkflowUnitStatus, number>()
+  for (const unit of units) counts.set(unit.status, (counts.get(unit.status) ?? 0) + 1)
+  return [...counts.entries()].map(([status, n]) => `${n} ${statusLabel(status)}`).join(' · ')
 }
 
 </script>
@@ -143,17 +163,59 @@ function toggle(row: SpineRow) {
         <p v-if="row.waitingOn" class="detail">Waiting on {{ row.waitingOn }}.</p>
         <p v-else-if="row.reason" class="detail">{{ row.reason }}</p>
 
-        <!-- The stage-by-stage detail the transcript used to unfold: every unit,
-             its status, its attempts and the error it stopped on. -->
+        <!-- Stage detail: identical failures/blocks are grouped into one compact
+             row with an inline expand toggle, and settled items collapse cleanly. -->
         <div v-if="isOpen(row)" class="units">
-          <div v-for="unit in row.units" :key="unit.id" class="unit" :class="unit.status">
+          <template v-for="group in row.grouped.groups" :key="group.key">
+            <div v-if="group.units.length === 1" class="unit" :class="group.status">
+              <i :class="UNIT_ICONS[group.status] ?? 'aw-icon aw-icon-circle'" aria-hidden="true" />
+              <span>
+                <b>{{ group.units[0].title }}</b>
+                <small>{{ statusLabel(group.status) }}<template v-if="group.units[0].attempts && group.units[0].attempts > 1"> · attempt {{ group.units[0].attempts }}</template></small>
+                <small v-if="group.error" class="error">{{ group.error }}</small>
+              </span>
+            </div>
+            <div v-else class="unit-group" :class="group.status">
+              <div class="unit-group__head">
+                <i :class="UNIT_ICONS[group.status] ?? 'aw-icon aw-icon-circle'" aria-hidden="true" />
+                <span class="unit-group__copy">
+                  <b>{{ plural(group.units.length, 'item') }} · {{ statusLabel(group.status) }}</b>
+                  <small v-if="group.error" class="error">{{ group.error }}</small>
+                </span>
+                <button type="button" class="unit-group__toggle" @click="toggleGroup(row.id, group.key)">
+                  {{ isGroupOpen(row.id, group.key) ? 'Hide' : `Show ${group.units.length}` }}
+                </button>
+              </div>
+              <ul v-if="isGroupOpen(row.id, group.key)" class="unit-group__list">
+                <li v-for="unit in group.units" :key="unit.id">{{ unit.title }}</li>
+              </ul>
+            </div>
+          </template>
+
+          <div v-for="unit in row.grouped.visibleSettled" :key="unit.id" class="unit" :class="unit.status">
             <i :class="UNIT_ICONS[unit.status] ?? 'aw-icon aw-icon-circle'" aria-hidden="true" />
             <span>
               <b>{{ unit.title }}</b>
-              <small>{{ unit.status.replaceAll('_', ' ') }}<template v-if="unit.attempts && unit.attempts > 1"> · attempt {{ unit.attempts }}</template></small>
-              <small v-if="unit.error" class="error">{{ unit.error }}</small>
+              <small>{{ statusLabel(unit.status) }}<template v-if="unit.attempts && unit.attempts > 1"> · attempt {{ unit.attempts }}</template></small>
+              <small v-if="unit.error" class="error">{{ humanizeError(unit.error) }}</small>
             </span>
           </div>
+
+          <div v-if="row.grouped.collapsedSettled.length" class="unit-group settled">
+            <div class="unit-group__head">
+              <i class="aw-icon aw-icon-circle-check" aria-hidden="true" />
+              <span class="unit-group__copy">
+                <b>{{ settledSummary(row.grouped.collapsedSettled) }}</b>
+              </span>
+              <button type="button" class="unit-group__toggle" @click="toggleGroup(row.id, '__settled')">
+                {{ isGroupOpen(row.id, '__settled') ? 'Hide' : 'Show' }}
+              </button>
+            </div>
+            <ul v-if="isGroupOpen(row.id, '__settled')" class="unit-group__list">
+              <li v-for="unit in row.grouped.collapsedSettled" :key="unit.id">{{ unit.title }}</li>
+            </ul>
+          </div>
+
           <p v-if="!row.units.length && isGraph && row.state === 'queued'" class="unit-note">Waiting on prerequisites.</p>
           <p v-if="row.elapsed" class="unit-meta">
             <span>{{ row.elapsed }}</span>
@@ -259,6 +321,56 @@ function toggle(row: SpineRow) {
 .unit b { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
 .unit small { color: var(--aw-muted); font-size: var(--aw-text-2xs); line-height: 1.3; }
 .unit small.error { color: var(--aw-danger); overflow-wrap: anywhere; }
+.unit.blocked small.error, .unit-group.blocked small.error { color: var(--aw-warn-ink); }
+.unit-group {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.3rem 0.4rem;
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-panel);
+}
+.unit-group__head {
+  display: grid;
+  grid-template-columns: 0.85rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.35rem;
+}
+.unit-group__head > i {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 0.884rem;
+  color: var(--aw-muted-strong);
+  font-size: var(--aw-text-2xs);
+}
+.unit-group.settled .unit-group__head > i { color: var(--aw-ok); }
+.unit-group.failed .unit-group__head > i, .unit-group.conflict .unit-group__head > i { color: var(--aw-danger); }
+.unit-group.blocked .unit-group__head > i, .unit-group.awaiting_input .unit-group__head > i, .unit-group.awaiting_confirmation .unit-group__head > i { color: var(--aw-warn); }
+.unit-group__copy { display: grid; min-width: 0; gap: 0.05rem; }
+.unit-group__copy b { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 500; line-height: 1.3; }
+.unit-group__copy small.error { color: var(--aw-danger); font-size: var(--aw-text-2xs); line-height: 1.3; overflow-wrap: anywhere; }
+.unit-group__toggle {
+  padding: 0.05rem 0.35rem;
+  border: 0;
+  border-radius: var(--aw-radius-control);
+  background: transparent;
+  color: var(--aw-teal);
+  font: inherit;
+  font-size: var(--aw-text-2xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.unit-group__toggle:hover { background: var(--aw-teal-soft); }
+.unit-group__list {
+  margin: 0;
+  padding: 0.15rem 0 0.1rem 1.25rem;
+  display: grid;
+  gap: 0.15rem;
+  color: var(--aw-muted);
+  font-size: var(--aw-text-2xs);
+  line-height: 1.35;
+}
 .unit-note { margin: 0.1rem 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); }
 .unit-meta {
   display: flex;

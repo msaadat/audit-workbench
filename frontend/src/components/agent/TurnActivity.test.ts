@@ -214,5 +214,19 @@ describe('TurnActivity polish', () => {
     expect(fetchRun).toHaveBeenCalledTimes(1)
     expect(fetchRun.mock.calls[0][0]).toBe('R1')
     expect(wrapper.text()).toContain('Review policy')
+    // A settled primary run already represented by PlanSteps does not repeat ChatRunCard.
+    expect(wrapper.find('.run-card').exists()).toBe(false)
+  })
+
+  it('folds a finished run with pending_attention instead of leaving a wall of stages open', () => {
+    const failedRun = makeRun({
+      status: 'completed_with_failures',
+      status_label: 'Done, with parts unfinished',
+      pending_attention: true,
+    })
+    const wrapper = mountActivity(makeTurn({ runs: [failedRun] }))
+    expect(wrapper.find('.bar').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.body').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Retry the run"]').exists()).toBe(true)
   })
 })

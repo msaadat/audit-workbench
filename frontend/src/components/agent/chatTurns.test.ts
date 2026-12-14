@@ -5,6 +5,7 @@ import { answerSegments } from './chatAnswer'
 import { groupTurns, receiptLine } from './chatTurns'
 import type { TranscriptItem } from './chatTurns'
 import PlanSteps from './PlanSteps.vue'
+import { groupStageUnits, humanizeError } from './planSteps'
 import { linkRefsInHtml, refTarget } from './refLinks'
 import { isReplyTurn } from './replyTurn'
 
@@ -123,5 +124,62 @@ describe('plan visibility and empty agent steps', () => {
     expect(wrapper.text()).toContain('Research SBP policy')
     expect(wrapper.text()).not.toContain('Waiting on prerequisites')
     expect(wrapper.find('.units').exists()).toBe(false)
+  })
+
+  it('humanizes snake_case error codes and groups repeated identical unit outcomes', async () => {
+    expect(humanizeError('document_test_awaits_evidence')).toBe('Waiting on supporting evidence')
+    expect(humanizeError('custom_internal_code')).toBe('Custom internal code')
+    expect(humanizeError('Plain sentence.')).toBe('Plain sentence.')
+
+    const grouped = groupStageUnits([
+      { id: 'u1', title: 'Test 1', status: 'blocked', error: 'document_test_awaits_evidence' },
+      { id: 'u2', title: 'Test 2', status: 'blocked', error: 'document_test_awaits_evidence' },
+      { id: 'u3', title: 'Draft 1', status: 'succeeded', error: null },
+    ])
+    expect(grouped.groups).toHaveLength(1)
+    expect(grouped.groups[0].error).toBe('Waiting on supporting evidence')
+    expect(grouped.groups[0].units).toHaveLength(2)
+    expect(grouped.collapsedSettled).toHaveLength(1)
+
+    // Settled stages with blocked/failed units stay collapsed until clicked,
+    // then render one grouped row instead of repeating every identical unit.
+    const wrapper = mount(PlanSteps, {
+      props: {
+        plan: {
+          source: 'graph',
+          summary: 'Draft findings',
+          reused: [],
+          reused_summary: '',
+          steps: [
+            {
+              id: 'execution',
+              title: 'Fieldwork execution',
+              status: 'blocked',
+              detail: '9',
+              reason: '9 execution artifacts are blocked on evidence',
+              started_at: '2026-12-14T11:15:00Z',
+              duration_ms: 15000,
+              artifacts: [],
+              units: [
+                { id: 'dt1', title: 'Run doc test A', status: 'blocked', error: 'document_test_awaits_evidence' },
+                { id: 'dt2', title: 'Run doc test B', status: 'blocked', error: 'document_test_awaits_evidence' },
+                { id: 'dt3', title: 'Run doc test C', status: 'blocked', error: 'document_test_awaits_evidence' },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    expect(wrapper.find('.units').exists()).toBe(false)
+
+    await wrapper.get('.row-head').trigger('click')
+    expect(wrapper.findAll('.unit-group')).toHaveLength(1)
+    expect(wrapper.text()).toContain('3 items · blocked')
+    expect(wrapper.text()).toContain('Waiting on supporting evidence')
+    expect(wrapper.text()).not.toContain('document_test_awaits_evidence')
+    expect(wrapper.find('.unit-group__list').exists()).toBe(false)
+
+    await wrapper.get('.unit-group__toggle').trigger('click')
+    expect(wrapper.findAll('.unit-group__list li')).toHaveLength(3)
   })
 })

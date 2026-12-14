@@ -43,10 +43,21 @@ const active = computed(() => props.turn.runs.some(run => !TERMINAL_STATUSES.inc
 const failed = computed(() => props.turn.runs.some(run => ['failed', 'completed_with_failures'].includes(run.status)))
 const attention = computed(() => props.turn.runs.some(run => run.pending_attention))
 
-// Open while it works; one line once it settles, unless the reader opened it.
+// Open only while the run is active; once a run reaches a terminal status,
+// fold to one summary line unless the reader opens it. Pending approvals and
+// questions render outside TurnActivity (`turn.attention`), so folding settled
+// runs never hides a decision owed by the auditor.
 const opened = ref<boolean | null>(null)
 watch(active, value => { if (!value) opened.value = null })
-const open = computed(() => opened.value ?? (active.value || attention.value))
+const open = computed(() => opened.value ?? active.value)
+
+function shouldRenderRunCard(run: AssistantRunProjection) {
+  if (run.run_id !== primary.value?.run_id) return true
+  if (run.foreign || run.queued_command || active.value) return true
+  if (stepCount.value === 0 || !barOwnsControls.value) return true
+  if (run.tool_trace?.length) return true
+  return (run.blockers ?? []).some(item => item.severity !== 'review')
+}
 
 // Quick controls for the primary run live directly on the TurnActivity bar so
 // Pause, Stop, Continue, and Retry stay one click away even when folded.
@@ -307,7 +318,7 @@ const icon = computed(() => workingNow.value
       <PlanSteps v-if="stepCount" :plan="plan" :resetKey="primary?.run_id" />
       <p v-if="plan?.reused_summary" class="quiet"><i class="aw-icon aw-icon-history" /> {{ plan.reused_summary }}.</p>
 
-      <div v-for="run in turn.runs" :key="run.id" :class="{ 'loop-child': childIds.has(run.run_id) }">
+      <div v-for="run in turn.runs.filter(shouldRenderRunCard)" :key="run.id" :class="{ 'loop-child': childIds.has(run.run_id) }">
         <ChatRunCard
           :workspaceId="workspaceId"
           :projection="run"
