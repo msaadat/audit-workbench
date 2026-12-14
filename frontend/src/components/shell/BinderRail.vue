@@ -271,7 +271,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
 }
 .rail__collapse:hover,
 .rail__icon:hover { background: var(--aw-raised); color: var(--aw-ink-strong); }
-.rail__icon--active, .rail__icon--active:hover { background: var(--aw-teal-soft); color: var(--aw-teal); box-shadow: inset 3px 0 var(--aw-teal); }
+.rail__icon--active, .rail__icon--active:hover { background: var(--aw-teal-soft); color: var(--aw-teal); }
 .rail :where(a, button):focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
 
 .rail__body {

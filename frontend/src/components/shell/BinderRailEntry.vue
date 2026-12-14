@@ -110,7 +110,7 @@ const active = computed(() => props.activeId === props.entry.id)
 }
 .rail-entry__row:hover { background: var(--aw-raised); }
 .rail-entry__row--active,
-.rail-entry__row--active:hover { background: var(--aw-teal-soft); box-shadow: inset 3px 0 var(--aw-teal); }
+.rail-entry__row--active:hover { background: var(--aw-teal-soft); }
 
 .rail-entry__toggle {
   display: inline-grid;
