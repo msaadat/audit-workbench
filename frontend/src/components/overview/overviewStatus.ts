@@ -35,17 +35,52 @@ export interface OverviewRowPayload {
   children?: OverviewRowPayload[]
 }
 
+export interface OverviewReviewItem {
+  kind: string
+  act: string
+  id: string
+  title: string
+  count?: number
+  state: string
+}
+
 export interface OverviewPayload {
   name: string
   entity: string
   period: string
   needs_a_person: {
     count: number
-    items: Array<{ kind: string; act: string; id: string; title: string; state: string }>
+    items: OverviewReviewItem[]
   }
   sections: Array<{ id: 'sources' | 'workpapers'; label: string; rows: OverviewRowPayload[] }>
   next: string | null
   fork: boolean
+}
+
+/** Destination page for a consolidated review group on Overview. */
+export function reviewGroupLink(item: OverviewReviewItem): RailLink {
+  const count = item.count ?? 1
+  switch (item.kind) {
+    case 'finding':
+      return { destination: 'findings', state: {} }
+    case 'rcm_matrix':
+      return {
+        destination: 'rcm',
+        state: count === 1 && item.id && item.id !== 'default' ? { matrix: item.id } : {},
+      }
+    case 'rcm':
+      return { destination: 'rcm', state: {} }
+    case 'cycle_ruleset':
+      return { destination: 'cycle', state: {} }
+    case 'document_analysis':
+      return { destination: 'documents', state: {} }
+    case 'file':
+      return { destination: 'files', state: count === 1 && item.id ? { file: item.id } : {} }
+    case 'skill':
+      return { destination: 'skills', state: count === 1 && item.id ? { skill: item.id } : {} }
+    default:
+      return { destination: 'review', state: item.kind ? { kind: item.kind } : {} }
+  }
 }
 
 export interface OverviewRow extends Omit<OverviewRowPayload, 'children'> {

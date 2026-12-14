@@ -39,9 +39,6 @@ from . import (
 )
 from .workspaces import Workspace
 
-#: The review queue's items shown on Overview; the rest are one click away.
-NEEDS_A_PERSON = 4
-
 #: ``criteria`` result states, in the order a bar draws them.
 BAR_ORDER = ("met", "partly_met", "not_met", "no_control", "not_applicable", "no_conclusion")
 
@@ -76,18 +73,26 @@ def _unread_documents(readiness: dict[str, dict]) -> int:
 
 
 def _needs_a_person(workspace: Workspace) -> dict:
-    """The review queue's first few items, records that moved first."""
+    """The review queue consolidated by act, with changed groups first."""
     try:
         queue = sign_off.queue(workspace)
     except Exception:
         return {"count": 0, "items": []}
-    items = [
-        {"kind": group["kind"], "act": group["act"], "id": item["id"], "title": item["title"], "state": item["state"]}
-        for group in queue["groups"]
-        for item in group["items"]
-    ]
+    items = []
+    for group in queue["groups"]:
+        group_items = group["items"]
+        has_changed = any(item["state"] == "changed_since" for item in group_items)
+        single = group_items[0] if len(group_items) == 1 else None
+        items.append({
+            "kind": group["kind"],
+            "act": group["act"],
+            "id": single["id"] if single else group["kind"],
+            "title": single["title"] if single else group["label"],
+            "count": group["count"],
+            "state": "changed_since" if has_changed else "open",
+        })
     items.sort(key=lambda item: sign_off.AWAITING.index(item["state"]))
-    return {"count": queue["count"], "items": items[:NEEDS_A_PERSON]}
+    return {"count": queue["count"], "items": items}
 
 
 def _bar(items: list[criteria.Item]) -> dict[str, int]:

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { FileFolder, FileNode, FileTree } from '../files/fileTree'
 import { buildRail } from '../shell/binderRail'
-import { barSegments, nextRow, overviewSections, strip, suggestions } from './overviewStatus'
+import { barSegments, nextRow, overviewSections, reviewGroupLink, strip, suggestions } from './overviewStatus'
 import type { OverviewPayload, OverviewRowPayload } from './overviewStatus'
 
 function node(id: string, kind: string, title: string, extra: Partial<FileNode> = {}): FileNode {
@@ -132,5 +132,22 @@ describe('strip', () => {
     expect(strip(data, overviewSections(data, rail), { status: 'running' }))
       .toEqual(['Testing next', '4 need a person', 'Running'])
     expect(strip(data, overviewSections(data, rail), { status: 'awaiting_approval' }).at(-1)).toBe('Run waiting for you')
+  })
+})
+
+describe('reviewGroupLink', () => {
+  it('routes consolidated review groups straight to their work product page', () => {
+    expect(reviewGroupLink({ kind: 'finding', act: 'confirmed', id: 'finding', title: 'Confirmed for reporting', count: 29, state: 'open' }))
+      .toEqual({ destination: 'findings', state: {} })
+    expect(reviewGroupLink({ kind: 'file', act: 'signed_off', id: 'FILE-1', title: 'Notes', count: 1, state: 'open' }))
+      .toEqual({ destination: 'files', state: { file: 'FILE-1' } })
+    expect(reviewGroupLink({ kind: 'file', act: 'signed_off', id: 'file', title: 'Signed off', count: 3, state: 'open' }))
+      .toEqual({ destination: 'files', state: {} })
+    expect(reviewGroupLink({ kind: 'rcm_matrix', act: 'reviewed', id: 'default', title: 'Risk and control matrix', count: 1, state: 'open' }))
+      .toEqual({ destination: 'rcm', state: {} })
+    expect(reviewGroupLink({ kind: 'cycle_ruleset', act: 'approved', id: 'R1', title: 'Ruleset', count: 1, state: 'open' }))
+      .toEqual({ destination: 'cycle', state: {} })
+    expect(reviewGroupLink({ kind: 'skill', act: 'accepted', id: 'row-count', title: 'Row count', count: 1, state: 'open' }))
+      .toEqual({ destination: 'skills', state: { skill: 'row-count' } })
   })
 })

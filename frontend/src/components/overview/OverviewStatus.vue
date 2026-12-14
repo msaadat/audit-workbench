@@ -9,9 +9,11 @@ import { workspaceRoute } from '../../composables/useWorkspaceNavigation'
 import { createOptions } from '../shell/binderCreate'
 import type { CreatableHeading } from '../shell/binderCreate'
 import type { RailLink } from '../shell/binderRail'
+import { GROUP_TITLE } from '../review/reviewQueue'
+import type { QueueKind } from '../review/reviewQueue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
-import { barSegments } from './overviewStatus'
-import type { OverviewPayload, OverviewRow, OverviewSection } from './overviewStatus'
+import { barSegments, reviewGroupLink } from './overviewStatus'
+import type { OverviewPayload, OverviewReviewItem, OverviewRow, OverviewSection } from './overviewStatus'
 
 /**
  * Where the engagement stands (docs/ui-redesign.md §5): a compact, scannable
@@ -49,6 +51,17 @@ const ACT_VERB: Record<string, string> = {
   approved: 'Approve',
   signed_off: 'Sign off',
   accepted: 'Accept',
+}
+
+function reviewGroupTitle(item: OverviewReviewItem): string {
+  return GROUP_TITLE[item.kind as QueueKind] ?? item.title
+}
+
+function reviewGroupSubtitle(item: OverviewReviewItem): string {
+  if ((item.count ?? 1) !== 1) return ''
+  const groupTitle = reviewGroupTitle(item)
+  if (!item.title || item.title.toLowerCase() === groupTitle.toLowerCase()) return ''
+  return item.title
 }
 
 const metaParts = computed(() => [props.payload.entity, props.payload.period].filter(Boolean))
@@ -192,8 +205,12 @@ function rowText(row: OverviewRow): string {
       </div>
       <ul class="callout-rows">
         <li v-for="item in queue.items" :key="`${item.kind}:${item.id}`">
-          <RouterLink class="callout-row" :to="to({ destination: 'review', state: { kind: item.kind } })">
-            <span class="callout-row__title" :title="item.title">{{ item.title }}</span>
+          <RouterLink class="callout-row" :to="to(reviewGroupLink(item))">
+            <span class="callout-row__title" :title="reviewGroupSubtitle(item) || reviewGroupTitle(item)">
+              <span class="callout-row__name">{{ reviewGroupTitle(item) }}</span>
+              <span v-if="item.count" class="callout-row__count">{{ item.count }}</span>
+              <span v-if="reviewGroupSubtitle(item)" class="callout-row__sub">{{ reviewGroupSubtitle(item) }}</span>
+            </span>
             <span class="callout-row__meta">
               <strong v-if="item.state === 'changed_since'">Changed · </strong>{{ ACT_VERB[item.act] ?? item.act }}
             </span>
@@ -561,7 +578,39 @@ function rowText(row: OverviewRow): string {
   text-decoration: none;
 }
 .callout-row:hover { background: var(--aw-warn-soft); }
-.callout-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.callout-row__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  font-weight: 500;
+}
+.callout-row__name {
+  flex: none;
+  font-weight: 600;
+}
+.callout-row__count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel);
+  border: 1px solid var(--aw-warn-line);
+  color: var(--aw-warn-ink);
+  font-size: var(--aw-text-xs);
+  font-weight: 600;
+}
+.callout-row__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--aw-ink-soft);
+  font-size: var(--aw-text-xs);
+  font-weight: 400;
+}
 .callout-row__meta { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
 .callout-row__meta strong { color: var(--aw-warn-ink); font-weight: 600; }
 

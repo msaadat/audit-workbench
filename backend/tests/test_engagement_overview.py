@@ -148,3 +148,23 @@ def test_card_progress_derives_adaptive_segments_from_overview():
         ("Findings", "complete"),
         ("Report", "in_progress"),
     ]
+
+
+def test_overview_needs_a_person_groups_pending_items_by_kind():
+    from app import findings, free_files
+
+    ws = workspaces.create_workspace("Consolidated Review")
+    findings.add(ws, {"title": "First finding"})
+    findings.add(ws, {"title": "Second finding"})
+    findings.add(ws, {"title": "Third finding"})
+    note = free_files.add(ws, free_files.build(title="Notes", content="# Notes\n", content_type="markdown"))
+
+    payload = engagement_overview.overview(workspaces.load_workspace(ws.id))
+    needs = payload["needs_a_person"]
+    assert needs["count"] == 4
+    assert [(item["kind"], item["count"]) for item in needs["items"]] == [
+        ("finding", 3),
+        ("file", 1),
+    ]
+    assert needs["items"][1]["id"] == note["id"]
+    assert needs["items"][1]["title"] == "Notes"
