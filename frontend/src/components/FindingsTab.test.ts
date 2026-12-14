@@ -118,6 +118,45 @@ async function mountTab(items: AuditFinding[], extra: Partial<FindingsPayload> =
 }
 
 describe('FindingsTab', () => {
+  it('clears a search independently and resets filters from an empty register', async () => {
+    const wrapper = await mountTab([finding('F-1'), finding('F-2', { auditor_confirmed: false })])
+    const search = wrapper.get('input[aria-label="Search findings"]')
+    const rows = () => wrapper.findAll('.list-body .row')
+    await wrapper.findAll('.chip').find(chip => chip.text().includes('Unconfirmed'))!.trigger('click')
+    await search.setValue('absent')
+    expect(rows()).toHaveLength(0)
+    await wrapper.get('[aria-label="Clear search"]').trigger('click')
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].text()).toContain('F-2')
+    await search.setValue('absent')
+    await wrapper.get('.list-body .empty button').trigger('click')
+    expect(rows()).toHaveLength(2)
+    expect((search.element as HTMLInputElement).value).toBe('')
+  })
+
+  it('opens a new finding at the top and marks its register row as current', async () => {
+    const wrapper = await mountTab([finding('F-1'), finding('F-2')])
+    wrapper.get('.detail-body').element.scrollTop = 180
+    await wrapper.findAll('.list-body .row')[1].trigger('click')
+    expect(wrapper.get('.detail-body').element.scrollTop).toBe(0)
+    expect(wrapper.get('.row[aria-current="true"]').text()).toContain('F-2')
+  })
+
+  it('discards title and severity edits on cancel without moving the register row', async () => {
+    const wrapper = await mountTab([finding('F-1')])
+    const menu = wrapper.findAllComponents({ name: 'UiOverflowMenu' })
+      .find(node => node.props('tooltip') === 'Finding actions')!
+    const items = menu.props('items') as Array<{ label: string; command: () => void }>
+    items.find(item => item.label === 'Edit title and severity')!.command()
+    await flushPromises()
+    await wrapper.get('.head-edit input').setValue('Unsaved changes')
+    await wrapper.get('.head-edit .select-stub').trigger('click')
+    expect(wrapper.get('.group .severity').text()).toBe('High')
+    await wrapper.findAll('.head-edit button').find(btn => btn.text() === 'Cancel')!.trigger('click')
+    expect(wrapper.get('.detail-title').text()).toBe('Finding F-1')
+    expect(wrapper.get('.detail-meta .sev').text()).toBe('High')
+  })
+
   it('groups the list by severity and says what each finding still owes', async () => {
     const wrapper = await mountTab([
       finding('F-1', { severity: 'critical', rcm_refs: [], cause_pending: true }),

@@ -56,9 +56,17 @@ const redrafting = ref(false)
 const anchor = ref<EvidenceRef | null>(null)
 const anchorOpen = ref(false)
 const search = ref('')
+const listHead = ref<HTMLElement | null>(null)
 const statusFilter = ref<FindingsFilter[]>([])
+function clearSearch() {
+  search.value = ''
+  listHead.value?.querySelector('input')?.focus()
+}
 /** The finding header (title & severity) is read-first; editing opens on ask. */
-const editingHeader = ref(false)
+const editingHeader = ref<Pick<AuditFinding, 'title' | 'severity'> | null>(null)
+function editHeader() {
+  if (selected.value) editingHeader.value = { title: selected.value.title, severity: selected.value.severity }
+}
 /** The narrative is a document until somebody says otherwise. */
 const editingNarrative = ref(false)
 /** Management's own words are recorded, not drafted, so the box opens on ask. */
@@ -374,7 +382,7 @@ watch(() => route.query.finding, value => {
 watch(selectedId, id => {
   // A different finding is a different document; none of the editors stay open
   // across the change, or the next finding opens in a mode nobody chose.
-  editingHeader.value = false
+  editingHeader.value = null
   editingNarrative.value = false
   editingResponse.value = false
   if (id && route.query.finding !== id) void nav.replace('findings', { finding: id })
@@ -564,7 +572,7 @@ const menuItems = computed(() => [
 
 /** What is done to the one finding open, rather than to the register. */
 const detailMenu = computed(() => [
-  { label: 'Edit title and severity', icon: 'aw-icon aw-icon-pencil', command: () => { editingHeader.value = true } },
+  { label: 'Edit title and severity', icon: 'aw-icon aw-icon-pencil', command: editHeader },
   ...(selected.value?.auditor_confirmed && !absorbedInto.value
     ? [{ label: 'Withdraw confirmation', icon: 'aw-icon aw-icon-undo-2', command: () => void setConfirmed(false) }]
     : []),
@@ -580,7 +588,7 @@ function recordCause() { editingNarrative.value = true }
 
 // Each editor closes only once its edit is saved; a failed save keeps it open.
 async function doneEditingHeader() {
-  if (await save()) editingHeader.value = false
+  if (editingHeader.value && await save(editingHeader.value)) editingHeader.value = null
 }
 async function doneEditingNarrative() {
   if (await save()) editingNarrative.value = false
@@ -714,22 +722,8 @@ const staleSentence = computed(() => {
 
 <template>
   <div class="findings">
-    <!-- One title, one count sentence, at most one primary. What is
-         outstanding takes the primary slot when anything is. -->
     <header class="page-head">
       <h1>Findings</h1>
-      <UiReviewBar
-        inline
-        v-if="items.length"
-        :lanes="status.lanes"
-        :chips="FINDING_CHIPS"
-        :filters="status.filters"
-        allLabel="All findings"
-        :total="items.length"
-        :filter="statusFilter"
-        @filter="statusFilter = ($event as FindingsFilter[])"
-      />
-      <span v-else class="grow" />
       <Button v-if="items.length" label="New finding" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="addManual" />
       <Button
         label="Draft findings"
@@ -767,25 +761,41 @@ const staleSentence = computed(() => {
       <UiOverflowMenu :items="menuItems" tooltip="More findings actions" />
     </header>
 
+    <UiReviewBar
+      v-if="items.length"
+      :lanes="status.lanes"
+      :chips="FINDING_CHIPS"
+      :filters="status.filters"
+      allLabel="All findings"
+      :total="items.length"
+      :filter="statusFilter"
+      @filter="statusFilter = ($event as FindingsFilter[])"
+    />
 
     <div v-if="allItems.length" class="layout">
-      <section class="list-panel">
-        <div class="list-head">
+      <section class="list-panel" aria-label="Findings register">
+        <div ref="listHead" class="list-head">
           <IconField>
             <InputIcon class="aw-icon aw-icon-search" />
-            <InputText v-model="search" size="small" placeholder="Search findings" />
+            <InputText v-model="search" size="small" placeholder="Search findings"
+              aria-label="Search findings" @keydown.esc="clearSearch" />
+            <button v-if="search" type="button" class="clear-search" aria-label="Clear search" @click="clearSearch">
+              <i class="aw-icon aw-icon-x" aria-hidden="true" />
+            </button>
           </IconField>
           <button
             v-if="absorbed.length"
             type="button"
             class="absorbed-toggle"
+            :aria-pressed="showAbsorbed"
             @click="showAbsorbed = !showAbsorbed"
           >
             {{ showAbsorbed ? 'Hide absorbed findings' : `Show absorbed (${absorbed.length})` }}
           </button>
         </div>
         <div class="list-body">
-          <FindingsList :findings="filtered" :selectedId="selectedId" @select="selectedId = $event.id" />
+          <FindingsList :findings="filtered" :selectedId="selectedId" @select="selectedId = $event.id"
+            @reset="statusFilter = []; clearSearch()" />
         </div>
       </section>
 
@@ -798,17 +808,17 @@ const staleSentence = computed(() => {
         <header class="detail-head">
           <div class="detail-copy">
             <div v-if="editingHeader" class="head-edit">
-              <InputText v-model="selected.title" class="title-field" aria-label="Finding title" />
+              <InputText v-model="editingHeader.title" class="title-field" aria-label="Finding title" />
               <Select
-                v-model="selected.severity"
+                v-model="editingHeader.severity"
                 :options="SEVERITY_ORDER"
                 size="small"
                 class="severity-select"
-                :data-tone="selected.severity"
+                :data-tone="editingHeader.severity"
                 aria-label="Severity"
               />
               <Button label="Save" icon="aw-icon aw-icon-check" size="small" :loading="saving" @click="doneEditingHeader" />
-              <Button label="Cancel" size="small" text severity="secondary" @click="editingHeader = false" />
+              <Button label="Cancel" size="small" text severity="secondary" @click="editingHeader = null" />
             </div>
             <h2 v-else class="detail-title">
               {{ selected.title }}
@@ -892,7 +902,7 @@ const staleSentence = computed(() => {
           <button type="button" class="link" :disabled="reaffirming" @click="reaffirmEvidence">Re-affirm</button>
         </p>
 
-        <div class="detail-body">
+        <div :key="selected.id" class="detail-body">
           <section class="part" aria-label="Narrative">
             <div class="part-bar">
               <p class="part-label">Narrative</p>
@@ -901,7 +911,7 @@ const staleSentence = computed(() => {
                 type="button"
                 class="link quiet"
                 @click="editingNarrative = true"
-              >Edit</button>
+              ><i class="aw-icon aw-icon-pencil" aria-hidden="true" /> Edit</button>
               <button v-else type="button" class="link" :disabled="saving" @click="doneEditingNarrative">Done</button>
             </div>
             <div v-if="editingNarrative" class="narrative-editor">
@@ -923,6 +933,7 @@ const staleSentence = computed(() => {
             <div class="part-bar">
               <p class="part-label">Management response</p>
               <button v-if="!editingResponse" type="button" class="link quiet" @click="editingResponse = true">
+                <i class="aw-icon" :class="selected.management_response.trim() ? 'aw-icon-pencil' : 'aw-icon-plus'" aria-hidden="true" />
                 {{ selected.management_response.trim() ? 'Edit' : 'Add' }}
               </button>
               <button v-else type="button" class="link" :disabled="saving" @click="doneEditingResponse">Done</button>
@@ -933,6 +944,7 @@ const staleSentence = computed(() => {
               rows="4"
               autoResize
               class="response-editor"
+              aria-label="Management response"
               placeholder="Management response…"
             />
             <p v-else class="response" :class="{ none: !selected.management_response.trim() }">
@@ -1096,11 +1108,30 @@ const staleSentence = computed(() => {
 .findings { display: flex; flex-direction: column; gap: .75rem; min-width: 0; max-width: 100%; min-height: 0; height: 100%; }
 .grow { flex: 1; }
 
-.layout { display: grid; grid-template-columns: 18.75rem minmax(0, 1fr); gap: .875rem; flex: 1; min-height: 12rem; }
+.findings > .page-head { flex: none; gap: .5rem; justify-content: flex-end; }
+.findings > .page-head h1 { margin-right: auto; }
+.findings > .review-bar { flex: none; gap: .625rem 1rem; padding: .5rem .75rem; }
+.findings > .review-bar :deep(.chips) { flex: 1 1 24rem; gap: .4rem; }
+.findings > .review-bar :deep(.meters) { gap: .5rem 1rem; max-width: 100%; flex-wrap: wrap; }
+.findings > .review-bar :deep(.meter-track) { width: 100%; }
+.layout {
+  display: grid; grid-template-columns: clamp(14rem, 30%, 21rem) minmax(0, 1fr);
+  gap: var(--aw-space-3); flex: 1; min-height: 18rem;
+}
+.list-panel, .detail { box-shadow: var(--aw-shadow-sm); }
 
 .list-panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
 .list-head { display: flex; flex-direction: column; gap: .5rem; padding: .625rem .75rem; border-bottom: 1px solid var(--aw-border); }
 .list-head :deep(.p-iconfield), .list-head :deep(.p-inputtext) { width: 100%; }
+.list-head :deep(.p-inputtext) { padding-right: 2rem; background: var(--aw-canvas); color: var(--aw-ink); }
+.list-head :deep(.p-inputtext:focus) { background: var(--aw-panel); }
+.clear-search {
+  position: absolute; top: 50%; right: .125rem; transform: translateY(-50%);
+  display: grid; place-items: center; width: var(--aw-control-height-sm); height: var(--aw-control-height-sm);
+  border: none; border-radius: var(--aw-radius-control); cursor: pointer;
+  background: transparent; color: var(--aw-muted); font-size: var(--aw-text-xs);
+}
+.clear-search:hover { color: var(--aw-ink); background: var(--aw-raised); }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .absorbed-toggle {
   align-self: flex-start; padding: 0; border: 0; background: none;
@@ -1109,6 +1140,8 @@ const staleSentence = computed(() => {
 
 /* The finding, then its body, which scrolls — the frame the test pages use. */
 .detail {
+  --detail-inset: clamp(.875rem, 2vw, 1.375rem);
+  overflow-wrap: anywhere;
   display: flex; flex-direction: column;
   min-width: 0; max-width: 100%; min-height: 0;
   border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface);
@@ -1116,39 +1149,50 @@ const staleSentence = computed(() => {
   container: master-detail-content / inline-size;
   overflow: hidden;
 }
-.detail-head { display: flex; align-items: flex-start; gap: .625rem; min-width: 0; padding: 1.125rem 1.375rem .5rem; }
-.detail-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 0; }
-.detail-title { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; letter-spacing: -0.01em; }
+.detail-head { display: flex; align-items: flex-start; gap: .625rem; min-width: 0; padding: 1rem var(--detail-inset) .875rem; border-bottom: 1px solid var(--aw-border); }
+.detail-head, .stale { max-height: 40%; overflow-y: auto; flex-shrink: 0; }
+.detail-copy { display: flex; flex-direction: column; gap: .5rem; flex: 1; min-width: 0; }
+.detail-title {
+  margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-xl);
+  font-weight: var(--aw-weight-title); line-height: 1.3; letter-spacing: -.02em; text-wrap: balance;
+}
 .detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .75rem; margin: 0; }
-.sev { display: inline-flex; align-items: center; gap: .3rem; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 600; }
-.sev-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--aw-border-strong); }
-.sev[data-tone='critical'] { color: var(--aw-danger-ink); }
-.sev[data-tone='critical'] .sev-dot { background: var(--aw-danger-ink); }
-.sev[data-tone='high'] { color: var(--aw-danger); }
-.sev[data-tone='high'] .sev-dot { background: var(--aw-danger); }
-.sev[data-tone='medium'] { color: var(--aw-warn-ink); }
-.sev[data-tone='medium'] .sev-dot { background: var(--aw-warn); }
-.sev[data-tone='low'] { color: var(--aw-low-ink); }
-.sev[data-tone='low'] .sev-dot { background: var(--aw-low); }
+.sev {
+  display: inline-flex; align-items: center; gap: .35rem; padding: .15rem .5rem;
+  border-radius: var(--aw-radius-pill); background: var(--aw-raised);
+  color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 600;
+}
+.sev-dot { width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; }
+.sev[data-tone='critical'] { color: var(--aw-danger-ink); background: var(--aw-danger-soft); }
+.sev[data-tone='high'] { color: var(--aw-danger); background: var(--aw-danger-soft); }
+.sev[data-tone='medium'] { color: var(--aw-warn-ink); background: var(--aw-warn-soft); }
+.sev[data-tone='low'] { color: var(--aw-low-ink); background: var(--aw-low-soft); }
+.sev[data-tone='info'] .sev-dot { color: var(--aw-info); }
 .quiet-link {
   display: inline-flex; align-items: center; gap: .25rem;
-  padding: 0; border: 0; background: none; color: var(--aw-ink-soft);
-  font: inherit; font-size: var(--aw-text-xs); cursor: pointer;
+  max-width: 100%; padding: 0; border: 0; background: none; color: var(--aw-teal);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 500; text-align: left; cursor: pointer;
 }
 .quiet-link:hover { color: var(--aw-teal-strong); text-decoration: underline; }
 .quiet-link .aw-icon { font-size: var(--aw-text-2xs); }
 .quiet-link.missing-link { color: var(--aw-danger); }
 
 .head-edit { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.title-field { flex: 1; min-width: 14rem; color: var(--aw-ink-strong); font-size: var(--aw-text-md); font-weight: 600; }
+.title-field { flex: 1 1 14rem; min-width: 0; width: 100%; color: var(--aw-ink-strong); font-size: var(--aw-text-md); font-weight: 600; }
 .severity-select :deep(.p-select-label) { font-weight: 600; text-transform: capitalize; }
 
-.stale { display: flex; align-items: center; gap: .4rem; margin: 0 1.375rem; padding: .4rem .625rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font-size: var(--aw-text-sm); }
-.detail-body { display: flex; flex-direction: column; gap: 1.25rem; flex: 1; min-height: 0; overflow-y: auto; padding: .75rem 1.375rem 1.25rem; }
+.stale { display: flex; align-items: center; gap: .4rem; margin: 0; padding: .5rem var(--detail-inset); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font-size: var(--aw-text-sm); }
+.detail-body { display: flex; flex-direction: column; gap: 1.25rem; flex: 1; min-height: 0; overflow-y: auto; padding: .875rem var(--detail-inset) 1.25rem; }
 
 .part { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
-.part-bar { display: flex; align-items: center; gap: .75rem; }
-.part-label { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.part + .part, .more { border-top: 1px solid var(--aw-border); padding-top: 1rem; }
+.part-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.part-bar .link {
+  display: inline-flex; align-items: center; gap: .35rem; min-height: var(--aw-control-height-sm);
+  padding: .2rem .5rem; border-radius: var(--aw-radius-control); color: var(--aw-teal); font-weight: 600;
+}
+.part-bar .link:hover { background: var(--aw-teal-soft); text-decoration: none; }
+.part-label { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-md); font-weight: var(--aw-weight-title); }
 .part-links { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
 
 .link { padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-size: var(--aw-text-sm); font-weight: 600; cursor: pointer; }
@@ -1167,22 +1211,22 @@ const staleSentence = computed(() => {
    evidence by name, then what kind it is. */
 .support { display: flex; flex-direction: column; gap: .125rem; margin: 0; padding: 0; list-style: none; }
 .support li {
-  display: grid; grid-template-columns: 1rem minmax(0, auto) 1fr auto; align-items: baseline; gap: .5rem;
-  padding: .3rem 0; font-size: var(--aw-text-sm);
+  display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto auto; align-items: center; gap: .5rem;
+  padding: .45rem .5rem; border-radius: var(--aw-radius-control); background: var(--aw-canvas); font-size: var(--aw-text-sm);
 }
 .support li > .aw-icon { color: var(--aw-muted); font-size: var(--aw-text-sm); align-self: center; }
 .support-name {
-  overflow: hidden; padding: 0; border: 0; background: none;
-  color: var(--aw-ink); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+  padding: 0; border: 0; background: none;
+  color: var(--aw-ink); font: inherit; line-height: 1.45; text-align: left; cursor: pointer;
 }
 button.support-name:hover { color: var(--aw-teal-strong); text-decoration: underline; }
 .support-name.static { cursor: default; }
-.support small { color: var(--aw-muted); font-size: var(--aw-text-xs); white-space: nowrap; }
+.support small { color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .support .remove {
-  padding: 0 .2rem; border: 0; background: none; color: var(--aw-muted); cursor: pointer; opacity: 0;
+  display: grid; place-items: center; width: var(--aw-control-height-sm); height: var(--aw-control-height-sm);
+  border: 0; border-radius: var(--aw-radius-control); background: none; color: var(--aw-muted); cursor: pointer;
 }
-.support li:hover .remove, .support .remove:focus-visible { opacity: 1; }
-.support .remove:hover { color: var(--aw-danger); }
+.support .remove:hover { color: var(--aw-danger); background: var(--aw-danger-soft); }
 .support li.none { display: block; color: var(--aw-muted); }
 .pill { margin-left: .3rem; padding: .05rem .4rem; border-radius: var(--aw-radius-pill); font-size: var(--aw-text-2xs); font-weight: 700; }
 .pill.warn { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
@@ -1202,7 +1246,7 @@ button.support-name:hover { color: var(--aw-teal-strong); text-decoration: under
 .confirmed-mark[data-ready='true'] { color: var(--aw-ok); }
 .held { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); }
 .held .quiet-link { color: var(--aw-teal); }
-.stale .link { margin-left: auto; color: var(--aw-warn-ink); }
+.stale .link { flex: none; margin-left: auto; color: var(--aw-warn-ink); }
 
 .picker { width: min(26rem, 80vw); }
 .picker :deep(.p-listbox-list-container) { max-height: 18rem; }
@@ -1220,8 +1264,28 @@ button.support-name:hover { color: var(--aw-teal-strong); text-decoration: under
 .template-editor { width: 100%; font-family: var(--aw-font-mono); font-size: var(--aw-text-sm); }
 .template-foot { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .75rem; }
 
-@container workspace-panel (max-width: 60rem) {
-  .layout { grid-template-columns: minmax(0, 1fr); }
-  .list-body { max-height: 18rem; }
+@container workspace-panel (max-width: 50rem) {
+  .findings > .review-bar { padding: .5rem; }
+  .findings > .review-bar :deep(.meters) { flex: 1 1 100%; justify-content: space-between; }
+  .list-head { padding: .4rem .625rem; }
+}
+@container workspace-panel (max-width: 38rem) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: clamp(12rem, 32%, 16rem) minmax(22rem, 1fr);
+    min-height: 35rem;
+  }
+  .list-body { overscroll-behavior: auto; }
+}
+@container master-detail-content (max-width: 42rem) {
+  .detail-title { font-size: var(--aw-text-lg); }
+}
+@container master-detail-content (max-width: 36rem) {
+  .detail-head { padding-block: .75rem; gap: .5rem; flex-wrap: wrap; }
+  .detail-copy { flex-basis: min(100%, 12rem); }
+  .detail-meta { gap: .35rem .625rem; }
+  .support li { grid-template-columns: 1rem minmax(0, 1fr) auto; row-gap: .125rem; }
+  .support small { grid-column: 2; grid-row: 2; }
+  .support .remove, .support .link { grid-column: 3; grid-row: 1 / 3; }
 }
 </style>

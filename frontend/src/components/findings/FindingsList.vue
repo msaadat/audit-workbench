@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import { sentenceCase } from '../../format'
-import type { AuditFinding, FindingSeverity } from '../../types'
+import type { AuditFinding } from '../../types'
 import { SEVERITY_ORDER, openItems } from './findingsStatus'
 
 /**
@@ -21,7 +21,7 @@ const props = defineProps<{
   findings: AuditFinding[]
   selectedId: string | null
 }>()
-defineEmits<{ select: [finding: AuditFinding] }>()
+defineEmits<{ select: [finding: AuditFinding]; reset: [] }>()
 
 /** Collapsed groups, by severity. Everything starts open. */
 const collapsed = ref<Set<string>>(new Set())
@@ -29,10 +29,6 @@ function toggle(severity: string) {
   const next = new Set(collapsed.value)
   if (!next.delete(severity)) next.add(severity)
   collapsed.value = next
-}
-
-const TONES: Record<FindingSeverity, string> = {
-  critical: 'critical', high: 'high', medium: 'medium', low: 'low', info: 'info',
 }
 
 const groups = computed(() => SEVERITY_ORDER
@@ -75,7 +71,7 @@ function merged(item: AuditFinding): number {
       >
         <i class="aw-icon" :class="collapsed.has(group.severity) ? 'aw-icon-chevron-right' : 'aw-icon-chevron-down'" aria-hidden="true" />
         <span class="group-name">
-          <span class="dot" :data-tone="TONES[group.severity]" aria-hidden="true" />
+          <span class="dot" :data-tone="group.severity" aria-hidden="true" />
           <span class="severity">{{ sentenceCase(group.severity) }}</span>
           <span class="count aw-figure">{{ group.items.length }}</span>
         </span>
@@ -87,6 +83,8 @@ function merged(item: AuditFinding): number {
           type="button"
           class="row"
           :class="{ active: item.id === selectedId }"
+          :aria-current="item.id === selectedId ? 'true' : undefined"
+          :title="item.title"
           @click="$emit('select', item)"
         >
           <span class="copy">
@@ -97,55 +95,65 @@ function merged(item: AuditFinding): number {
             <span v-if="merged(item)" class="mark" :title="`Consolidates ${merged(item)}`">
               <i class="aw-icon aw-icon-columns-3" aria-hidden="true" />{{ merged(item) }}
             </span>
-            <i v-if="ready(item)" class="aw-icon aw-icon-circle-check done" title="In the report" aria-hidden="true" />
+            <i v-if="ready(item)" class="aw-icon aw-icon-circle-check done" title="In the report" role="img" aria-label="In the report" />
           </span>
         </button>
       </template>
     </section>
-    <p v-if="!findings.length" class="empty">No matching findings.</p>
+    <div v-if="!findings.length" class="empty">
+      <span role="status">No matching findings.</span>
+      <button type="button" @click="$emit('reset')">Clear search and filters</button>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .list { display: flex; flex-direction: column; min-width: 0; padding: 0 .375rem .75rem; }
-.group + .group { margin-top: .25rem; }
+.group + .group { border-top: 1px solid var(--aw-border); margin-top: .375rem; }
 .group-head {
+  position: sticky; top: 0; z-index: 1;
   display: grid; grid-template-columns: .875rem minmax(0, 1fr); align-items: center; column-gap: .375rem;
-  width: 100%; margin: 0; padding: .75rem .5rem .3rem;
-  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  width: 100%; margin: 0; padding: .5rem .625rem;
+  border: 0; background: var(--aw-panel); color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
+.group-head:hover { background: var(--aw-canvas); }
 .group-head .aw-icon { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
 .group-head:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; border-radius: var(--aw-radius-control); }
 .group-name { display: inline-flex; align-items: center; gap: .4rem; color: var(--aw-ink-strong); font-size: var(--aw-text-sm); font-weight: 600; }
-.count { color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 500; }
+.count { margin-left: auto; min-width: 1.4rem; padding: .1rem .35rem; text-align: center; border-radius: var(--aw-radius-pill); background: var(--aw-raised); color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 600; }
 .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--aw-border-strong); }
 .dot[data-tone='critical'] { background: var(--aw-danger-ink); }
 .dot[data-tone='high'] { background: var(--aw-danger); }
 .dot[data-tone='medium'] { background: var(--aw-warn); }
 .dot[data-tone='low'] { background: var(--aw-low); }
+.dot[data-tone='info'] { background: var(--aw-info); }
 
 .row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem;
-  width: 100%; min-width: 0; padding: .5rem .625rem .5rem 1.375rem;
+  width: 100%; min-width: 0; padding: .5rem .625rem .5rem 1rem;
+  scroll-margin-top: 2.5rem; transition: background-color .12s;
   border: 0; border-radius: var(--aw-radius-control);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .row:hover:not(.active) { background: var(--aw-raised); }
 .row:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
-.row.active { background: var(--aw-teal-soft); box-shadow: inset 0 0 0 1px var(--aw-teal-line); }
-.copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.row.active { background: var(--aw-teal-soft); box-shadow: inset 3px 0 var(--aw-teal); }
+.copy { display: flex; flex-direction: column; gap: .2rem; min-width: 0; overflow-wrap: anywhere; }
 .title {
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
   color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.35;
 }
 .row.active .title { color: var(--aw-ink-strong); font-weight: 600; }
-.meta { overflow: hidden; color: var(--aw-muted); font-size: var(--aw-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
+.meta { overflow: hidden; color: var(--aw-muted); font-size: var(--aw-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .meta[data-tone='bad'] { color: var(--aw-danger); }
 .meta[data-tone='warn'] { color: var(--aw-warn-ink); }
 .marks { display: inline-flex; align-items: center; gap: .3rem; }
-.mark { display: inline-flex; align-items: center; gap: .2rem; padding: .05rem .35rem; border-radius: 6px; color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
+.marks:empty { display: none; }
+.mark { display: inline-flex; align-items: center; gap: .2rem; padding: .05rem .35rem; border-radius: var(--aw-radius-control); color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
 .mark .aw-icon { font-size: var(--aw-text-2xs); }
 .done { color: var(--aw-ok); font-size: var(--aw-text-sm); }
 
 .empty { padding: 1rem .75rem; color: var(--aw-muted); font-size: var(--aw-text-sm); text-align: center; }
+.empty button { display: block; margin: .5rem auto 0; padding: .25rem; border: 0; background: none; color: var(--aw-teal); font-weight: 600; cursor: pointer; }
+.empty button:hover { text-decoration: underline; }
 </style>

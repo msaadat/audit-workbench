@@ -94,29 +94,23 @@ const sections = computed(() => {
 </template>
 
 <style scoped>
-.narrative { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
-.n-sec {
-  padding: .75rem .95rem;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-control);
-  background: var(--aw-panel);
+.narrative {
+  min-width: 0; overflow-wrap: anywhere;
+  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control);
 }
-.n-sec[data-tone='ok'] { background: color-mix(in srgb, var(--aw-ok-soft) 25%, var(--aw-panel)); }
-
+.n-sec { padding: .875rem 1rem; }
+.n-sec + .n-sec { border-top: 1px solid var(--aw-border); }
+.n-sec:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+.n-sec:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+.n-sec[data-tone='ok'] { background: color-mix(in srgb, var(--aw-ok-soft) 35%, var(--aw-panel)); }
 .narrative h3 {
-  margin: 0 0 .35rem;
-  color: var(--aw-ink-strong); font-size: var(--aw-text-xs); font-weight: 700;
-  text-transform: uppercase; letter-spacing: .04em;
+  margin: 0 0 .35rem; color: var(--aw-ink-strong);
+  font-size: var(--aw-text-sm); font-weight: var(--aw-weight-title);
 }
-.n-sec[data-tone='bad'] h3 { color: var(--aw-danger-ink); }
-.n-sec[data-tone='warn'] h3 { color: var(--aw-warn-ink); }
-.n-sec[data-tone='info'] h3 { color: var(--aw-teal-strong); }
 .n-sec[data-tone='ok'] h3 { color: var(--aw-ok); }
-
 .body { color: var(--aw-ink); font-size: var(--aw-text-base); line-height: 1.6; }
-.body :deep(p:first-child) { margin-top: 0; }
-.body :deep(p:last-child) { margin-bottom: 0; }
-.body :deep(table) { border-radius: var(--aw-radius-control); overflow: hidden; }
+.body :deep(> :first-child) { margin-top: 0; }
+.body :deep(> :last-child) { margin-bottom: 0; }
 
 .pending {
   display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
@@ -131,5 +125,5 @@ const sections = computed(() => {
   color: var(--aw-warn-ink); font: inherit; font-weight: 700;
   text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
 }
-.empty { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-sm); }
+.empty { padding: .875rem 1rem; margin: 0; color: var(--aw-muted); font-size: var(--aw-text-sm); }
 </style>
