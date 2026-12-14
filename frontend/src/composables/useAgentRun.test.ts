@@ -89,6 +89,32 @@ describe('useAgentRun fetchRun cache and context_read SSE', () => {
     globalThis.EventSource = originalEventSource
   })
 
+  it('skips unrelated changes but never skips a mixed burst or a bare revision', async () => {
+    const { useAgentRun } = await import('./useAgentRun')
+    const run = makeRun('R1', 'executing')
+    get.mockImplementation(async (url: string) => url.endsWith('/runs') ? { runs: [run] } : run)
+    const agent = useAgentRun('WS-1')
+    const release = agent.acquire()
+    await agent.init()
+    const source = FakeEventSource.instances[0]
+    const listener = vi.fn()
+    const unsubscribe = agent.onWorkspaceInvalidated(listener, ['report'])
+    const emit = (kind: string) => source.emit('workspace_changed', { data: { kind, id: 'a', action: 'updated' } })
+    emit('report')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(listener).not.toHaveBeenCalled()
+    emit('finding')
+    emit('report')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(listener).toHaveBeenCalledOnce()
+    source.emit('workspace_revision')
+    emit('report')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(listener).toHaveBeenCalledTimes(2)
+    unsubscribe()
+    release()
+  })
+
   it('shares a connection, retains its cursor and ignores late events from a closed stream', async () => {
     const { useAgentRun } = await import('./useAgentRun')
     const run = makeRun('R1', 'executing')

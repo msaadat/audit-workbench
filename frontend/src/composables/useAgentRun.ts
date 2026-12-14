@@ -1,5 +1,6 @@
 import { computed, reactive, readonly, ref, watch } from 'vue'
 
+import { invalidateReads } from '../workspaceReads'
 import { api } from '../api'
 import type {
   AgentDecision,
@@ -74,7 +75,7 @@ const STREAM_TAIL_CHARS = 480
 const STREAM_REPLY_CHARS = 24_000
 
 type ChangeListener = (change: WorkspaceChange) => void
-type InvalidationListener = () => void
+type InvalidationListener = (kinds: ReadonlySet<string>) => void
 export type AgentMode = 'auto' | 'permission'
 export type PanelMode = 'closed' | 'docked' | 'expanded'
 
@@ -178,6 +179,7 @@ function attached(store: AgentState) {
   return stores.get(store.workspaceId) === store && !session(store).detached
 }
 const refetchTimers = new Map<string, number>()
+const invalidationKinds = new Map<string, Set<string>>()
 const invalidationTimers = new Map<string, number>()
 interface CachedRun {
   key: string
@@ -257,10 +259,14 @@ function showPanel(store: AgentState) {
 function emitChange(workspaceId: string, change: WorkspaceChange) {
   state(workspaceId).lastChange = { ...change, at: Date.now() }
   for (const listener of listeners.get(workspaceId) ?? []) listener(change)
-  scheduleInvalidation(workspaceId)
+  scheduleInvalidation(workspaceId, change.kind)
 }
 
-function scheduleInvalidation(workspaceId: string) {
+function scheduleInvalidation(workspaceId: string, kind = '*') {
+  invalidateReads(workspaceId)
+  const kinds = invalidationKinds.get(workspaceId) ?? new Set<string>()
+  kinds.add(kind)
+  invalidationKinds.set(workspaceId, kinds)
   // A single commit can emit an artifact event, a revision event, and several
   // run-projection events. Collapse that burst into one workspace reload.
   const existing = invalidationTimers.get(workspaceId)
@@ -269,7 +275,8 @@ function scheduleInvalidation(workspaceId: string) {
     workspaceId,
     window.setTimeout(() => {
       invalidationTimers.delete(workspaceId)
-      for (const listener of invalidationListeners.get(workspaceId) ?? []) listener()
+      invalidationKinds.delete(workspaceId)
+      for (const listener of invalidationListeners.get(workspaceId) ?? []) listener(kinds)
     }, 180),
   )
 }
@@ -529,6 +536,7 @@ export function resetAgentState() {
   for (const timer of invalidationTimers.values()) window.clearTimeout(timer)
   refetchTimers.clear()
   invalidationTimers.clear()
+  invalidationKinds.clear()
   runCache.clear()
   stores.clear()
   listeners.clear()
@@ -556,6 +564,7 @@ export function useAgentRun(workspaceId: string) {
       disconnect(workspaceId)
       window.clearTimeout(invalidationTimers.get(workspaceId))
       invalidationTimers.delete(workspaceId)
+      invalidationKinds.delete(workspaceId)
     }
   }
 
@@ -714,14 +723,19 @@ export function useAgentRun(workspaceId: string) {
    * stream, this also fires when a commit only exposes a revision advance.
    * Notifications are debounced across a burst of related agent events.
    */
-  function onWorkspaceInvalidated(listener: InvalidationListener): () => void {
+  function onWorkspaceInvalidated(listener: () => void, unrelated: readonly string[] = []): () => void {
+    // Skip only when *every* event is known to be unrelated. A revision
+    // without a kind, an import, or a new artifact type always refreshes.
+    const notify: InvalidationListener = kinds => {
+      if ([...kinds].some(kind => !unrelated.includes(kind))) listener()
+    }
     let set = invalidationListeners.get(workspaceId)
     if (!set) {
       set = new Set()
       invalidationListeners.set(workspaceId, set)
     }
-    set.add(listener)
-    return () => set!.delete(listener)
+    set.add(notify)
+    return () => set!.delete(notify)
   }
 
   /**

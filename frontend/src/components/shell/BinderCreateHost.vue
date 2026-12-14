@@ -34,7 +34,7 @@ const error = ref('')
 const title = ref('')
 const description = ref('')
 const folder = ref('')
-const documents = ref<AuditDocument[]>([])
+const documents = ref<AuditDocument[] | null>(null)
 
 function open(name: 'register' | 'markdown' | 'folder' | 'checklist' | 'assessment') {
   return computed({
@@ -69,13 +69,21 @@ watch(() => props.create.dialog.value, () => {
   folder.value = folders.value.find(entry => entry.value === 'Working files')?.value ?? folders.value[0]?.value ?? ''
 })
 
-// The register dialogs choose their document as they open, so the list is
-// kept loaded rather than fetched then: refreshed whenever the binder is.
-watch(() => files.tree, () => {
-  void api.get<{ items: AuditDocument[] }>(`${base.value}/documents`)
-    .then(result => { documents.value = result.items ?? [] })
-    .catch(() => { documents.value = [] })
-}, { immediate: true })
+// Only the document-led dialogs need the inventory.
+watch([checklistOpen, assessOpen], async ([checklist, assessment], _, cleanup) => {
+  documents.value = null
+  if (!checklist && !assessment) return
+  let closed = false
+  cleanup(() => { closed = true })
+  try {
+    const result = await api.get<{ items: AuditDocument[] }>(`${base.value}/documents`, { reuseMs: 500 })
+    if (!closed) documents.value = result.items ?? []
+  } catch (failure) {
+    if (closed) return
+    props.create.dialog.value = null
+    toast.add({ severity: 'error', summary: 'Could not load documents', detail: String(failure), life: 5000 })
+  }
+})
 
 async function submit(make: () => Promise<void>) {
   if (!title.value.trim() || busy.value) return
@@ -172,6 +180,7 @@ async function started(run: AgentRun, kind: 'assessment' | 'checklist') {
   </Dialog>
 
   <ChecklistDialog
+    v-if="documents && checklistOpen"
     v-model:visible="checklistOpen"
     :workspace-id="workspaceId"
     :documents="documents"
@@ -179,6 +188,7 @@ async function started(run: AgentRun, kind: 'assessment' | 'checklist') {
     @started="run => started(run, 'checklist')"
   />
   <AssessDialog
+    v-if="documents && assessOpen"
     v-model:visible="assessOpen"
     :workspace-id="workspaceId"
     :documents="documents"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 import DataTable, { type DataTablePageEvent, type DataTableSortEvent, type DataTableRowClickEvent } from 'primevue/datatable'
@@ -8,11 +8,12 @@ import InputText from 'primevue/inputtext'
 import MultiSelect from 'primevue/multiselect'
 import Select from 'primevue/select'
 
+import { usePageValue } from '../composables/usePageMemory'
 import { api, ApiError } from '../api'
 import type { AggSpec, ColumnSchema, FilterSpec, QueryResult, VizSpec, WorkspaceSummary } from '../types'
 import ChartView from './ChartView.vue'
 
-const props = defineProps<{ workspace: WorkspaceSummary }>()
+const props = withDefaults(defineProps<{ workspace: WorkspaceSummary; active?: boolean }>(), { active: true })
 const toast = useToast()
 
 const FUNC_LABELS: Record<string, string> = {
@@ -26,18 +27,18 @@ const FUNC_LABELS: Record<string, string> = {
 const NUMERIC_FUNCS = ['sum', 'mean', 'min', 'max', 'n_unique', 'count']
 const TEXT_FUNCS = ['n_unique', 'min', 'max', 'count']
 
-const table = ref<string | null>(null)
+const table = usePageValue<string | null>('query.table', null)
 const schema = ref<ColumnSchema[]>([])
 const filterOps = ref<{ value: string; label: string }[]>([])
 
-const filters = ref<FilterSpec[]>([])
-const groupBy = ref<string[]>([])
-const splitField = ref<string | null>(null)
-const aggs = ref<AggSpec[]>([])
-const sortSpec = ref<{ column: string; desc: boolean }[]>([])
-const visibleColumns = ref<string[]>([])
-const page = ref(1)
-const pageSize = ref(50)
+const filters = usePageValue<FilterSpec[]>('query.filters', [])
+const groupBy = usePageValue<string[]>('query.groupBy', [])
+const splitField = usePageValue<string | null>('query.splitField', null)
+const aggs = usePageValue<AggSpec[]>('query.aggs', [])
+const sortSpec = usePageValue<{ column: string; desc: boolean }[]>('query.sortSpec', [])
+const visibleColumns = usePageValue<string[]>('query.visibleColumns', [])
+const page = usePageValue('query.page', 1)
+const pageSize = usePageValue('query.pageSize', 50)
 
 const result = ref<QueryResult | null>(null)
 const running = ref(false)
@@ -131,36 +132,84 @@ async function loadMeta() {
 }
 loadMeta()
 
-async function loadSchema() {
-  if (!table.value) return
-  schema.value = (
-    await api.get<{ columns: ColumnSchema[] }>(
-      `/api/workspaces/${props.workspace.id}/tables/${table.value}/schema`,
-    )
-  ).columns
-  filters.value = []
-  groupBy.value = []
-  splitField.value = null
-  aggs.value = []
-  sortSpec.value = []
-  visibleColumns.value = columnNames.value
-  result.value = null
-  lastError.value = null
-  page.value = 1
-  vizType.value = 'table'
-  vizX.value = null
-  vizY.value = []
+watch(vizType, syncVizDefaults)
+
+// A hidden Query keeps the spec but does no work. A revision may have
+// replaced the data without changing the table name or column count.
+let schemaRequest: AbortController | undefined
+let schemaKey = ''
+let schemaSource = ''
+const specSchema = usePageValue('query.specSchema', '')
+let timer: ReturnType<typeof setTimeout> | undefined
+let queryRequest: AbortController | undefined
+let pendingKey = ''
+let renderedKey = ''
+
+function cancelQuery() {
+  clearTimeout(timer)
+  queryRequest?.abort()
+  queryRequest = undefined
+  pendingKey = ''
+  running.value = false
 }
 
-watch(table, loadSchema)
-watch(vizType, syncVizDefaults)
-watch(
-  () => props.workspace.tables.length,
-  () => {
-    if (!table.value && tableOptions.value.length) table.value = tableOptions.value[0]
-  },
-  { immediate: true },
-)
+function stop() {
+  schemaRequest?.abort()
+  cancelQuery()
+}
+onBeforeUnmount(stop)
+
+watch([tableOptions, table, () => props.active, () => props.workspace.revision], async () => {
+  if (!props.active) { stop(); return }
+  if (!table.value || !tableOptions.value.includes(table.value)) {
+    stop()
+    table.value = tableOptions.value[0] ?? null
+    schema.value = []
+    result.value = null
+    schemaKey = ''
+    return
+  }
+  const name = table.value
+  const key = JSON.stringify([name, props.workspace.revision])
+  if (key === schemaKey) { void run(false); return }
+  stop()
+  const controller = new AbortController()
+  schemaRequest = controller
+  schemaKey = ''
+  if (schemaSource !== name) {
+    result.value = null
+    schema.value = []
+  }
+  renderedKey = ''
+  lastError.value = null
+  try {
+    const payload = await api.get<{ columns: ColumnSchema[] }>(
+      `/api/workspaces/${props.workspace.id}/tables/${encodeURIComponent(name)}/schema`,
+      { signal: controller.signal },
+    )
+    if (controller.signal.aborted) return
+    schemaSource = name
+    schema.value = payload.columns
+    // Retain query controls across navigation only for a matching source and schema.
+    const shape = JSON.stringify([name, payload.columns])
+    if (specSchema.value !== shape) {
+      result.value = null
+      clearQuery()
+      page.value = 1
+      vizType.value = 'table'
+      vizX.value = null
+      vizY.value = []
+    }
+    specSchema.value = shape
+    schemaKey = key
+    void run(false)
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      result.value = null
+      lastError.value = error instanceof ApiError ? error.message : String(error)
+    }
+  }
+}, { immediate: true })
 
 // ------------------------------------------------------------- drag and drop
 function startDrag(field: string, from: ZoneName | 'list', index = -1) {
@@ -270,41 +319,55 @@ function spec() {
   return payload
 }
 
-let timer: ReturnType<typeof setTimeout> | undefined
+function requestKey() {
+  return JSON.stringify([schemaKey, spec()])
+}
 
-// Live query: recompute (debounced) whenever the spec changes, Perspective-style.
-watch(
-  [filters, groupBy, splitField, aggs, sortSpec, visibleColumns],
-  () => {
-    clearTimeout(timer)
-    timer = setTimeout(() => run(true), 350)
-  },
-  { deep: true },
-)
+// Only the effective query matters. Incomplete filters and programmatic
+// defaults can trigger the watcher without changing the request.
+watch([filters, groupBy, splitField, aggs, sortSpec, visibleColumns], () => {
+  if (!props.active || !schemaKey) return
+  clearTimeout(timer)
+  const key = requestKey()
+  if (key === pendingKey) return
+  cancelQuery()
+  if (key === renderedKey) lastError.value = null
+  else timer = setTimeout(() => run(true), 350)
+}, { deep: true })
 
 async function run(resetPage = true) {
-  if (!table.value) return
+  clearTimeout(timer)
+  if (!props.active || !table.value || !schema.value.length || !schemaKey) return
   if (resetPage) page.value = 1
+  const key = requestKey()
+  if (key === pendingKey) return
+  cancelQuery()
+  if (key === renderedKey && result.value) { lastError.value = null; return }
+  const controller = new AbortController()
+  queryRequest = controller
+  pendingKey = key
   running.value = true
   try {
-    result.value = await api.post<QueryResult>(
-      `/api/workspaces/${props.workspace.id}/tables/${table.value}/query`,
-      spec(),
+    const response = await api.post<QueryResult>(
+      `/api/workspaces/${props.workspace.id}/tables/${encodeURIComponent(table.value)}/query`,
+      spec(), { signal: controller.signal },
     )
+    if (controller.signal.aborted || key !== requestKey()) return
+    result.value = response
+    renderedKey = key
     wasGrouped.value = !isPivot.value && groupBy.value.length > 0
     lastError.value = null
     syncVizDefaults()
   } catch (error) {
-    lastError.value = error instanceof ApiError ? error.message : String(error)
+    if (!controller.signal.aborted) lastError.value = error instanceof ApiError ? error.message : String(error)
   } finally {
-    running.value = false
+    if (queryRequest === controller) {
+      queryRequest = undefined
+      pendingKey = ''
+      running.value = false
+    }
   }
 }
-
-// Run once when a table is first loaded so the row-level view appears immediately.
-watch(schema, () => {
-  if (table.value && schema.value.length) run(true)
-})
 
 // ------------------------------------------------------------- visualization
 const vizXOptions = computed(() => {

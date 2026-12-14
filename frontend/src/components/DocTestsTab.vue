@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { usePageRefresh } from '../composables/usePageRefresh'
+import { usePageValue, useScrollMemory } from '../composables/usePageMemory'
+import { snapshot } from '../workspaceReads'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
@@ -57,22 +60,24 @@ const props = defineProps<{ workspace: WorkspaceSummary }>()
 const emit = defineEmits<{ changed: [] }>()
 const route = useRoute()
 const nav = useWorkspaceNav()
+const vRememberScroll = useScrollMemory()
 const toast = useToast()
 const confirm = useConfirm()
 const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 const { launchMode } = agent
 
-const summary = ref<DocTestSummaryPayload | null>(null)
+const summary = ref(snapshot<DocTestSummaryPayload>(`/api/workspaces/${props.workspace.id}/doc-tests/summary`))
 const documents = ref<AuditDocument[]>([])
-const planning = ref<PlanningPayload | null>(null)
+const planning = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
 const documentTypes = ref<string[]>([])
 const cycleMetadata = ref<CycleVouchMetadata | null>(null)
 const currentTest = ref<DocTest | null>(null)
 const selectedItemId = ref<string | null>(String(route.query.item || '') || null)
 const selectedCycleTestId = ref<string | null>(null)
 const focusedAssertionKey = ref<string | null>(null)
-const requestedTestId = ref<string | null>(String(route.query.test || '') || null)
+const lastTest = usePageValue<string | null>('doc-tests.selected', null)
+const requestedTestId = ref<string | null>(String(route.query.test || '') || lastTest.value)
 // Read the deep link before any selection rewrites the query, otherwise the
 // RCM grid's "Add Document Test" link loses its own parameters.
 const createRequested = route.query.create === '1'
@@ -82,9 +87,14 @@ const requestedRcmId = String(route.query.rcm || '')
 // other and whose resting state was two permanent rows of chips saying
 // "nothing is filtered". One vocabulary now, from the status model, still
 // composing across axes: "exceptions nobody has concluded on" is two at once.
-const statusFilter = ref<DocTestFilter[]>([])
-const filterRcm = ref<string | null>(null)
-const search = ref('')
+const statusFilter = usePageValue<DocTestFilter[]>('doc-tests.filters', [])
+const filterRcm = usePageValue<string | null>('doc-tests.rcm', null)
+const search = usePageValue('doc-tests.search', '')
+if (route.query.test && route.query.test !== lastTest.value) {
+  search.value = ''
+  filterRcm.value = null
+  statusFilter.value = []
+}
 const createOpen = ref(false)
 const createShape = ref('vouching')
 const createDraft = ref<DocTestDraft>(emptyDocDraft())
@@ -180,6 +190,7 @@ const stageGroups = computed(() => groupByStage(rows.value, planning.value?.rcm 
 const allRows = computed(() => testRows(summary.value?.entries ?? []))
 const selectedTestId = computed(() => currentTest.value?.id ?? selectedCycleTestId.value)
 const titles = computed(() => new Map(allRows.value.map(row => [row.id, row.title])))
+watch(selectedTestId, id => { lastTest.value = id })
 const waitingIds = computed(() => new Set(allRows.value.filter(row => row.need === 'waiting').map(row => row.id)))
 const requestList = computed(() => requestGroups(requests.value, waitingIds.value))
 const testRequests = computed(() => requests.value.filter(request =>
@@ -814,11 +825,10 @@ onMounted(() => {
   void Promise.all([loadSummary(), loadDocuments(), loadPlanning(), loadMeta(), loadRequests()])
     .catch(error => fail('Could not load document tests', error))
 })
-const unsubscribe = agent.onWorkspaceInvalidated(() => {
-  void Promise.all([loadSummary(), loadDocuments(), loadPlanning(), loadRequests()])
-    .catch(error => fail('Could not refresh document tests', error))
-})
-onUnmounted(unsubscribe)
+usePageRefresh(agent, async () => {
+  try { await Promise.all([loadSummary(), loadDocuments(), loadPlanning(), loadRequests()]) }
+  catch (error) { fail('Could not refresh document tests', error) }
+}, ['report'])
 const rulesetReviewOpen = ref(false)
 const session = useSession()
 
@@ -930,7 +940,7 @@ function onRulesetApproved(): void {
               showClear
             />
           </div>
-          <div class="list-body">
+          <div v-remember-scroll="'doc-tests.list'" class="list-body">
             <DocTestTestList :groups="stageGroups" :selectedId="selectedTestId" @select="openTest" />
           </div>
         </section>

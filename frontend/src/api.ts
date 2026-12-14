@@ -1,9 +1,12 @@
+import { invalidateReads, sharedRead, snapshot } from './workspaceReads'
+
 export class ApiError extends Error {
   status?: number
   code?: string
   currentRevision?: number
 }
 
+let session = 0
 const workspaceRevisions = new Map<string, number>()
 
 /**
@@ -12,6 +15,8 @@ const workspaceRevisions = new Map<string, number>()
  * revision left behind here produces spurious 409 conflicts for the next user.
  */
 export function resetApiState(): void {
+  session++
+  invalidateReads()
   workspaceRevisions.clear()
 }
 
@@ -31,7 +36,12 @@ function workspaceId(url: string): string | null {
 function rememberRevision(url: string, response: Response): void {
   const id = workspaceId(url)
   const raw = response.headers.get('X-Workspace-Revision')
-  if (id && raw && Number.isInteger(Number(raw))) workspaceRevisions.set(id, Number(raw))
+  if (!id || !raw || !Number.isInteger(Number(raw))) return
+  const revision = Number(raw)
+  const prior = workspaceRevisions.get(id)
+  if (prior !== undefined && revision < prior && response.status !== 409) return
+  if (prior !== undefined && revision !== prior) invalidateReads(id)
+  workspaceRevisions.set(id, revision)
 }
 
 function mutationHeaders(url: string, json = true): Record<string, string> {
@@ -51,7 +61,9 @@ function noteUnauthorized(url: string, response: Response): void {
   }
 }
 
-async function handle<T>(url: string, response: Response): Promise<T> {
+async function handle<T>(url: string, response: Response, read?: (text: string) => void): Promise<T> {
+  const id = workspaceId(url)
+  if (id && !read && response.ok && !url.endsWith('/query')) invalidateReads(id)
   rememberRevision(url, response)
   noteUnauthorized(url, response)
   if (!response.ok) {
@@ -75,12 +87,26 @@ async function handle<T>(url: string, response: Response): Promise<T> {
   if (response.status === 204 || response.status === 205) return undefined as T
   const text = await response.text()
   if (!text.trim()) return undefined as T
-  return JSON.parse(text) as T
+  const result = JSON.parse(text) as T
+  read?.(text)
+  return result
 }
 
 export const api = {
-  get<T>(url: string): Promise<T> {
-    return fetch(url, { credentials: 'include' }).then((r) => handle<T>(url, r))
+  get<T>(url: string, options?: { signal?: AbortSignal; reuseMs?: number }): Promise<T> {
+    const current = session
+    const load = async (remember: (text: string) => void) => {
+      const response = await fetch(url, { credentials: 'include', signal: options?.signal })
+      if (current !== session) throw new DOMException('Session changed', 'AbortError')
+      return handle<T>(url, response, remember)
+    }
+    // A cancellable request belongs to its caller alone.
+    if (options?.signal || !workspaceId(url)) return load(() => {})
+    if (options?.reuseMs) {
+      const recent = snapshot<T>(url, options.reuseMs)
+      if (recent !== null) return Promise.resolve(recent)
+    }
+    return sharedRead(url, load)
   },
 
   post<T>(url: string, body?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
@@ -109,6 +135,8 @@ export const api = {
       body: JSON.stringify(body ?? {}),
       signal: options.signal,
     })
+    const id = workspaceId(url)
+    if (id && response.ok) invalidateReads(id)
     rememberRevision(url, response)
     noteUnauthorized(url, response)
     if (!response.ok) {

@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { usePageRefresh } from '../composables/usePageRefresh'
+import { computed, onMounted, ref } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 
+import { snapshot } from '../workspaceReads'
 import { api, ApiError } from '../api'
 import { plural } from '../format'
 import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type {
-  AuditFinding, AuditReport, FindingsPayload,
+  AuditReport, FindingsPayload,
   ReportContext, ReportQualityIssue, WorkspaceSummary,
 } from '../types'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
@@ -48,9 +50,9 @@ const nav = useWorkspaceNav()
 const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 
-const report = ref<AuditReport | null>(null)
-const context = ref<ReportContext | null>(null)
-const findings = ref<AuditFinding[]>([])
+const report = ref(snapshot<AuditReport>(`/api/workspaces/${props.workspace.id}/report`))
+const context = ref(snapshot<ReportContext>(`/api/workspaces/${props.workspace.id}/report/context`))
+const findings = ref(snapshot<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`)?.items ?? [])
 const busy = ref(false)
 const editing = ref(false)
 /** Set when a regeneration came back with a draft that would overwrite an edit. */
@@ -112,6 +114,7 @@ async function reload() {
     api.get<ReportContext>(`/api/workspaces/${props.workspace.id}/report/context`),
     api.get<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`),
   ])
+  if (editing.value) { void refreshPage(); return }
   report.value = next
   context.value = ctx
   findings.value = register.items
@@ -129,10 +132,8 @@ async function reload() {
   }
 }
 onMounted(() => void reload().catch(error => fail('Could not load the report', error)))
-const unsubscribe = agent.onWorkspaceInvalidated(() => {
-  void reload().catch(error => fail('Could not refresh the report', error))
-})
-onUnmounted(unsubscribe)
+const refreshPage = usePageRefresh(agent, () => reload().catch(error => fail('Could not refresh the report', error)),
+  [], () => editing.value || busy.value)
 
 /** True once the server holds the report on screen. Nothing that reads the
  *  saved draft may follow a false. */
@@ -496,6 +497,7 @@ function runStrip(issue: ReportQualityIssue) {
       </section>
 
       <UiDocumentPage
+        scroll-key="report"
         v-else
         :entries="outlineEntries"
         outlineLabel="Contents"

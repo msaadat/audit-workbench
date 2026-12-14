@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { usePageRefresh } from '../composables/usePageRefresh'
+import { usePageValue, useScrollMemory } from '../composables/usePageMemory'
+import { snapshot } from '../workspaceReads'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
@@ -45,26 +48,25 @@ import { plural } from '../format'
 // into this same list.
 const props = defineProps<{ workspace: WorkspaceSummary }>()
 const toast = useToast()
+const vRememberScroll = useScrollMemory()
 const route = useRoute()
 const nav = useWorkspaceNav()
 const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 
-const analyses = ref<SavedAnalysis[]>([])
+const analyses = ref(snapshot<{ analyses: SavedAnalysis[] }>(`/api/workspaces/${props.workspace.id}/analyses`)?.analyses ?? [])
 const view = ref<'summary' | 'procedures'>(route.query.view === 'procedures' ? 'procedures' : 'summary')
 // Narrowings compose across axes: "an exception nobody has answered for" is
 // two questions about the same procedure and neither answers the other.
-const filters = ref<AnalysisFilter[]>(
-  route.query.filter ? [String(route.query.filter) as AnalysisFilter] : [],
-)
-const search = ref('')
+const filters = usePageValue<AnalysisFilter[]>('analysis.filters', [])
+const search = usePageValue('analysis.search', '')
 /**
  * Whether a summary exists, reported up by the tab that loads it. The header
  * owns the primary and the summary owns the memo, so the one has to be told
  * whether the other has anything to regenerate.
  */
 const hasSummary = ref(false)
-const selectedId = ref<string | null>(null)
+const selectedId = usePageValue<string | null>('analysis.selected', null)
 const creating = ref<'library' | 'code' | null>(null)
 const loading = ref(false)
 const executing = ref(false)
@@ -115,18 +117,19 @@ watch(() => [route.query.view, route.query.filter, route.query.analysis], () => 
     filters.value = [wantedFilter as AnalysisFilter]
   }
   const analysisId = String(route.query.analysis || '')
+  if (analysisId) view.value = 'procedures'
   if (analysisId && analysisId !== selectedId.value) {
+    search.value = ''
+    if (!wantedFilter) filters.value = []
     selectedId.value = analysisId
     creating.value = null
-    view.value = 'procedures'
     if (!analyses.value.some(item => item.id === analysisId)) void load()
   }
 }, { immediate: true })
 
 // Live-refresh after any durable agent commit. Revision-based invalidation also
 // covers commits that do not expose a typed artifact event.
-const unsubscribe = agent.onWorkspaceInvalidated(() => void reload())
-onUnmounted(unsubscribe)
+usePageRefresh(agent, reload, ['report', 'finding', 'doctest', 'observation'])
 
 function locate() {
   return nav.replace('analysis', {
@@ -445,7 +448,7 @@ function fail(summaryText: string, error: unknown) {
               <InputText v-model="search" size="small" placeholder="Search procedures and tables" fluid />
             </IconField>
           </div>
-          <div class="list-body">
+          <div v-remember-scroll="'analysis.list'" class="list-body">
             <AnalysisList :items="shown" :selectedId="selectedId" @select="select" />
           </div>
         </section>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { snapshot } from '../workspaceReads'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { DOCX_RENDER_OPTIONS, sanitizeRenderedDocx } from './ui/docxSanitize'
 import { useRoute, useRouter } from 'vue-router'
@@ -68,7 +69,8 @@ function goToDocuments(state: { doc?: string; page?: number }, mode: 'push' | 'r
 const assistantChat = useAssistantChat(props.workspace.id)
 const agent = useAgentRun(props.workspace.id)
 
-const documents = ref<AuditDocument[]>([])
+const inventory = snapshot<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`)
+const documents = ref<AuditDocument[]>(inventory?.items ?? [])
 const selectedId = ref('')
 const previewPages = ref<DocumentPage[]>([])
 const currentPage = ref(1)
@@ -1015,7 +1017,7 @@ const switcherGroups = computed(() => {
   return [...map.entries()].map(([label, items]) => ({ label, items }))
 })
 
-const inventoryReady = ref(false)
+const inventoryReady = ref(!!inventory)
 let inventorySeq = 0
 async function loadDocuments() {
   const seq = ++inventorySeq
@@ -1657,7 +1659,7 @@ onMounted(async () => {
   unsubscribeWorkspaceChanged = agent.onWorkspaceInvalidated(() => {
     void loadDocuments().then(() => loadDetail())
     scheduleIndexingPoll(150)
-  })
+  }, ['finding', 'report', 'ruleset', 'analysis', 'datatest', 'observation'])
   if (selectedId.value) await selectDocument(selectedId.value, Number(route.query.page || 1))
 })
 onUnmounted(() => {

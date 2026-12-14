@@ -100,3 +100,17 @@ def test_the_coverage_route_refuses_a_table_that_is_not_there(workspace_with_dat
 
     assert response.status_code == 400
     assert "nope" in response.json()["detail"]
+
+
+def test_table_facts_batches_profiles_and_reads_coverage_once(workspace_with_data):
+    ws = workspace_with_data
+    client = TestClient(create_app())
+    url = f"/api/workspaces/{ws.id}/table-facts"
+    response = client.get(url, params={"table": ["customers", "gone", "customers"]})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["profiles"] == {"customers": ws.get_profile("customers")}
+    assert payload["unavailable"] == ["gone"]
+    assert payload["coverage"] == column_coverage.coverage_by_table(ws)
+    assert client.get(url, params={"table": "customers", "coverage": False}).json()["coverage"] == {}
+    assert client.get(url, params={"table": ["customers"] * 9}).status_code == 422

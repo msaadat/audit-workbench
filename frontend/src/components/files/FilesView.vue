@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePageValue } from '../../composables/usePageMemory'
+import { snapshot } from '../../workspaceReads'
 import { computed, defineAsyncComponent, inject, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import Button from 'primevue/button'
@@ -46,10 +48,10 @@ const toast = useToast()
 const confirm = useConfirm()
 const shell = inject(workspaceContextKey, null)
 
-const tree = ref<FileTree | null>(null)
+const tree = ref(snapshot<FileTree>(`/api/workspaces/${props.workspace.id}/files/tree`))
 const loading = ref(true)
 const busy = ref(false)
-const search = ref('')
+const search = usePageValue('files.search', '')
 /** What `GET /files/<id>` returned for the selected file. */
 const detail = ref<Record<string, unknown> | null>(null)
 const detailLoading = ref(false)
@@ -111,11 +113,11 @@ function fail(summary: string, error: unknown) {
 }
 
 let loadSeq = 0
-async function load() {
+async function load(reuseMs = 0) {
   const seq = ++loadSeq
   loading.value = true
   try {
-    const next = await api.get<FileTree>(`${base.value}/files/tree`)
+    const next = await api.get<FileTree>(`${base.value}/files/tree`, { reuseMs })
     if (seq === loadSeq) tree.value = next
   } catch (error) {
     fail('The files could not be read', error)
@@ -185,10 +187,11 @@ function closeFile() {
 
 onMounted(() => {
   loadViewPref()
-  void load()
+  if (selected.value) void loadDetail()
+  void load(500)
 })
 // An import, or a run, moves the workspace's revision: the tree follows it.
-watch(() => [props.workspace.id, props.workspace.revision], load)
+watch(() => props.workspace.revision, () => { void load(500) })
 watch(selected, (node, previous) => {
   if (node && node.id === previous?.id) {
     // A background refresh must never overwrite text being written or flash a file already on screen.

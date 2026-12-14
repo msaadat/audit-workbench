@@ -13,6 +13,9 @@ export interface WorkspaceContext {
   workspace: Ref<WorkspaceSummary>
   /** Phase status in backend order, for the console rail. */
   phases: Ref<EngagementPhase[]>
+  /** Advances once after a complete shell refresh. */
+  refreshed?: Ref<number>
+  covered?: Readonly<Ref<boolean>>
   /** Per-section state, where a phase is broader than the one work product it
    *  is being read against — "Fieldwork" spans data tests and RCM coverage. */
   sectionById: Ref<Record<string, EngagementSection>>

@@ -16,8 +16,9 @@ const PrimeVueToastSymbol = (
   PrimeVueToast as unknown as { PrimeVueToastSymbol: symbol }
 ).PrimeVueToastSymbol
 
-const { navReplace, routeState } = vi.hoisted(() => ({
+const { navReplace, routeState, events } = vi.hoisted(() => ({
   navReplace: vi.fn(),
+  events: { invalidate: () => {} },
   routeState: { query: {} as Record<string, string>, params: { id: 'WS-1' } },
 }))
 
@@ -39,7 +40,7 @@ vi.mock('../composables/useAgentRun', async () => {
       state: { panelMode: 'closed', status: { configured: true } },
       openPanel: vi.fn(),
       togglePanel: vi.fn(),
-      onWorkspaceInvalidated: () => () => undefined,
+      onWorkspaceInvalidated: (listener: () => void) => { events.invalidate = listener; return () => {} },
     }),
   }
 })
@@ -118,6 +119,19 @@ async function mountTab(items: AuditFinding[], extra: Partial<FindingsPayload> =
 }
 
 describe('FindingsTab', () => {
+  it('preserves a response being edited during background invalidation', async () => {
+    const wrapper = await mountTab([finding('F-1')])
+    await wrapper.get('[aria-label="Management response"] .part-bar button').trigger('click')
+    const response = wrapper.get('textarea')
+    await response.setValue('An unsaved reply')
+    vi.mocked(api.get).mockClear()
+    events.invalidate()
+    await flushPromises()
+    expect(api.get).not.toHaveBeenCalled()
+    expect((response.element as HTMLTextAreaElement).value).toBe('An unsaved reply')
+    wrapper.unmount()
+  })
+
   it('clears a search independently and resets filters from an empty register', async () => {
     const wrapper = await mountTab([finding('F-1'), finding('F-2', { auditor_confirmed: false })])
     const search = wrapper.get('input[aria-label="Search findings"]')

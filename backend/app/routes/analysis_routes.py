@@ -11,7 +11,7 @@ import io
 import re
 
 import polars as pl
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Query
 from fastapi.responses import StreamingResponse
 
 from .. import analytics, column_coverage, explore, profiler, projection_cache, workspaces
@@ -53,18 +53,43 @@ def table_preview(workspace_id: str, table_name: str, rows: int = 100):
     return {"total_rows": df.height, **explore.frame_payload(df, min(rows, 500))}
 
 
-@router.get("/workspaces/{workspace_id}/tables/{table_name}/coverage")
-def table_coverage(workspace_id: str, table_name: str):
-    """Which data test, if any, evaluates each column of this table.
-
-    Cached on the workspace signature and computed for every table at once: the
-    page asks for one table at a time, and reading each table's schema is the
-    whole cost.
-    """
-    ws = _ws(workspace_id)
-    everything = projection_cache.cached(
+def _coverage(ws):
+    return projection_cache.cached(
         ws.root, "table_coverage", lambda: column_coverage.coverage_by_table(ws)
     )
+
+
+@router.get("/workspaces/{workspace_id}/table-facts")
+def table_facts(
+    workspace_id: str,
+    table: list[str] = Query(default=[], max_length=8),
+    coverage: bool = True,
+):
+    """One background batch. Coverage is computed across all files in one pass."""
+    ws = _ws(workspace_id)
+    names = set(ws.table_names())
+    profiles = {}
+    unavailable = []
+    for name in dict.fromkeys(table):
+        if name not in names:
+            unavailable.append(name)
+            continue
+        try:
+            profiles[name] = ws.get_profile(name)
+        except (workspaces.WorkspaceError, OSError, ValueError, pl.exceptions.PolarsError):
+            # A broken file or join must not hide the other tables' results.
+            unavailable.append(name)
+    return {
+        "profiles": profiles,
+        "unavailable": unavailable,
+        "coverage": _coverage(ws) if coverage else {},
+    }
+
+
+@router.get("/workspaces/{workspace_id}/tables/{table_name}/coverage")
+def table_coverage(workspace_id: str, table_name: str):
+    """Which data test, if any, evaluates each column of this table."""
+    everything = _coverage(_ws(workspace_id))
     columns = everything.get(table_name)
     if columns is None:
         raise workspaces.WorkspaceError(f"Table '{table_name}' could not be read.")

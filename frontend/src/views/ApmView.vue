@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { usePageRefresh } from '../composables/usePageRefresh'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 
+import { snapshot } from '../workspaceReads'
 import { api, ApiError } from '../api'
 import { plural, sentenceCase } from '../format'
 import { useAgentRun } from '../composables/useAgentRun'
@@ -50,7 +52,7 @@ const nav = useWorkspaceNav()
 const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 
-const data = ref<PlanningPayload | null>(null)
+const data = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
 const provenance = ref<ArtifactProvenance | null>(null)
 const documents = ref<AuditDocument[]>([])
 const analyses = ref<SavedAnalysis[]>([])
@@ -138,7 +140,9 @@ function fail(summary: string, error: unknown) {
 }
 
 async function reload() {
-  data.value = await api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`)
+  const next = await api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`)
+  if (editing.value || saving.value) { void refreshPage(); return }
+  data.value = next
   // Provenance and the document list are what the rail is made of; neither
   // blocks the memorandum, so a failure there leaves the page readable.
   void api.get<ArtifactProvenance>(`/api/workspaces/${props.workspace.id}/provenance?artifact=planning:apm`)
@@ -214,10 +218,8 @@ onMounted(async () => {
   delete rest.create
   void router.replace({ query: rest })
 })
-const unsubscribe = agent.onWorkspaceInvalidated(() => {
-  void reload().catch(error => fail('Could not refresh the memorandum', error))
-})
-onUnmounted(unsubscribe)
+const refreshPage = usePageRefresh(agent, () => reload().catch(error => fail('Could not refresh the memorandum', error)),
+  ['report', 'finding'], () => editing.value || saving.value)
 
 /** True once the server holds the memorandum on screen. */
 async function save(showToast = true): Promise<boolean> {
@@ -560,6 +562,7 @@ const exportItems = computed(() => [
 
     <template v-else>
       <UiDocumentPage
+        scroll-key="memorandum"
         :entries="entries"
         outlineLabel="Contents"
         railLabel="Details"

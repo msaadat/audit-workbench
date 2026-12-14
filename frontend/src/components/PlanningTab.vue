@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { usePageRefresh } from '../composables/usePageRefresh'
+import { usePageValue } from '../composables/usePageMemory'
+import { snapshot } from '../workspaceReads'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import { useConfirm } from 'primevue/useconfirm'
@@ -36,7 +39,7 @@ const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 const { isActive, launchMode } = agent
 
-const data = ref<PlanningPayload | null>(null)
+const data = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
 const cycleMeta = ref<CycleVouchMetadata | null>(null)
 // The vocabulary a cycle requirement may address. Empty until induction has
 // run, which is what the RCM stage now waits for.
@@ -61,13 +64,14 @@ const completion = ref<RcmCompletion | null>(null)
 // Which subset of the matrix the bar has asked the grid to show, at most one
 // per axis. A view over one array, so the counts above and the rows below can
 // never disagree.
-const rcmFilter = ref<RcmFilter[]>([])
-const selectedProcess = ref<string | null>(null)
+const rcmFilter = usePageValue<RcmFilter[]>('matrix.filter', [])
+const selectedProcess = usePageValue<string | null>('matrix.process', null)
 // The engagement's matrices (framework 4f) and the one on screen. With only
 // the default there is nothing to choose and every row is in it.
-const matrices = ref<RcmMatrix[]>([])
+const matrices = ref(snapshot<{ items: RcmMatrix[] }>(`/api/workspaces/${props.workspace.id}/rcm/files`)?.items ?? [])
 const matricesPanel = ref<InstanceType<typeof RcmMatrices> | null>(null)
-const matrix = ref('default')
+const matrix = usePageValue('matrix.id', 'default')
+if (route.query.matrix) matrix.value = String(route.query.matrix)
 const matrixOf = (row: RcmRow) => row.file_id || 'default'
 const matrixRows = computed(() => (data.value?.rcm ?? []).filter(row => matrixOf(row) === matrix.value))
 const currentMatrix = computed(() => matrices.value.find(entry => entry.id === matrix.value) ?? null)
@@ -115,7 +119,16 @@ const filteredByChips = computed(() => rcmFilter.value.reduce(
   (rows, key) => filterRows(rows, key, data.value?.finding_rollups, completion.value),
   matrixRows.value,
 ))
-const search = ref('')
+const search = usePageValue('matrix.search', '')
+const lastMatrix = usePageValue('matrix.selected', matrix.value)
+watch(matrix, id => {
+  if (lastMatrix.value !== id) {
+    search.value = ''
+    selectedProcess.value = null
+    rcmFilter.value = []
+    lastMatrix.value = id
+  }
+}, { immediate: true })
 const visibleRcm = computed(() => {
   const term = search.value.trim().toLowerCase()
   return filteredByChips.value.filter(row => {
@@ -282,10 +295,7 @@ onMounted(() => {
   void reload().catch(error => fail('Could not load planning', error))
 })
 
-const unsubscribe = agent.onWorkspaceInvalidated(() => {
-  void reload().catch(error => fail('Could not refresh planning', error))
-})
-onUnmounted(unsubscribe)
+usePageRefresh(agent, () => reload().catch(error => fail('Could not refresh planning', error)), ['report'])
 
 /** True once the server has the planning context; false says nothing may follow. */
 async function savePlanning(): Promise<boolean> {

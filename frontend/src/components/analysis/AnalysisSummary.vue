@@ -209,6 +209,7 @@ const hasBanner = computed(() =>
   <template v-if="hasMemo">
     <div ref="page" class="memo-page">
     <UiDocumentPage
+      :scroll-key="`analysis.${selected}`"
       :entries="entries"
       :marks="marks"
       outlineLabel="Contents"

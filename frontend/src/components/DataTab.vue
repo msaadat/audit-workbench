@@ -7,6 +7,8 @@ import IconField from 'primevue/iconfield'
 import InputIcon from 'primevue/inputicon'
 import InputText from 'primevue/inputtext'
 
+import { usePageValue, useScrollMemory } from '../composables/usePageMemory'
+import { snapshot } from '../workspaceReads'
 import { api, ApiError } from '../api'
 import { plural, pluralWord, sentenceCase } from '../format'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
@@ -37,7 +39,7 @@ import type { TablesFacts, TablesFilter } from './tables/tablesStatus'
  * 80,000,000 against a purchase order of 8,000,000 sat unexamined.
  */
 
-const props = defineProps<{ workspace: WorkspaceSummary; initialTable?: string }>()
+const props = withDefaults(defineProps<{ workspace: WorkspaceSummary; initialTable?: string; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ changed: []; 'import-requested': [] }>()
 
 const toast = useToast()
@@ -48,9 +50,15 @@ const replaceInput = ref<HTMLInputElement>()
 const replaceTarget = ref<string | null>(null)
 const replacing = ref(false)
 const joinOpen = ref(false)
-const search = ref('')
-const statusFilter = ref<TablesFilter[]>([])
-const selected = ref<string | null>(props.initialTable || null)
+const vRememberScroll = useScrollMemory()
+const search = usePageValue('tables.search', '')
+const statusFilter = usePageValue<TablesFilter[]>('tables.filter', [])
+const selected = usePageValue<string | null>('tables.selected', null)
+if (props.initialTable && props.initialTable !== selected.value) {
+  search.value = ''
+  statusFilter.value = []
+  selected.value = props.initialTable
+}
 const tab = ref<'profile' | 'preview' | 'validation' | 'relationships'>('profile')
 const expanded = ref<Set<string>>(new Set())
 
@@ -120,94 +128,136 @@ function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
 }
 
-async function loadRulesets() {
-  try {
-    const payload = await api.get<{ rulesets: RuleSet[] }>(`/api/workspaces/${props.workspace.id}/rulesets`)
-    facts.value = { ...facts.value, rulesets: payload.rulesets }
-  } catch { /* the meters simply stay unknown */ }
+const base = `/api/workspaces/${props.workspace.id}`
+let generation = 0
+let loadedRevision: number | undefined
+const directProfiles = new Set<string>()
+let previewRequest: AbortController | undefined
+let profileSeq = 0
+
+function cancelPreview() {
+  previewRequest?.abort()
+  previewLoading.value = false
 }
 
-/**
- * Profile and coverage for every table, in the background.
- *
- * Both are read by the review bar and by every row's meta line, so fetching
- * them only for the selected table would leave the counts above the list
- * disagreeing with the list. Both are cached server-side on the workspace
- * signature, so the sweep is cheap after the first pass.
- */
-let sweepToken = 0
-async function sweep() {
-  const token = ++sweepToken
-  for (const table of tables.value) {
-    if (token !== sweepToken) return
-    if (table.error) continue
-    if (!facts.value.profiles[table.name]) {
-      try {
-        const result = await api.get<TableProfile>(`/api/workspaces/${props.workspace.id}/tables/${table.name}/profile`)
-        if (token !== sweepToken) return
-        facts.value = { ...facts.value, profiles: { ...facts.value.profiles, [table.name]: result } }
-      } catch { /* the row stays "not profiled" */ }
-    }
-    if (table.kind !== 'join' && !facts.value.coverage[table.name]) {
-      try {
-        const result = await api.get<{ columns: Array<{ column: string; tests: string[] }> }>(
-          `/api/workspaces/${props.workspace.id}/tables/${table.name}/coverage`,
-        )
-        if (token !== sweepToken) return
-        facts.value = { ...facts.value, coverage: { ...facts.value.coverage, [table.name]: result.columns } }
-      } catch { /* coverage stays unknown for this table */ }
+onBeforeUnmount(() => { generation++; profileSeq++; cancelPreview() })
+
+// The open table has a dedicated lane, so a slow join never delays it.
+// At most two batches run in the background. Only the first asks for the
+// complete coverage map, which the server already computes in one pass.
+async function sweep(token: number, names: string[]) {
+  const queue: string[] = []
+  do {
+    const params = new URLSearchParams({ coverage: String(!queue.length) })
+    for (const name of names.splice(0, 8)) params.append('table', name)
+    queue.push(`${base}/table-facts?${params}`)
+  } while (names.length)
+  type Batch = Pick<TablesFacts, 'profiles' | 'coverage'>
+  function merge(batch: Batch) {
+    const profiles = { ...batch.profiles }
+    for (const name of directProfiles) delete profiles[name]
+    facts.value = {
+      ...facts.value,
+      profiles: { ...facts.value.profiles, ...profiles },
+      coverage: { ...facts.value.coverage, ...batch.coverage },
     }
   }
+  async function worker() {
+    while (token === generation && queue.length) {
+      const url = queue.shift()!
+      const cached = snapshot<Batch>(url)
+      if (cached) merge(cached)
+      try {
+        const batch = await api.get<Batch>(url)
+        if (token !== generation) return
+        merge(batch)
+      } catch { /* Unknown facts remain unknown. Individual profiles can still be opened. */ }
+    }
+  }
+  await Promise.all([worker(), worker()])
+  if (token === generation) loadedRevision = props.workspace.revision
 }
-onBeforeUnmount(() => { sweepToken += 1 })
 
-watch(tables, list => {
-  const names = list.map(table => table.name)
-  if (selected.value && !names.includes(selected.value)) selected.value = null
-  if (!selected.value) selected.value = list.find(table => !table.error)?.name ?? null
-  void sweep()
-  void loadRulesets()
-}, { immediate: true, deep: true })
+watch([tables, () => props.active, () => props.workspace.revision], ([list, active]) => {
+  if (!active) {
+    generation++
+    profileSeq++
+    profiling.value = false
+    cancelPreview()
+    return
+  }
+  if (!list.some(table => table.name === selected.value)) selected.value = list.find(table => !table.error)?.name ?? null
+  if (loadedRevision !== undefined && loadedRevision === props.workspace.revision) {
+    if (tab.value === 'preview') void loadPreview()
+    return
+  }
+  const token = ++generation
+  directProfiles.clear()
+  cancelPreview()
+  preview.value = null
+  facts.value = { profiles: {}, coverage: {}, rulesets: snapshot<{ rulesets: RuleSet[] }>(`${base}/rulesets`)?.rulesets ?? [] }
+  if (selected.value && !selectedTable.value?.error) {
+    const cached = snapshot<TableProfile>(`${base}/tables/${encodeURIComponent(selected.value)}/profile`)
+    if (cached) facts.value.profiles = { [selected.value]: cached }
+    void reprofile()
+  }
+  const others = list.filter(table => !table.error && table.name !== selected.value)
+  if (list.length) void sweep(token, others.map(table => table.name))
+  void api.get<{ rulesets: RuleSet[] }>(`${base}/rulesets`).then(result => {
+    if (token === generation) facts.value.rulesets = result.rulesets
+  }).catch(() => {})
+  if (tab.value === 'preview') void loadPreview()
+}, { immediate: true })
 
 watch(() => props.initialTable, name => {
   if (name && tables.value.some(table => table.name === name)) selected.value = name
 })
 
 watch(visible, rows => {
-  if (!rows.length || rows.some(table => table.name === selected.value)) return
+  if (!props.active || !rows.length || rows.some(table => table.name === selected.value)) return
   selected.value = rows.find(table => !table.error)?.name ?? null
 })
 watch(selected, name => {
   tab.value = 'profile'
+  cancelPreview()
   preview.value = null
   renaming.value = false
   expanded.value = new Set()
-  if (name && !facts.value.profiles[name]) void reprofile()
+  if (props.active && name && !selectedTable.value?.error && !facts.value.profiles[name]) void reprofile()
 })
-watch(tab, value => { if (value === 'preview') void loadPreview() })
+watch(tab, value => { if (value === 'preview') void loadPreview(); else cancelPreview() })
 
 async function reprofile() {
   const table = selected.value
   if (!table) return
+  const token = generation
+  const seq = ++profileSeq
   profiling.value = true
   try {
-    const result = await api.get<TableProfile>(`/api/workspaces/${props.workspace.id}/tables/${table}/profile`)
-    facts.value = { ...facts.value, profiles: { ...facts.value.profiles, [table]: result } }
-  } catch (error) { fail('Profiling failed', error) }
-  finally { profiling.value = false }
+    const result = await api.get<TableProfile>(`${base}/tables/${encodeURIComponent(table)}/profile`)
+    if (token === generation) {
+      directProfiles.add(table)
+      facts.value.profiles[table] = result
+    }
+  } catch (error) {
+    if (token === generation && selected.value === table) fail('Profiling failed', error)
+  } finally { if (seq === profileSeq) profiling.value = false }
 }
 
 async function loadPreview() {
   const table = selectedTable.value
-  if (!table || table.error || preview.value?.table === table.name) return
+  if (!props.active || !table || table.error || preview.value?.table === table.name) return
+  cancelPreview()
+  const controller = new AbortController()
+  previewRequest = controller
   previewLoading.value = true
   try {
     const frame = await api.get<FramePayload & { total_rows: number }>(
-      `/api/workspaces/${props.workspace.id}/tables/${table.name}/preview?rows=100`,
+      `${base}/tables/${encodeURIComponent(table.name)}/preview?rows=100`, { signal: controller.signal },
     )
-    preview.value = { table: table.name, frame, total: frame.total_rows }
-  } catch (error) { fail('Preview failed', error) }
-  finally { previewLoading.value = false }
+    if (!controller.signal.aborted) preview.value = { table: table.name, frame, total: frame.total_rows }
+  } catch (error) { if (!controller.signal.aborted) fail('Preview failed', error) }
+  finally { if (controller === previewRequest) previewLoading.value = false }
 }
 
 function startReplace(table: TableInfo) {
@@ -256,7 +306,10 @@ function forget(table: string) {
   const { [table]: droppedProfile, ...profiles } = facts.value.profiles
   const { [table]: droppedCoverage, ...coverageRest } = facts.value.coverage
   facts.value = { ...facts.value, profiles, coverage: coverageRest }
-  void sweep()
+  loadedRevision = undefined
+  generation++
+  cancelPreview()
+  preview.value = null
 }
 
 function startRename() {
@@ -426,7 +479,7 @@ function openTest(id: string) { void nav.push('data-tests', { test: id }) }
             <InputText v-model="search" size="small" aria-label="Filter tables" :placeholder="`Filter ${plural(visible.length, 'table')}`" />
           </IconField>
         </div>
-        <div class="list-body">
+        <div v-remember-scroll="'tables.list'" class="list-body">
           <section v-for="group in groups" :key="group.key">
             <p class="group">
               <span class="group-name">{{ group.label }}</span>

@@ -1,0 +1,21 @@
+// The rail warms the same chunks the route hosts use. No data is fetched on hover.
+export const pageModules = {
+  'apm': () => import('./ApmView.vue'),
+  'coverage': () => import('../components/PlanningTab.vue'),
+  'data-tests': () => import('../components/DataTestsTab.vue'),
+  'doc-tests': () => import('../components/DocTestsTab.vue'),
+  'chain': () => import('../components/planning/ChainView.vue'),
+  'cycle': () => import('../components/planning/CycleTab.vue'),
+  'findings': () => import('../components/FindingsTab.vue'),
+  'registers': () => import('../components/registers/RegistersTab.vue'),
+  'report': () => import('./ReportView.vue'),
+  'files': () => import('../components/files/FilesView.vue'),
+  'skills': () => import('../components/skills/SkillsView.vue'),
+  'setup': () => import('../components/setup/EngagementSetupView.vue'),
+  'review': () => import('../components/review/ReviewQueue.vue'),
+  'start': () => import('../components/shell/BinderStart.vue'),
+  'tables': () => import('../components/DataTab.vue'),
+  'query': () => import('../components/QueryTab.vue'),
+  'analysis': () => import('../components/AnalysisTab.vue'),
+  'overview': () => import('./EngagementRecordView.vue'),
+}

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePageRefresh } from '../composables/usePageRefresh'
+import { usePageValue, useScrollMemory } from '../composables/usePageMemory'
+import { snapshot } from '../workspaceReads'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
@@ -40,14 +43,15 @@ const props = defineProps<{ workspace: WorkspaceSummary }>()
 const emit = defineEmits<{ changed: [] }>()
 const route = useRoute()
 const nav = useWorkspaceNav()
+const vRememberScroll = useScrollMemory()
 const toast = useToast()
 const confirm = useConfirm()
 const agent = useAgentRun(props.workspace.id)
 const { isActive, launchMode } = agent
 const assistantChat = useAssistantChat(props.workspace.id)
 
-const data = ref<FindingsPayload | null>(null)
-const selectedId = ref<string | null>(String(route.query.finding || '') || null)
+const data = ref(snapshot<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`))
+const selectedId = usePageValue<string | null>('findings.selected', null)
 const saving = ref(false)
 const confirmingAll = ref(false)
 const generatingFindings = ref(false)
@@ -55,9 +59,14 @@ const reaffirming = ref(false)
 const redrafting = ref(false)
 const anchor = ref<EvidenceRef | null>(null)
 const anchorOpen = ref(false)
-const search = ref('')
+const search = usePageValue('findings.search', '')
 const listHead = ref<HTMLElement | null>(null)
-const statusFilter = ref<FindingsFilter[]>([])
+const statusFilter = usePageValue<FindingsFilter[]>('findings.filter', [])
+if (route.query.finding && selectedId.value !== route.query.finding) {
+  selectedId.value = String(route.query.finding)
+  statusFilter.value = []
+  search.value = ''
+}
 function clearSearch() {
   search.value = ''
   listHead.value?.querySelector('input')?.focus()
@@ -78,12 +87,12 @@ const testPicker = ref<InstanceType<typeof Popover> | null>(null)
 const evidencePicker = ref<InstanceType<typeof Popover> | null>(null)
 
 /** The consolidation suggestions for the current exceptions, or null before load. */
-const consolidation = ref<ConsolidationPayload | null>(null)
+const consolidation = ref(snapshot<ConsolidationPayload>(`/api/workspaces/${props.workspace.id}/findings/consolidation`))
 const consolidating = ref(false)
 const consolidationOpen = ref(false)
 const manualConsolidation = ref(false)
 /** Absorbed findings leave the register by default; the toggle brings them back. */
-const showAbsorbed = ref(false)
+const showAbsorbed = usePageValue('findings.absorbed', false)
 
 const undecidedConsolidations = computed(() =>
   (consolidation.value?.suggestion?.groups ?? []).filter(group => !group.decision),
@@ -219,8 +228,14 @@ function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
 }
 
+const editing = computed(() => !!editingHeader.value || editingNarrative.value || editingResponse.value)
+let loadSeq = 0
 async function reload(preferred?: string) {
-  data.value = await api.get<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`)
+  const seq = ++loadSeq
+  const next = await api.get<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`)
+  if (seq !== loadSeq) return
+  if (!preferred && editing.value) { void refreshFindings(); return }
+  data.value = next
   const requested = preferred || String(route.query.finding || '')
   const wanted = data.value.items.find(item => item.id === requested)
   if (wanted) {
@@ -234,8 +249,9 @@ async function reload(preferred?: string) {
   // has not loaded. A failure here leaves the panel closed, never the page.
   try {
     const payload = await api.get<ConsolidationPayload>(`/api/workspaces/${props.workspace.id}/findings/consolidation`)
+    if (seq !== loadSeq) return
     consolidation.value = payload && typeof payload.drafts === 'number' ? payload : null
-  } catch { consolidation.value = null }
+  } catch { if (seq === loadSeq) consolidation.value = null }
 }
 
 /** The findings a manual group may pick from: everything not already absorbed. */
@@ -371,10 +387,9 @@ async function restoreFinding(item: AuditFinding) {
 }
 
 onMounted(() => void reload().catch(error => fail('Could not load findings', error)))
-const unsubscribe = agent.onWorkspaceInvalidated(() => {
-  void reload().catch(error => fail('Could not refresh findings', error))
-})
-onUnmounted(unsubscribe)
+const refreshFindings = usePageRefresh(agent, () => reload().catch(error => fail('Could not refresh findings', error)),
+  ['report'], () => editing.value || saving.value)
+onUnmounted(() => { loadSeq++ })
 watch(() => route.query.finding, value => {
   const id = String(value || '')
   if (id && data.value?.items.some(item => item.id === id)) selectedId.value = id
@@ -793,7 +808,7 @@ const staleSentence = computed(() => {
             {{ showAbsorbed ? 'Hide absorbed findings' : `Show absorbed (${absorbed.length})` }}
           </button>
         </div>
-        <div class="list-body">
+        <div v-remember-scroll="'findings.list'" class="list-body">
           <FindingsList :findings="filtered" :selectedId="selectedId" @select="selectedId = $event.id"
             @reset="statusFilter = []; clearSearch()" />
         </div>
@@ -902,7 +917,7 @@ const staleSentence = computed(() => {
           <button type="button" class="link" :disabled="reaffirming" @click="reaffirmEvidence">Re-affirm</button>
         </p>
 
-        <div :key="selected.id" class="detail-body">
+        <div :key="selected.id" v-remember-scroll="`finding.${selected.id}`" class="detail-body">
           <section class="part" aria-label="Narrative">
             <div class="part-bar">
               <p class="part-label">Narrative</p>

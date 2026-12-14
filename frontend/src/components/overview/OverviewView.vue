@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useScrollMemory } from '../../composables/usePageMemory'
+import { snapshot } from '../../workspaceReads'
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Button from 'primevue/button'
@@ -38,14 +40,15 @@ import type { OverviewPayload } from './overviewStatus'
  *   the conversation gets the full viewport height.
  */
 
-const { workspace, phases, reload } = inject(workspaceContextKey)!
+const { workspace, phases, refreshed, reload } = inject(workspaceContextKey)!
 const create = inject(binderCreateKey, null)
+const vRememberScroll = useScrollMemory()
 const toast = useToast()
 const agent = useAgentRun(workspace.value.id)
 const chats = useAssistantChat(workspace.value.id)
 const { files, load: loadFiles } = useBinderFiles(workspace.value.id)
 
-const payload = ref<OverviewPayload | null>(null)
+const payload = ref(snapshot<OverviewPayload>(`/api/workspaces/${workspace.value.id}/engagement/overview`))
 const failed = ref('')
 const threadRef = ref<InstanceType<typeof ConsoleThread> | null>(null)
 const chatMenu = ref<InstanceType<typeof Popover> | null>(null)
@@ -68,7 +71,7 @@ async function saveBrief() {
       context: { entity: briefEntity.value.trim(), period: briefPeriod.value.trim() },
     })
     briefOpen.value = false
-    await Promise.all([load(), reload()])
+    await reload()
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Could not save brief', detail: error instanceof ApiError ? error.message : String(error), life: 5000 })
   } finally {
@@ -129,16 +132,21 @@ function startNewChat() {
   chatMenu.value?.hide()
 }
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   try {
-    payload.value = await api.get<OverviewPayload>(`/api/workspaces/${workspace.value.id}/engagement/overview`)
+    const result = await api.get<OverviewPayload>(`/api/workspaces/${workspace.value.id}/engagement/overview`)
+    if (seq !== loadSeq) return
+    payload.value = result
     failed.value = ''
   } catch (error) {
+    if (seq !== loadSeq) return
     failed.value = error instanceof Error ? error.message : String(error)
   }
 }
 
-watch([workspace, phases], () => { void load() })
+watch(refreshed ?? phases, () => { void load() })
 onMounted(() => {
   void load()
   if (!files.tree) void loadFiles()
@@ -195,7 +203,7 @@ function suggest(message: string) {
     </div>
 
     <!-- Overview mode: calm summary canvas above the docked composer -->
-    <div v-else class="status-canvas">
+    <div v-else v-remember-scroll="'overview'" class="status-canvas">
       <div class="status-inner">
         <p v-if="failed && !payload" class="failed">Could not read where the engagement stands: {{ failed }}</p>
         <OverviewStatus

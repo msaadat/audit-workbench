@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useScrollMemory } from '../../composables/usePageMemory'
 import { computed, nextTick, ref } from 'vue'
 
 import type { RegisterColumn, RegisterItem, RegisterPayload, RequirementTargetCitation } from '../../types'
@@ -35,6 +36,7 @@ const emit = defineEmits<{
   'open-document': [documentId: string, page: number]
 }>()
 
+const vRememberScroll = useScrollMemory()
 const columns = computed(() => props.register.content.columns)
 const runs = computed(() => sectionRuns(props.items))
 const multipleTargets = (column: RegisterColumn) => (column.assessment?.target_document_ids?.length ?? 0) > 1
@@ -135,7 +137,7 @@ function resultTitle(item: RegisterItem): string {
 </script>
 
 <template>
-  <div class="register-grid" role="table" :aria-label="`${register.title} requirements`" :style="{ '--rg-columns': columns.length }">
+  <div :key="register.id" v-remember-scroll="`register.${register.id}`" class="register-grid" role="table" :aria-label="`${register.title} requirements`" :style="{ '--rg-columns': columns.length }">
     <div class="rg-head" role="row">
       <span role="columnheader" class="rg-col-id">Ref</span>
       <span role="columnheader">Requirement</span>

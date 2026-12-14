@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { providePageMemory } from '../composables/usePageMemory'
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 
+import { invalidateReads } from '../workspaceReads'
 import { api } from '../api'
 import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
@@ -42,6 +44,7 @@ const route = useRoute()
 const router = useRouter()
 const nav = useWorkspaceNav()
 
+providePageMemory()
 const workspace = ref<WorkspaceSummary | null>(null)
 const loadFailed = ref(false)
 const folderImportOpen = ref(false)
@@ -108,22 +111,31 @@ watch(() => route.query, (query: Record<string, unknown>) => {
   void router.replace({ ...route, query: rest })
 }, { immediate: true, deep: true })
 
+const refreshed = ref(0)
+let statusSeq = 0
+let workspaceSeq = 0
 async function loadEngagementStatus() {
+  const seq = ++statusSeq
   try {
     const payload = await api.get<EngagementStatusPayload>(`/api/workspaces/${props.id}/engagement/status`)
+    if (seq !== statusSeq) return
     phases.value = payload.phases
     sectionById.value = payload.sections ?? {}
   } catch {
+    if (seq !== statusSeq) return
     phases.value = []
     sectionById.value = {}
   }
 }
 
 async function loadWorkspace() {
+  const seq = ++workspaceSeq
   loadFailed.value = false
   try {
-    workspace.value = await api.get<WorkspaceSummary>(`/api/workspaces/${props.id}`)
+    const next = await api.get<WorkspaceSummary>(`/api/workspaces/${props.id}`)
+    if (seq === workspaceSeq) workspace.value = next
   } catch (error) {
+    if (seq !== workspaceSeq) return
     loadFailed.value = true
     toast.add({ severity: 'error', summary: 'Engagement not found', detail: String(error), life: 5000 })
   }
@@ -135,7 +147,15 @@ async function loadWorkspace() {
 useEngagementCrumb(() => ({ id: props.id, name: workspace.value?.name || props.id }))
 
 async function reload() {
+  const updating = !!workspace.value
+  const seq = workspaceSeq + 1
   await Promise.all([loadWorkspace(), loadEngagementStatus()])
+  if (updating && seq === workspaceSeq) refreshed.value++
+}
+
+async function reloadStatus() {
+  await loadEngagementStatus()
+  refreshed.value++
 }
 
 function handleImported() {
@@ -163,7 +183,9 @@ provide(workspaceContextKey, {
   phases,
   sectionById,
   reload,
-  reloadStatus: loadEngagementStatus,
+  refreshed,
+  covered: pageCovered,
+  reloadStatus,
   browserDrop,
   importFiles: async files => { await importDialogRef.value?.importFiles(files) },
   // Straight to the system file picker: choosing files is the import, and the
@@ -230,8 +252,23 @@ onMounted(async () => {
 // A workspace revision is the universal invalidation boundary for agent
 // commits. Refresh the shell counts and phase status; surfaces subscribe
 // separately for their own content.
-const unsubscribe = agent.onWorkspaceInvalidated(() => { void reload() })
+let refreshing = false
+let refreshPending = false
+let disposed = false
+async function refreshAfterCommit() {
+  if (refreshing) { refreshPending = true; return }
+  refreshing = true
+  try {
+    do {
+      refreshPending = false
+      await reload()
+    } while (refreshPending && !disposed)
+  } finally { refreshing = false }
+}
+const unsubscribe = agent.onWorkspaceInvalidated(refreshAfterCommit)
 onUnmounted(() => {
+  disposed = true
+  invalidateReads(props.id)
   unsubscribe()
   window.removeEventListener('dragenter', onWindowDragEnter)
   window.removeEventListener('dragover', onWindowDragOver)

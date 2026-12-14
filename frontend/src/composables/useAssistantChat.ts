@@ -223,12 +223,13 @@ export function useAssistantChat(workspaceId: string) {
     return entry.task
   }
 
-  async function switchChat(chatId: string) {
+  async function switchChat(chatId: string, summariesLoaded = false) {
     store.loading = true
     try {
       store.activeChatId = chatId
       remember(workspaceId, chatId)
-      await refresh()
+      if (summariesLoaded) await fetchChat(chatId, true)
+      else await refresh()
     } catch (error) {
       if (currentSession() && store.activeChatId === chatId) {
         store.activeChatId = store.chat?.id ?? null
@@ -268,7 +269,7 @@ export function useAssistantChat(workspaceId: string) {
         if (!currentSession()) return
         const remembered = savedChatId(workspaceId)
         const target = summaries.find(item => item.id === remembered)?.id ?? summaries[0]?.id
-        if (target) await switchChat(target)
+        if (target) await switchChat(target, true)
         else await createChat()
         store.initialized = true
       } finally { store.loading = false }

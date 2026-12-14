@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { snapshot } from '../../workspaceReads'
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import Button from 'primevue/button'
@@ -44,7 +45,7 @@ const nav = useWorkspaceNav()
 const toast = useToast()
 const confirm = useConfirm()
 
-const queue = ref<ReviewQueue | null>(null)
+const queue = ref(snapshot<ReviewQueue>(`/api/workspaces/${props.workspace.id}/sign-off/queue`))
 const loading = ref(false)
 /** The group kind currently being signed off, so only its row shows progress. */
 const signing = ref('')
@@ -68,7 +69,7 @@ async function load() {
 }
 
 onMounted(load)
-watch(() => props.workspace.id, load)
+watch(() => props.workspace.revision, load)
 
 function message(error: unknown): string {
   return error instanceof ApiError ? error.message : String(error)

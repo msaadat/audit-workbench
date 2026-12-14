@@ -18,6 +18,10 @@ export interface BinderFiles {
 
 const stores = new Map<string, BinderFiles>()
 
+export function resetBinderFiles() { stores.clear() }
+
+const requests = new WeakMap<BinderFiles, symbol>()
+
 function store(workspaceId: string): BinderFiles {
   let found = stores.get(workspaceId)
   if (!found) {
@@ -30,11 +34,14 @@ function store(workspaceId: string): BinderFiles {
 export function useBinderFiles(workspaceId: string) {
   const files = store(workspaceId)
   async function load() {
+    const token = Symbol()
+    requests.set(files, token)
     const base = `/api/workspaces/${workspaceId}`
     const [tree, queue] = await Promise.allSettled([
       api.get<FileTree>(`${base}/files/tree`),
       api.get<ReviewQueue>(`${base}/sign-off/queue`),
     ])
+    if (requests.get(files) !== token) return
     if (tree.status === 'fulfilled') files.tree = tree.value
     files.failed = tree.status === 'rejected'
     files.reviewCount = queue.status === 'fulfilled' ? queue.value.count : null

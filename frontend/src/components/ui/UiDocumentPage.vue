@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import Button from 'primevue/button'
 import Drawer from 'primevue/drawer'
 
+import { useScrollMemory } from '../../composables/usePageMemory'
 import type { OutlineEntry } from './markdownOutline'
 
 /**
@@ -17,6 +18,7 @@ import type { OutlineEntry } from './markdownOutline'
 
 const props = withDefaults(defineProps<{
   entries: OutlineEntry[]
+  scrollKey?: string
   /** Label for the outline trigger and navigation landmark (`Contents`). */
   outlineLabel?: string
   /** Headings a caller wants marked — dots on problem or exception sections. */
@@ -44,6 +46,7 @@ const props = withDefaults(defineProps<{
   fills: false,
 })
 
+const vRememberScroll = useScrollMemory()
 const slots = useSlots()
 const hasRail = computed(() => Boolean(slots.rail))
 const hasBanner = computed(() => Boolean(slots.banner))
@@ -306,7 +309,7 @@ const outlineTone = computed<'bad' | 'warn' | undefined>(() => {
       <slot name="banner" />
     </div>
 
-    <div ref="scroller" class="middle" :class="{ fills }"><slot /></div>
+    <div :key="scrollKey" ref="scroller" v-remember-scroll="scrollKey" class="middle" :class="{ fills }"><slot /></div>
 
     <Drawer
       v-if="hasRail"

@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 
 import { api, resetApiState, setUnauthorizedHandler } from '../api'
+import { resetBinderFiles } from './useBinderFiles'
 import { resetAgentState } from './useAgentRun'
 import { resetAssistantChatState } from './useAssistantChat'
 
@@ -42,6 +43,7 @@ const state = reactive<SessionState>({ user: null, singleUser: false, ready: fal
  */
 function clearClientState(): void {
   resetApiState()
+  resetBinderFiles()
   resetAgentState()
   resetAssistantChatState()
 }

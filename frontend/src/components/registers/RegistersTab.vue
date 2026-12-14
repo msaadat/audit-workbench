@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageRefresh } from '../../composables/usePageRefresh'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Button from 'primevue/button'
@@ -9,6 +10,8 @@ import type { MenuItem } from 'primevue/menuitem'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 
+import { usePageValue } from '../../composables/usePageMemory'
+import { snapshot } from '../../workspaceReads'
 import { ApiError, api } from '../../api'
 import { useAgentRun } from '../../composables/useAgentRun'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
@@ -63,14 +66,16 @@ const agent = useAgentRun(props.workspace.id)
 
 const base = computed(() => `/api/workspaces/${props.workspace.id}/registers`)
 
-const registers = ref<RegisterSummary[]>([])
-const register = ref<RegisterPayload | null>(null)
+const registers = ref(snapshot<{ items: RegisterSummary[] }>(base.value)?.items ?? [])
+const lastId = usePageValue('registers.selected', '')
+const initialId = String(route.query.register ?? lastId.value)
+const register = ref(initialId ? snapshot<RegisterPayload>(`${base.value}/${encodeURIComponent(initialId)}`) : null)
 const documents = ref<AuditDocument[]>([])
 const loading = ref(true)
 const busy = ref(false)
 
 const selectedId = computed(() => {
-  const asked = String(route.query.register ?? '')
+  const asked = String(route.query.register ?? lastId.value)
   return registers.value.some(entry => entry.id === asked) ? asked : registers.value[0]?.id ?? ''
 })
 /**
@@ -85,31 +90,40 @@ function fail(summary: string, error: unknown) {
 }
 
 /* ------------------------------------------------------------------ loading */
-async function loadList() {
-  registers.value = (await api.get<{ items: RegisterSummary[] }>(base.value)).items
-}
+let listSeq = 0
+let detailSeq = 0
 
 async function loadRegister(id: string) {
+  const seq = ++detailSeq
   if (!id) {
     register.value = null
     return
   }
-  register.value = await api.get<RegisterPayload>(`${base.value}/${encodeURIComponent(id)}`)
+  const payload = await api.get<RegisterPayload>(`${base.value}/${encodeURIComponent(id)}`)
+  if (seq !== detailSeq || id !== selectedId.value) return
+  lastId.value = id
+  register.value = payload
 }
 
 async function load(options: { quiet?: boolean } = {}) {
+  const seq = ++listSeq
   if (!options.quiet) loading.value = true
   try {
-    await loadList()
+    const list = await api.get<{ items: RegisterSummary[] }>(base.value)
+    if (seq !== listSeq) return
+    registers.value = list.items
     await loadRegister(selectedId.value)
   } catch (error) {
     if (!options.quiet) fail('Could not load the requirement registers', error)
   } finally {
-    loading.value = false
+    if (seq === listSeq) loading.value = false
   }
 }
 
-watch(selectedId, id => {
+// List refreshes already fetch the selected record. Only navigation needs a second path.
+watch(() => route.query.register, () => {
+  const id = selectedId.value
+  detailSeq++
   if (id && id !== register.value?.id) void loadRegister(id).catch(error => fail('Could not open the register', error))
 })
 
@@ -122,8 +136,8 @@ onMounted(() => {
 })
 
 // A gap assessment fills cells inside a run; each commit refreshes the page.
-const unsubscribe = agent.onWorkspaceInvalidated(() => { void load({ quiet: true }) })
-onUnmounted(unsubscribe)
+usePageRefresh(agent, () => load({ quiet: true }), ['report', 'finding', 'analysis'], () => busy.value)
+onUnmounted(() => { listSeq++; detailSeq++ })
 
 function select(id: string) {
   void nav.replace('registers', { register: id })
@@ -131,6 +145,10 @@ function select(id: string) {
 
 /** Take a mutation's answer as the register, and keep the rail in step. */
 function accept(payload: RegisterPayload) {
+  listSeq++
+  loading.value = false
+  detailSeq++
+  lastId.value = payload.id
   register.value = payload
   const { content: _content, assessments: _assessments, scales: _scales, ...summary } = payload
   const index = registers.value.findIndex(entry => entry.id === payload.id)
@@ -417,15 +435,17 @@ function owes(column: RegisterColumn): boolean {
 }
 
 /* ------------------------------------------------------------ the grid view */
-const filter = ref<RegisterFilter>('all')
-const query = ref('')
+const filter = usePageValue<RegisterFilter>('registers.filter', 'all')
+const query = usePageValue('registers.query', '')
+if (initialId !== lastId.value) { filter.value = 'all'; query.value = '' }
 const counts = computed(() => filterCounts(register.value?.content.items ?? []))
 const visibleItems = computed(() =>
   (register.value?.content.items ?? []).filter(item => matchesFilter(item, filter.value) && matchesQuery(item, query.value)))
 const filters = computed(() =>
   (Object.keys(FILTER_LABEL) as RegisterFilter[]).filter(key => key === 'all' || counts.value[key] > 0))
 
-watch(() => register.value?.id, () => {
+watch(() => register.value?.id, (_, previous) => {
+  if (!previous) return
   filter.value = 'all'
   query.value = ''
 })

@@ -269,7 +269,7 @@ onUnmounted(() => {
 })
 
 async function loadDocuments() {
-  documents.value = (await api.get<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`)).items
+  documents.value = (await api.get<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`, { reuseMs: 500 })).items
 }
 async function loadMentions() {
   try {

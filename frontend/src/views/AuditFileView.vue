@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useScrollMemory } from '../composables/usePageMemory'
+import { pageModules } from './pageModules'
 import { computed, defineAsyncComponent, inject, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -7,20 +9,20 @@ import { useTrail } from '../composables/useShell'
 import { workspaceContextKey } from '../composables/useWorkspaceContext'
 import { HEADING_COPY, isCreatableHeading } from '../components/shell/binderCreate'
 
-const ApmView = defineAsyncComponent(() => import('./ApmView.vue'))
-const PlanningTab = defineAsyncComponent(() => import('../components/PlanningTab.vue'))
-const DataTestsTab = defineAsyncComponent(() => import('../components/DataTestsTab.vue'))
-const DocTestsTab = defineAsyncComponent(() => import('../components/DocTestsTab.vue'))
-const ChainView = defineAsyncComponent(() => import('../components/planning/ChainView.vue'))
-const CycleTab = defineAsyncComponent(() => import('../components/planning/CycleTab.vue'))
-const FindingsTab = defineAsyncComponent(() => import('../components/FindingsTab.vue'))
-const RegistersTab = defineAsyncComponent(() => import('../components/registers/RegistersTab.vue'))
-const ReportView = defineAsyncComponent(() => import('./ReportView.vue'))
-const FilesView = defineAsyncComponent(() => import('../components/files/FilesView.vue'))
-const SkillsView = defineAsyncComponent(() => import('../components/skills/SkillsView.vue'))
-const EngagementSetupView = defineAsyncComponent(() => import('../components/setup/EngagementSetupView.vue'))
-const ReviewQueue = defineAsyncComponent(() => import('../components/review/ReviewQueue.vue'))
-const BinderStart = defineAsyncComponent(() => import('../components/shell/BinderStart.vue'))
+const ApmView = defineAsyncComponent(pageModules['apm'])
+const PlanningTab = defineAsyncComponent(pageModules['coverage'])
+const DataTestsTab = defineAsyncComponent(pageModules['data-tests'])
+const DocTestsTab = defineAsyncComponent(pageModules['doc-tests'])
+const ChainView = defineAsyncComponent(pageModules['chain'])
+const CycleTab = defineAsyncComponent(pageModules['cycle'])
+const FindingsTab = defineAsyncComponent(pageModules['findings'])
+const RegistersTab = defineAsyncComponent(pageModules['registers'])
+const ReportView = defineAsyncComponent(pageModules['report'])
+const FilesView = defineAsyncComponent(pageModules['files'])
+const SkillsView = defineAsyncComponent(pageModules['skills'])
+const EngagementSetupView = defineAsyncComponent(pageModules['setup'])
+const ReviewQueue = defineAsyncComponent(pageModules['review'])
+const BinderStart = defineAsyncComponent(pageModules['start'])
 
 /**
  * One work product, opened from the engagement record.
@@ -39,6 +41,7 @@ const BinderStart = defineAsyncComponent(() => import('../components/shell/Binde
 
 const props = defineProps<{ id: string; section: string }>()
 const route = useRoute()
+const vRememberScroll = useScrollMemory()
 const router = useRouter()
 const nav = useWorkspaceNav()
 const { workspace, reload, reloadStatus } = inject(workspaceContextKey)!
@@ -79,7 +82,7 @@ useTrail(() => [{ label: title.value }])
 
 <template>
   <div class="ui-surface ui-surface--stacked">
-    <div class="ui-surface__panel">
+    <div :key="section" v-remember-scroll="section" class="ui-surface__panel">
       <ApmView v-if="section === 'apm'" :workspace="workspace" @changed="reloadStatus" />
       <CycleTab v-else-if="section === 'cycle'" :workspace="workspace" @changed="reloadStatus" />
       <PlanningTab v-else-if="section === 'coverage'" :workspace="workspace" @changed="reloadStatus" />

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePageRefresh } from '../composables/usePageRefresh'
+import { usePageValue, useScrollMemory } from '../composables/usePageMemory'
+import { snapshot } from '../workspaceReads'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useConfirm } from 'primevue/useconfirm'
@@ -44,15 +47,16 @@ const props = defineProps<{ workspace: WorkspaceSummary }>()
 const emit = defineEmits<{ changed: [] }>()
 const route = useRoute()
 const nav = useWorkspaceNav()
+const vRememberScroll = useScrollMemory()
 const toast = useToast()
 const confirm = useConfirm()
 const assistantChat = useAssistantChat(props.workspace.id)
 const agent = useAgentRun(props.workspace.id)
 const { launchMode } = agent
 
-const tests = ref<DataTest[]>([])
-const planning = ref<PlanningPayload | null>(null)
-const selectedId = ref<string | null>(String(route.query.test || '') || null)
+const tests = ref(snapshot<{ items: DataTest[] }>(`/api/workspaces/${props.workspace.id}/data-tests`)?.items ?? [])
+const planning = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
+const selectedId = usePageValue<string | null>('data-tests.selected', null)
 // Captured before the first selection rewrites the query.
 const createRequested = Boolean(route.query.create)
 const requestedRcmId = String(route.query.rcm || '')
@@ -74,8 +78,8 @@ const generatingFindings = ref(false)
 const redrafting = ref(false)
 // The narrowings in force, at most one per axis. The review bar's chips are
 // this same vocabulary: a count on the bar and a predicate here.
-const statusFilter = ref<DataTestFilter[]>([])
-const search = ref('')
+const statusFilter = usePageValue<DataTestFilter[]>('data-tests.filters', [])
+const search = usePageValue('data-tests.search', '')
 const changePanel = ref<InstanceType<typeof Popover> | null>(null)
 
 // Short labels — see DocTestItemDetail: the field name already says "Control".
@@ -136,7 +140,13 @@ const rcmFacet = computed(() => {
   const linked = new Set(tests.value.map(test => test.rcm_id).filter(Boolean))
   return linked.size > 1 ? rcmOptions.value.filter(option => linked.has(option.value)) : []
 })
-const filterRcm = ref<string | null>(null)
+const filterRcm = usePageValue<string | null>('data-tests.rcm', null)
+if (route.query.test && selectedId.value !== route.query.test) {
+  selectedId.value = String(route.query.test)
+  statusFilter.value = []
+  filterRcm.value = null
+  search.value = ''
+}
 // One coverage view behind every count on this page: the bar, the filters, the
 // drawer's linked findings and the batch button all read it, so none of them
 // can claim a write-up is owed while another says it exists.
@@ -267,15 +277,26 @@ function fail(summary: string, error: unknown) {
   toast.add({ severity: 'error', summary, detail: error instanceof ApiError ? error.message : String(error), life: 6000 })
 }
 
-async function load() {
+let loadSeq = 0
+async function load(background = false) {
+  const seq = ++loadSeq
   const [testPayload, planningPayload] = await Promise.all([
     api.get<{ items: DataTest[] }>(`/api/workspaces/${props.workspace.id}/data-tests`),
     api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`),
   ])
+  if (seq !== loadSeq) return
+  const previous = selected.value
   tests.value = testPayload.items
   planning.value = planningPayload
   const target = tests.value.find(item => item.id === selectedId.value) ?? visibleTests.value[0] ?? tests.value[0]
-  if (target) selectTest(target)
+  if (background && previous && target?.id === previous.id) {
+    const draft = conclusionDraft.value
+    if (!draft || (draft.conclusion === previous.conclusion && draft.control_conclusion === previous.control_conclusion)) seedConclusion(target)
+    if (target.last_run?.id !== previous.last_run?.id) {
+      result.value = null
+      if (target.last_run) void loadResult(target, target.last_run.id)
+    }
+  } else if (target) selectTest(target)
 }
 /**
  * A blank definition. `requestedRcmId` and `requestedEngine` are what the RCM
@@ -680,10 +701,8 @@ onMounted(() => {
   if (createRequested) openNewDefinition()
   void load().catch(error => fail('Could not load data tests', error))
 })
-const unsubscribe = agent.onWorkspaceInvalidated(() => {
-  void load().catch(error => fail('Could not refresh data tests', error))
-})
-onUnmounted(unsubscribe)
+usePageRefresh(agent, () => load(true).catch(error => fail('Could not refresh data tests', error)), ['report'])
+onUnmounted(() => { loadSeq++ })
 </script>
 
 <template>
@@ -763,7 +782,7 @@ onUnmounted(unsubscribe)
             showClear
           />
         </div>
-        <div class="list-body">
+        <div v-remember-scroll="'data-tests.list'" class="list-body">
           <DataTestList
             :tests="visibleTests"
             :selectedId="selectedId"
@@ -794,7 +813,7 @@ onUnmounted(unsubscribe)
         </p>
 
         <!-- What was tested, how, and what it found. -->
-        <div class="detail-body">
+        <div :key="selected.id" v-remember-scroll="`test.${selected.id}`" class="detail-body">
           <DataTestResultPanel
             :test="selected"
             :result="result"

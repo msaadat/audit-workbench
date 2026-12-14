@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pageModules } from './pageModules'
 import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 
@@ -6,9 +7,9 @@ import { BENCH_SECTIONS, sectionLabel, useWorkspaceNav } from '../composables/us
 import { useTrail } from '../composables/useShell'
 import { workspaceContextKey } from '../composables/useWorkspaceContext'
 
-const DataTab = defineAsyncComponent(() => import('../components/DataTab.vue'))
-const QueryTab = defineAsyncComponent(() => import('../components/QueryTab.vue'))
-const AnalysisTab = defineAsyncComponent(() => import('../components/AnalysisTab.vue'))
+const DataTab = defineAsyncComponent(pageModules['tables'])
+const QueryTab = defineAsyncComponent(pageModules['query'])
+const AnalysisTab = defineAsyncComponent(pageModules['analysis'])
 
 /**
  * The sources this engagement holds, and the bench for working them by hand.
@@ -29,7 +30,7 @@ const props = defineProps<{ id: string; section: string }>()
 const router = useRouter()
 const route = useRoute()
 const nav = useWorkspaceNav()
-const { workspace, reload, requestImport } = inject(workspaceContextKey)!
+const { workspace, covered, reload, requestImport } = inject(workspaceContextKey)!
 
 /** The paths this host answers for, read from the module that owns them. */
 const known: readonly string[] = BENCH_SECTIONS
@@ -61,10 +62,10 @@ useTrail(() => [{ label: title.value }])
            root element to hide. Deferred behind `visited*` so neither fires
            initial API requests until the auditor opens that section. -->
       <div v-if="visitedTables" v-show="section === 'tables'">
-        <DataTab :workspace="workspace" :initial-table="String(route.query.table || '')" @changed="reload" @import-requested="requestImport" />
+        <DataTab :active="section === 'tables' && !covered" :workspace="workspace" :initial-table="String(route.query.table || '')" @changed="reload" @import-requested="requestImport" />
       </div>
       <div v-if="visitedQuery" v-show="section === 'query'">
-        <QueryTab :workspace="workspace" />
+        <QueryTab :active="section === 'query' && !covered" :workspace="workspace" />
       </div>
     </div>
   </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pageModules } from '../../views/pageModules'
 import { computed, inject, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
@@ -71,10 +72,8 @@ const { files, load } = useBinderFiles(props.workspace.id)
 const shell = inject(workspaceContextKey, null)
 const create = inject(binderCreateKey, null)
 
-// The shell replaces its workspace object on every reload, and its phase
-// status on every page edit, so either is the signal that something the rail
-// lists may have moved.
-watch([() => props.workspace, () => shell?.phases.value], () => { if (!props.sections) void load() }, { immediate: true })
+// One update after the summary and status settle, regardless of arrival order.
+watch(shell?.refreshed ?? (() => props.workspace), () => { if (!props.sections) void load() }, { immediate: true })
 
 const sections = computed(() => props.sections ?? buildRail(files.tree, files.reviewCount))
 
@@ -96,6 +95,22 @@ function offer(entry: RailEntry, event: MouseEvent) {
     command: () => create.run(option),
   }))
   addMenu.value?.toggle(event)
+}
+
+let hoverTimer: number | undefined
+function cancelWarmup() { window.clearTimeout(hoverTimer) }
+onUnmounted(cancelWarmup)
+function warmPage(event: Event) {
+  cancelWarmup()
+  if (props.sections || !(event.target instanceof Element)) return
+  const href = event.target.closest('a')?.getAttribute('href')
+  if (!href) return
+  const target = router.resolve(href)
+  const key = target.name === 'workspace' ? 'overview' : String(target.params.section)
+  if (!Object.hasOwn(pageModules, key)) return
+  hoverTimer = window.setTimeout(() => {
+    void pageModules[key as keyof typeof pageModules]().catch(() => {})
+  }, 100)
 }
 
 function routeFor(link: RailLink): RouteLocationRaw {
@@ -164,6 +179,10 @@ const iconRows = computed(() => sections.value.flatMap(section =>
   <nav
     v-if="!isNarrow || overlayOpen"
     class="rail"
+    @pointerover="warmPage"
+    @pointerleave="cancelWarmup"
+    @focusin="warmPage"
+    @focusout="cancelWarmup"
     :class="{ 'rail--collapsed': railCollapsed, 'rail--overlay': overlayOpen }"
     :aria-label="label || 'Engagement binder'"
   >
