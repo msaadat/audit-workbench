@@ -293,15 +293,12 @@ function clear(label: string) {
 .tally { color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
 .tally[data-open='true'] { color: var(--aw-danger); }
 
-/* The left rule is the ruling: it is the one thing worth seeing when scanning a
-   column of groups for what still needs a decision. */
 .reason-card {
   display: grid; grid-template-columns: minmax(0, 1fr) auto;
   align-items: center; gap: .5rem 1rem; min-width: 0;
-  padding: .625rem .875rem;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-control);
+  padding: .625rem 0;
 }
+.reason-card + .reason-card { border-top: 1px solid var(--aw-border); }
 .reason-body { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
 
 .reason-name {
@@ -326,21 +323,19 @@ function clear(label: string) {
 
 /* Three positions of one control. The dividers are what say the three are the
    same question rather than three separate offers. */
-.rulings { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--aw-border-strong); border-radius: var(--aw-radius-control); background: var(--aw-panel); }
+.rulings { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-panel); }
 .rulings button {
-  padding: .3rem .625rem; border: 0; background: none;
-  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap; cursor: pointer;
+  padding: .3rem .625rem; border: 0; background: none; color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 500; white-space: nowrap; cursor: pointer;
 }
-.rulings button + button { border-left: 1px solid var(--aw-border-strong); }
-.rulings button[data-tone='ok'] { color: var(--aw-ok); }
-.rulings button[data-tone='bad'] { color: var(--aw-danger); }
-.rulings button[data-tone='warn'] { color: var(--aw-warn-ink); }
+.rulings button + button { border-left: 1px solid var(--aw-border); }
 .rulings button:hover:not(:disabled) { background: var(--aw-raised); }
 .rulings button:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
 .rulings button:disabled { opacity: .5; cursor: not-allowed; }
-.rulings button[aria-pressed='true'][data-tone='ok'] { background: var(--aw-ok-soft); }
-.rulings button[aria-pressed='true'][data-tone='bad'] { background: var(--aw-danger-soft); }
-.rulings button[aria-pressed='true'][data-tone='warn'] { background: var(--aw-warn-soft); }
+.rulings button[aria-pressed='true'] { font-weight: 600; }
+.rulings button[aria-pressed='true'][data-tone='ok'] { background: var(--aw-ok-soft); color: var(--aw-ok); }
+.rulings button[aria-pressed='true'][data-tone='bad'] { background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
+.rulings button[aria-pressed='true'][data-tone='warn'] { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
 
 .accept { grid-column: 1 / -1; display: flex; flex-direction: column; gap: .4rem; }
 .accept label { display: flex; flex-direction: column; gap: .25rem; color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 700; }

@@ -191,6 +191,7 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
   <section class="result">
     <!-- Outcome summary & objective first, compactly, so checks start above the fold. -->
     <section class="summary-band" :data-tone="headline.tone" aria-label="Test result summary">
+      <p v-if="test.objective" class="objective">{{ test.objective }}</p>
       <div class="summary-top">
         <div class="summary-copy">
           <p class="headline" :data-tone="headline.tone">
@@ -207,7 +208,6 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
           <button type="button" :aria-pressed="view === 'record'" @click="view = 'record'">By {{ reading.nounOne }}</button>
         </span>
       </div>
-      <p v-if="test.objective" class="objective">{{ test.objective }}</p>
     </section>
 
     <section class="part checks-section" aria-label="Checks">
@@ -311,17 +311,12 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
 <style scoped>
 .result { display: flex; flex-direction: column; gap: .875rem; min-width: 0; }
 
-.summary-band {
-  display: flex; flex-direction: column; gap: .5rem; min-width: 0;
-  padding: .875rem 1rem;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-control); background: var(--aw-canvas);
-}
+.summary-band { display: flex; flex-direction: column; gap: .625rem; min-width: 0; padding-bottom: 1rem; border-bottom: 1px solid var(--aw-border); }
 .summary-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .5rem .875rem; }
 .summary-copy { display: flex; flex-direction: column; gap: .25rem; min-width: 0; flex: 1 1 16rem; }
 
 .part { display: flex; flex-direction: column; gap: .625rem; min-width: 0; }
-.objective { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.5; }
+.objective { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-md); line-height: 1.55; }
 .checks-section { gap: .625rem; }
 .switch { display: inline-flex; flex: none; padding: 2px; gap: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
 .switch button {
@@ -331,14 +326,14 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
 .switch button[aria-pressed='true'] { background: var(--aw-panel); color: var(--aw-ink-strong); box-shadow: 0 0 0 1px var(--aw-border); }
 .switch button:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
 .headline-aside { margin-left: .5rem; color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 500; }
-.source-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .45rem; margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
-.source-line .aw-icon { align-self: center; flex: none; color: var(--aw-accent); font-size: var(--aw-text-xs); }
+.source-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .45rem; margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.source-line .aw-icon { align-self: center; flex: none; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .more { display: flex; flex-direction: column; gap: .6rem; min-width: 0; padding-top: .25rem; }
 .more .aw-label { margin: .25rem 0 0; }
 .edit-code { margin-left: .25rem; font-size: var(--aw-text-xs); font-weight: 600; text-decoration: none; }
 .edit-code:hover { text-decoration: underline; }
 
-.headline { margin: 0; font-size: var(--aw-text-lg); font-weight: 650; line-height: 1.25; color: var(--aw-ink-strong); }
+.headline { margin: 0; font-size: var(--aw-text-sm); font-weight: 600; line-height: 1.4; color: var(--aw-ink-strong); }
 .headline[data-tone='bad'] { color: var(--aw-danger); }
 .headline[data-tone='ok'] { color: var(--aw-ok); }
 .headline[data-tone='warn'] { color: var(--aw-warn-ink); }
