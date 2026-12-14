@@ -111,6 +111,17 @@ const byKey = computed(
 function ruling(label: string): DataTestExceptionDisposition | null {
   return byKey.value.get(label) ?? null
 }
+/** Only an auditor's non-stale ruling counts as pressed in the control. */
+function auditorState(label: string): DataTestDispositionState {
+  const value = ruling(label)
+  if (!value || value.stale || value.source !== 'auditor') return 'pending'
+  return value.state
+}
+function agentSuggestion(label: string): DataTestExceptionDisposition | null {
+  const value = ruling(label)
+  if (!value || value.stale || value.source !== 'agent' || value.state === 'pending') return null
+  return value
+}
 /** A stale ruling reads as undecided, because that is how it now counts. */
 function state(label: string): DataTestDispositionState {
   const value = ruling(label)
@@ -193,16 +204,24 @@ function clear(label: string) {
             </span>
           </button>
 
-          <p v-if="state(reason.label) !== 'pending' || ruling(reason.label)?.stale" class="ruling-line">
-            <template v-if="state(reason.label) === 'pending'">
+          <p v-if="auditorState(reason.label) !== 'pending' || agentSuggestion(reason.label) || ruling(reason.label)?.stale" class="ruling-line">
+            <template v-if="agentSuggestion(reason.label)">
+              <span class="by-agent">
+                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /> AI suggestion: {{ RULING_LABELS[agentSuggestion(reason.label)!.state] }}
+              </span>
+              <button
+                type="button"
+                class="link"
+                :disabled="busy"
+                @click="emit('rule', { key: reason.label, state: agentSuggestion(reason.label)!.state, note: '' })"
+              >Accept</button>
+            </template>
+            <template v-else-if="auditorState(reason.label) === 'pending'">
               <span class="qualifier">Previous ruling is stale.</span>
             </template>
             <template v-else>
-              <b :data-state="state(reason.label)">{{ RULING_LABELS[state(reason.label)] }}</b>
-              <span v-if="ruling(reason.label)?.source === 'agent'" class="by-agent">
-                <i class="aw-icon aw-icon-sparkles" aria-hidden="true" /> AI suggestion
-              </span>
-              <span v-else-if="ruling(reason.label)?.note" class="quoted">
+              <b :data-state="auditorState(reason.label)">{{ RULING_LABELS[auditorState(reason.label)] }}</b>
+              <span v-if="ruling(reason.label)?.note" class="quoted">
                 “{{ ruling(reason.label)?.note }}”
               </span>
               <button type="button" class="link" :disabled="busy" @click="clear(reason.label)">
@@ -221,7 +240,7 @@ function clear(label: string) {
             :key="option.value"
             type="button"
             :data-tone="option.tone"
-            :aria-pressed="state(reason.label) === option.value"
+            :aria-pressed="auditorState(reason.label) === option.value"
             :disabled="busy"
             @click="begin(reason.label, option.value)"
           >{{ option.label }}</button>
@@ -280,12 +299,9 @@ function clear(label: string) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto;
   align-items: center; gap: .5rem 1rem; min-width: 0;
   padding: .625rem .875rem;
-  border: 1px solid var(--aw-border); border-left: 3px solid var(--aw-border-strong);
+  border: 1px solid var(--aw-border);
   border-radius: var(--aw-radius-control);
 }
-.reason-card[data-state='accepted'] { border-left-color: var(--aw-ok); }
-.reason-card[data-state='exception'] { border-left-color: var(--aw-danger); }
-.reason-card[data-state='needs_review'] { border-left-color: var(--aw-warn); }
 .reason-body { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
 
 .reason-name {

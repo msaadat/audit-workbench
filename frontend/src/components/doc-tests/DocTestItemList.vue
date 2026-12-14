@@ -161,11 +161,11 @@ function population(entry: DocTestSummaryEntry) {
   display: flex; align-items: center; gap: .625rem;
   min-width: 0;
   padding: .625rem .75rem;
-  border-top: 1px solid var(--aw-border); border-left: 3px solid transparent;
+  border-top: 1px solid var(--aw-border);
 }
 .row:first-child { border-top: 0; }
 .row:hover:not(.active) { background: var(--aw-raised); }
-.row.active { border-left-color: var(--aw-teal); background: var(--aw-teal-soft); }
+.row.active { background: var(--aw-teal-soft); }
 
 .row-check { flex: 0 0 auto; accent-color: var(--aw-teal); cursor: pointer; }
 .dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--aw-border-strong); }

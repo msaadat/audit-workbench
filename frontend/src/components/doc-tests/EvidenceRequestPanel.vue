@@ -10,6 +10,8 @@ const props = defineProps<{
   /** Test id → title, to name what each request unblocks. */
   titles: Map<string, string>
   waitingTests: number
+  /** When hosted inside a Drawer, omit the duplicate header and outer border. */
+  embedded?: boolean
 }>()
 const emit = defineEmits<{ close: []; select: [testId: string] }>()
 
@@ -39,8 +41,8 @@ const lead = computed(() => {
 </script>
 
 <template>
-  <aside class="panel" aria-label="Evidence to request">
-    <header class="panel-head">
+  <aside class="panel" :class="{ embedded }" aria-label="Evidence to request">
+    <header v-if="!embedded" class="panel-head">
       <span class="panel-title">Evidence to request</span>
       <button type="button" class="close" aria-label="Close the request list" @click="emit('close')">
         <i class="aw-icon aw-icon-x" aria-hidden="true" />
@@ -77,6 +79,10 @@ const lead = computed(() => {
 
 <style scoped>
 .panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
+.panel.embedded { border: 0; border-radius: 0; background: transparent; }
+.panel.embedded .lead { padding-left: 0; padding-right: 0; }
+.panel.embedded .ask { padding-left: 0; padding-right: 0; }
+.panel.embedded .panel-foot { padding-left: 0; padding-right: 0; }
 .panel-head { display: flex; align-items: center; gap: .5rem; padding: .875rem 1rem .25rem; }
 .panel-title { flex: 1; color: var(--aw-ink-strong); font-size: var(--aw-text-base); font-weight: 600; }
 .close { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 0; border-radius: var(--aw-radius-control); background: none; color: var(--aw-ink-soft); cursor: pointer; }

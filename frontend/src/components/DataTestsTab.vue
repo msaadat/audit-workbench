@@ -148,12 +148,10 @@ const coverage = computed(() => findingCoverage(
 const status = computed(() => dataTestStatus(
   tests.value, planning.value?.findings ?? [], planning.value?.observations ?? [],
 ))
-/**
- * The bar keeps the three meters — run, concluded, written up — and one chip,
- * the write-ups owed. The list below already groups the tests by what each
- * needs, so the chips that restated those groups are gone.
- */
-const BAR_CHIPS = DATA_TEST_CHIPS.filter(chip => chip.filter === 'missing_finding')
+const BAR_CHIPS = DATA_TEST_CHIPS
+const unrunTestIds = computed(() =>
+  tests.value.filter(test => !test.last_run && test.status !== 'blocked' && test.status !== 'review_required').map(test => test.id),
+)
 const statusBusy = computed(() => running.value || runningAll.value || generatingFindings.value)
 const canRunAgent = computed(() => !agent.isActive.value)
 // Folded rather than combined: each narrowing runs the same predicate over
@@ -451,6 +449,24 @@ async function ruleExceptionGroup(
   } catch (error) { fail('Could not record the ruling', error) }
   finally { saving.value = false }
 }
+async function ruleExceptionBatch(
+  payloads: Array<{ key: string; state: string; note: string }>,
+) {
+  if (!selected.value || !payloads.length) return
+  saving.value = true
+  try {
+    for (const payload of payloads) {
+      await api.post(
+        `/api/workspaces/${props.workspace.id}/data-tests/${selected.value.id}/exception-dispositions`,
+        payload,
+      )
+    }
+    await load()
+    emit('changed')
+    toast.add({ severity: 'success', summary: `Recorded ${plural(payloads.length, 'ruling')}`, life: 1800 })
+  } catch (error) { fail('Could not record the rulings', error) }
+  finally { saving.value = false }
+}
 async function reviewSemantics(note: string) {
   if (!selected.value) return
   saving.value = true
@@ -672,28 +688,13 @@ onUnmounted(unsubscribe)
 
 <template>
   <div class="data-tests">
-    <!-- One title, one count sentence, at most one primary. What is
-         outstanding is the primary when anything is; otherwise the page's
-         ordinary next act takes the slot. -->
+    <!-- Clean Row 1: title and actions with one clear primary CTA. -->
     <header class="page-head">
       <h1>Data tests</h1>
-      <UiReviewBar
-        inline
-        v-if="tests.length"
-        :lanes="status.lanes"
-        :chips="BAR_CHIPS"
-        :filters="status.filters"
-        allLabel="All tests"
-        :total="tests.length"
-        :filter="statusFilter"
-        @filter="statusFilter = ($event as DataTestFilter[])"
-      />
-      <span v-else class="grow" />
-      <!-- With no tests the empty state offers the first one, and there is
-           nothing to run; the header holds back both. -->
+      <span class="grow" />
       <Button v-if="tests.length" label="New test" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openNewDefinition" />
       <Button
-        v-if="findingsPending.length"
+        v-if="tests.length && (findingsPending.length || unrunTestIds.length)"
         label="Run all"
         icon="aw-icon aw-icon-play"
         size="small"
@@ -708,24 +709,41 @@ onUnmounted(unsubscribe)
         :label="`Draft ${plural(findingsPending.length, 'finding')}`"
         icon="aw-icon aw-icon-flag"
         size="small"
-        outlined
-        severity="secondary"
         :disabled="statusBusy || !canRunAgent"
         @click="draftPendingFindings()"
+      />
+      <Button
+        v-else-if="unrunTestIds.length"
+        :label="`Run ${plural(unrunTestIds.length, 'unrun test')}`"
+        icon="aw-icon aw-icon-play"
+        size="small"
+        :loading="runningAll"
+        :disabled="running || runningAll"
+        @click="runAllTests(unrunTestIds)"
       />
       <Button
         v-else-if="tests.length"
         label="Run all"
         icon="aw-icon aw-icon-play"
         size="small"
-        outlined
-        severity="secondary"
         :loading="runningAll"
         :disabled="running || runningAll"
         @click="runAllTests()"
       />
       <UiOverflowMenu :items="menuItems" tooltip="More data test actions" />
     </header>
+
+    <!-- Row 2: dedicated status, filters, and progress meters. -->
+    <UiReviewBar
+      v-if="tests.length"
+      :lanes="status.lanes"
+      :chips="BAR_CHIPS"
+      :filters="status.filters"
+      allLabel="All tests"
+      :total="tests.length"
+      :filter="statusFilter"
+      @filter="statusFilter = ($event as DataTestFilter[])"
+    />
 
     <div v-if="tests.length" class="layout">
       <section class="list-panel">
@@ -760,10 +778,12 @@ onUnmounted(unsubscribe)
         <header class="detail-head">
           <div class="detail-copy">
             <h2>{{ selected.title }}</h2>
-            <p v-if="selected.rcm_id" class="detail-meta">
-              <button type="button" class="quiet-link" @click="openRcm">
+            <p class="detail-meta">
+              <button v-if="selected.rcm_id" type="button" class="quiet-link" @click="openRcm">
                 For risk {{ selected.rcm_id }}<i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
               </button>
+              <span v-else class="meta-tag">Exploratory</span>
+              <span class="meta-tag">{{ selected.engine === 'polars' ? 'Polars' : 'Analytics library' }}</span>
             </p>
           </div>
           <Button label="Run" icon="aw-icon aw-icon-play" size="small" outlined severity="secondary" :loading="running" :disabled="runningAll" @click="runTest" />
@@ -782,6 +802,7 @@ onUnmounted(unsubscribe)
             :workspaceId="workspace.id"
             :tables="workspace.tables"
             @rule="ruleExceptionGroup"
+            @rule-batch="ruleExceptionBatch"
             @review-semantics="reviewSemantics"
             @edit-code="openDefinition"
           />
@@ -807,6 +828,9 @@ onUnmounted(unsubscribe)
                 <b>{{ conclusionState.label }}</b> · suggested
               </template>
               <template v-else>Not run yet</template>
+            </p>
+            <p v-if="selected.conclusion" class="decision-note">
+              “{{ selected.conclusion }}”
             </p>
             <p v-if="linkedFindings.length || findingNote" class="decision-finding">
               <template v-if="linkedFindings.length">
@@ -969,7 +993,8 @@ onUnmounted(unsubscribe)
 .detail-head { display: flex; align-items: flex-start; gap: .625rem; min-width: 0; padding: 1.125rem 1.375rem .5rem; }
 .detail-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 0; }
 .detail-head h2 { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; letter-spacing: -0.01em; }
-.detail-meta { display: flex; align-items: center; gap: .75rem; margin: 0; }
+.detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: 0; }
+.meta-tag { padding: .05rem .45rem; border-radius: var(--aw-radius-pill); background: var(--aw-raised); color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 600; }
 .detail-id { color: var(--aw-muted); font-family: var(--aw-font-mono); font-size: var(--aw-text-2xs); }
 .quiet-link {
   display: inline-flex; align-items: center; gap: .25rem;
@@ -986,7 +1011,8 @@ onUnmounted(unsubscribe)
   display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .625rem;
   padding: .75rem 1.375rem; border-top: 1px solid var(--aw-border); background: var(--aw-canvas);
 }
-.decision-label { display: flex; align-items: baseline; gap: .625rem; margin: 0 0 .125rem; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.decision-label { display: flex; align-items: baseline; gap: .625rem; margin: 0 0 .125rem; color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
+.decision-note { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); line-height: 1.45; }
 .decision-count { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 500; letter-spacing: 0; text-transform: none; }
 .decision-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1 1 20rem; min-width: 0; }
 .decision-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-left: auto; }

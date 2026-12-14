@@ -162,6 +162,47 @@ describe('DataTestResultPanel disclosures', () => {
     expect(wrapper.text()).toContain('Summary output')
   })
 
+  it('auto-expands checks with unruled reasons and distinguishes AI suggestions from auditor rulings', async () => {
+    const wrapper = mountPanel(
+      test({
+        steps: [{ step_id: 'S1', label: 'Approval limit', instruction: 'Check limits.', code: 'result = x' }],
+        exception_dispositions: [{
+          scope: 'reason', key: 'INVOICE_AMOUNT does not equal PO_TOTAL_AMOUNT', state: 'exception',
+          note: '', rows: 1, records: 1, actor: 'agent', source: 'agent', at: null,
+          evaluated_input_sha1: 'sha1:input', stale: false,
+        }],
+      }),
+      result({
+        exception_frame: {
+          columns: ['INVOICE_ID', '_step_id', '_step_label', '_reason'],
+          dtypes: ['String', 'String', 'String', 'String'],
+          rows: [['INV-1', 'S1', 'Approval limit', 'INVOICE_AMOUNT does not equal PO_TOTAL_AMOUNT']],
+        },
+        exception_profile: {
+          entity_key: 'INVOICE_ID', record_count: 1, row_count: 1, population: 10,
+          population_table: 'invoices', reason_source: 'predicate',
+          reasons: [{ label: 'INVOICE_AMOUNT does not equal PO_TOTAL_AMOUNT', rows: 1, records: 1, columns: [] }],
+        },
+        step_results: [{
+          step_id: 'S1', step_label: 'Approval limit', status: 'completed_with_exception',
+          exception_count: 1, error: null,
+        }],
+      }),
+    )
+
+    // Auto-opened without clicking: reason is humanized and NOT rendered in monospace.
+    expect(wrapper.find('.reason-text b').text()).toBe('Invoice amount does not equal PO total amount')
+    expect(wrapper.find('.reason-text b').classes()).not.toContain('raw')
+    // AI suggestion is shown clearly without pressing the segmented button.
+    expect(wrapper.find('.ai-suggestion').text()).toContain('AI suggests Exception')
+    expect(wrapper.findAll('.rulings button[aria-pressed="true"]')).toHaveLength(0)
+
+    await wrapper.get('.accept-ai').trigger('click')
+    expect(wrapper.emitted('rule')?.[0]).toEqual([
+      { key: 'INVOICE_AMOUNT does not equal PO_TOTAL_AMOUNT', state: 'exception', note: '' },
+    ])
+  })
+
   it('offers no link to a block that has nothing behind it', () => {
     const wrapper = mountPanel(test(), result())
 

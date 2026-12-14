@@ -9,19 +9,11 @@ import type {
 import { findingCoverage } from '../findings/findingCoverage'
 
 /**
- * Where the Document Tests stand, above the worklist.
+ * Where the Document Tests stand, above the list.
  *
- * This page counts two different populations — 21 tests and 23 worklist items —
- * and mixing them is how a status bar ends up contradicting the chips beneath
- * it. The rule here is explicit: execution and findings are counted in worklist
- * entries, because that is what the list below shows; conclusions are counted
- * in tests, because `conclusion_state` is test-grain and repeated on every item
- * of the test.
- *
- * The lanes say how much has run, how much carries a settled conclusion, and
- * how much of what failed has been written up. The same tally also produces
- * `filters`, the page's whole narrowing vocabulary, so the filter menu and the
- * lane chips are the same numbers driving one active filter.
+ * Every lane, chip, and filter counts at one consistent grain: tests (matching
+ * the one-row-per-test list below). That way `Run`, `Concluded`, `Findings`,
+ * `All tests`, and every narrowing chip reconcile 1-to-1 with the rows visible.
  */
 
 export type DocTestFilter =
@@ -33,31 +25,21 @@ export type DocTestFilter =
 
 export type DocTestActionKey = 'run_tests' | 'draft_findings'
 
-/**
- * An item the runner has read and nobody has answered for.
- *
- * Distinct from `not_run`, which is work that has not happened, and from
- * `needs_review`, which is a decision to defer — this is the silent middle,
- * and it is the commonest state on a page of results an agent produced.
- * A stale call counts here too: it stands on the record but not as current.
- */
 function noCall(entry: DocTestSummaryEntry): boolean {
   if (entry.entry_type === 'cycle_test') return (entry.disposition_counts.pending ?? 0) > 0
   return entry.disposition.state === 'pending' || entry.disposition.stale
 }
 
 interface Counts {
-  entries: number
+  tests: number
   executed: number
   notRunTests: string[]
-  notRunEntries: number
   awaitingEvidence: number
   needsReview: number
   exceptions: number
   confirmed: number
   noCall: number
   evidenceRequests: number
-  tests: number
   concluded: number
   noConclusion: number
   staleConclusion: number
@@ -70,6 +52,16 @@ interface Counts {
   undrafted: string[]
 }
 
+function groupByTest(entries: DocTestSummaryEntry[]): Map<string, DocTestSummaryEntry[]> {
+  const byTest = new Map<string, DocTestSummaryEntry[]>()
+  for (const entry of entries) {
+    const bucket = byTest.get(entry.test_id)
+    if (bucket) bucket.push(entry)
+    else byTest.set(entry.test_id, [entry])
+  }
+  return byTest
+}
+
 function tally(
   payload: DocTestSummaryPayload | null,
   findings: AuditFinding[],
@@ -78,86 +70,75 @@ function tally(
   const entries = payload?.entries ?? []
   const coverage = findingCoverage(findings, observations)
   const counts: Counts = {
-    entries: entries.length, executed: 0,
-    notRunTests: [], notRunEntries: 0, awaitingEvidence: 0, needsReview: 0,
+    tests: 0, executed: 0,
+    notRunTests: [], awaitingEvidence: 0, needsReview: 0,
     exceptions: 0, confirmed: 0, noCall: 0, evidenceRequests: 0,
-    tests: 0, concluded: 0, noConclusion: 0, staleConclusion: 0,
+    concluded: 0, noConclusion: 0, staleConclusion: 0,
     agentConcluded: 0, auditorConcluded: 0,
     exceptionTests: 0, exceptionTestsCovered: 0, undrafted: [],
   }
-  const notRun = new Set<string>()
-  // Conclusion and findings are test-grain. Walking entries and folding into a
-  // map by test id keeps a six-item test from counting its conclusion six times.
-  const byTest = new Map<string, DocTestSummaryEntry>()
 
-  for (const entry of entries) {
-    if (entry.classification === 'not_run') {
-      counts.notRunEntries += 1
-      notRun.add(entry.test_id)
-    } else counts.executed += 1
-    if (entry.classification === 'awaiting_evidence') counts.awaitingEvidence += 1
-    if (entry.classification === 'needs_review') counts.needsReview += 1
-    if (entry.classification === 'exception') counts.exceptions += 1
-    if (entry.classification === 'confirmed') counts.confirmed += 1
-    if (noCall(entry)) counts.noCall += 1
-    if (entry.entry_type === 'item' && entry.evidence_request_count) counts.evidenceRequests += 1
-    if (!byTest.has(entry.test_id)) byTest.set(entry.test_id, entry)
-  }
-  counts.notRunTests = Array.from(notRun)
-
-  for (const entry of byTest.values()) {
+  for (const [testId, group] of groupByTest(entries)) {
+    const first = group[0]
     counts.tests += 1
-    if (entry.conclusion_state === 'none') counts.noConclusion += 1
-    else counts.concluded += 1
-    if (entry.conclusion_state === 'stale') counts.staleConclusion += 1
-    if (entry.conclusion_state === 'agent') counts.agentConcluded += 1
-    if (entry.conclusion_state === 'auditor') counts.auditorConcluded += 1
 
-    if (entry.test_status === 'completed_with_exception') {
+    const allNotRun = group.every(entry => entry.classification === 'not_run')
+    if (allNotRun) counts.notRunTests.push(testId)
+    else counts.executed += 1
+
+    if (group.some(entry => entry.classification === 'awaiting_evidence')) counts.awaitingEvidence += 1
+    if (group.some(entry => entry.classification === 'needs_review')) counts.needsReview += 1
+    if (group.some(entry => entry.classification === 'exception')) counts.exceptions += 1
+    if (group.every(entry => entry.classification === 'confirmed')) counts.confirmed += 1
+    if (group.some(noCall)) counts.noCall += 1
+    if (group.some(entry => entry.entry_type === 'item' && entry.evidence_request_count > 0)) {
+      counts.evidenceRequests += 1
+    }
+
+    if (first.conclusion_state === 'none') counts.noConclusion += 1
+    else counts.concluded += 1
+    if (first.conclusion_state === 'stale') counts.staleConclusion += 1
+    if (first.conclusion_state === 'agent') counts.agentConcluded += 1
+    if (first.conclusion_state === 'auditor') counts.auditorConcluded += 1
+
+    if (first.test_status === 'completed_with_exception') {
       counts.exceptionTests += 1
-      if (coverage.spokenFor(entry.test_id)) counts.exceptionTestsCovered += 1
-      // Drafting is per RCM row, so a test with no row has nothing to draft
-      // against and is not counted as a finding the file is missing.
-      else if (entry.rcm_id) counts.undrafted.push(entry.test_id)
+      if (coverage.spokenFor(testId)) counts.exceptionTestsCovered += 1
+      else if (first.rcm_id) counts.undrafted.push(testId)
     }
   }
   return counts
 }
 
 function executionLane(counts: Counts): StatusLane {
-  if (!counts.entries) {
+  if (!counts.tests) {
     return {
       key: 'execution', label: 'Execution', state: 'idle',
-      value: '0', caption: 'items to work',
+      value: '0', caption: 'tests defined',
       segments: [], chips: [], actions: [],
       rest: 'Add a test to begin',
     }
   }
   const chips: StatusChip[] = []
-  if (counts.notRunEntries) {
-    chips.push({ key: 'not_run', label: `${counts.notRunEntries} not run`, tone: 'warn' })
+  if (counts.notRunTests.length) {
+    chips.push({ key: 'not_run', label: `${counts.notRunTests.length} not run`, tone: 'warn' })
   }
-  // Evidence that never arrived is not fixed by running the test again, so it
-  // is counted here but deliberately excluded from what the button runs.
   if (counts.awaitingEvidence) {
     chips.push({ key: 'awaiting_evidence', label: `${counts.awaitingEvidence} awaiting evidence`, tone: 'bad' })
   }
   if (counts.needsReview) {
     chips.push({ key: 'needs_review', label: `${counts.needsReview} need review`, tone: 'warn' })
   }
-  const settled = !counts.notRunEntries && !counts.awaitingEvidence
-  // Shown whether or not the lane has settled. A second row of outcome chips
-  // used to carry these; it is gone, and how the calls fell is worth reading
-  // while the rest of the worklist is still being worked.
+  const settled = !counts.notRunTests.length && !counts.awaitingEvidence
   if (counts.confirmed) chips.push({ key: 'confirmed', label: `${counts.confirmed} confirmed`, tone: 'ok' })
   if (counts.exceptions) chips.push({ key: 'exceptions', label: `${counts.exceptions} exceptions`, tone: 'bad' })
   return {
     key: 'execution', label: 'Execution',
-    state: counts.awaitingEvidence ? 'alarm' : counts.notRunEntries ? 'gap' : 'done',
+    state: counts.awaitingEvidence ? 'alarm' : counts.notRunTests.length ? 'gap' : 'done',
     value: String(counts.executed),
-    total: String(counts.entries),
-    caption: `of ${counts.entries} ${pluralWord(counts.entries, 'item')} executed`,
-    segments: [{ tone: 'ok', portion: portion(counts.executed, counts.entries) }],
+    total: String(counts.tests),
+    caption: `of ${counts.tests} ${pluralWord(counts.tests, 'test')} run`,
+    segments: [{ tone: 'ok', portion: portion(counts.executed, counts.tests) }],
     chips,
     actions: counts.notRunTests.length
       ? [{
@@ -166,7 +147,7 @@ function executionLane(counts: Counts): StatusLane {
           tone: 'primary', ids: counts.notRunTests, needsAgent: true,
         }]
       : [],
-    rest: settled ? 'Every item has been worked' : '',
+    rest: settled ? 'Every test has been worked' : '',
   }
 }
 
@@ -201,11 +182,9 @@ function conclusionLane(counts: Counts): StatusLane {
       { tone: 'bad', portion: portion(counts.staleConclusion, counts.tests) },
     ],
     chips,
-    // Concluding is per test, in the test's own panel. No batch stands behind
-    // it, so the lane points at the tests rather than offering a button.
     actions: [],
     rest: counts.noConclusion || counts.staleConclusion
-      ? 'Recorded on each test once its items are dispositioned'
+      ? 'Recorded on each test once its items are ruled'
       : 'Every test carries a conclusion',
   }
 }
@@ -247,30 +226,24 @@ function findingsLane(counts: Counts): StatusLane {
   }
 }
 
-/**
- * The whole filter vocabulary, grouped by axis. Execution is counted in
- * worklist items and conclusions in tests, exactly as the lanes count them, so
- * a menu row and the lane beside it can never report different numbers for the
- * same narrowing.
- */
 function filtersFor(counts: Counts): StatusFilterGroup[] {
   return [
     {
       key: 'execution',
       label: 'Execution',
       options: [
-        { key: 'not_run', label: 'Not run', value: counts.notRunEntries, tone: 'warn' },
-        { key: 'awaiting_evidence', label: 'Awaiting evidence', value: counts.awaitingEvidence, tone: 'bad' },
-        { key: 'needs_review', label: 'Need review', value: counts.needsReview, tone: 'warn' },
+        { key: 'not_run', label: 'Not run', value: counts.notRunTests.length, tone: 'warn' },
+        { key: 'awaiting_evidence', label: 'Waiting for evidence', value: counts.awaitingEvidence, tone: 'bad' },
+        { key: 'needs_review', label: 'Needs review', value: counts.needsReview, tone: 'warn' },
         { key: 'exceptions', label: 'Exceptions', value: counts.exceptions, tone: 'bad' },
         { key: 'confirmed', label: 'Confirmed', value: counts.confirmed, tone: 'ok' },
       ],
     },
     {
       key: 'call',
-      label: 'Your call',
+      label: 'Your ruling',
       options: [
-        { key: 'no_call', label: 'Not recorded', value: counts.noCall, tone: 'neutral' },
+        { key: 'no_call', label: 'Not ruled', value: counts.noCall, tone: 'neutral' },
       ],
     },
     {
@@ -285,7 +258,7 @@ function filtersFor(counts: Counts): StatusFilterGroup[] {
       key: 'source',
       label: 'Concluded by',
       options: [
-        { key: 'agent_concluded', label: 'Agent', value: counts.agentConcluded, tone: 'warn' },
+        { key: 'agent_concluded', label: 'AI', value: counts.agentConcluded, tone: 'warn' },
         { key: 'auditor_concluded', label: 'Auditor', value: counts.auditorConcluded, tone: 'ok' },
       ],
     },
@@ -322,7 +295,7 @@ function disclosuresFor(counts: Counts): StatusDisclosure[] {
   if (counts.evidenceRequests) {
     items.push({
       key: 'evidence', mark: 'Evidence', tone: 'muted',
-      message: `${plural(counts.evidenceRequests, 'item')} ${
+      message: `${plural(counts.evidenceRequests, 'test')} ${
         counts.evidenceRequests === 1 ? 'has' : 'have'
       } an open evidence request against the client.`,
       filter: 'evidence_request',
@@ -344,42 +317,31 @@ export function docTestStatus(
   }
 }
 
-/**
- * The six narrowings worth a permanent chip on this page, in reading order.
- *
- * `no_call` is the one the old bar could not state: a worklist of items the
- * runner settled and nobody answered for looks finished in every other count
- * on this page.
- */
 export const DOC_TEST_CHIPS: ReviewChip[] = [
-  { filter: 'exceptions', tone: 'bad', label: 'Exception' },
+  { filter: 'exceptions', tone: 'bad', label: 'Exceptions' },
+  { filter: 'missing_finding', tone: 'bad', label: 'Findings to draft' },
   { filter: 'awaiting_evidence', tone: 'warn', label: 'Waiting for evidence' },
-  { filter: 'agent_concluded', tone: 'agent', label: 'AI concluded' },
-  { filter: 'no_call', tone: 'neutral', label: 'Not ruled' },
   { filter: 'needs_review', tone: 'warn', label: 'Needs review' },
+  { filter: 'agent_concluded', tone: 'agent', label: 'AI concluded' },
 ]
 
-
 export const DOC_TEST_FILTER_LABELS: Record<DocTestFilter, string> = {
-  not_run: 'items not run',
-  awaiting_evidence: 'items awaiting evidence',
-  needs_review: 'items needing review',
-  exceptions: 'items concluded as exceptions',
-  confirmed: 'items confirmed',
-  no_call: 'items no auditor has answered for',
-  no_conclusion: 'items whose test has no conclusion',
-  stale_conclusion: 'items whose conclusion was reached against evidence that moved',
-  agent_concluded: 'items whose conclusion the agent set',
-  auditor_concluded: 'items whose conclusion an auditor recorded',
+  not_run: 'tests not run',
+  awaiting_evidence: 'tests waiting for evidence',
+  needs_review: 'tests needing review',
+  exceptions: 'tests with exceptions',
+  confirmed: 'confirmed tests',
+  no_call: 'tests not yet ruled',
+  no_conclusion: 'tests with no conclusion',
+  stale_conclusion: 'tests with a stale conclusion',
+  agent_concluded: 'tests concluded by AI',
+  auditor_concluded: 'tests concluded by auditor',
   missing_finding: 'exception tests with no finding',
-  has_finding: 'items written up as a finding',
-  evidence_request: 'items with an open evidence request',
+  has_finding: 'tests written up as a finding',
+  evidence_request: 'tests with an open evidence request',
 }
 
-/**
- * Narrow the same entries the lanes counted. Conclusion filters are test-grain
- * and select every item of a matching test, which is what the worklist shows.
- */
+/** Narrow by test, keeping all entries of every matching test intact. */
 export function filterDocTestEntries(
   entries: DocTestSummaryEntry[],
   filter: DocTestFilter | null,
@@ -388,25 +350,55 @@ export function filterDocTestEntries(
 ): DocTestSummaryEntry[] {
   if (!filter) return entries
   const coverage = findingCoverage(findings, observations)
-  return entries.filter(entry => {
+  const matchingTests = new Set<string>()
+  for (const [testId, group] of groupByTest(entries)) {
+    const first = group[0]
+    let matches = false
     switch (filter) {
-      case 'not_run': return entry.classification === 'not_run'
-      case 'awaiting_evidence': return entry.classification === 'awaiting_evidence'
-      case 'needs_review': return entry.classification === 'needs_review'
-      case 'exceptions': return entry.classification === 'exception'
-      case 'confirmed': return entry.classification === 'confirmed'
-      case 'no_call': return noCall(entry)
-      case 'no_conclusion': return entry.conclusion_state === 'none'
-      case 'stale_conclusion': return entry.conclusion_state === 'stale'
-      case 'agent_concluded': return entry.conclusion_state === 'agent'
-      case 'auditor_concluded': return entry.conclusion_state === 'auditor'
+      case 'not_run':
+        matches = group.every(entry => entry.classification === 'not_run')
+        break
+      case 'awaiting_evidence':
+        matches = group.some(entry => entry.classification === 'awaiting_evidence')
+        break
+      case 'needs_review':
+        matches = group.some(entry => entry.classification === 'needs_review')
+        break
+      case 'exceptions':
+        matches = group.some(entry => entry.classification === 'exception')
+        break
+      case 'confirmed':
+        matches = group.every(entry => entry.classification === 'confirmed')
+        break
+      case 'no_call':
+        matches = group.some(noCall)
+        break
+      case 'no_conclusion':
+        matches = first.conclusion_state === 'none'
+        break
+      case 'stale_conclusion':
+        matches = first.conclusion_state === 'stale'
+        break
+      case 'agent_concluded':
+        matches = first.conclusion_state === 'agent'
+        break
+      case 'auditor_concluded':
+        matches = first.conclusion_state === 'auditor'
+        break
       case 'missing_finding':
-        return entry.test_status === 'completed_with_exception'
-          && Boolean(entry.rcm_id) && !coverage.spokenFor(entry.test_id)
-      case 'has_finding': return coverage.spokenFor(entry.test_id)
+        matches = first.test_status === 'completed_with_exception'
+          && Boolean(first.rcm_id) && !coverage.spokenFor(testId)
+        break
+      case 'has_finding':
+        matches = coverage.spokenFor(testId)
+        break
       case 'evidence_request':
-        return entry.entry_type === 'item' && entry.evidence_request_count > 0
-      default: return true
+        matches = group.some(entry => entry.entry_type === 'item' && entry.evidence_request_count > 0)
+        break
+      default:
+        matches = true
     }
-  })
+    if (matches) matchingTests.add(testId)
+  }
+  return entries.filter(entry => matchingTests.has(entry.test_id))
 }

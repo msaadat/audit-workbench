@@ -16,33 +16,48 @@ defineEmits<{ select: [test: DataTest] }>()
 /**
  * The tests, grouped by the stage of the cycle they test.
  *
- * The RCM is walked stage by stage — requisition, order, receipt, invoice,
- * payment — and a test belongs to the risk it was written for, so the list
- * keeps the same groups in the same order. Inside a stage the tests are in the
- * order a reviewer works them: exceptions to rule, clean results the run
- * doubts, what has not run, clean results, and what is already concluded. The
- * mark on each row says which of those it is.
+ * Inside a stage, tests are ordered by what needs human attention first:
+ * exceptions to rule, results the run doubts, unrun tests, AI-drafted
+ * conclusions, clean results, and auditor-concluded tests.
  */
 
 const UNLINKED = 'Not linked to a risk'
 const UNASSIGNED = 'Unassigned'
 
-type Need = 'rule' | 'doubt' | 'unrun' | 'clean' | 'done'
-const NEED_ORDER: Need[] = ['rule', 'doubt', 'unrun', 'clean', 'done']
+type Need = 'rule' | 'doubt' | 'unrun' | 'ai' | 'clean' | 'done'
+const NEED_ORDER: Need[] = ['rule', 'doubt', 'unrun', 'ai', 'clean', 'done']
 
 function hasWarning(test: DataTest) {
   return test.semantic_warnings.length > 0 || test.last_run?.semantic_valid === false
 }
 
+function isStale(test: DataTest) {
+  return Boolean(test.result_stale || test.control_conclusion_stale)
+}
+
 function needOf(test: DataTest): Need {
-  if (test.control_conclusion_source === 'auditor' && test.control_conclusion !== 'no_conclusion') return 'done'
+  if (
+    test.control_conclusion_source === 'auditor'
+    && test.control_conclusion !== 'no_conclusion'
+    && !test.control_conclusion_stale
+  ) {
+    return 'done'
+  }
   if (!test.last_run) return 'unrun'
   if (test.evaluation.exception_count > 0) return 'rule'
-  return hasWarning(test) ? 'doubt' : 'clean'
+  if (hasWarning(test)) return 'doubt'
+  if (test.control_conclusion_source === 'agent' && test.control_conclusion !== 'no_conclusion') {
+    return 'ai'
+  }
+  return 'clean'
 }
 
 function openCount(test: DataTest) {
   return test.open_exception_count || test.evaluation.exception_count
+}
+
+function engineLabel(test: DataTest): string {
+  return test.engine === 'polars' ? 'Polars' : 'Library'
 }
 
 const processOf = computed(() => new Map((props.rcm ?? []).map(row => [row.id, String(row.process ?? '').trim() || UNASSIGNED])))
@@ -59,7 +74,6 @@ const groups = computed(() => {
     if (bucket) bucket.push(test)
     else byStage.set(stage, [test])
   }
-  // Cycle order where there is one, then first-seen; unlinked tests last.
   const order = new Map((props.cycleOrder ?? []).map((name, index) => [name, index]))
   const rank = (stage: string) => (stage === UNLINKED ? Number.MAX_SAFE_INTEGER : order.get(stage) ?? Number.MAX_SAFE_INTEGER - 1)
   return [...byStage.entries()]
@@ -90,16 +104,18 @@ function toggle(stage: string) {
   collapsed.value = next
 }
 
-/** The one mark a row carries: what it needs from a person. */
-function mark(test: DataTest): { text: string; tone: string; title: string } {
+/** Explicit, readable status pill on each row. */
+function statusPill(test: DataTest): { text: string; tone: string; title: string; icon?: string } {
   const need = needOf(test)
-  if (need === 'done') return { text: '', tone: 'done', title: 'Concluded by you' }
-  if (need === 'unrun') return { text: '–', tone: 'open', title: 'Not run' }
+  if (need === 'done') return { text: 'Done', tone: 'done', title: 'Concluded by you', icon: 'aw-icon-circle-check' }
+  if (need === 'unrun') return { text: 'Not run', tone: 'open', title: 'Not run yet' }
   if (need === 'rule') {
     const count = openCount(test)
-    return { text: String(count), tone: 'bad', title: `${count} exception ${count === 1 ? 'row' : 'rows'} to rule` }
+    return { text: `${count} exc.`, tone: 'bad', title: `${count} exception ${count === 1 ? 'row' : 'rows'} to rule` }
   }
-  return { text: '✓', tone: 'ok', title: 'No exceptions' }
+  if (need === 'doubt') return { text: 'Warning', tone: 'warn', title: 'Run warning — review before concluding' }
+  if (need === 'ai') return { text: 'AI draft', tone: 'ai', title: 'Concluded by AI, awaiting auditor review', icon: 'aw-icon-sparkles' }
+  return { text: 'Clean', tone: 'ok', title: 'No exceptions found' }
 }
 </script>
 
@@ -127,22 +143,28 @@ function mark(test: DataTest): { text: string; tone: string; title: string } {
           @click="$emit('select', test)"
         >
           <span class="title">{{ test.title }}</span>
-          <span class="marks">
-            <i
-              v-if="hasWarning(test) && needOf(test) !== 'done'"
-              class="aw-icon aw-icon-triangle-alert warn"
-              role="img"
-              aria-label="Run warning"
-              title="Run warning"
-            />
-            <i
-              v-if="mark(test).tone === 'done'"
-              class="aw-icon aw-icon-circle-check done"
-              role="img"
-              :aria-label="mark(test).title"
-              :title="mark(test).title"
-            />
-            <span v-else class="mark aw-figure" :data-tone="mark(test).tone" :title="mark(test).title">{{ mark(test).text }}</span>
+          <span class="row-foot">
+            <span class="row-meta">
+              <span v-if="test.rcm_id" class="rcm-id aw-figure">{{ test.rcm_id }}</span>
+              <span v-else class="kind">Exploratory</span>
+              <span class="kind">{{ engineLabel(test) }}</span>
+              <span v-if="isStale(test)" class="flag-tag" data-tone="warn" title="Out of date since definition or data changed">Stale</span>
+              <i
+                v-if="hasWarning(test) && needOf(test) !== 'done' && needOf(test) !== 'doubt'"
+                class="aw-icon aw-icon-triangle-alert warn"
+                role="img"
+                aria-label="Run warning"
+                title="Run warning"
+              />
+            </span>
+            <span
+              class="mark"
+              :data-tone="statusPill(test).tone"
+              :title="statusPill(test).title"
+            >
+              <i v-if="statusPill(test).icon" class="aw-icon" :class="statusPill(test).icon" aria-hidden="true" />
+              {{ statusPill(test).text }}
+            </span>
           </span>
         </button>
       </template>
@@ -153,39 +175,59 @@ function mark(test: DataTest): { text: string; tone: string; title: string } {
 
 <style scoped>
 .list { display: flex; flex-direction: column; min-width: 0; padding: 0 .375rem .75rem; }
-.group + .group { margin-top: .25rem; }
+.group + .group { margin-top: .375rem; }
 .group-head {
   display: grid; grid-template-columns: .875rem minmax(0, 1fr); align-items: center; column-gap: .375rem;
-  width: 100%; margin: 0; padding: .75rem .5rem .3rem;
+  width: 100%; margin: 0; padding: .75rem .5rem .35rem;
   border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .group-head .aw-icon { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
 .group-head:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; border-radius: var(--aw-radius-control); }
 .group-name { color: var(--aw-ink-strong); font-size: var(--aw-text-sm); font-weight: 600; }
 .group-summary { grid-column: 2; color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+
 .row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem;
-  width: 100%; min-width: 0; padding: .5rem .625rem .5rem 1.375rem;
-  border: 0; border-radius: var(--aw-radius-control);
+  display: flex; flex-direction: column; gap: .3rem;
+  width: 100%; min-width: 0; padding: .55rem .625rem .55rem .875rem;
+  border: 0; border-left: 2px solid transparent; border-radius: var(--aw-radius-control);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
+.row + .row { margin-top: 2px; }
 .row:hover:not(.active) { background: var(--aw-raised); }
 .row:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
-.row.active { background: var(--aw-teal-soft); box-shadow: inset 0 0 0 1px var(--aw-teal-line); }
-/* Two lines, not one: a title cut at thirty characters told the rows apart by
-   the half of the sentence they shared. */
+.row.active {
+  border-left-color: var(--aw-teal);
+  background: var(--aw-teal-soft);
+}
 .title {
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
   color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.35;
 }
 .row[data-need='done'] .title { color: var(--aw-ink-soft); }
 .row.active .title { color: var(--aw-ink-strong); font-weight: 600; }
-.marks { display: inline-flex; align-items: center; gap: .3rem; }
+
+.row-foot { display: flex; align-items: center; justify-content: space-between; gap: .4rem; min-width: 0; }
+.row-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .35rem; min-width: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+.rcm-id { color: var(--aw-ink-soft); font-weight: 600; }
+.kind { color: var(--aw-muted); }
+.flag-tag {
+  padding: 0 .35rem; border-radius: 4px; font-size: var(--aw-text-2xs); font-weight: 600;
+  background: var(--aw-warn-soft); color: var(--aw-warn-ink);
+}
 .warn { color: var(--aw-warn); font-size: var(--aw-text-xs); }
-.done { color: var(--aw-ok); font-size: var(--aw-text-sm); }
-.mark { min-width: 1.5rem; padding: .05rem .35rem; border-radius: 6px; font-size: var(--aw-text-xs); font-weight: 600; text-align: center; color: var(--aw-muted); }
+
+.mark {
+  display: inline-flex; align-items: center; gap: .25rem; flex: none;
+  padding: .05rem .45rem; border-radius: var(--aw-radius-pill);
+  font-size: var(--aw-text-2xs); font-weight: 600; white-space: nowrap;
+  color: var(--aw-muted); background: var(--aw-raised);
+}
+.mark .aw-icon { font-size: var(--aw-text-2xs); }
 .mark[data-tone='bad'] { background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
-.mark[data-tone='ok'] { color: var(--aw-ok); }
+.mark[data-tone='warn'] { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
+.mark[data-tone='ai'] { background: var(--aw-accent-soft); color: var(--aw-accent); }
+.mark[data-tone='ok'] { background: var(--aw-ok-soft); color: var(--aw-ok); }
+.mark[data-tone='done'] { background: transparent; color: var(--aw-ok); padding-right: .1rem; }
 
 .empty { padding: 1rem .75rem; color: var(--aw-muted); font-size: var(--aw-text-sm); text-align: center; }
 </style>

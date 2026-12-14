@@ -116,8 +116,15 @@ function pressed(key: string) {
  * filters now that the menu button is gone.
  */
 function activate(key: string, event: Event) {
-  if (pressed(key)) return panel.value?.toggle(event)
-  emit('filter', key === 'all' ? [] : toggleFilter(props.filter, key, props.filters))
+  if (key === 'all') {
+    if (pressed(key)) return panel.value?.toggle(event)
+    emit('filter', [])
+    return
+  }
+  emit('filter', toggleFilter(props.filter, key, props.filters))
+}
+function openFilters(event: Event) {
+  panel.value?.toggle(event)
 }
 function pick(key: string) {
   emit('filter', toggleFilter(props.filter, key, props.filters))
@@ -154,11 +161,22 @@ const meters = computed(() => props.lanes.map(lane => ({
         class="chip"
         :data-tone="chip.tone"
         :aria-pressed="pressed(chip.key)"
-        :title="pressed(chip.key) ? 'Show all filter options' : undefined"
+        :title="chip.key !== 'all' && pressed(chip.key) ? 'Click to clear this filter' : undefined"
         @click="activate(chip.key, $event)"
       >
         <b class="aw-figure">{{ chip.value }}</b>{{ chip.label }}
-        <i v-if="pressed(chip.key)" class="aw-icon aw-icon-chevron-down" aria-hidden="true" />
+      </button>
+      <button
+        v-if="menu.length"
+        type="button"
+        class="filter-trigger"
+        :data-active="filter.length > 0 || undefined"
+        aria-haspopup="true"
+        @click="openFilters($event)"
+      >
+        <i class="aw-icon aw-icon-sliders-horizontal" aria-hidden="true" />
+        <span>Filters</span>
+        <b v-if="filter.length" class="filter-badge aw-figure">{{ filter.length }}</b>
       </button>
       <!-- The settle action the page owns, beside the chip that counts what it
            settles. It writes to the file, so it stays a button rather than
@@ -241,6 +259,24 @@ const meters = computed(() => props.lanes.map(lane => ({
    tone: the row has to say which of six is in force at a glance. */
 .chip[aria-pressed='true'] { border-color: var(--aw-teal); background: var(--aw-teal-soft); color: var(--aw-teal-strong); }
 .chip[aria-pressed='true'] b { color: inherit; }
+
+.filter-trigger {
+  display: inline-flex; align-items: center; gap: .35rem;
+  padding: .25rem .625rem;
+  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-pill);
+  background: var(--aw-canvas); color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 600;
+  cursor: pointer;
+}
+.filter-trigger:hover { border-color: var(--aw-border-strong); color: var(--aw-ink-strong); background: var(--aw-raised); }
+.filter-trigger:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
+.filter-trigger[data-active] { border-color: var(--aw-teal-line); background: var(--aw-teal-soft); color: var(--aw-teal-strong); }
+.filter-trigger .aw-icon { font-size: var(--aw-text-xs); }
+.filter-badge {
+  display: inline-grid; place-items: center; min-width: 1.1rem; height: 1.1rem; padding: 0 .25rem;
+  border-radius: var(--aw-radius-pill); background: var(--aw-teal); color: var(--aw-on-accent);
+  font-size: var(--aw-text-2xs); font-weight: 700;
+}
 
 .meters { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem 1rem; max-width: 100%; }
 .meter { display: flex; flex-direction: column; gap: .25rem; margin: 0; }

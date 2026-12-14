@@ -132,10 +132,20 @@ export interface TestRow {
   title: string
   rcmId: string | null
   kind: string | null
+  kindLabel: string
+  stale: boolean
   need: TestNeed
   /** Items or deals that still need a ruling. */
   open: number
   waiting: number
+}
+
+const KIND_LABELS: Record<string, string> = {
+  cycle_vouch: 'Cycle vouch',
+  vouching: 'Vouching',
+  attribute: 'Attribute',
+  review: 'Review',
+  qa: 'Q&A',
 }
 
 /** The summary is a worklist of items; the page lists tests. */
@@ -158,16 +168,24 @@ export function testRows(entries: DocTestSummaryEntry[]): TestRow[] {
       return total + (entry.classification === 'exception' || entry.classification === 'needs_review' ? 1 : 0)
     }, 0)
     const waiting = group.filter(entry => entry.classification === 'awaiting_evidence').length
+    const isPopulation = group.some(entry => entry.entry_type === 'item' && Boolean(entry.population))
+    const stale = first.conclusion_state === 'stale'
+      || group.some(entry => entry.entry_type === 'item' && Boolean(entry.disposition?.stale))
+    const kindLabel = first.entry_type === 'cycle_test'
+      ? 'Cycle vouch'
+      : isPopulation
+        ? 'Population'
+        : (KIND_LABELS[first.test_kind ?? ''] ?? 'Document')
     const conclusion = first.conclusion_state
     let need: TestNeed
-    if (conclusion === 'auditor') need = 'done'
+    if (conclusion === 'auditor' && !stale) need = 'done'
     else if (open) need = 'rule'
     else if (waiting && waiting === group.length) need = 'waiting'
     else if (group.every(entry => entry.classification === 'not_run')) need = 'unrun'
     else if (conclusion === 'agent') need = 'ai'
     else if (waiting) need = 'waiting'
     else need = 'clean'
-    return { id, title, rcmId: first.rcm_id, kind: first.test_kind, need, open, waiting }
+    return { id, title, rcmId: first.rcm_id, kind: first.test_kind, kindLabel, stale, need, open, waiting }
   })
 }
 

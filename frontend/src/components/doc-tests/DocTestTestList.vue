@@ -8,12 +8,8 @@ defineEmits<{ select: [testId: string] }>()
 
 /**
  * Document tests, grouped by the stage of the cycle they test.
- *
- * The list used to be a worklist of items — a test with two questions was two
- * rows, a cross-document test one — each with a kind chip and a status line in
- * grey small print ("awaiting evidence · call not recorded"). It is now one row
- * per test under the RCM's stages, as the data tests are, with one mark saying
- * what the test needs from a person.
+ * Matches DataTestList's 2-line scannable layout with explicit status pills,
+ * test kind, RCM ID, and stale tags.
  */
 
 const collapsed = ref<Set<string>>(new Set())
@@ -24,13 +20,27 @@ function toggle(stage: string) {
   collapsed.value = next
 }
 
-const TITLES: Record<TestRow['need'], string> = {
-  rule: 'Answers to rule',
-  waiting: 'Waiting for evidence',
-  unrun: 'Not run',
-  ai: 'Concluded by the AI, not yet by you',
-  clean: 'Nothing found',
-  done: 'Concluded by you',
+function statusPill(row: TestRow): { text: string; tone: string; title: string; icon?: string } {
+  if (row.need === 'rule') {
+    return {
+      text: `${row.open} to rule`,
+      tone: 'bad',
+      title: `${row.open} ${row.open === 1 ? 'item' : 'items'} to rule`,
+    }
+  }
+  if (row.need === 'waiting') {
+    return { text: 'Waiting', tone: 'warn', title: 'Waiting for evidence', icon: 'aw-icon-hourglass' }
+  }
+  if (row.need === 'ai') {
+    return { text: 'AI draft', tone: 'ai', title: 'Concluded by AI, awaiting auditor review', icon: 'aw-icon-sparkles' }
+  }
+  if (row.need === 'done') {
+    return { text: 'Done', tone: 'done', title: 'Concluded by you', icon: 'aw-icon-circle-check' }
+  }
+  if (row.need === 'clean') {
+    return { text: 'Clean', tone: 'ok', title: 'Nothing found' }
+  }
+  return { text: 'Not run', tone: 'open', title: 'Not run yet' }
 }
 </script>
 
@@ -58,13 +68,20 @@ const TITLES: Record<TestRow['need'], string> = {
           @click="$emit('select', row.id)"
         >
           <span class="title">{{ row.title }}</span>
-          <span class="marks" :title="TITLES[row.need]">
-            <span v-if="row.need === 'rule'" class="mark aw-figure" data-tone="bad" :aria-label="`${row.open} to rule`">{{ row.open }}</span>
-            <i v-else-if="row.need === 'waiting'" class="aw-icon aw-icon-hourglass waiting" role="img" :aria-label="TITLES.waiting" />
-            <i v-else-if="row.need === 'ai'" class="aw-icon aw-icon-sparkles ai" role="img" :aria-label="TITLES.ai" />
-            <i v-else-if="row.need === 'done'" class="aw-icon aw-icon-circle-check done" role="img" :aria-label="TITLES.done" />
-            <span v-else-if="row.need === 'clean'" class="mark aw-figure" data-tone="ok" :aria-label="TITLES.clean">✓</span>
-            <span v-else class="mark aw-figure" :aria-label="TITLES.unrun">–</span>
+          <span class="row-foot">
+            <span class="row-meta">
+              <span v-if="row.rcmId" class="rcm-id aw-figure">{{ row.rcmId }}</span>
+              <span class="kind">{{ row.kindLabel }}</span>
+              <span v-if="row.stale" class="flag-tag" title="Out of date since evidence or rules changed">Stale</span>
+            </span>
+            <span
+              class="mark"
+              :data-tone="statusPill(row).tone"
+              :title="statusPill(row).title"
+            >
+              <i v-if="statusPill(row).icon" class="aw-icon" :class="statusPill(row).icon" aria-hidden="true" />
+              {{ statusPill(row).text }}
+            </span>
           </span>
         </button>
       </template>
@@ -75,37 +92,58 @@ const TITLES: Record<TestRow['need'], string> = {
 
 <style scoped>
 .list { display: flex; flex-direction: column; min-width: 0; padding: 0 .375rem .75rem; }
-.group + .group { margin-top: .25rem; }
+.group + .group { margin-top: .375rem; }
 .group-head {
   display: grid; grid-template-columns: .875rem minmax(0, 1fr); align-items: center; column-gap: .375rem;
-  width: 100%; margin: 0; padding: .75rem .5rem .3rem;
+  width: 100%; margin: 0; padding: .75rem .5rem .35rem;
   border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .group-head .aw-icon { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
 .group-head:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; border-radius: var(--aw-radius-control); }
 .group-name { color: var(--aw-ink-strong); font-size: var(--aw-text-sm); font-weight: 600; }
 .group-summary { grid-column: 2; color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+
 .row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem;
-  width: 100%; min-width: 0; padding: .5rem .625rem .5rem 1.375rem;
-  border: 0; border-radius: var(--aw-radius-control);
+  display: flex; flex-direction: column; gap: .3rem;
+  width: 100%; min-width: 0; padding: .55rem .625rem .55rem .875rem;
+  border: 0; border-left: 2px solid transparent; border-radius: var(--aw-radius-control);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
+.row + .row { margin-top: 2px; }
 .row:hover:not(.active) { background: var(--aw-raised); }
 .row:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
-.row.active { background: var(--aw-teal-soft); box-shadow: inset 0 0 0 1px var(--aw-teal-line); }
+.row.active {
+  border-left-color: var(--aw-teal);
+  background: var(--aw-teal-soft);
+}
 .title {
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
   color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.35;
 }
 .row[data-need='done'] .title, .row[data-need='waiting'] .title { color: var(--aw-ink-soft); }
 .row.active .title { color: var(--aw-ink-strong); font-weight: 600; }
-.marks { display: inline-flex; align-items: center; gap: .3rem; }
-.waiting { color: var(--aw-warn); font-size: var(--aw-text-sm); }
-.ai { color: var(--aw-accent); font-size: var(--aw-text-sm); }
-.done { color: var(--aw-ok); font-size: var(--aw-text-sm); }
-.mark { min-width: 1.5rem; padding: .05rem .35rem; border-radius: 6px; font-size: var(--aw-text-xs); font-weight: 600; text-align: center; color: var(--aw-muted); }
+
+.row-foot { display: flex; align-items: center; justify-content: space-between; gap: .4rem; min-width: 0; }
+.row-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .35rem; min-width: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); }
+.rcm-id { color: var(--aw-ink-soft); font-weight: 600; }
+.kind { color: var(--aw-muted); }
+.flag-tag {
+  padding: 0 .35rem; border-radius: 4px; font-size: var(--aw-text-2xs); font-weight: 600;
+  background: var(--aw-warn-soft); color: var(--aw-warn-ink);
+}
+
+.mark {
+  display: inline-flex; align-items: center; gap: .25rem; flex: none;
+  padding: .05rem .45rem; border-radius: var(--aw-radius-pill);
+  font-size: var(--aw-text-2xs); font-weight: 600; white-space: nowrap;
+  color: var(--aw-muted); background: var(--aw-raised);
+}
+.mark .aw-icon { font-size: var(--aw-text-2xs); }
 .mark[data-tone='bad'] { background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
-.mark[data-tone='ok'] { color: var(--aw-ok); }
+.mark[data-tone='warn'] { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
+.mark[data-tone='ai'] { background: var(--aw-accent-soft); color: var(--aw-accent); }
+.mark[data-tone='ok'] { background: var(--aw-ok-soft); color: var(--aw-ok); }
+.mark[data-tone='done'] { background: transparent; color: var(--aw-ok); padding-right: .1rem; }
+
 .empty { padding: 1rem .75rem; color: var(--aw-muted); font-size: var(--aw-text-sm); text-align: center; }
 </style>

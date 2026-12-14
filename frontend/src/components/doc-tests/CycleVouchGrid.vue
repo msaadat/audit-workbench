@@ -31,6 +31,8 @@ const props = defineProps<{
   busy: boolean
   metadata: CycleVouchMetadata | null
   findings: AuditFinding[]
+  /** When embedded inside DocTestView, omit duplicate header, story strip, and footer. */
+  embedded?: boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -387,8 +389,8 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
 </script>
 
 <template>
-  <section class="cycle-grid" aria-label="Cycle vouch grid review">
-    <header class="grid-head">
+  <section class="cycle-grid" :class="{ embedded }" aria-label="Cycle vouch grid review">
+    <header v-if="!embedded" class="grid-head">
       <div>
         <p class="eyebrow">Cycle vouch · {{ payload?.population.table ?? 'Loading population' }}</p>
         <h3>{{ payload?.title ?? 'Cycle vouch review' }}</h3>
@@ -416,7 +418,7 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
     </header>
 
     <DocTestStoryStrip
-      v-if="cycleStory"
+      v-if="!embedded && cycleStory"
       :ai-authored="true"
       engine-label="3-way cycle vouch"
       :rule-title="cycleStory.ruleTitle"
@@ -722,7 +724,7 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
     <!-- Its own `v-if` rather than a place in the chain above: the empty states
          are the `v-else` arms of the grid itself, and a sibling between them
          would break that. -->
-    <div v-if="payload" class="footer-row">
+    <div v-if="!embedded && payload" class="footer-row">
       <div class="footer-cell">
         <p class="aw-label">Conclusion</p>
         <select v-model="draft.conclusion" class="conclusion-select" aria-label="Control conclusion">
@@ -800,6 +802,7 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
 .finding-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .5rem; border: 1px solid var(--aw-border-strong); border-radius: var(--aw-radius-pill); background: var(--aw-panel); color: inherit; font: inherit; cursor: pointer; }
 .finding-id { color: var(--aw-teal); font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); }
 .cycle-grid { display: flex; flex-direction: column; gap: var(--aw-space-4); min-width: 0; padding: 1rem; border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
+.cycle-grid.embedded { padding: 0; border-radius: 0; background: transparent; gap: .75rem; }
 .grid-head, .grid-actions, .grid-summary, .page-bar, .page-bar > div { display: flex; align-items: center; }
 .grid-head { justify-content: space-between; gap: 1rem; }
 .grid-head h3 { margin: .15rem 0 0; font-size: var(--aw-text-xl); }
@@ -850,18 +853,14 @@ defineExpose({ filters, focusSelectedCell, loadGrid, offset, scrollContainer, se
   display: inline-flex; align-items: center; gap: .4rem; flex: none;
   padding: .3rem .6rem;
   border: 1px solid var(--aw-border);
-  border-left: 3px solid var(--aw-border-strong);
   border-radius: var(--aw-radius-control);
   background: var(--aw-panel);
   color: var(--aw-ink);
   font: inherit; font-size: var(--aw-text-xs); font-weight: 600;
   cursor: pointer; white-space: nowrap;
 }
-.stage-chip[data-tone='ok'] { border-left-color: var(--aw-ok); }
-.stage-chip[data-tone='warn'] { border-left-color: var(--aw-warn); }
-.stage-chip[data-tone='bad'] { border-left-color: var(--aw-danger); }
 .stage-chip:hover:not(.active) { background: var(--aw-raised); border-color: var(--aw-teal-line); }
-.stage-chip.active { border-color: var(--aw-teal); border-left-color: var(--aw-teal); background: var(--aw-teal-soft); color: var(--aw-teal-strong); }
+.stage-chip.active { border-color: var(--aw-teal); background: var(--aw-teal-soft); color: var(--aw-teal-strong); }
 .stage-step {
   display: grid; place-items: center;
   width: 1.15rem; height: 1.15rem; border-radius: 50%;

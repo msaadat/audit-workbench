@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
+import InputText from 'primevue/inputtext'
 import Popover from 'primevue/popover'
 import Select from 'primevue/select'
 import Textarea from 'primevue/textarea'
@@ -8,20 +9,25 @@ import Textarea from 'primevue/textarea'
 import { api } from '../../api'
 import { plural } from '../../format'
 import type {
+  AuditDocument,
   AuditFinding,
   ControlConclusion,
   CycleVouchGridPayload,
+  CycleVouchMetadata,
   DocTest,
   DocTestDispositionState,
   DocTestItem,
   EvidenceRef,
   EvidenceRequest,
-  PopulationGrid,
+  PopulationGrid as PopulationGridPayload,
   PopulationGridRow,
 } from '../../types'
 import { humanizeColumn, recordNoun } from '../data-tests/plainCondition'
+import UiOverflowMenu from '../ui/UiOverflowMenu.vue'
 import { CONTROL_CONCLUSIONS } from './conclusionDraft'
 import type { ConclusionChanges } from './conclusionDraft'
+import CycleVouchGrid from './CycleVouchGrid.vue'
+import PopulationGrid from './PopulationGrid.vue'
 import {
   agreeingRuling,
   answerWord,
@@ -41,6 +47,9 @@ const props = defineProps<{
   findings: AuditFinding[]
   /** This test's open evidence requests. */
   requests: EvidenceRequest[]
+  /** Workspace documents, for inline attachment without leaving the test. */
+  documents?: AuditDocument[]
+  cycleMetadata?: CycleVouchMetadata | null
   busy?: boolean
   running?: boolean
 }>()
@@ -53,29 +62,62 @@ const emit = defineEmits<{
   openFinding: [findingId: string]
   openRcm: [rcmId: string]
   openDocument: [documentId: string]
-  /** The item's full detail: attaching documents, managing its requests. */
-  openItem: [itemId: string]
-  /** The full cycle grid, for every comparison on every deal. */
-  openCycleGrid: []
+  anchor: [ref: EvidenceRef]
+  attach: [itemId: string, documentId: string]
+  /** Open the item detail (advanced matching rules / attributes / cycle assertion detail). */
+  openItem: [itemId: string, assertionKey?: string | null]
+  openRules: []
   redraft: []
+  delete: []
 }>()
 
-/**
- * A document test, read as three parts: what was tested, the questions (or
- * comparisons) with their answers, and the conclusion.
- *
- * The page this replaces opened on one item of a test, put the question in
- * field names, restated the result in three cards, and left the AI's answer —
- * the actual evidence — in a column cut off at the right edge. Here each
- * question is a row with its result on the right; opening it shows every
- * record's answer in a sentence with the lines it quotes, and the ruling on it.
- */
-
 const isCycle = computed(() => props.test.kind === 'cycle_vouch')
+const kindLabel = computed(() => {
+  if (isCycle.value) return 'Cycle vouch'
+  if (props.test.items.some(item => Boolean(item.population))) return 'Population Q&A'
+  const map: Record<string, string> = {
+    vouching: 'Vouching',
+    attribute: 'Attribute test',
+    review: 'Document review',
+    qa: 'Cited Q&A',
+  }
+  return map[props.test.kind ?? ''] ?? 'Document test'
+})
+
+const detailMenu = computed(() => [
+  ...(isCycle.value
+    ? [{
+        label: 'Cycle rules',
+        icon: 'aw-icon aw-icon-network',
+        command: () => emit('openRules'),
+      }]
+    : []),
+  {
+    label: 'Redraft with AI',
+    icon: 'aw-icon aw-icon-sparkles',
+    disabled: Boolean(props.busy),
+    command: () => emit('redraft'),
+  },
+  { separator: true },
+  {
+    label: 'Delete',
+    icon: 'aw-icon aw-icon-trash-2',
+    command: () => emit('delete'),
+  },
+])
+
+/* ---- View modes (inline, unified with Data Tests) --------------------------- */
+
+const cycleMode = ref<'comparison' | 'matrix'>('comparison')
+const questionView = ref<Record<string, 'cards' | 'table'>>({})
+type RecordFilter = 'all' | 'issues' | 'exception' | 'needs_manual_check' | 'accepted' | 'unruled'
+const recordFilter = ref<Record<string, RecordFilter>>({})
+const recordSearch = ref<Record<string, string>>({})
+const showAgreeingFor = ref<Set<string>>(new Set())
 
 /* ---- Loading what the rows need -------------------------------------------- */
 
-const grids = ref<Record<string, PopulationGrid>>({})
+const grids = ref<Record<string, PopulationGridPayload>>({})
 const cycle = ref<CycleVouchGridPayload | null>(null)
 const loading = ref(false)
 
@@ -95,11 +137,11 @@ async function load() {
       )
       return
     }
-    const next: Record<string, PopulationGrid> = {}
+    const next: Record<string, PopulationGridPayload> = {}
     await Promise.all(props.test.items
       .filter(item => item.population && !isWaiting(item))
       .map(async item => {
-        next[item.id] = await api.get<PopulationGrid>(
+        next[item.id] = await api.get<PopulationGridPayload>(
           `/api/workspaces/${props.workspaceId}/doc-tests/${props.test.id}/items/${item.id}/grid?limit=200`,
         )
       }))
@@ -110,9 +152,16 @@ async function load() {
     loading.value = false
   }
 }
-// A save reloads the test, and the test's hash moves with every ruling: one
-// watch keeps the answers in step with what is on file.
 watch(() => [props.test.id, props.test.sha1], load, { immediate: true })
+watch(() => props.test.id, () => {
+  cycleMode.value = 'comparison'
+  questionView.value = {}
+  recordFilter.value = {}
+  recordSearch.value = {}
+  showAgreeingFor.value = new Set()
+  attachingItemId.value = null
+  attachDocId.value = null
+})
 
 /* ---- What was tested -------------------------------------------------------- */
 
@@ -127,11 +176,18 @@ const coverageLine = computed(() =>
 
 /* ---- Questions -------------------------------------------------------------- */
 
+interface QuoteView {
+  text: string
+  where: string
+  documentId: string
+  ref: EvidenceRef
+}
+
 interface RecordView {
   key: string
   name: string
   row: PopulationGridRow
-  quotes: Array<{ text: string; where: string; documentId: string }>
+  quotes: QuoteView[]
 }
 
 interface QuestionView {
@@ -143,17 +199,17 @@ interface QuestionView {
   waiting: boolean
   request: EvidenceRequest | null
   records: RecordView[]
-  /** An item answered against attached documents, not a typed population. */
-  single: { answer: string; outcome: string; quotes: RecordView['quotes']; state: DocTestDispositionState } | null
+  single: { answer: string; outcome: string; quotes: QuoteView[]; state: DocTestDispositionState } | null
   noun: string
   nounOne: string
   fail: number
   unclear: number
+  pass: number
   total: number
   open: number
 }
 
-function quotesOf(refs: EvidenceRef[], title: string) {
+function quotesOf(refs: EvidenceRef[], title: string): QuoteView[] {
   const seen = new Set<string>()
   return refs
     .filter(ref => ref.excerpt && !seen.has(ref.excerpt_hash ?? ref.excerpt) && seen.add(ref.excerpt_hash ?? ref.excerpt))
@@ -164,6 +220,7 @@ function quotesOf(refs: EvidenceRef[], title: string) {
         text: text.length > 180 ? `${text.slice(0, 177)}…` : text,
         where: `${title}${ref.page ? ` · p.${ref.page}` : ''}`,
         documentId: String(ref.source_id ?? ''),
+        ref,
       }
     })
 }
@@ -181,11 +238,12 @@ const questions = computed<QuestionView[]>(() => props.test.items.map((item, ind
   const identifier = grid?.identifier_columns?.[0]
   const records: RecordView[] = (grid?.rows ?? []).map(row => {
     const title = humanizeColumn(row.document_title || 'document')
+    const name = (identifier && row.values[identifier]) || title
     return {
       key: row.key,
-      name: (identifier && row.values[identifier]) || title,
+      name,
       row,
-      quotes: quotesOf(row.evidence_refs ?? [], (identifier && row.values[identifier]) || title),
+      quotes: quotesOf(row.evidence_refs ?? [], name),
     }
   })
   const evaluation = item.evaluation as { state?: string } | undefined
@@ -215,21 +273,80 @@ const questions = computed<QuestionView[]>(() => props.test.items.map((item, ind
     nounOne: documentNoun(docType, 1),
     fail: outcomes.filter(outcome => outcome === 'exception').length,
     unclear: outcomes.filter(outcome => outcome === 'needs_manual_check').length,
+    pass: outcomes.filter(outcome => outcome === 'accepted').length,
     total: outcomes.length,
     open: states.filter(state => !state || state === 'pending').length,
   }
 }))
 
+function activeRecordFilter(q: QuestionView): RecordFilter {
+  const chosen = recordFilter.value[q.item.id]
+  if (chosen) return chosen
+  if (q.records.length > 5 && (q.fail > 0 || q.unclear > 0)) return 'issues'
+  return 'all'
+}
+function setRecordFilter(itemId: string, next: RecordFilter) {
+  recordFilter.value = { ...recordFilter.value, [itemId]: next }
+}
+function visibleRecords(q: QuestionView): RecordView[] {
+  const mode = activeRecordFilter(q)
+  const needle = (recordSearch.value[q.item.id] ?? '').trim().toLowerCase()
+  return q.records.filter(record => {
+    if (mode === 'issues' && record.row.outcome === 'accepted') return false
+    if (mode === 'exception' && record.row.outcome !== 'exception') return false
+    if (mode === 'needs_manual_check' && record.row.outcome !== 'needs_manual_check') return false
+    if (mode === 'accepted' && record.row.outcome !== 'accepted') return false
+    if (mode === 'unruled' && record.row.disposition !== 'pending') return false
+    if (needle) {
+      const hay = `${record.name} ${record.row.answer ?? ''} ${record.row.document_title ?? ''}`.toLowerCase()
+      if (!hay.includes(needle)) return false
+    }
+    return true
+  })
+}
+
+function questionMode(itemId: string): 'cards' | 'table' {
+  return questionView.value[itemId] ?? 'cards'
+}
+function setQuestionMode(itemId: string, mode: 'cards' | 'table') {
+  questionView.value = { ...questionView.value, [itemId]: mode }
+}
+
 function questionResult(q: QuestionView): { main: string; sub: string; tone: string } {
   if (q.waiting) return { main: 'Waiting for evidence', sub: '', tone: 'warn' }
   if (!q.total) return { main: 'Not run', sub: '', tone: 'open' }
-  const sub = q.open ? `${q.open} to rule` : 'all ruled'
+  const sub = q.open ? `${q.open} to rule` : 'All ruled'
   if (q.fail) return { main: q.total === 1 ? 'Fails' : `${q.fail} of ${q.total} fail`, sub, tone: 'bad' }
   if (q.unclear) return { main: q.total === 1 ? 'Unclear' : `${q.unclear} of ${q.total} unclear`, sub, tone: 'warn' }
   return { main: q.total === 1 ? 'Passes' : `All ${q.total} pass`, sub, tone: 'ok' }
 }
 
 const allWaiting = computed(() => !isCycle.value && questions.value.length > 0 && questions.value.every(q => q.waiting))
+
+/* ---- Inline document attachment -------------------------------------------- */
+
+const attachingItemId = ref<string | null>(null)
+const attachDocId = ref<string | null>(null)
+function attachableDocs(item: DocTestItem) {
+  const attached = new Set(item.document_ids ?? [])
+  return (props.documents ?? [])
+    .filter(doc => !attached.has(doc.id))
+    .map(doc => ({ label: doc.title, value: doc.id }))
+}
+function startAttach(item: DocTestItem) {
+  if (!attachableDocs(item).length) {
+    emit('openItem', item.id)
+    return
+  }
+  attachingItemId.value = attachingItemId.value === item.id ? null : item.id
+  attachDocId.value = null
+}
+function confirmAttach(itemId: string) {
+  if (!attachDocId.value) return
+  emit('attach', itemId, attachDocId.value)
+  attachingItemId.value = null
+  attachDocId.value = null
+}
 
 /* ---- Comparisons (cross-document) ------------------------------------------- */
 
@@ -246,8 +363,8 @@ const chain = computed(() => {
 })
 const deals = computed(() => cycle.value?.rows ?? [])
 const dealNoun = computed(() => recordNoun(cycle.value?.population.column, null, 2))
+const dealNounOne = computed(() => recordNoun(cycle.value?.population.column, null, 1))
 
-/** A role's document type in a sentence, acronyms kept: `the FX contract`. */
 function docWords(role: string | undefined) {
   return humanizeColumn((role && roleDocs.value.get(role)) || role || 'document')
 }
@@ -294,7 +411,6 @@ const comparisons = computed<ComparisonView[]>(() => (cycle.value?.columns ?? []
     }
   }))
 
-/** The two values a comparison set side by side, and how far apart numbers are. */
 function cellSides(itemId: string, key: string) {
   const row = deals.value.find(candidate => candidate.item_id === itemId)
   const cell = row?.cells[key]
@@ -324,7 +440,6 @@ function comparisonResult(c: ComparisonView): { main: string; sub: string; tone:
   return { main: `All ${c.total} agree`, sub: '', tone: 'ok' }
 }
 
-/** The comparisons outside the test's own requirement, in one line. */
 const otherComparisons = computed(() => {
   const others = (cycle.value?.columns ?? []).filter(column => column.in_scope === false)
   if (!others.length) return ''
@@ -339,8 +454,53 @@ const otherComparisons = computed(() => {
   return `${others.length} other comparisons ran across the cycle${parts.length ? `: ${parts.join(', ')}` : ''}.`
 })
 
+/** Per-deal summary so agreeing AND disagreeing deals can always be ruled. */
+const dealSummaries = computed(() => deals.value.map(deal => {
+  const totalTerms = comparisons.value.length
+  const differing = comparisons.value.filter(c => c.differs.includes(deal.item_id)).length
+  const ran = !['not_run', 'stale'].includes(deal.evaluation_state)
+  const hasException = differing > 0 || deal.evaluation_state === 'failed'
+  let summary = 'Not run'
+  let tone: 'ok' | 'bad' | 'warn' | 'open' = 'open'
+  if (ran) {
+    if (differing > 0) {
+      summary = `Disagrees on ${differing} of ${totalTerms} ${totalTerms === 1 ? 'term' : 'terms'}`
+      tone = 'bad'
+    } else if (deal.evaluation_state === 'failed') {
+      summary = 'Exception flagged'
+      tone = 'bad'
+    } else if (deal.evaluation_state === 'passed') {
+      summary = totalTerms ? `Agrees on all ${totalTerms} ${totalTerms === 1 ? 'term' : 'terms'}` : 'Agrees'
+      tone = 'ok'
+    } else {
+      summary = humanizeWords(deal.evaluation_state)
+      tone = 'warn'
+    }
+  }
+  return { deal, ran, hasException, summary, tone }
+}))
+const unruledAgreeingDeals = computed(() =>
+  dealSummaries.value.filter(item => item.ran && !item.hasException && item.deal.disposition_state === 'pending'),
+)
+
 function dealRuling(itemId: string) {
   return deals.value.find(row => row.item_id === itemId)?.disposition_state ?? 'pending'
+}
+function dealRulingLabel(state: string) {
+  if (state === 'confirmed') return 'Confirmed'
+  if (state === 'exception') return 'Exception'
+  return 'Not ruled'
+}
+function dealRulingOptions(hasException: boolean) {
+  return hasException
+    ? [
+        { value: 'exception' as const, label: 'Exception', tone: 'bad' },
+        { value: 'confirmed' as const, label: 'Explained', tone: 'ok' },
+      ]
+    : [
+        { value: 'confirmed' as const, label: 'Passes', tone: 'ok' },
+        { value: 'exception' as const, label: 'Exception', tone: 'bad' },
+      ]
 }
 
 /* ---- Headline and expansion -------------------------------------------------- */
@@ -398,13 +558,13 @@ const sourceLine = computed(() => {
 
 const opened = ref<Set<string>>(new Set())
 const rawShown = ref<Set<string>>(new Set())
-// Open what needs a person first: the first question or comparison with an
-// answer to rule, so the page lands on the evidence rather than on a list.
 watch(() => [props.test.id, questions.value.length, comparisons.value.length], () => {
   if (opened.value.size) return
   const first = isCycle.value
-    ? comparisons.value.find(c => c.differs.length)?.key
-    : questions.value.find(q => q.open && (q.fail || q.unclear))?.item.id ?? questions.value.find(q => q.waiting)?.item.id
+    ? (comparisons.value.find(c => c.differs.length)?.key ?? (comparisons.value.length === 1 ? comparisons.value[0].key : undefined))
+    : (questions.value.find(q => q.open && (q.fail || q.unclear))?.item.id
+      ?? questions.value.find(q => q.waiting)?.item.id
+      ?? (questions.value.length === 1 ? questions.value[0].item.id : undefined))
   if (first) opened.value = new Set([first])
 }, { immediate: true })
 watch(() => props.test.id, () => { opened.value = new Set(); rawShown.value = new Set() })
@@ -416,6 +576,7 @@ function flipped(set: Set<string>, key: string) {
 }
 function toggleOpen(key: string) { opened.value = flipped(opened.value, key) }
 function toggleRaw(key: string) { rawShown.value = flipped(rawShown.value, key) }
+function toggleAgreeing(key: string) { showAgreeingFor.value = flipped(showAgreeingFor.value, key) }
 
 /* ---- Rulings -------------------------------------------------------------- */
 
@@ -439,7 +600,6 @@ async function ruleRecords(itemId: string, entries: Array<{ key: string; state: 
 }
 function ruleRecord(itemId: string, record: RecordView, state: DocTestDispositionState) {
   const next = record.row.disposition === state ? 'pending' : state
-  // Explaining away an exception is the ruling that clears it, so it asks why.
   if (next === 'confirmed' && record.row.outcome !== 'accepted') {
     noting.value = record.key
     note.value = record.row.disposition_note ?? ''
@@ -471,16 +631,30 @@ async function ruleItem(itemId: string, state: DocTestDispositionState | 'pendin
     saving.value = null
   }
 }
+async function confirmAllAgreeingDeals() {
+  const targets = unruledAgreeingDeals.value
+  if (!targets.length) return
+  saving.value = 'bulk-deals'
+  try {
+    for (const item of targets) {
+      await api.patch(
+        `/api/workspaces/${props.workspaceId}/doc-tests/${props.test.id}/items/${item.deal.item_id}`,
+        { state: 'confirmed' },
+      )
+    }
+    emit('changed')
+  } catch (error) {
+    emit('error', 'Could not confirm the agreeing deals', error)
+  } finally {
+    saving.value = null
+  }
+}
 function ruleSingle(q: QuestionView, state: DocTestDispositionState) {
   void ruleItem(q.item.id, q.single?.state === state ? 'pending' : state)
 }
 function ruleDeal(itemId: string, state: 'confirmed' | 'exception') {
   void ruleItem(itemId, dealRuling(itemId) === state ? 'pending' : state)
 }
-const DEAL_RULINGS = [
-  { value: 'exception' as const, label: 'Exception', tone: 'bad' },
-  { value: 'confirmed' as const, label: 'Explained', tone: 'ok' },
-]
 
 /* ---- Conclusion ------------------------------------------------------------- */
 
@@ -491,7 +665,7 @@ const ruling = computed(() => {
       total: tested.length,
       ruled: tested.filter(row => row.disposition_state !== 'pending').length,
       exceptions: tested.filter(row => row.disposition_state === 'exception' || (row.disposition_state === 'pending' && row.evaluation_state === 'failed')).length,
-      noun: 'deal',
+      noun: dealNounOne.value,
     }
   }
   let total = 0
@@ -522,6 +696,9 @@ const filed = computed(() => {
   if (!value || value === 'no_conclusion') return null
   return { value, label: conclusionLabel(value), by: props.test.control_conclusion_source === 'agent' ? 'ai' : 'you' }
 })
+const scopeSummary = computed(() =>
+  (props.test.scope_limitation_note || props.test.scope_limitation_disclosure || '').trim(),
+)
 
 const changePanel = ref<InstanceType<typeof Popover> | null>(null)
 const draftConclusion = ref<ControlConclusion>('no_conclusion')
@@ -551,9 +728,13 @@ const showConclude = computed(() =>
     <header class="view-head">
       <div class="view-copy">
         <h2>{{ test.title }}</h2>
-        <button v-if="test.rcm_id" type="button" class="quiet-link" @click="emit('openRcm', test.rcm_id)">
-          For risk {{ test.rcm_id }} <i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
-        </button>
+        <p class="view-meta">
+          <button v-if="test.rcm_id" type="button" class="quiet-link" @click="emit('openRcm', test.rcm_id)">
+            For risk {{ test.rcm_id }} <i class="aw-icon aw-icon-arrow-up-right" aria-hidden="true" />
+          </button>
+          <span v-else class="meta-tag">Unlinked</span>
+          <span class="meta-tag">{{ kindLabel }}</span>
+        </p>
       </div>
       <Button
         v-if="!allWaiting"
@@ -566,32 +747,33 @@ const showConclude = computed(() =>
         :disabled="busy"
         @click="emit('run')"
       />
+      <UiOverflowMenu :items="detailMenu" tooltip="Test actions" />
     </header>
 
     <div class="view-body">
-      <!-- 1. What was tested, against what, and how much of it -->
-      <section class="part" aria-label="What was tested">
-        <p class="part-label">What was tested</p>
-        <p v-if="test.objective" class="objective">{{ test.objective }}</p>
-        <p v-if="criteria" class="against">
-          Against
-          <button v-if="criteria.documentId" type="button" class="link" @click="emit('openDocument', criteria.documentId!)">{{ criteria.label }}</button>
-          <template v-else>{{ criteria.label }}</template>
-        </p>
-        <p v-if="coverageLine" class="coverage">
-          <i class="aw-icon aw-icon-info" aria-hidden="true" />
-          <span>{{ coverageLine }}</span>
-        </p>
-      </section>
+      <!-- Compact outcome summary + objective (matches DataTestResultPanel) -->
+      <section class="summary-band" :data-tone="headline.tone" aria-label="Test result summary">
+        <div class="summary-top">
+          <div class="summary-copy">
+            <p class="headline" :data-tone="headline.tone">{{ headline.text }}</p>
+            <p v-if="!allWaiting" class="source-line">
+              <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
+              <span>{{ sourceLine }}</span>
+              <template v-if="criteria">
+                · Against
+                <button v-if="criteria.documentId" type="button" class="link inline-link" @click="emit('openDocument', criteria.documentId!)">{{ criteria.label }}</button>
+                <template v-else>{{ criteria.label }}</template>
+              </template>
+            </p>
+          </div>
+          <span v-if="isCycle && deals.length" class="switch" role="group" aria-label="Show cycle results">
+            <button type="button" :aria-pressed="cycleMode === 'comparison'" @click="cycleMode = 'comparison'">By comparison</button>
+            <button type="button" :aria-pressed="cycleMode === 'matrix'" @click="cycleMode = 'matrix'">Matrix</button>
+          </span>
+        </div>
 
-      <!-- 2. The questions or comparisons, each with its result -->
-      <section class="part" :aria-label="isCycle ? 'Comparisons' : 'Questions'">
-        <p class="part-label">{{ isCycle ? 'Comparisons' : test.items.length === 1 ? 'Question' : 'Questions' }}</p>
-        <p class="headline" :data-tone="headline.tone">{{ headline.text }}</p>
-        <p v-if="!allWaiting" class="source-line">
-          <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-          <span>{{ sourceLine }}</span>
-        </p>
+        <p v-if="test.objective" class="objective">{{ test.objective }}</p>
+
         <p v-if="isCycle && chain.length" class="chain">
           <template v-for="(doc, index) in chain" :key="doc">
             <span v-if="index" aria-hidden="true">→</span>
@@ -599,182 +781,382 @@ const showConclude = computed(() =>
           </template>
         </p>
 
+        <p v-if="coverageLine" class="coverage">
+          <i class="aw-icon aw-icon-info" aria-hidden="true" />
+          <span>{{ coverageLine }}</span>
+        </p>
+      </section>
+
+      <!-- Embedded Cycle Vouch Matrix -->
+      <CycleVouchGrid
+        v-if="isCycle && cycleMode === 'matrix'"
+        embedded
+        :key="`matrix:${test.id}`"
+        :workspaceId="workspaceId"
+        :testId="test.id"
+        :running="Boolean(running)"
+        :busy="Boolean(busy)"
+        :metadata="cycleMetadata ?? null"
+        :findings="findings"
+        @error="(summary, error) => emit('error', summary, error)"
+        @openDetail="(itemId, assertionKey) => emit('openItem', itemId, assertionKey)"
+        @run="emit('run')"
+        @changed="emit('changed')"
+        @openRules="emit('openRules')"
+      />
+
+      <!-- Standard view: Questions or Cycle Deals + Comparisons -->
+      <template v-else>
         <p v-if="loading && !questions.some(q => q.total) && !deals.length" class="muted">Loading the answers…</p>
 
-        <!-- Questions -->
-        <ol v-if="!isCycle" class="rows">
-          <li v-for="q in questions" :key="q.item.id" class="entry" :data-tone="questionResult(q).tone">
-            <button type="button" class="entry-head" :aria-expanded="opened.has(q.item.id)" @click="toggleOpen(q.item.id)">
-              <span class="no aw-figure">{{ q.number }}</span>
-              <span class="entry-text">
-                <span class="entry-name">{{ q.name }}</span>
-                <span v-if="q.question" class="entry-desc">{{ q.question }}</span>
-              </span>
-              <span class="entry-result">
-                <b :data-tone="questionResult(q).tone">
-                  <i v-if="q.waiting" class="aw-icon aw-icon-hourglass" aria-hidden="true" />
-                  {{ questionResult(q).main }}
-                </b>
-                <small v-if="questionResult(q).sub">{{ questionResult(q).sub }}</small>
-              </span>
-              <i class="aw-icon chevron" :class="opened.has(q.item.id) ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
+        <!-- Cycle vouch: Deals ruling strip (fixes agreeing-deal deadlock!) -->
+        <section v-if="isCycle && dealSummaries.length" class="part" aria-label="Transactions to rule">
+          <div class="section-bar">
+            <p class="aw-label">{{ dealNoun.charAt(0).toUpperCase() + dealNoun.slice(1) }} ({{ dealSummaries.length }})</p>
+            <button
+              v-if="unruledAgreeingDeals.length"
+              type="button"
+              class="bulk-btn"
+              :disabled="busy || saving === 'bulk-deals'"
+              @click="confirmAllAgreeingDeals"
+            >
+              <i class="aw-icon aw-icon-check" aria-hidden="true" />
+              Confirm {{ unruledAgreeingDeals.length === 1 ? 'agreeing' : `all ${unruledAgreeingDeals.length} agreeing` }}
             </button>
-
-            <div v-if="opened.has(q.item.id)" class="entry-body">
-              <!-- Waiting: what the AI needs, and the two ways forward -->
-              <div v-if="q.waiting" class="waiting">
-                <p class="waiting-lead">
-                  <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-                  <span v-if="q.request">
-                    To answer this, the AI needs <b>{{ missingWords(q.request) }}</b>.
-                    <template v-if="q.request.missing_fields?.document_type">
-                      No {{ documentNoun(q.request.missing_fields.document_type, 1) }} on file states it.
-                    </template>
-                  </span>
-                  <span v-else>This question has no evidence to read yet.</span>
-                </p>
-                <div v-if="q.item.instruction" class="obtain">
-                  <span class="obtain-label">What to obtain</span>
-                  <p>{{ humanizeWords(q.item.instruction) }}</p>
-                </div>
-                <span class="waiting-actions">
-                  <Button label="Attach a document" icon="aw-icon aw-icon-paperclip" size="small" :disabled="busy" @click="emit('openItem', q.item.id)" />
-                  <span class="muted">Or <button type="button" class="link" @click="emit('redraft')">let the AI rewrite the test</button> to answer from what the engagement holds.</span>
-                </span>
+          </div>
+          <div class="deal-list">
+            <article
+              v-for="entry in dealSummaries"
+              :key="entry.deal.item_id"
+              class="deal-row"
+              :data-state="entry.deal.disposition_state"
+            >
+              <div class="deal-info">
+                <b class="record-name aw-figure">{{ entry.deal.label }}</b>
+                <span class="deal-status" :data-tone="entry.tone">{{ entry.summary }}</span>
               </div>
+              <span v-if="entry.ran" class="rulings" role="group" :aria-label="`Your ruling on ${entry.deal.label}`">
+                <button
+                  v-for="option in dealRulingOptions(entry.hasException)"
+                  :key="option.value"
+                  type="button"
+                  :data-tone="option.tone"
+                  :aria-pressed="entry.deal.disposition_state === option.value"
+                  :disabled="busy || saving === entry.deal.item_id"
+                  @click="ruleDeal(entry.deal.item_id, option.value)"
+                >{{ option.label }}</button>
+              </span>
+              <button
+                type="button"
+                class="link quiet"
+                @click="emit('openItem', entry.deal.item_id, null)"
+              >Evidence</button>
+            </article>
+          </div>
+        </section>
 
-              <!-- One answer, against attached documents -->
-              <article v-else-if="q.single" class="record" :data-state="q.single.state">
-                <div class="record-head">
-                  <span class="answer" :data-tone="answerWord(q.single.outcome).tone">{{ answerWord(q.single.outcome).word }}</span>
-                  <span class="grow" />
-                  <span class="rulings" role="group" :aria-label="`Your ruling on ${q.name}`">
-                    <button
-                      v-for="option in rulingOptions(q.single.outcome)"
-                      :key="option.value"
-                      type="button"
-                      :data-tone="option.tone"
-                      :aria-pressed="q.single.state === option.value"
-                      :disabled="busy || saving === q.item.id"
-                      @click="ruleSingle(q, option.value)"
-                    >{{ option.label }}</button>
+        <!-- Questions -->
+        <section v-if="!isCycle" class="part" aria-label="Questions">
+          <p class="aw-label">{{ test.items.length === 1 ? 'Question' : `Questions (${test.items.length})` }}</p>
+          <ol class="rows">
+            <li v-for="q in questions" :key="q.item.id" class="entry" :data-tone="questionResult(q).tone">
+              <button type="button" class="entry-head" :aria-expanded="opened.has(q.item.id)" @click="toggleOpen(q.item.id)">
+                <span class="no aw-figure">{{ q.number }}</span>
+                <span class="entry-text">
+                  <span class="entry-name">{{ q.name }}</span>
+                  <span v-if="q.question" class="entry-desc">{{ q.question }}</span>
+                </span>
+                <span class="entry-result">
+                  <b :data-tone="questionResult(q).tone">
+                    <i v-if="q.waiting" class="aw-icon aw-icon-hourglass" aria-hidden="true" />
+                    {{ questionResult(q).main }}
+                  </b>
+                  <small v-if="questionResult(q).sub" :data-unruled="q.open > 0 || undefined">{{ questionResult(q).sub }}</small>
+                </span>
+                <i class="aw-icon chevron" :class="opened.has(q.item.id) ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
+              </button>
+
+              <div v-if="opened.has(q.item.id)" class="entry-body">
+                <!-- Waiting: what the AI needs, and inline attach -->
+                <div v-if="q.waiting" class="waiting">
+                  <p class="waiting-lead">
+                    <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
+                    <span v-if="q.request">
+                      To answer this, the AI needs <b>{{ missingWords(q.request) }}</b>.
+                      <template v-if="q.request.missing_fields?.document_type">
+                        No {{ documentNoun(q.request.missing_fields.document_type, 1) }} on file states it.
+                      </template>
+                    </span>
+                    <span v-else>This question has no evidence to read yet.</span>
+                  </p>
+                  <div v-if="q.item.instruction" class="obtain">
+                    <span class="obtain-label">What to obtain</span>
+                    <p>{{ humanizeWords(q.item.instruction) }}</p>
+                  </div>
+                  <span class="waiting-actions">
+                    <Button label="Attach a document" icon="aw-icon aw-icon-paperclip" size="small" :disabled="busy" @click="startAttach(q.item)" />
+                    <span class="muted">Or <button type="button" class="link" @click="emit('redraft')">let the AI rewrite the test</button> to answer from what the engagement holds.</span>
                   </span>
+                  <div v-if="attachingItemId === q.item.id" class="inline-attach">
+                    <Select
+                      v-model="attachDocId"
+                      :options="attachableDocs(q.item)"
+                      optionLabel="label"
+                      optionValue="value"
+                      filter
+                      size="small"
+                      placeholder="Select a document to attach"
+                    />
+                    <Button label="Attach" icon="aw-icon aw-icon-check" size="small" :disabled="!attachDocId || busy" @click="confirmAttach(q.item.id)" />
+                    <Button label="Cancel" size="small" text severity="secondary" @click="attachingItemId = null" />
+                  </div>
                 </div>
-                <p v-if="q.single.answer" class="answer-text">{{ plainAnswer(q.single.answer) }}</p>
-                <button v-for="quote in q.single.quotes" :key="quote.text" type="button" class="quote" @click="emit('openDocument', quote.documentId)">
-                  <q>{{ quote.text }}</q><span class="where">{{ quote.where }}</span>
-                </button>
-              </article>
 
-              <!-- One answer per record of a population -->
-              <template v-else>
-                <div v-if="q.open && q.records.length > 1" class="bulk">
-                  <span class="muted">{{ q.open }} of {{ q.total }} not yet ruled.</span>
-                  <button type="button" class="link" :disabled="busy || saving === q.item.id" @click="agreeWithAll(q)">
-                    Agree with the AI on all {{ q.open }}
-                  </button>
-                </div>
-                <article v-for="record in q.records" :key="record.key" class="record" :data-state="record.row.disposition" :data-outcome="record.row.outcome">
+                <!-- One answer, against attached documents -->
+                <article v-else-if="q.single" class="record" :data-state="q.single.state">
                   <div class="record-head">
-                    <b class="record-name aw-figure">{{ record.name }}</b>
-                    <span class="answer" :data-tone="answerWord(record.row.outcome).tone">{{ answerWord(record.row.outcome).word }}</span>
+                    <span class="answer" :data-tone="answerWord(q.single.outcome).tone">{{ answerWord(q.single.outcome).word }}</span>
                     <span class="grow" />
-                    <span class="rulings" role="group" :aria-label="`Your ruling on ${record.name}`">
+                    <span class="rulings" role="group" :aria-label="`Your ruling on ${q.name}`">
                       <button
-                        v-for="option in rulingOptions(record.row.outcome)"
+                        v-for="option in rulingOptions(q.single.outcome)"
                         :key="option.value"
                         type="button"
                         :data-tone="option.tone"
-                        :aria-pressed="record.row.disposition === option.value"
+                        :aria-pressed="q.single.state === option.value"
                         :disabled="busy || saving === q.item.id"
-                        @click="ruleRecord(q.item.id, record, option.value)"
+                        @click="ruleSingle(q, option.value)"
                       >{{ option.label }}</button>
                     </span>
                   </div>
-                  <p v-if="record.row.answer" class="answer-text">{{ plainAnswer(record.row.answer) }}</p>
-                  <button v-for="quote in record.quotes" :key="quote.text" type="button" class="quote" @click="emit('openDocument', quote.documentId)">
-                    <q>{{ quote.text }}</q><span class="where">{{ quote.where }}</span>
+                  <p v-if="q.single.answer" class="answer-text">{{ plainAnswer(q.single.answer) }}</p>
+                  <button
+                    v-for="quote in q.single.quotes"
+                    :key="quote.text"
+                    type="button"
+                    class="quote"
+                    title="Preview source excerpt"
+                    @click="emit('anchor', quote.ref)"
+                  >
+                    <q>{{ quote.text }}</q>
+                    <span class="where">{{ quote.where }} <i class="aw-icon aw-icon-eye" aria-hidden="true" /></span>
                   </button>
-                  <p v-if="record.row.disposition_note && noting !== record.key" class="ruling-note">“{{ record.row.disposition_note }}”</p>
-                  <form v-if="noting === record.key" class="note-form" @submit.prevent="commitNote(q.item.id, record.key)">
-                    <label>
-                      Explanation <span class="optional">(optional)</span>
-                      <textarea v-model="note" rows="2" />
-                    </label>
-                    <span class="note-actions">
-                      <button type="submit" class="link">Rule explained</button>
-                      <button type="button" class="link" @click="noting = null">Cancel</button>
-                    </span>
-                  </form>
                 </article>
-              </template>
 
-              <span v-if="!q.waiting" class="entry-links">
-                <button v-if="q.raw" type="button" class="link quiet" :aria-expanded="rawShown.has(q.item.id)" @click="toggleRaw(q.item.id)">
-                  {{ rawShown.has(q.item.id) ? 'Hide prompt' : 'Raw prompt' }}
-                </button>
-                <button type="button" class="link quiet" @click="emit('openItem', q.item.id)">Full record</button>
-              </span>
-              <pre v-if="rawShown.has(q.item.id)" class="raw">{{ q.raw }}</pre>
-            </div>
-          </li>
-        </ol>
-
-        <!-- Comparisons -->
-        <ol v-else class="rows">
-          <li v-for="c in comparisons" :key="c.key" class="entry" :data-tone="comparisonResult(c).tone">
-            <button type="button" class="entry-head" :aria-expanded="opened.has(c.key)" @click="toggleOpen(c.key)">
-              <span class="no aw-figure">{{ c.number }}</span>
-              <span class="entry-text">
-                <span class="entry-name">{{ c.name }}</span>
-                <span class="entry-desc">{{ c.description }}</span>
-              </span>
-              <span class="entry-result">
-                <b :data-tone="comparisonResult(c).tone">{{ comparisonResult(c).main }}</b>
-                <small v-if="comparisonResult(c).sub">{{ comparisonResult(c).sub }}</small>
-              </span>
-              <i class="aw-icon chevron" :class="opened.has(c.key) ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
-            </button>
-            <div v-if="opened.has(c.key)" class="entry-body">
-              <article
-                v-for="deal in (c.differs.length ? deals.filter(row => c.differs.includes(row.item_id)) : deals)"
-                :key="deal.item_id"
-                class="record"
-                :data-state="deal.disposition_state"
-              >
-                <div class="record-head">
-                  <b v-if="deals.length > 1 || c.differs.length" class="record-name aw-figure">{{ deal.label }}</b>
-                  <span class="grow" />
-                  <template v-if="c.differs.includes(deal.item_id)">
-                    <span class="rulings" role="group" :aria-label="`Your ruling on ${deal.label}`">
+                <!-- Population answers: inline outcome filters + Cards / Table toggle -->
+                <template v-else-if="q.records.length">
+                  <div class="pop-toolbar">
+                    <div class="pop-pills" role="group" aria-label="Filter answers by outcome">
                       <button
-                        v-for="option in DEAL_RULINGS"
-                        :key="option.value"
+                        v-if="q.fail + q.unclear > 0 && q.pass > 0"
                         type="button"
-                        :data-tone="option.tone"
-                        :aria-pressed="deal.disposition_state === option.value"
-                        :disabled="busy || saving === deal.item_id"
-                        @click="ruleDeal(deal.item_id, option.value)"
-                      >{{ option.label }}</button>
-                    </span>
+                        class="pop-pill"
+                        :aria-pressed="activeRecordFilter(q) === 'issues'"
+                        @click="setRecordFilter(q.item.id, 'issues')"
+                      >Needs attention <b class="aw-figure">{{ q.fail + q.unclear }}</b></button>
+                      <button
+                        type="button"
+                        class="pop-pill"
+                        :aria-pressed="activeRecordFilter(q) === 'all'"
+                        @click="setRecordFilter(q.item.id, 'all')"
+                      >All <b class="aw-figure">{{ q.total }}</b></button>
+                      <button
+                        v-if="q.fail > 0"
+                        type="button"
+                        class="pop-pill"
+                        data-tone="bad"
+                        :aria-pressed="activeRecordFilter(q) === 'exception'"
+                        @click="setRecordFilter(q.item.id, 'exception')"
+                      >Failing <b class="aw-figure">{{ q.fail }}</b></button>
+                      <button
+                        v-if="q.unclear > 0"
+                        type="button"
+                        class="pop-pill"
+                        data-tone="warn"
+                        :aria-pressed="activeRecordFilter(q) === 'needs_manual_check'"
+                        @click="setRecordFilter(q.item.id, 'needs_manual_check')"
+                      >Unclear <b class="aw-figure">{{ q.unclear }}</b></button>
+                      <button
+                        v-if="q.pass > 0"
+                        type="button"
+                        class="pop-pill"
+                        data-tone="ok"
+                        :aria-pressed="activeRecordFilter(q) === 'accepted'"
+                        @click="setRecordFilter(q.item.id, 'accepted')"
+                      >Passing <b class="aw-figure">{{ q.pass }}</b></button>
+                      <button
+                        v-if="q.open > 0 && q.open < q.total"
+                        type="button"
+                        class="pop-pill"
+                        :aria-pressed="activeRecordFilter(q) === 'unruled'"
+                        @click="setRecordFilter(q.item.id, 'unruled')"
+                      >Unruled <b class="aw-figure">{{ q.open }}</b></button>
+                    </div>
+
+                    <div class="pop-controls">
+                      <InputText
+                        v-if="q.records.length > 5 && questionMode(q.item.id) === 'cards'"
+                        :modelValue="recordSearch[q.item.id] ?? ''"
+                        size="small"
+                        placeholder="Filter records…"
+                        class="pop-search"
+                        @update:modelValue="recordSearch = { ...recordSearch, [q.item.id]: String($event ?? '') }"
+                      />
+                      <span v-if="q.item.population" class="switch" role="group" aria-label="Record layout">
+                        <button type="button" :aria-pressed="questionMode(q.item.id) === 'cards'" @click="setQuestionMode(q.item.id, 'cards')">Cards</button>
+                        <button type="button" :aria-pressed="questionMode(q.item.id) === 'table'" @click="setQuestionMode(q.item.id, 'table')">Table</button>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div v-if="q.open && questionMode(q.item.id) === 'cards'" class="bulk">
+                    <span class="muted">{{ q.open }} of {{ q.total }} not yet ruled.</span>
+                    <button type="button" class="bulk-btn" :disabled="busy || saving === q.item.id" @click="agreeWithAll(q)">
+                      <i class="aw-icon aw-icon-check" aria-hidden="true" />
+                      Agree with the AI on all {{ q.open }}
+                    </button>
+                  </div>
+
+                  <PopulationGrid
+                    v-if="q.item.population && questionMode(q.item.id) === 'table'"
+                    embedded
+                    :key="`pop:${q.item.id}`"
+                    :workspaceId="workspaceId"
+                    :testId="test.id"
+                    :itemId="q.item.id"
+                    :test="test"
+                    :findings="findings"
+                    :running="Boolean(running)"
+                    :busy="Boolean(busy)"
+                    @error="(summary, error) => emit('error', summary, error)"
+                    @changed="emit('changed')"
+                    @run="emit('run')"
+                    @openDocument="emit('openDocument', $event)"
+                  />
+
+                  <template v-else>
+                    <article
+                      v-for="record in visibleRecords(q)"
+                      :key="record.key"
+                      class="record"
+                      :data-state="record.row.disposition"
+                      :data-outcome="record.row.outcome"
+                    >
+                      <div class="record-head">
+                        <b class="record-name aw-figure">{{ record.name }}</b>
+                        <span class="answer" :data-tone="answerWord(record.row.outcome).tone">{{ answerWord(record.row.outcome).word }}</span>
+                        <span class="grow" />
+                        <span class="rulings" role="group" :aria-label="`Your ruling on ${record.name}`">
+                          <button
+                            v-for="option in rulingOptions(record.row.outcome)"
+                            :key="option.value"
+                            type="button"
+                            :data-tone="option.tone"
+                            :aria-pressed="record.row.disposition === option.value"
+                            :disabled="busy || saving === q.item.id"
+                            @click="ruleRecord(q.item.id, record, option.value)"
+                          >{{ option.label }}</button>
+                        </span>
+                      </div>
+                      <p v-if="record.row.answer" class="answer-text">{{ plainAnswer(record.row.answer) }}</p>
+                      <button
+                        v-for="quote in record.quotes"
+                        :key="quote.text"
+                        type="button"
+                        class="quote"
+                        title="Preview source excerpt"
+                        @click="emit('anchor', quote.ref)"
+                      >
+                        <q>{{ quote.text }}</q>
+                        <span class="where">{{ quote.where }} <i class="aw-icon aw-icon-eye" aria-hidden="true" /></span>
+                      </button>
+                      <p v-if="record.row.disposition_note && noting !== record.key" class="ruling-note">“{{ record.row.disposition_note }}”</p>
+                      <form v-if="noting === record.key" class="note-form" @submit.prevent="commitNote(q.item.id, record.key)">
+                        <label>
+                          Explanation <span class="optional">(optional)</span>
+                          <textarea v-model="note" rows="2" />
+                        </label>
+                        <span class="note-actions">
+                          <button type="submit" class="link">Rule explained</button>
+                          <button type="button" class="link" @click="noting = null">Cancel</button>
+                        </span>
+                      </form>
+                    </article>
+                    <p v-if="!visibleRecords(q).length" class="muted small">
+                      No records match this filter.
+                      <button type="button" class="link inline-link" @click="setRecordFilter(q.item.id, 'all')">Show all {{ q.total }}</button>
+                    </p>
                   </template>
-                </div>
-                <div class="compare" :data-verdict="cellSides(deal.item_id, c.key).verdict">
-                  <span class="side"><small>{{ c.left }}</small><b>{{ cellSides(deal.item_id, c.key).left }}</b></span>
-                  <span class="sign" :aria-label="cellSides(deal.item_id, c.key).verdict === 'match' ? 'equals' : 'does not equal'">
-                    {{ cellSides(deal.item_id, c.key).verdict === 'match' ? '=' : '≠' }}
-                  </span>
-                  <span class="side"><small>{{ c.right }}</small><b>{{ cellSides(deal.item_id, c.key).right }}</b></span>
-                </div>
-              </article>
-            </div>
-          </li>
-        </ol>
-        <p v-if="isCycle && otherComparisons" class="others">
-          {{ otherComparisons }}
-          <button type="button" class="link" @click="emit('openCycleGrid')">See them all</button>
-        </p>
-      </section>
+                </template>
+
+                <span v-if="!q.waiting" class="entry-links">
+                  <button v-if="q.raw" type="button" class="link quiet" :aria-expanded="rawShown.has(q.item.id)" @click="toggleRaw(q.item.id)">
+                    {{ rawShown.has(q.item.id) ? 'Hide prompt' : 'Show prompt' }}
+                  </button>
+                  <button type="button" class="link quiet" @click="emit('openItem', q.item.id)">Item details &amp; attachments</button>
+                </span>
+                <pre v-if="rawShown.has(q.item.id)" class="raw">{{ q.raw }}</pre>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- Cycle vouch: Comparisons -->
+        <section v-else class="part" aria-label="Comparisons">
+          <p class="aw-label">Comparisons ({{ comparisons.length }})</p>
+          <ol class="rows">
+            <li v-for="c in comparisons" :key="c.key" class="entry" :data-tone="comparisonResult(c).tone">
+              <button type="button" class="entry-head" :aria-expanded="opened.has(c.key)" @click="toggleOpen(c.key)">
+                <span class="no aw-figure">{{ c.number }}</span>
+                <span class="entry-text">
+                  <span class="entry-name">{{ c.name }}</span>
+                  <span class="entry-desc">{{ c.description }}</span>
+                </span>
+                <span class="entry-result">
+                  <b :data-tone="comparisonResult(c).tone">{{ comparisonResult(c).main }}</b>
+                  <small v-if="comparisonResult(c).sub">{{ comparisonResult(c).sub }}</small>
+                </span>
+                <i class="aw-icon chevron" :class="opened.has(c.key) ? 'aw-icon-chevron-up' : 'aw-icon-chevron-down'" aria-hidden="true" />
+              </button>
+              <div v-if="opened.has(c.key)" class="entry-body">
+                <article
+                  v-for="deal in (c.differs.length && !showAgreeingFor.has(c.key) ? deals.filter(row => c.differs.includes(row.item_id)) : deals)"
+                  :key="deal.item_id"
+                  class="record"
+                  :data-state="deal.disposition_state"
+                >
+                  <div class="record-head">
+                    <b class="record-name aw-figure">{{ deal.label }}</b>
+                    <span class="ruling-pill" :data-state="deal.disposition_state">{{ dealRulingLabel(deal.disposition_state) }}</span>
+                    <span v-if="cellSides(deal.item_id, c.key).gap" class="gap-note">{{ cellSides(deal.item_id, c.key).gap }}</span>
+                    <span class="grow" />
+                    <button type="button" class="link quiet" @click="emit('openItem', deal.item_id, c.key)">Inspect evidence</button>
+                  </div>
+                  <div class="compare" :data-verdict="cellSides(deal.item_id, c.key).verdict">
+                    <span class="side"><small>{{ c.left }}</small><b>{{ cellSides(deal.item_id, c.key).left }}</b></span>
+                    <span class="sign" :aria-label="cellSides(deal.item_id, c.key).verdict === 'match' ? 'equals' : 'does not equal'">
+                      {{ cellSides(deal.item_id, c.key).verdict === 'match' ? '=' : '≠' }}
+                    </span>
+                    <span class="side"><small>{{ c.right }}</small><b>{{ cellSides(deal.item_id, c.key).right }}</b></span>
+                  </div>
+                </article>
+                <button
+                  v-if="c.differs.length && c.agree > 0"
+                  type="button"
+                  class="link quiet"
+                  @click="toggleAgreeing(c.key)"
+                >
+                  {{ showAgreeingFor.has(c.key) ? `Hide ${c.agree} agreeing` : `Also show ${c.agree} agreeing` }}
+                </button>
+              </div>
+            </li>
+          </ol>
+          <p v-if="otherComparisons" class="others">
+            {{ otherComparisons }}
+            <button type="button" class="link inline-link" @click="cycleMode = 'matrix'">Open full matrix</button>
+          </p>
+        </section>
+      </template>
     </div>
 
     <!-- 3. The conclusion -->
@@ -795,6 +1177,9 @@ const showConclude = computed(() =>
             <i v-if="!isCycle" class="aw-icon aw-icon-sparkles ai" aria-hidden="true" /><b :data-tone="suggested">{{ conclusionLabel(suggested) }}</b> · {{ isCycle ? 'suggested' : 'AI suggestion' }}
           </template>
           <template v-else>Not run yet.</template>
+        </p>
+        <p v-if="scopeSummary" class="decision-note">
+          Scope limitation: {{ scopeSummary }}
         </p>
         <p v-if="filed && filed.value === 'effective' && ruling.exceptions" class="decision-warn">
           <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
@@ -864,39 +1249,70 @@ const showConclude = computed(() =>
 .view-head { display: flex; align-items: flex-start; gap: .625rem; padding: 1.125rem 1.375rem .5rem; }
 .view-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 0; }
 .view-head h2 { margin: 0; color: var(--aw-ink-strong); font-size: var(--aw-text-lg); font-weight: 600; letter-spacing: -0.01em; }
+.view-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: 0; }
+.meta-tag { padding: .05rem .45rem; border-radius: var(--aw-radius-pill); background: var(--aw-raised); color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 600; }
 .quiet-link { display: inline-flex; align-items: center; gap: .25rem; align-self: flex-start; padding: 0; border: 0; background: none; color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); cursor: pointer; }
 .quiet-link:hover { color: var(--aw-teal-strong); text-decoration: underline; }
 .quiet-link .aw-icon { font-size: var(--aw-text-2xs); }
-.view-body { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem 1.375rem 1.25rem; display: flex; flex-direction: column; gap: 1.375rem; }
+.view-body { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem 1.375rem 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
+
+.summary-band {
+  display: flex; flex-direction: column; gap: .5rem; min-width: 0;
+  padding: .875rem 1rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control); background: var(--aw-canvas);
+}
+.summary-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .5rem .875rem; }
+.summary-copy { display: flex; flex-direction: column; gap: .25rem; min-width: 0; flex: 1 1 16rem; }
+
+.switch { display: inline-flex; flex: none; padding: 2px; gap: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
+.switch button {
+  padding: .25rem .65rem; border: 0; border-radius: 6px; background: none;
+  color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
+}
+.switch button[aria-pressed='true'] { background: var(--aw-panel); color: var(--aw-ink-strong); box-shadow: 0 0 0 1px var(--aw-border); }
+.switch button:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
 
 .part { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
-.part-label { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.objective { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink); font-size: var(--aw-text-base); line-height: 1.55; }
-.against { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
-.coverage { display: flex; gap: .5rem; margin: 0; max-width: var(--aw-measure); padding: .5rem .75rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font-size: var(--aw-text-sm); line-height: 1.5; }
-.coverage .aw-icon { flex: none; margin-top: .2rem; font-size: var(--aw-text-xs); }
+.section-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.objective { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.5; }
+.coverage { display: flex; gap: .5rem; margin: 0; padding: .5rem .75rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); font-size: var(--aw-text-xs); line-height: 1.5; }
+.coverage .aw-icon { flex: none; margin-top: .15rem; font-size: var(--aw-text-xs); }
 
-.headline { margin: -.25rem 0 0; font-size: var(--aw-text-xl); font-weight: 600; line-height: 1.25; color: var(--aw-ink-strong); }
+.headline { margin: 0; font-size: var(--aw-text-lg); font-weight: 650; line-height: 1.25; color: var(--aw-ink-strong); }
 .headline[data-tone='bad'] { color: var(--aw-danger); }
 .headline[data-tone='ok'] { color: var(--aw-ok); }
 .headline[data-tone='warn'] { color: var(--aw-warn-ink); }
-.source-line { display: flex; gap: .4rem; margin: -.25rem 0 0; max-width: var(--aw-measure); color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.5; }
-.source-line .aw-icon { flex: none; margin-top: .2rem; color: var(--aw-accent); font-size: var(--aw-text-sm); }
+.source-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem; margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); line-height: 1.5; }
+.source-line .aw-icon { flex: none; color: var(--aw-accent); font-size: var(--aw-text-xs); }
 .chain { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; margin: 0; color: var(--aw-muted); font-size: var(--aw-text-xs); }
-.doc { padding: .15rem .55rem; border-radius: var(--aw-radius-control); background: var(--aw-raised); color: var(--aw-ink); }
+.doc { padding: .15rem .5rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-panel); color: var(--aw-ink); font-weight: 500; }
 .muted { color: var(--aw-muted); font-size: var(--aw-text-sm); }
 .small { font-size: var(--aw-text-xs); }
 
-.rows { display: flex; flex-direction: column; margin: .25rem 0 0; padding: 0; list-style: none; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
+/* Cycle deals strip */
+.deal-list { display: flex; flex-direction: column; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
+.deal-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem;
+  padding: .6rem .875rem; background: var(--aw-panel);
+}
+.deal-row + .deal-row { border-top: 1px solid var(--aw-border); }
+.deal-info { display: flex; align-items: baseline; flex-wrap: wrap; gap: .5rem; flex: 1 1 12rem; min-width: 0; }
+.deal-status { font-size: var(--aw-text-xs); font-weight: 600; color: var(--aw-muted); }
+.deal-status[data-tone='ok'] { color: var(--aw-ok); }
+.deal-status[data-tone='bad'] { color: var(--aw-danger); }
+.deal-status[data-tone='warn'] { color: var(--aw-warn-ink); }
+
+.rows { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
 .entry + .entry { border-top: 1px solid var(--aw-border); }
 .entry-head {
-  display: grid; grid-template-columns: 1.375rem minmax(0, 1fr) minmax(7rem, auto) 1rem; align-items: center; gap: .875rem;
-  width: 100%; padding: .75rem .875rem; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) minmax(7rem, auto) 1rem; align-items: center; gap: .75rem;
+  width: 100%; padding: .75rem 1rem; border: 0; background: var(--aw-panel); color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .entry-head:hover { background: var(--aw-raised); }
 .entry-head:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: -2px; }
 .chevron { color: var(--aw-muted); font-size: var(--aw-text-xs); }
-.no { display: grid; place-items: center; width: 1.375rem; height: 1.375rem; border-radius: 6px; background: var(--aw-raised); color: var(--aw-ink-soft); font-size: var(--aw-text-2xs); }
+.no { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 6px; background: var(--aw-raised); color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 600; }
 .entry-text { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
 .entry-name { color: var(--aw-ink-strong); font-size: var(--aw-text-sm); font-weight: 600; line-height: 1.35; }
 .entry-desc { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); line-height: 1.45; }
@@ -906,13 +1322,39 @@ const showConclude = computed(() =>
 .entry-result b[data-tone='ok'] { color: var(--aw-ok); }
 .entry-result b[data-tone='warn'] { color: var(--aw-warn-ink); }
 .entry-result b[data-tone='open'] { color: var(--aw-muted); }
-.entry-result small { color: var(--aw-muted); font-size: var(--aw-text-2xs); }
-.entry-body { display: flex; flex-direction: column; gap: .625rem; padding: 0 .875rem .875rem 3.125rem; min-width: 0; }
+.entry-result small { color: var(--aw-muted); font-size: var(--aw-text-xs); }
+.entry-result small[data-unruled] { color: var(--aw-danger); font-weight: 600; }
 
-.record { display: flex; flex-direction: column; gap: .45rem; min-width: 0; padding: .625rem .75rem; border: 1px solid var(--aw-border); border-left: 3px solid var(--aw-border-strong); border-radius: var(--aw-radius-control); }
-.record[data-state='exception'] { border-left-color: var(--aw-danger); }
-.record[data-state='confirmed'] { border-left-color: var(--aw-ok); }
-.record[data-state='needs_review'] { border-left-color: var(--aw-warn); }
+.entry-body {
+  display: flex; flex-direction: column; gap: .625rem; min-width: 0;
+  padding: .75rem 1rem 1rem;
+  border-top: 1px solid var(--aw-border);
+  background: var(--aw-canvas);
+}
+
+/* Population filter toolbar */
+.pop-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.pop-pills { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.pop-pill {
+  display: inline-flex; align-items: center; gap: .3rem;
+  padding: .2rem .55rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel); color: var(--aw-ink-soft);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
+}
+.pop-pill:hover { border-color: var(--aw-border-strong); color: var(--aw-ink-strong); }
+.pop-pill[aria-pressed='true'] { border-color: var(--aw-teal); background: var(--aw-teal-soft); color: var(--aw-teal-strong); }
+.pop-pill[data-tone='bad']:not([aria-pressed='true']) b { color: var(--aw-danger); }
+.pop-pill[data-tone='warn']:not([aria-pressed='true']) b { color: var(--aw-warn-ink); }
+.pop-pill[data-tone='ok']:not([aria-pressed='true']) b { color: var(--aw-ok); }
+.pop-controls { display: flex; align-items: center; gap: .5rem; }
+.pop-search { width: 12rem; }
+
+.record {
+  display: flex; flex-direction: column; gap: .45rem; min-width: 0;
+  padding: .7rem .875rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control); background: var(--aw-panel);
+}
 .record-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .record-name { color: var(--aw-ink-strong); font-size: var(--aw-text-sm); }
 .grow { flex: 1; }
@@ -920,20 +1362,35 @@ const showConclude = computed(() =>
 .answer[data-tone='bad'] { background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
 .answer[data-tone='ok'] { background: var(--aw-ok-soft); color: var(--aw-ok); }
 .answer[data-tone='warn'] { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
-.answer-text { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.5; }
+.ruling-pill { padding: .05rem .45rem; border-radius: 999px; background: var(--aw-raised); color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 600; }
+.ruling-pill[data-state='confirmed'] { background: var(--aw-ok-soft); color: var(--aw-ok); }
+.ruling-pill[data-state='exception'] { background: var(--aw-danger-soft); color: var(--aw-danger-ink); }
+.gap-note { color: var(--aw-danger); font-size: var(--aw-text-xs); font-weight: 600; }
+
+.answer-text { margin: 0; color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.55; }
 .quote {
   display: flex; align-items: baseline; gap: .75rem; width: 100%;
-  padding: .35rem .6rem; border: 0; border-radius: var(--aw-radius-control); background: var(--aw-raised);
+  padding: .4rem .65rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-canvas);
   color: var(--aw-ink); font: inherit; font-size: var(--aw-text-xs); text-align: left; cursor: pointer;
 }
-.quote:hover .where { text-decoration: underline; }
+.quote:hover { border-color: var(--aw-teal-line); background: var(--aw-teal-soft); }
 .quote q { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.where { flex: none; color: var(--aw-teal); font-weight: 600; white-space: nowrap; }
+.where { display: inline-flex; align-items: center; gap: .3rem; flex: none; color: var(--aw-teal); font-weight: 600; white-space: nowrap; }
+.where .aw-icon { font-size: var(--aw-text-2xs); }
 .ruling-note { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
-.bulk { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; }
+.bulk { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.bulk-btn {
+  display: inline-flex; align-items: center; gap: .3rem;
+  padding: .22rem .6rem; border: 1px solid var(--aw-teal-line); border-radius: var(--aw-radius-pill);
+  background: var(--aw-panel); color: var(--aw-teal-strong);
+  font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
+}
+.bulk-btn:hover:not(:disabled) { background: var(--aw-teal-soft); }
+.bulk-btn:disabled { opacity: .5; cursor: not-allowed; }
+.bulk-btn .aw-icon { font-size: var(--aw-text-2xs); }
 
 .rulings { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--aw-border-strong); border-radius: var(--aw-radius-control); background: var(--aw-panel); }
-.rulings button { padding: .25rem .6rem; border: 0; background: none; font: inherit; font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap; cursor: pointer; }
+.rulings button { padding: .28rem .65rem; border: 0; background: none; font: inherit; font-size: var(--aw-text-xs); font-weight: 600; white-space: nowrap; cursor: pointer; }
 .rulings button + button { border-left: 1px solid var(--aw-border-strong); }
 .rulings button[data-tone='ok'] { color: var(--aw-ok); }
 .rulings button[data-tone='bad'] { color: var(--aw-danger); }
@@ -956,8 +1413,10 @@ const showConclude = computed(() =>
 .waiting-lead .aw-icon { flex: none; margin-top: .2rem; color: var(--aw-accent); }
 .obtain { display: flex; flex-direction: column; gap: .2rem; margin-left: 1.5rem; }
 .obtain-label { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); font-weight: 600; }
-.obtain p { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.55; }
+.obtain p { margin: 0; color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.55; }
 .waiting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-left: 1.5rem; }
+.inline-attach { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-left: 1.5rem; }
+.inline-attach :deep(.p-select) { min-width: 16rem; flex: 1 1 16rem; }
 
 .compare { display: grid; grid-template-columns: minmax(0, 1fr) 2.25rem minmax(0, 1fr); border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
 .side { display: flex; flex-direction: column; gap: .15rem; padding: .5rem .75rem; min-width: 0; }
@@ -968,21 +1427,24 @@ const showConclude = computed(() =>
 .others { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
 
 .entry-links { display: flex; flex-wrap: wrap; gap: 1rem; }
-.raw { margin: 0; padding: .625rem .75rem; max-height: 16rem; overflow: auto; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-canvas); color: var(--aw-ink); font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); line-height: 1.6; white-space: pre-wrap; }
+.raw { margin: 0; padding: .625rem .75rem; max-height: 16rem; overflow: auto; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-panel); color: var(--aw-ink); font-family: var(--aw-font-mono); font-size: var(--aw-text-xs); line-height: 1.6; white-space: pre-wrap; }
 .link { padding: 0; border: 0; background: none; color: var(--aw-teal); font: inherit; font-size: var(--aw-text-sm); text-decoration: underline; cursor: pointer; text-align: left; }
+.link.inline-link { font-size: inherit; }
 .link.quiet { font-size: var(--aw-text-xs); font-weight: 600; text-decoration: none; }
+.link.quiet:hover { text-decoration: underline; }
 .link[disabled] { color: var(--aw-muted); cursor: default; text-decoration: none; }
 
 .decision { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .625rem; padding: .75rem 1.375rem; border-top: 1px solid var(--aw-border); background: var(--aw-canvas); }
 .decision-copy { display: flex; flex-direction: column; gap: .25rem; flex: 1 1 20rem; min-width: 0; }
-.decision-label { display: flex; align-items: baseline; gap: .625rem; margin: 0 0 .125rem; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.decision-count { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 500; letter-spacing: 0; text-transform: none; }
+.decision-label { display: flex; align-items: baseline; gap: .625rem; margin: 0 0 .125rem; color: var(--aw-muted); font-size: var(--aw-text-xs); font-weight: 600; }
+.decision-count { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 500; }
 .decision-state { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.45; }
 .decision-state b { color: var(--aw-ink-strong); font-weight: 600; }
 .decision-state b[data-tone='ineffective'] { color: var(--aw-danger); }
 .decision-state .aw-icon { margin-right: .35rem; vertical-align: -.1em; font-size: var(--aw-text-sm); }
 .decision-state .ai { color: var(--aw-accent); }
 .decision-state .ok { color: var(--aw-ok); }
+.decision-note { margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); line-height: 1.45; }
 .decision-warn { display: flex; align-items: center; gap: .35rem; margin: 0; color: var(--aw-danger); font-size: var(--aw-text-xs); font-weight: 600; }
 .decision-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-left: auto; }
 .decision-hint { color: var(--aw-muted); font-size: var(--aw-text-xs); }
@@ -992,8 +1454,8 @@ const showConclude = computed(() =>
 .change-form label { display: flex; flex-direction: column; gap: .3rem; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); font-weight: 600; }
 
 @container master-detail-content (max-width: 34rem) {
-  .entry-head { grid-template-columns: 1.375rem minmax(0, 1fr) 1rem; }
+  .entry-head { grid-template-columns: 1.5rem minmax(0, 1fr) 1rem; }
   .entry-result { grid-column: 2; grid-row: 2; align-items: flex-start; text-align: left; }
-  .entry-body { padding-left: .875rem; }
+  .entry-body { padding: .625rem .75rem .75rem; }
 }
 </style>

@@ -178,6 +178,12 @@ afterEach(() => {
   routeState.query = { test: 'DT-CYCLE' }
 })
 
+/** A Drawer stub that renders inline when visible, so drawer content is testable. */
+const DrawerStub = {
+  props: ['visible', 'header'],
+  template: '<div v-if="visible" class="drawer-stub"><slot /></div>',
+}
+
 const mountOptions = () => ({
   props: { workspace: { id: 'WS-1', name: 'Fixture' } as WorkspaceSummary },
   global: {
@@ -188,6 +194,7 @@ const mountOptions = () => ({
     plugins: [PrimeVue],
     directives: { tooltip: () => undefined },
     stubs: {
+      Drawer: DrawerStub,
       EvidenceAnchorDialog: true,
       UiOverflowMenu: OverflowMenuStub,
     },
@@ -219,10 +226,45 @@ describe('DocTestsTab test view', () => {
     // The full grid is no longer the page: it is opened from the test.
     expect(wrapper.find('.cycle-review').exists()).toBe(false)
 
-    // The comparison that differs opens on its own, with the ruling on the deal.
+    // The deals strip lets every deal be ruled directly (both differing and agreeing).
     const exception = wrapper.findAll('.view .rulings button').find(button => button.text() === 'Exception')!
     await exception.trigger('click')
     expect(patch).toHaveBeenCalledWith('/api/workspaces/WS-1/doc-tests/DT-CYCLE/items/ITEM-1', { state: 'exception' })
+    wrapper.unmount()
+  })
+
+  it('lets an auditor rule an agreeing deal in a cycle vouch test (no deadlock)', async () => {
+    const agreeingGrid = {
+      ...grid,
+      columns: [{
+        ...grid.columns[0],
+        counts: { ...grid.columns[0].counts, match: 1, mismatch: 0 },
+      }],
+      rows: [{
+        ...grid.rows[0],
+        evaluation_state: 'passed',
+        disposition_state: 'pending',
+        cells: { amount: { verdict: 'match', display: '1,000', comparison_count: 1, evidence_count: 1, comparisons: [] } },
+      }],
+    }
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/doc-tests/summary')) return summary
+      if (url.endsWith('/documents')) return { items: [] }
+      if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/evidence-requests')) return { items: [] }
+      if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
+      if (url.includes('/doc-tests/DT-CYCLE/grid?')) return agreeingGrid
+      if (url.endsWith('/doc-tests/DT-CYCLE')) return detail
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({})
+    const wrapper = mount(DocTestsTab, mountOptions())
+    await flushPromises()
+
+    const passes = wrapper.findAll('.view .deal-list .rulings button').find(button => button.text() === 'Passes')!
+    expect(passes).toBeDefined()
+    await passes.trigger('click')
+    expect(patch).toHaveBeenCalledWith('/api/workspaces/WS-1/doc-tests/DT-CYCLE/items/ITEM-1', { state: 'confirmed' })
     wrapper.unmount()
   })
 
@@ -405,9 +447,9 @@ describe('DocTestsTab filtering', () => {
     const chips = wrapper.findAll('.review-bar .chip')
 
     expect(chips.length).toBeLessThanOrEqual(6)
-    expect(chips.map(item => item.text())).toContain('2Exception')
+    expect(chips.map(item => item.text())).toContain('2Exceptions')
     expect(wrapper.findAll('.review-bar .chip[aria-pressed="true"]').map(item => item.text()))
-      .toEqual(['3All items'])
+      .toEqual(['3All tests'])
   })
 
   it('narrows the list to exceptions nobody has concluded on', async () => {
@@ -415,7 +457,7 @@ describe('DocTestsTab filtering', () => {
     await flushPromises()
     expect(titles(wrapper)).toEqual(['Test OPEN', 'Test CLEAN', 'Test SIGNED'])
 
-    await chip(wrapper, 'Exception')!.trigger('click')
+    await chip(wrapper, 'Exceptions')!.trigger('click')
     expect(titles(wrapper)).toEqual(['Test OPEN', 'Test SIGNED'])
 
     // Execution and conclusion are separate axes, so the two narrowings hold
@@ -451,8 +493,8 @@ describe('DocTestsTab filtering', () => {
     const wrapper = mountTab()
     await flushPromises()
 
-    await chip(wrapper, 'Exception')!.trigger('click')
-    await chip(wrapper, 'All items')!.trigger('click')
+    await chip(wrapper, 'Exceptions')!.trigger('click')
+    await chip(wrapper, 'All tests')!.trigger('click')
     expect(titles(wrapper)).toEqual(['Test OPEN', 'Test CLEAN', 'Test SIGNED'])
   })
 })
@@ -489,12 +531,10 @@ describe('DocTestsTab finding generation', () => {
     const wrapper = mountTab([])
     await flushPromises()
 
-    // The write-up is offered on each test's own footer row, where the
-    // exception is read. The batch is the shortcut, so it sits in the kebab
-    // rather than taking the header's one primary slot from test drafting.
-    const button = wrapper.findAll('.overflow button')
-      .find(item => item.text().includes('Draft'))
-    expect(button?.text()).toBe('Draft 1 finding')
+    // Parity with DataTestsTab: outstanding finding write-ups take the header's primary slot.
+    const button = wrapper.findAll('.page-head button')
+      .find(item => item.text().includes('Draft 1 finding'))
+    expect(button?.text()).toContain('Draft 1 finding')
 
     await button!.trigger('click')
     await flushPromises()
@@ -509,11 +549,8 @@ describe('DocTestsTab finding generation', () => {
     const wrapper = mountTab([{ id: 'F-1', test_refs: ['DT-CYCLE'], rcm_refs: ['RCM-1'] }])
     await flushPromises()
 
-    // Scoped to the kebab, where the finding batch lives: the header carries
-    // its own "Draft missing tests", which is about tests, not findings.
-    expect(wrapper.findAll('.overflow button').some(item => item.text().includes('finding')))
+    expect(wrapper.findAll('.page-head button').some(item => item.text().includes('finding')))
       .toBe(false)
-    // The meter still reports it, without a sentence claiming credit for it.
     expect(wrapper.findAll('.review-bar .meter-label').map(item => item.text()))
       .toContain('Findings 1/1')
   })

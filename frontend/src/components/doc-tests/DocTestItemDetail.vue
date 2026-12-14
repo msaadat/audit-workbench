@@ -893,17 +893,14 @@ onMounted(() => { void focusAssertion() })
 
 /* One card per document, ruled in its own verdict's tone: which document said
    what is the whole answer on a multi-document item. */
-.answer { display: flex; flex-direction: column; gap: .4rem; padding: .7rem .8rem; border: 1px solid var(--aw-border); border-left: 3px solid var(--aw-border-strong); border-radius: var(--aw-radius-control); }
-.answer[data-outcome='exception'], .answer[data-outcome='failed'] { border-left-color: var(--aw-danger); }
-.answer[data-outcome='confirmed'], .answer[data-outcome='passed'] { border-left-color: var(--aw-ok); }
-.answer[data-outcome='needs_review'], .answer[data-outcome='inconclusive'] { border-left-color: var(--aw-warn); }
+.answer { display: flex; flex-direction: column; gap: .4rem; padding: .7rem .8rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); }
 .answer-head { display: flex; align-items: center; gap: .5rem; min-width: 0; }
 .answer-head strong { min-width: 0; overflow: hidden; color: var(--aw-ink-strong); font-size: var(--aw-text-base); text-overflow: ellipsis; white-space: nowrap; }
 .answer-head > .aw-icon { flex: none; color: var(--aw-teal); }
 .answer-head .citations { margin-left: auto; }
 .answer p { margin: 0; font-size: var(--aw-text-base); line-height: 1.5; }
 .citations { display: flex; flex-wrap: wrap; gap: .2rem; }
-blockquote { margin: 0; padding: .7rem .8rem; border-left: 3px solid var(--aw-teal); background: var(--aw-raised); font-size: var(--aw-text-sm); line-height: 1.5; }
+blockquote { margin: 0; padding: .7rem .8rem; background: var(--aw-raised); font-size: var(--aw-text-sm); line-height: 1.5; }
 .runner-note { display: flex; align-items: flex-start; gap: .4rem; margin: 0 0 .15rem; padding: .55rem .7rem; border-radius: var(--aw-radius-control); background: var(--aw-info-soft); font-size: var(--aw-text-sm); }
 
 .check { display: flex; flex-direction: column; gap: .4rem; padding: .65rem .7rem; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
@@ -934,8 +931,8 @@ code { font-family: var(--aw-font-mono); font-size: var(--aw-text-sm); overflow-
 .conflict { background: var(--aw-danger-soft); color: var(--aw-danger); }
 .gap strong, .conflict strong { display: flex; align-items: center; gap: .35rem; }
 .evidence-requests { display: grid; gap: .45rem; margin-top: .05rem; }
-.evidence-request { display: grid; gap: .25rem; padding: .55rem .65rem; border-left: 3px solid var(--aw-warn); border-radius: 0 var(--aw-radius-control) var(--aw-radius-control) 0; background: var(--aw-raised); }
-.evidence-request[data-status='received'], .evidence-request[data-status='cancelled'] { border-left-color: var(--aw-ok); opacity: .8; }
+.evidence-request { display: grid; gap: .25rem; padding: .55rem .65rem; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
+.evidence-request[data-status='received'], .evidence-request[data-status='cancelled'] { opacity: .8; }
 .evidence-request-head { display: flex; justify-content: space-between; gap: .5rem; }
 .evidence-request-head small { color: var(--aw-muted); font-family: var(--aw-font-mono); }
 .evidence-request p { margin: 0; font-size: var(--aw-text-sm); line-height: 1.35; }

@@ -131,16 +131,44 @@ function clause(text: string): { words: string; subject: string | null } | null 
   return null
 }
 
+/** Whether a reason string contains code/expression syntax rather than prose. */
+export function looksLikeCode(text: string): boolean {
+  const trimmed = text.trim()
+  return (
+    /\bpl\./.test(trimmed)
+    || /\btables\s*\[/.test(trimmed)
+    || /\.\w+\(/.test(trimmed)
+    || /\s(?:==|!=|>=|<=|&|\|)\s/.test(trimmed)
+    || /\s[<>]\s/.test(trimmed)
+    || trimmed.startsWith('(')
+  )
+}
+
+/** Humanize `ALL_CAPS_SNAKE` and `lower_snake` identifiers inside a sentence. */
+function humanizeIdentifiers(text: string): string {
+  return text
+    .replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, name => humanizeColumn(name))
+    .replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, name => humanizeColumn(name))
+}
+
 /**
- * The condition in plain words, or null where its shape is not one of the
- * common ones. A run's own plain labels (`SUPERVISOR_APPROVAL_ID is missing`)
- * pass through with their column names made readable.
+ * The condition in plain words, or null where its shape is an unparsed code
+ * expression. Plain-language labels and run-authored sentences with column
+ * names (`GRN_DATE is later than SUPERVISOR_APPROVAL_DATE`, `Identify
+ * requisitions without matching purchase orders`) pass through humanized so
+ * prose is never shown in monospace code font.
  */
 export function plainCondition(label: string): string | null {
-  const already = /^([A-Za-z][A-Za-z0-9_]*) is (missing|present)$/.exec(label.trim())
+  const trimmed = label.trim()
+  if (!trimmed) return null
+  const already = /^([A-Za-z][A-Za-z0-9_]*) is (missing|present)$/.exec(trimmed)
   if (already) return capitalise(`${humanizeColumn(already[1])} is ${already[2]}`)
 
-  const body = unwrap(label)
+  if (!looksLikeCode(trimmed)) {
+    return capitalise(humanizeIdentifiers(trimmed))
+  }
+
+  const body = unwrap(trimmed)
   const alternatives = splitTop(body, '|')
   const sentences: string[] = []
   for (const alternative of alternatives) {

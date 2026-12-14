@@ -42,6 +42,8 @@ const props = defineProps<{
   findings: AuditFinding[]
   busy: boolean
   running: boolean
+  /** When embedded inside DocTestView, omit duplicate header, story strip, and footer. */
+  embedded?: boolean
 }>()
 const emit = defineEmits<{
   error: [summary: string, error: unknown]
@@ -348,9 +350,9 @@ defineExpose({ loadGrid })
 </script>
 
 <template>
-  <section class="population-grid" aria-label="Population grid review">
+  <section class="population-grid" :class="{ embedded }" aria-label="Population grid review">
     <template v-if="payload">
-      <header class="grid-head">
+      <header v-if="!embedded" class="grid-head">
         <div>
           <p class="eyebrow">
             <span v-if="test.created_by === 'agent'" class="ai-badge">
@@ -402,7 +404,7 @@ defineExpose({ loadGrid })
       </header>
 
       <DocTestStoryStrip
-        v-if="populationStory"
+        v-if="!embedded && populationStory"
         :ai-authored="populationStory.aiAuthored"
         engine-label="Document Q&A"
         :rule-title="populationStory.ruleTitle"
@@ -607,7 +609,7 @@ defineExpose({ loadGrid })
 
       <!-- The two records the test carries once its rows are answered for. The
            grid stands in for the item detail here, so they stand here too. -->
-      <div class="footer-row">
+      <div v-if="!embedded" class="footer-row">
         <div class="footer-cell">
           <p class="aw-label">Conclusion</p>
           <select v-model="draft.conclusion" class="conclusion-select" aria-label="Control conclusion">
@@ -692,6 +694,7 @@ defineExpose({ loadGrid })
 
 <style scoped>
 .population-grid { display: flex; flex-direction: column; gap: var(--aw-space-4); min-width: 0; padding: 1rem; border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
+.population-grid.embedded { padding: 0; border-radius: 0; background: transparent; gap: .625rem; }
 .grid-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .grid-head h3 { margin: .15rem 0 0; font-size: var(--aw-text-xl); }
 .grid-actions { display: flex; align-items: center; gap: .4rem; }
@@ -711,8 +714,7 @@ defineExpose({ loadGrid })
 .criteria { margin: .3rem 0 0; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .criteria-ref { margin-left: .35rem; padding: .1rem .4rem; border-radius: var(--aw-radius-pill); background: var(--aw-raised); }
 
-.coverage { padding: .55rem .7rem; border-left: 3px solid var(--aw-ok); border-radius: var(--aw-radius-control); background: var(--aw-raised); }
-.coverage[data-behind='true'] { border-left-color: var(--aw-warn); }
+.coverage { padding: .55rem .7rem; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
 .coverage-line { margin: 0; color: var(--aw-ink); font-size: var(--aw-text-sm); }
 .coverage-warn { margin: .25rem 0 0; color: var(--aw-warn); font-size: var(--aw-text-xs); }
 

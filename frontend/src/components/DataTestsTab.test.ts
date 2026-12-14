@@ -160,14 +160,15 @@ describe('DataTestsTab header', () => {
 })
 
 describe('DataTestsTab review bar', () => {
-  it('keeps the meters and one chip, the write-ups owed', async () => {
+  it('shows the meters, quick filter chips, and explicit Filters button', async () => {
     const wrapper = mountTab()
     await flushPromises()
     const chips = wrapper.findAll('.review-bar .chip')
 
-    // The list groups tests by what they need, so the chips that restated
-    // those groups are gone; the run, concluded and findings meters stay.
-    expect(chips.map(node => node.text())).toEqual(['3All tests', '1Findings to draft'])
+    expect(chips.map(node => node.text())).toContain('3All tests')
+    expect(chips.map(node => node.text())).toContain('1Findings to draft')
+    expect(chips.map(node => node.text())).toContain('1Exceptions open')
+    expect(wrapper.find('.review-bar .filter-trigger').text()).toContain('Filters')
     expect(wrapper.findAll('.review-bar .meter')).toHaveLength(3)
     expect(wrapper.findAll('.review-bar .chip[aria-pressed="true"]').map(node => node.text()))
       .toEqual(['3All tests'])
@@ -177,7 +178,8 @@ describe('DataTestsTab review bar', () => {
     const wrapper = mountTab()
     await flushPromises()
 
-    await wrapper.findAll('.review-bar .chip')[1].trigger('click')
+    const draftChip = wrapper.findAll('.review-bar .chip').find(node => node.text().includes('Findings to draft'))!
+    await draftChip.trigger('click')
     await flushPromises()
 
     expect(wrapper.findAll('.list .title').map(node => node.text())).toEqual(['Test DAT-A'])
@@ -191,7 +193,7 @@ describe('DataTestsTab list', () => {
 
     expect(wrapper.findAll('.list .group-head').map(node => node.text().replace(/\s+/g, ' ')))
       .toEqual(['Invoice3 · 1 to rule'])
-    expect(wrapper.findAll('.list .mark').map(node => node.text())).toEqual(['2', '–', '–'])
+    expect(wrapper.findAll('.list .mark').map(node => node.text())).toEqual(['2 exc.', 'Not run', 'Not run'])
     // The run's own doubt about a test is a mark on its row.
     expect(wrapper.findAll('.list .row')[2].find('.warn').exists()).toBe(true)
   })

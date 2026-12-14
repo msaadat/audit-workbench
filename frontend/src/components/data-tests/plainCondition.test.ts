@@ -26,6 +26,15 @@ describe('plainCondition', () => {
     )).toBe('Verification date is missing, or verification date is at least supervisor approval date')
   })
 
+  it('humanizes natural-language reasons and keeps plain prose out of monospace', () => {
+    expect(plainCondition('GRN_DATE is later than SUPERVISOR_APPROVAL_DATE'))
+      .toBe('GRN date is later than supervisor approval date')
+    expect(plainCondition('INVOICE_AMOUNT does not equal PO_TOTAL_AMOUNT'))
+      .toBe('Invoice amount does not equal PO total amount')
+    expect(plainCondition('Identify requisitions without matching purchase orders'))
+      .toBe('Identify requisitions without matching purchase orders')
+  })
+
   it('declines a shape it cannot read rather than guessing', () => {
     expect(plainCondition("pl.col('A').str.contains('x').any()")).toBeNull()
     expect(plainCondition('tables["x"].height > 0')).toBeNull()

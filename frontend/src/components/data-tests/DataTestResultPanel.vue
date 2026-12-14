@@ -20,6 +20,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (event: 'rule', payload: { key: string; state: DataTestDispositionState; note: string }): void
+  (event: 'rule-batch', payloads: Array<{ key: string; state: DataTestDispositionState; note: string }>): void
   (event: 'review-semantics', note: string): void
   (event: 'edit-code'): void
 }>()
@@ -188,33 +189,28 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
 
 <template>
   <section class="result">
-    <!-- 1. What was tested -->
-    <section v-if="test.objective" class="part" aria-label="What was tested">
-      <p class="part-label">What was tested</p>
-      <p class="objective">{{ test.objective }}</p>
-    </section>
-
-    <!-- 2. Checks: how it was tested and what each check found, as one list.
-         The header carries the two things the list cannot say by itself: how
-         many records failed once overlaps and doubted checks are counted, and
-         where the result came from. -->
-    <section class="part checks-section" aria-label="Checks">
-      <div class="checks-bar">
-        <p class="part-label">Checks</p>
+    <!-- Outcome summary & objective first, compactly, so checks start above the fold. -->
+    <section class="summary-band" :data-tone="headline.tone" aria-label="Test result summary">
+      <div class="summary-top">
+        <div class="summary-copy">
+          <p class="headline" :data-tone="headline.tone">
+            {{ headline.text }}<span v-if="doubtedNote" class="headline-aside">{{ doubtedNote }}</span>
+          </p>
+          <p class="source-line">
+            <i v-if="test.created_by === 'agent'" class="aw-icon aw-icon-sparkles" aria-hidden="true" />
+            <span>{{ sourceLine }}</span>
+            <button v-if="test.engine === 'polars'" type="button" class="link edit-code" @click="emit('edit-code')">Edit code</button>
+          </p>
+        </div>
         <span v-if="byCheck && hasRecords" class="switch" role="group" aria-label="Show results">
           <button type="button" :aria-pressed="view === 'check'" @click="view = 'check'">By check</button>
           <button type="button" :aria-pressed="view === 'record'" @click="view = 'record'">By {{ reading.nounOne }}</button>
         </span>
       </div>
-      <p class="headline" :data-tone="headline.tone">
-        {{ headline.text }}<span v-if="doubtedNote" class="headline-aside">{{ doubtedNote }}</span>
-      </p>
-      <p class="source-line">
-        <i v-if="test.created_by === 'agent'" class="aw-icon aw-icon-sparkles" aria-hidden="true" />
-        <span>{{ sourceLine }}</span>
-        <button v-if="test.engine === 'polars'" type="button" class="link edit-code" @click="emit('edit-code')">Edit code</button>
-      </p>
+      <p v-if="test.objective" class="objective">{{ test.objective }}</p>
+    </section>
 
+    <section class="part checks-section" aria-label="Checks">
       <!-- What the runner could not vouch for, where it names no one check.
            The warnings about a check sit on that check. -->
       <div v-if="generalWarnings.length || test.semantic_review" class="warnings">
@@ -230,60 +226,58 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
         </p>
       </div>
 
-    <!-- The run itself produced nothing to read, so there is nothing to
-         conclude over. Without this the test is stranded: it cannot be released
-         and nobody could say why the failure does not matter. -->
-    <div v-if="needsSemanticReview" class="warnings" data-blocking="true">
-      <p class="aw-label">No usable evidence</p>
-      <p class="warn-body">
-        Fix the definition or data and re-run, or mark this reviewed.
-      </p>
-      <button v-if="!reviewing" type="button" class="link" @click="reviewing = true">
-        Mark reviewed
-      </button>
-      <form v-else class="review" @submit.prevent="commitReview">
-        <label>
-          Note <span class="optional">(optional)</span>
-          <textarea v-model="reviewNote" rows="2" />
-        </label>
-        <span class="review-actions">
-          <button type="submit" class="link" :disabled="busy">Record review</button>
-          <button type="button" class="link" @click="reviewing = false">Cancel</button>
+      <!-- The run itself produced nothing to read, so there is nothing to
+           conclude over. -->
+      <div v-if="needsSemanticReview" class="warnings" data-blocking="true">
+        <p class="aw-label">No usable evidence</p>
+        <p class="warn-body">
+          Fix the definition or data and re-run, or mark this reviewed.
+        </p>
+        <button v-if="!reviewing" type="button" class="link" @click="reviewing = true">
+          Mark reviewed
+        </button>
+        <form v-else class="review" @submit.prevent="commitReview">
+          <label>
+            Note <span class="optional">(optional)</span>
+            <textarea v-model="reviewNote" rows="2" />
+          </label>
+          <span class="review-actions">
+            <button type="submit" class="link" :disabled="busy">Record review</button>
+            <button type="button" class="link" @click="reviewing = false">Cancel</button>
+          </span>
+        </form>
+      </div>
+
+      <DataTestChecks
+        v-if="byCheck"
+        v-model:view="view"
+        :reading="reading"
+        :dispositions="test.exception_dispositions"
+        :busy="busy"
+        @rule="emit('rule', $event)"
+        @rule-batch="emit('rule-batch', $event)"
+      />
+      <ExceptionExplorer
+        v-else-if="profile && result?.exception_frame"
+        :profile="profile"
+        :frame="result.exception_frame"
+        :dispositions="test.exception_dispositions"
+        :busy="busy"
+        @rule="emit('rule', $event)"
+      />
+
+      <!-- Where there is no exception profile the engine's own figures are all
+           there is to show. -->
+      <div v-if="result?.statistics.length && !profile" class="stats">
+        <span v-for="stat in result.statistics" :key="stat.label">
+          <small>{{ stat.label }}</small>
+          <strong>{{ stat.value }}</strong>
         </span>
-      </form>
-    </div>
-
-    <DataTestChecks
-      v-if="byCheck"
-      v-model:view="view"
-      :reading="reading"
-      :dispositions="test.exception_dispositions"
-      :busy="busy"
-      @rule="emit('rule', $event)"
-    />
-    <ExceptionExplorer
-      v-else-if="profile && result?.exception_frame"
-      :profile="profile"
-      :frame="result.exception_frame"
-      :dispositions="test.exception_dispositions"
-      :busy="busy"
-      @rule="emit('rule', $event)"
-    />
-
-    <!-- Where there is no exception profile the engine's own figures are all
-         there is to show. With one, the explorer states the outcome in records
-         and these would only repeat it in a larger typeface. -->
-    <div v-if="result?.statistics.length && !profile" class="stats">
-      <span v-for="stat in result.statistics" :key="stat.label">
-        <small>{{ stat.label }}</small>
-        <strong>{{ stat.value }}</strong>
-      </span>
-    </div>
-    <details v-if="!profile && result?.exception_frame" class="raw" open>
-      <summary>Exception rows ({{ result.exception_count }})</summary>
-      <FrameTable :frame="result.exception_frame" scrollHeight="24rem" />
-    </details>
-
+      </div>
+      <details v-if="!profile && result?.exception_frame" class="raw" open>
+        <summary>Exception rows ({{ result.exception_count }})</summary>
+        <FrameTable :frame="result.exception_frame" scrollHeight="24rem" />
+      </details>
     </section>
 
     <!-- The rest, put away: asked about once per engagement, never on the way
@@ -315,39 +309,43 @@ const hasMore = computed(() => hasFollowUp.value || Boolean(props.result?.summar
 </template>
 
 <style scoped>
-.result { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+.result { display: flex; flex-direction: column; gap: .875rem; min-width: 0; }
 
-/* The three answers. A label each, at the same small size, so the page reads
-   as one argument rather than as a stack of differently styled panels. */
-.part { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
-.part + .part, .part + .part-label { margin-top: .375rem; }
-.part-label { margin: 0; color: var(--aw-muted); font-size: var(--aw-text-2xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.objective { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink); font-size: var(--aw-text-base); line-height: 1.55; }
+.summary-band {
+  display: flex; flex-direction: column; gap: .5rem; min-width: 0;
+  padding: .875rem 1rem;
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control); background: var(--aw-canvas);
+}
+.summary-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .5rem .875rem; }
+.summary-copy { display: flex; flex-direction: column; gap: .25rem; min-width: 0; flex: 1 1 16rem; }
+
+.part { display: flex; flex-direction: column; gap: .625rem; min-width: 0; }
+.objective { margin: 0; max-width: var(--aw-measure); color: var(--aw-ink-soft); font-size: var(--aw-text-sm); line-height: 1.5; }
 .checks-section { gap: .625rem; }
-.checks-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
-.switch { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
+.switch { display: inline-flex; flex: none; padding: 2px; gap: 2px; border-radius: var(--aw-radius-control); background: var(--aw-raised); }
 .switch button {
-  padding: .2rem .6rem; border: 0; border-radius: 6px; background: none;
+  padding: .25rem .65rem; border: 0; border-radius: 6px; background: none;
   color: var(--aw-ink-soft); font: inherit; font-size: var(--aw-text-xs); font-weight: 600; cursor: pointer;
 }
 .switch button[aria-pressed='true'] { background: var(--aw-panel); color: var(--aw-ink-strong); box-shadow: 0 0 0 1px var(--aw-border); }
 .switch button:focus-visible { outline: 2px solid var(--aw-teal); outline-offset: 1px; }
-.headline-aside { margin-left: .625rem; color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 500; }
-.source-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .4rem; margin: -.25rem 0 0; color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
-.source-line .aw-icon { align-self: center; flex: none; color: var(--aw-accent); font-size: var(--aw-text-sm); }
-.more { display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+.headline-aside { margin-left: .5rem; color: var(--aw-muted); font-size: var(--aw-text-sm); font-weight: 500; }
+.source-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .45rem; margin: 0; color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
+.source-line .aw-icon { align-self: center; flex: none; color: var(--aw-accent); font-size: var(--aw-text-xs); }
+.more { display: flex; flex-direction: column; gap: .6rem; min-width: 0; padding-top: .25rem; }
 .more .aw-label { margin: .25rem 0 0; }
 .edit-code { margin-left: .25rem; font-size: var(--aw-text-xs); font-weight: 600; text-decoration: none; }
+.edit-code:hover { text-decoration: underline; }
 
-.headline { margin: -.25rem 0 0; font-size: var(--aw-text-xl); font-weight: 600; line-height: 1.25; color: var(--aw-ink-strong); }
+.headline { margin: 0; font-size: var(--aw-text-lg); font-weight: 650; line-height: 1.25; color: var(--aw-ink-strong); }
 .headline[data-tone='bad'] { color: var(--aw-danger); }
 .headline[data-tone='ok'] { color: var(--aw-ok); }
 .headline[data-tone='warn'] { color: var(--aw-warn-ink); }
 
 /* Tinted rather than bordered: it is a qualification on the block below it,
    not a panel of its own. */
-.warnings { display: flex; flex-direction: column; gap: .35rem; padding: .625rem .875rem; border-left: 3px solid var(--aw-warn); border-radius: 0 var(--aw-radius-control) var(--aw-radius-control) 0; background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
-.warnings[data-blocking='true'] { border-left-color: var(--aw-danger); }
+.warnings { display: flex; flex-direction: column; gap: .35rem; padding: .625rem .875rem; border-radius: var(--aw-radius-control); background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
 .warnings ul { margin: 0; padding-left: 1.1rem; font-size: var(--aw-text-sm); line-height: 1.5; }
 .warn-body { margin: 0; font-size: var(--aw-text-sm); line-height: 1.5; }
 .reviewed { margin: 0; font-size: var(--aw-text-xs); line-height: 1.5; }

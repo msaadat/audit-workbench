@@ -8,7 +8,7 @@
  * doubted. Here every row is put back under its check, counted in records
  * rather than rows, and the warnings the run wrote about a check sit on it.
  */
-import type { DataTest, DataTestResult, FramePayload } from '../../types'
+import type { DataTest, DataTestExceptionDisposition, DataTestResult, FramePayload } from '../../types'
 import { firstSentence, humanizeColumn, plainCondition, recordNoun } from './plainCondition'
 
 export type Cell = string | number | boolean | null
@@ -294,6 +294,99 @@ export function recordFrame(reading: CheckReading): FramePayload {
     columns: [reading.entityKey ?? 'Record', 'Checks failed', 'Why'],
     dtypes: ['String', 'String', 'String'],
     rows,
+  }
+}
+
+/**
+ * Enriched by-record frame for the UI: adds each record's ruling summary plus
+ * non-empty underlying row fields so expanding any record reveals its details.
+ */
+export function recordDetailFrame(
+  reading: CheckReading,
+  dispositions: DataTestExceptionDisposition[],
+): { frame: FramePayload; visibleColumns: string[] } {
+  const entityKey = reading.entityKey
+  const byKey = new Map(dispositions.map(item => [item.key, item]))
+  const byRecord = new Map<string, {
+    checks: Set<number>
+    reasons: Set<string>
+    rawReasons: Set<string>
+    fields: Map<string, Cell>
+  }>()
+  const extraColumns: string[] = []
+  const extraSet = new Set<string>()
+
+  for (const check of reading.checks) {
+    const keyAt = entityKey ? check.frame.columns.indexOf(entityKey) : -1
+    const fieldByRecord = new Map<string, Map<string, Cell>>()
+    if (keyAt >= 0) {
+      for (const row of check.frame.rows) {
+        const id = String(row[keyAt])
+        if (!fieldByRecord.has(id)) fieldByRecord.set(id, new Map())
+        const bag = fieldByRecord.get(id)!
+        check.frame.columns.forEach((col, idx) => {
+          if (INTERNAL.has(col) || col === entityKey) return
+          const cell = row[idx]
+          if (cell !== null && cell !== '' && !bag.has(col)) {
+            bag.set(col, cell)
+            if (!extraSet.has(col)) {
+              extraSet.add(col)
+              extraColumns.push(col)
+            }
+          }
+        })
+      }
+    }
+    for (const reason of check.reasons) {
+      for (const record of reason.records) {
+        if (!byRecord.has(record)) {
+          byRecord.set(record, {
+            checks: new Set(), reasons: new Set(), rawReasons: new Set(), fields: new Map(),
+          })
+        }
+        const entry = byRecord.get(record)!
+        entry.checks.add(check.number)
+        entry.reasons.add(reason.words)
+        entry.rawReasons.add(reason.label)
+        const extra = fieldByRecord.get(record)
+        if (extra) {
+          for (const [k, v] of extra) if (!entry.fields.has(k)) entry.fields.set(k, v)
+        }
+      }
+    }
+  }
+
+  function rulingSummary(rawReasons: Set<string>): string {
+    const states = [...rawReasons].map(label => {
+      const d = byKey.get(label)
+      if (!d || d.stale || d.state === 'pending') return 'open'
+      if (d.source !== 'auditor') return 'ai'
+      return d.state
+    })
+    if (states.every(s => s === 'accepted')) return 'Explained'
+    if (states.some(s => s === 'exception')) return 'Exception'
+    if (states.some(s => s === 'needs_review')) return 'Needs evidence'
+    if (states.some(s => s === 'ai') && !states.some(s => s === 'open')) return 'AI suggested'
+    return 'Open'
+  }
+
+  const keyCol = entityKey ?? 'Record'
+  const visibleColumns = [keyCol, 'Checks failed', 'Why', 'Ruling']
+  const columns = [...visibleColumns, ...extraColumns]
+  const dtypes = columns.map(() => 'String')
+  const rows = [...byRecord.entries()]
+    .sort((a, b) => b[1].checks.size - a[1].checks.size || a[0].localeCompare(b[0]))
+    .map(([record, value]) => [
+      record,
+      [...value.checks].sort((a, b) => a - b).join(', '),
+      [...value.reasons].sort().map((reason, index) => (index ? reason.charAt(0).toLowerCase() + reason.slice(1) : reason)).join('; '),
+      rulingSummary(value.rawReasons),
+      ...extraColumns.map(col => value.fields.get(col) ?? null),
+    ] as Cell[])
+
+  return {
+    frame: { columns, dtypes, rows },
+    visibleColumns,
   }
 }
 

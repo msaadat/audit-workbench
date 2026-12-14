@@ -51,15 +51,15 @@ const lanes = (
   )
 
 describe('document test execution lane', () => {
-  it('counts worklist items, which is the unit the list below shows', () => {
+  it('counts tests consistently across lanes so numbers match the sidebar', () => {
     const lane = lanes([
       item('DT-1', 'I-1'),
       item('DT-1', 'I-2'),
       item('DT-2', 'I-3', { classification: 'not_run' }),
     ]).execution
 
-    // Three items across two tests: the lane says items, never tests.
-    expect(`${lane.value} ${lane.caption}`).toBe('2 of 3 items executed')
+    // Three items across two tests: the lane counts tests consistently with the list.
+    expect(`${lane.value} ${lane.caption}`).toBe('1 of 2 tests run')
     expect(lane.actions).toEqual([{
       key: 'run_tests', label: 'Run 1 test', tone: 'primary', ids: ['DT-2'], needsAgent: true,
     }])
@@ -76,7 +76,7 @@ describe('document test execution lane', () => {
     expect(lane.chips.map(chip => chip.label)).toEqual(['1 awaiting evidence'])
   })
 
-  it('rests once every item has been worked', () => {
+  it('rests once every test has been worked', () => {
     const lane = lanes([
       item('DT-1', 'I-1'),
       item('DT-2', 'I-2', { classification: 'exception', test_status: 'completed_with_exception' }),
@@ -84,7 +84,7 @@ describe('document test execution lane', () => {
 
     expect(lane.state).toBe('done')
     expect(lane.chips.map(chip => chip.label)).toEqual(['1 confirmed', '1 exceptions'])
-    expect(lane.rest).toBe('Every item has been worked')
+    expect(lane.rest).toBe('Every test has been worked')
   })
 })
 

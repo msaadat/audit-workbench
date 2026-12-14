@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
+import Drawer from 'primevue/drawer'
 import IconField from 'primevue/iconfield'
 import InputIcon from 'primevue/inputicon'
 import InputText from 'primevue/inputtext'
+import Select from 'primevue/select'
 import SplitButton from 'primevue/splitbutton'
 
 import { api, ApiError } from '../api'
@@ -33,10 +35,8 @@ import type {
 import EvidenceAnchorDialog from './EvidenceAnchorDialog.vue'
 import DocTestDefinitionForm from './doc-tests/DocTestDefinitionForm.vue'
 import type { DocTestDraft } from './doc-tests/DocTestDefinitionForm.vue'
-import CycleVouchGrid from './doc-tests/CycleVouchGrid.vue'
 import CycleRulesetReview from './doc-tests/CycleRulesetReview.vue'
 import DocTestItemDetail from './doc-tests/DocTestItemDetail.vue'
-import PopulationGrid from './doc-tests/PopulationGrid.vue'
 import DocTestTestList from './doc-tests/DocTestTestList.vue'
 import DocTestView from './doc-tests/DocTestView.vue'
 import EvidenceRequestPanel from './doc-tests/EvidenceRequestPanel.vue'
@@ -72,10 +72,6 @@ const currentTest = ref<DocTest | null>(null)
 const selectedItemId = ref<string | null>(String(route.query.item || '') || null)
 const selectedCycleTestId = ref<string | null>(null)
 const focusedAssertionKey = ref<string | null>(null)
-const cycleGrid = ref<{
-  focusSelectedCell: () => void
-  loadGrid: () => Promise<void>
-} | null>(null)
 const requestedTestId = ref<string | null>(String(route.query.test || '') || null)
 // Read the deep link before any selection rewrites the query, otherwise the
 // RCM grid's "Add Document Test" link loses its own parameters.
@@ -87,6 +83,7 @@ const requestedRcmId = String(route.query.rcm || '')
 // "nothing is filtered". One vocabulary now, from the status model, still
 // composing across axes: "exceptions nobody has concluded on" is two at once.
 const statusFilter = ref<DocTestFilter[]>([])
+const filterRcm = ref<string | null>(null)
 const search = ref('')
 const createOpen = ref(false)
 const createShape = ref('vouching')
@@ -126,12 +123,21 @@ const statusBusy = computed(() =>
   runningAll.value || runningOutstanding.value || generatingFindings.value)
 // Folded rather than combined: each narrowing runs the same predicate over
 // what the last one left, so the filters compose without a second code path.
-const statusScope = computed(() => statusFilter.value.reduce(
-  (entries, key) => filterDocTestEntries(
-    entries, key, planning.value?.findings ?? [], planning.value?.observations ?? [],
-  ),
-  summary.value?.entries ?? [],
-))
+const rcmOptions = computed(() =>
+  (planning.value?.rcm ?? []).map(row => ({ label: `${row.id} · ${row.risk}`, value: row.id })),
+)
+const rcmFacet = computed(() => {
+  const linked = new Set((summary.value?.entries ?? []).map(entry => entry.rcm_id).filter(Boolean))
+  return linked.size > 1 ? rcmOptions.value.filter(option => linked.has(option.value)) : []
+})
+const statusScope = computed(() => statusFilter.value
+  .reduce(
+    (entries, key) => filterDocTestEntries(
+      entries, key, planning.value?.findings ?? [], planning.value?.observations ?? [],
+    ),
+    summary.value?.entries ?? [],
+  )
+  .filter(entry => !filterRcm.value || entry.rcm_id === filterRcm.value))
 const visibleItems = computed(() => {
   const query = search.value.trim().toLowerCase()
   if (!query) return statusScope.value
@@ -144,13 +150,6 @@ const visibleItems = computed(() => {
 })
 const currentItem = computed<DocTestItem | null>(() =>
   currentTest.value?.items.find(item => item.id === selectedItemId.value) ?? null)
-/**
- * An item written against a document *type* reads as a table of records, not as
- * a stack of answer cards. The item list stays one row per item, which is
- * right; what changes is the detail, because eighty-four records behind one
- * card is a card nobody can review.
- */
-const currentPopulation = computed(() => currentItem.value?.population ?? null)
 const selectedCycleEntry = computed<DocTestSummaryCycleTest | null>(() => {
   const entry = summary.value?.entries.find(item =>
     item.entry_type === 'cycle_test' && item.test_id === selectedCycleTestId.value,
@@ -284,16 +283,16 @@ async function openTest(testId: string) {
   }
   await syncUrl()
 }
-/** The test's item detail, for attaching documents and managing its requests. */
-function openItem(itemId: string) {
+/** Open the item detail (attachments, evidence requests, cycle assertion evidence). */
+function openItem(itemId: string, assertionKey: string | null = null) {
   selectedItemId.value = itemId
+  focusedAssertionKey.value = assertionKey
   legacy.value = true
   void syncUrl()
 }
-/** The full cycle grid, for every comparison on every deal. */
-function openFullCycleGrid() {
-  selectedItemId.value = null
-  legacy.value = true
+function selectFromRequests(testId: string) {
+  requestsOpen.value = false
+  void openTest(testId)
 }
 async function backToTest() {
   const testId = currentTest.value?.id ?? selectedCycleTestId.value
@@ -350,40 +349,15 @@ async function refresh() {
   const itemId = selectedItemId.value
   await Promise.all([loadSummary(), loadRequests().catch(() => undefined)])
   if (testId && currentTest.value?.id === testId) await loadTest(testId, itemId)
-  if (selectedCycleTestId.value) await cycleGrid.value?.loadGrid()
   emit('changed')
 }
 
-async function openCycleDetail(itemId: string, assertionKey: string | null) {
-  const testId = selectedCycleTestId.value
-  if (!testId) return
-  try {
-    focusedAssertionKey.value = assertionKey
-    await loadTest(testId, itemId)
-    if (!currentItem.value) throw new Error('The selected cycle item is no longer current.')
-    await syncUrl()
-  } catch (error) { fail('Could not load the cycle item detail', error) }
-}
-
-async function closeCycleDetail() {
-  selectedItemId.value = null
-  currentTest.value = null
-  focusedAssertionKey.value = null
-  await syncUrl()
-  await nextTick()
-  cycleGrid.value?.focusSelectedCell()
-}
-
-/** Leave the cycle grid and any open detail, holding no selection at all. */
+/** Leave any open detail, holding no selection at all. */
 function clearSelection() {
   selectedCycleTestId.value = null
   selectedItemId.value = null
   currentTest.value = null
   focusedAssertionKey.value = null
-}
-
-async function closeCycleGrid() {
-  await backToTest()
 }
 
 /**
@@ -523,12 +497,17 @@ async function createTest({ kind, direction, draft }: {
 
 async function attachDocument(documentId: string) {
   if (!currentTest.value || !currentItem.value) return
+  await attachDocumentToItem(currentItem.value.id, documentId)
+}
+async function attachDocumentToItem(itemId: string, documentId: string) {
+  if (!currentTest.value) return
   try {
     await api.post(
-      `/api/workspaces/${props.workspace.id}/doc-tests/${currentTest.value.id}/items/${currentItem.value.id}/documents`,
+      `/api/workspaces/${props.workspace.id}/doc-tests/${currentTest.value.id}/items/${itemId}/documents`,
       { document_id: documentId },
     )
     await refresh()
+    toast.add({ severity: 'success', summary: 'Document attached', life: 1800 })
   } catch (error) { fail('Could not attach the document', error) }
 }
 async function saveChecks() {
@@ -581,7 +560,6 @@ async function saveConclusion(changes: ConclusionChanges, testId?: string) {
   try {
     await api.patch(`/api/workspaces/${props.workspace.id}/doc-tests/${id}`, changes)
     await refresh()
-    if (testId) await cycleGrid.value?.loadGrid()
     const both = 'control_conclusion' in changes && 'scope_limitations' in changes
     toast.add({
       severity: 'success',
@@ -590,9 +568,6 @@ async function saveConclusion(changes: ConclusionChanges, testId?: string) {
       life: 1800,
     })
   } catch (error) { fail('Could not save the conclusion', error) }
-}
-function saveCycleConclusion(changes: ConclusionChanges) {
-  return saveConclusion(changes, selectedCycleTestId.value ?? undefined)
 }
 async function updateEvidenceRequest(requestId: string, status: 'received' | 'cancelled') {
   try {
@@ -818,32 +793,10 @@ const runOptions = computed(() => [
 // is offered on each test's own footer row, where the exception is read — the
 // batch is the shortcut, not the route.
 const menuItems = computed(() => [
-  ...(findingsPending.value.size
-    ? [{
-        label: `Draft ${plural(findingsPending.value.size, 'finding')}`,
-        icon: 'aw-icon aw-icon-flag',
-        disabled: statusBusy.value || assistantUnavailable.value,
-        command: () => void draftPendingFindings(),
-      }]
-    : []),
   {
     label: 'Cycle rules',
     icon: 'aw-icon aw-icon-network',
     command: () => { rulesetReviewOpen.value = true },
-  },
-  {
-    label: 'Redraft this test',
-    icon: 'aw-icon aw-icon-pencil',
-    disabled:
-      assistantUnavailable.value
-      || (!currentTest.value && !selectedCycleEntry.value),
-    command: () => void redraftTest(),
-  },
-  {
-    label: 'Delete this test',
-    icon: 'aw-icon aw-icon-trash-2',
-    disabled: !currentTest.value && !selectedCycleEntry.value,
-    command: () => deleteTest(),
   },
 ])
 
@@ -888,41 +841,11 @@ function onRulesetApproved(): void {
 
 <template>
   <div class="doc-tests">
-    <!-- One title, one count sentence, at most one primary. The six buttons
-         and a delete icon this row used to carry are a split button, a
-         secondary and a kebab. -->
+    <!-- Clean Row 1: title and actions with one clear primary CTA. -->
     <header class="page-head">
       <h1>Document tests</h1>
-      <UiReviewBar
-        inline
-        v-if="hasTests"
-        :lanes="status.lanes"
-        :chips="DOC_TEST_CHIPS"
-        :filters="status.filters"
-        allLabel="All items"
-        :total="summary?.entries.length ?? 0"
-        :filter="statusFilter"
-        @filter="pickStatusFilter($event as DocTestFilter[])"
-      />
-      <span v-else class="grow" />
+      <span class="grow" />
       <Button label="New test" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openCreate" />
-      <SplitButton
-        v-if="hasTests"
-        label="Run"
-        icon="aw-icon aw-icon-play"
-        size="small"
-        outlined
-        severity="secondary"
-        :model="runOptions"
-        :loading="runningAll || runningOutstanding"
-        :disabled="assistantUnavailable || !allTestIds.length"
-        @click="runAllTests"
-      />
-      <!-- Named for what it runs. "Prepare with assistant" beside a populated
-           worklist promised a second pass over tests that already carry their
-           executable part, and its only possible answer was "nothing needed
-           doing". What it actually requests is generation for the rows that
-           still lack a test. -->
       <Button
         v-if="requestList.length"
         :label="`Evidence to request · ${waitingIds.size}`"
@@ -943,37 +866,80 @@ function onRulesetApproved(): void {
         :disabled="assistantUnavailable"
         @click="prepareTests"
       />
+      <SplitButton
+        v-if="hasTests && findingsPending.size"
+        label="Run"
+        icon="aw-icon aw-icon-play"
+        size="small"
+        outlined
+        severity="secondary"
+        :model="runOptions"
+        :loading="runningAll || runningOutstanding"
+        :disabled="assistantUnavailable || !allTestIds.length"
+        @click="runAllTests"
+      />
+      <Button
+        v-if="findingsPending.size"
+        :label="`Draft ${plural(findingsPending.size, 'finding')}`"
+        icon="aw-icon aw-icon-flag"
+        size="small"
+        :disabled="statusBusy || assistantUnavailable"
+        @click="draftPendingFindings()"
+      />
+      <SplitButton
+        v-else-if="hasTests"
+        label="Run"
+        icon="aw-icon aw-icon-play"
+        size="small"
+        :model="runOptions"
+        :loading="runningAll || runningOutstanding"
+        :disabled="assistantUnavailable || !allTestIds.length"
+        @click="runAllTests"
+      />
       <UiOverflowMenu :items="menuItems" tooltip="More document test actions" />
     </header>
 
+    <!-- Row 2: dedicated test-grain status, filters, and progress meters. -->
+    <UiReviewBar
+      v-if="hasTests"
+      :lanes="status.lanes"
+      :chips="DOC_TEST_CHIPS"
+      :filters="status.filters"
+      allLabel="All tests"
+      :total="allRows.length"
+      :filter="statusFilter"
+      @filter="pickStatusFilter($event as DocTestFilter[])"
+    />
+
     <template v-if="hasTests">
-      <div v-if="legacy && selectedCycleTestId" class="cycle-review">
-        <div v-show="!currentItem" class="detail-return">
-          <Button label="Back to the test" icon="aw-icon aw-icon-arrow-left" text @click="backToTest" />
-        </div>
-        <CycleVouchGrid
-          v-show="!currentItem"
-          :key="selectedCycleTestId"
-          ref="cycleGrid"
-          :workspaceId="workspace.id"
-          :testId="selectedCycleTestId"
-          :running="running"
-          :busy="agent.isActive.value"
-          :metadata="cycleMetadata"
-          :findings="linkedFindings"
-          @close="closeCycleGrid"
-          @error="fail"
-          @openDetail="openCycleDetail"
-          @run="runTest"
-          @changed="refresh"
-          @saveConclusion="saveCycleConclusion"
-          @generateFinding="generateFinding"
-          @openFinding="openFinding"
-          @openRules="rulesetReviewOpen = true"
-        />
-        <template v-if="currentTest && currentItem">
+      <div class="layout">
+        <section class="list-panel">
+          <div class="list-head">
+            <IconField>
+              <InputIcon class="aw-icon aw-icon-search" />
+              <InputText v-model="search" size="small" placeholder="Search tests and answers" />
+            </IconField>
+            <Select
+              v-if="rcmFacet.length"
+              v-model="filterRcm"
+              :options="rcmFacet"
+              optionLabel="label"
+              optionValue="value"
+              placeholder="All RCM rows"
+              size="small"
+              showClear
+            />
+          </div>
+          <div class="list-body">
+            <DocTestTestList :groups="stageGroups" :selectedId="selectedTestId" @select="openTest" />
+          </div>
+        </section>
+
+        <!-- Item detail drill-down (for attachments, matching rules, and assertion evidence),
+             keeping the left sidebar visible. -->
+        <div v-if="legacy && currentTest && currentItem" class="legacy">
           <div class="detail-return">
-            <Button label="Back to Cycle vouch grid" icon="aw-icon aw-icon-arrow-left" text @click="closeCycleDetail" />
+            <Button label="Back to the test" icon="aw-icon aw-icon-arrow-left" size="small" text @click="backToTest" />
           </div>
           <DocTestItemDetail
             :key="currentItem.id"
@@ -997,69 +963,6 @@ function onRulesetApproved(): void {
             @run="runTest"
             @openRcm="openRcm"
           />
-        </template>
-      </div>
-
-      <div v-else class="layout" :data-requests="requestsOpen && requestList.length > 0">
-        <section class="list-panel">
-          <div class="list-head">
-            <IconField>
-              <InputIcon class="aw-icon aw-icon-search" />
-              <InputText v-model="search" size="small" placeholder="Search tests and answers" />
-            </IconField>
-          </div>
-          <div class="list-body">
-            <DocTestTestList :groups="stageGroups" :selectedId="selectedTestId" @select="openTest" />
-          </div>
-        </section>
-
-        <!-- The item detail and the record grid, opened from the test for the
-             work they do best, with the way back above them. -->
-        <div v-if="legacy && currentTest && currentItem" class="legacy">
-          <div class="detail-return">
-            <Button label="Back to the test" icon="aw-icon aw-icon-arrow-left" text @click="backToTest" />
-          </div>
-          <PopulationGrid
-            v-if="currentPopulation"
-            :key="`population:${currentItem.id}`"
-            :workspaceId="workspace.id"
-            :testId="currentTest.id"
-            :itemId="currentItem.id"
-            :test="currentTest"
-            :findings="linkedFindings"
-            :running="running"
-            :busy="agent.isActive.value"
-            @error="fail"
-            @changed="refresh"
-            @run="runTest"
-            @openDocument="openDocument"
-            @saveConclusion="saveConclusion"
-            @generateFinding="generateFinding"
-            @openFinding="openFinding"
-            @openRcm="openRcm"
-          />
-          <DocTestItemDetail
-            v-else
-            :key="currentItem.id"
-            :test="currentTest"
-            :workspaceId="workspace.id"
-            :item="currentItem"
-            :documents="documents"
-            :findings="linkedFindings"
-            :running="running"
-            :busy="agent.isActive.value"
-            @anchor="showAnchor"
-            @attach="attachDocument"
-            @saveChecks="saveChecks"
-            @saveAttributes="saveAttributes"
-            @setState="setItemState"
-            @saveConclusion="saveConclusion"
-            @generateFinding="generateFinding"
-            @openFinding="openFinding"
-            @updateEvidenceRequest="updateEvidenceRequest"
-            @run="runTest"
-            @openRcm="openRcm"
-          />
         </div>
         <DocTestView
           v-else-if="currentTest"
@@ -1068,6 +971,8 @@ function onRulesetApproved(): void {
           :workspaceId="workspace.id"
           :findings="linkedFindings"
           :requests="testRequests"
+          :documents="documents"
+          :cycleMetadata="cycleMetadata"
           :running="running"
           :busy="agent.isActive.value"
           @run="runTest"
@@ -1078,9 +983,12 @@ function onRulesetApproved(): void {
           @openFinding="openFinding"
           @openRcm="openRcm"
           @openDocument="openDocument"
+          @anchor="showAnchor"
+          @attach="attachDocumentToItem"
           @openItem="openItem"
-          @openCycleGrid="openFullCycleGrid"
+          @openRules="rulesetReviewOpen = true"
           @redraft="redraftTest"
+          @delete="deleteTest"
         />
         <UiEmptyState
           v-else-if="!rows.length"
@@ -1089,14 +997,6 @@ function onRulesetApproved(): void {
           description="Clear the filter above to see all tests."
         />
         <UiEmptyState v-else icon="aw-icon aw-icon-badge-check" title="Loading…" />
-        <EvidenceRequestPanel
-          v-if="requestsOpen && requestList.length"
-          :groups="requestList"
-          :titles="titles"
-          :waitingTests="waitingIds.size"
-          @close="requestsOpen = false"
-          @select="openTest"
-        />
       </div>
     </template>
 
@@ -1109,6 +1009,22 @@ function onRulesetApproved(): void {
       <Button label="Draft tests" icon="aw-icon aw-icon-sparkles" :disabled="assistantUnavailable" @click="prepareTests" />
       <Button label="New test" icon="aw-icon aw-icon-plus" severity="secondary" outlined @click="openCreate" />
     </UiEmptyState>
+
+    <Drawer
+      v-model:visible="requestsOpen"
+      position="right"
+      header="Evidence to request"
+      :style="{ width: 'min(28rem, 94vw)' }"
+    >
+      <EvidenceRequestPanel
+        embedded
+        :groups="requestList"
+        :titles="titles"
+        :waitingTests="waitingIds.size"
+        @close="requestsOpen = false"
+        @select="selectFromRequests"
+      />
+    </Drawer>
 
     <!-- The same drawer the data tests author in, with the shape picker as
          its first section: the two-step stepper chose the shape on a screen
@@ -1153,25 +1069,22 @@ function onRulesetApproved(): void {
 .head-count { color: var(--aw-ink-soft); font-size: var(--aw-text-sm); }
 
 .layout { display: grid; grid-template-columns: 18.75rem minmax(0, 1fr); gap: .875rem; flex: 1; min-height: 12rem; }
-.layout[data-requests='true'] { grid-template-columns: 17rem minmax(0, 1fr) 21rem; }
 .legacy { min-width: 0; overflow-y: auto; }
 
 .list-panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-surface); background: var(--aw-panel); }
-.list-head { display: flex; align-items: center; gap: .5rem; padding: .625rem .75rem; border-bottom: 1px solid var(--aw-border); }
-.list-head :deep(.p-iconfield) { flex: 1; min-width: 0; }
-.list-head :deep(.p-inputtext) { width: 100%; }
+.list-head { display: flex; flex-direction: column; gap: .5rem; padding: .625rem .75rem; border-bottom: 1px solid var(--aw-border); }
+.list-head :deep(.p-iconfield), .list-head :deep(.p-inputtext), .list-head :deep(.p-select) { width: 100%; }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 /* The detail column is its own container so the panels inside it size against
    the space they have, not against the window. */
 .layout > :deep(.detail) { container: master-detail-content / inline-size; overflow-y: auto; }
 
-.cycle-review { min-width: 0; }
 .detail-return { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .55rem; color: var(--aw-muted); font-size: var(--aw-text-xs); }
 .detail-return code { font-family: var(--aw-font-mono); }
 
 @container workspace-panel (max-width: 60rem) {
-  .layout, .layout[data-requests='true'] { grid-template-columns: minmax(0, 1fr); }
+  .layout { grid-template-columns: minmax(0, 1fr); }
   .list-body { max-height: 18rem; }
 }
 </style>
