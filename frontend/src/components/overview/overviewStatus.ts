@@ -69,12 +69,12 @@ export function barSegments(bar: CriteriaBar | undefined, kind: 'rcm' | 'registe
   if (!bar) return []
   const words: Record<keyof CriteriaBar, [string, string]> = kind === 'register'
     ? {
-        met: ['covered', 'ok'], partly_met: ['partly', 'warn'], not_met: ['gap', 'danger'],
-        no_control: ['no ctrl', 'danger'], not_applicable: ['n/a', 'muted'], no_conclusion: ['open', 'track'],
+        met: ['covered', 'ok'], partly_met: ['partly covered', 'warn'], not_met: [bar?.not_met === 1 ? 'gap' : 'gaps', 'danger'],
+        no_control: ['no control', 'danger'], not_applicable: ['not applicable', 'muted'], no_conclusion: ['open', 'track'],
       }
     : {
-        met: ['effective', 'ok'], partly_met: ['partly', 'warn'], not_met: ['exc', 'danger'],
-        no_control: ['no ctrl', 'danger'], not_applicable: ['n/a', 'muted'], no_conclusion: ['open', 'track'],
+        met: ['effective', 'ok'], partly_met: ['partly effective', 'warn'], not_met: ['ineffective', 'danger'],
+        no_control: ['no control', 'danger'], not_applicable: ['not applicable', 'muted'], no_conclusion: ['open', 'track'],
       }
   return (Object.keys(words) as Array<keyof CriteriaBar>)
     .filter(key => (bar[key] ?? 0) > 0)

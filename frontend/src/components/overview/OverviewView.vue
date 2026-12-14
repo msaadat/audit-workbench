@@ -323,7 +323,8 @@ function suggest(message: string) {
 <style scoped>
 .overview {
   --aw-thread-width: 56rem;
-  --gutter: max(1.5rem, calc((100% - var(--aw-thread-width)) / 2 + 1.5rem));
+  --inset: clamp(0.75rem, 3vw, 1.5rem);
+  --gutter: max(var(--inset), calc((100% - var(--aw-thread-width)) / 2 + var(--inset)));
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -344,7 +345,7 @@ function suggest(message: string) {
 .status-inner {
   max-width: var(--aw-thread-width);
   margin-inline: auto;
-  padding: 1.5rem 1.5rem 1.25rem;
+  padding: clamp(1rem, 2.5vh, 1.5rem) var(--inset) 1rem;
 }
 
 /* --- Collapsed strip (Chat mode) ----------------------------------------- */
@@ -360,7 +361,7 @@ function suggest(message: string) {
   max-width: var(--aw-thread-width);
   min-height: 2.75rem;
   margin-inline: auto;
-  padding: 0.25rem 1.5rem;
+  padding: 0.25rem var(--inset);
   font-size: var(--aw-text-sm);
 }
 .strip-text {
@@ -394,7 +395,7 @@ function suggest(message: string) {
   border-top: 0;
   background: transparent;
   padding-top: 0.35rem;
-  padding-bottom: 1.25rem;
+  padding-bottom: clamp(0.75rem, 1.75vh, 1.25rem);
 }
 .chat--dock :deep(.composer-surface) {
   border-color: var(--aw-border);
@@ -415,7 +416,7 @@ function suggest(message: string) {
   width: 100%;
   max-width: var(--aw-thread-width);
   margin-inline: auto;
-  padding: 0.25rem 1.5rem 0.15rem;
+  padding: 0.25rem var(--inset) 0.15rem;
 }
 .suggestions {
   display: flex;

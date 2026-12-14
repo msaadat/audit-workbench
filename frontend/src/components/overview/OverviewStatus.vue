@@ -73,7 +73,9 @@ const prepRows = computed(() =>
 )
 
 const criteriaChildren = computed(() => rowById.value.get('criteria')?.children ?? [])
-const activeCriteria = computed(() => criteriaChildren.value.filter(row => !row.empty))
+const activeCriteria = computed(() => criteriaChildren.value
+  .filter(row => !row.empty)
+  .map(row => ({ ...row, segments: barSegments(row.bar, row.kind) })))
 const emptyCriteria = computed(() => criteriaChildren.value.filter(row => row.empty))
 
 const testingRow = computed(() => rowById.value.get('testing') ?? null)
@@ -93,7 +95,7 @@ const testingStats = computed(() => {
   const secondary = figs.slice(1).join(' · ')
   const excCount = Number.parseInt(secondary, 10) || 0
   return {
-    headline: runMatch ? `${runMatch[1]} / ${runMatch[2]}` : primary,
+    headline: runMatch ? `${runMatch[1]}/${runMatch[2]}` : primary,
     unit: runMatch ? 'tests run' : '',
     secondary,
     hasExceptions: excCount > 0,
@@ -162,7 +164,7 @@ function rowText(row: OverviewRow): string {
           :to="to({ destination: 'review' })"
         >
           <UiStateIcon :state="queue.count ? 'attention' : 'done'" />
-          <span>{{ queue.count ? `${queue.count} awaiting review` : 'All reviewed' }}</span>
+          <span>{{ queue.count ? `${queue.count} awaiting review` : 'No pending reviews' }}</span>
         </RouterLink>
         <button
           v-if="recentChatTitle"
@@ -182,7 +184,7 @@ function rowText(row: OverviewRow): string {
     <section v-if="queue.count" class="callout" aria-labelledby="needs-a-person">
       <div class="callout-head">
         <h2 id="needs-a-person" class="aw-label">
-          Needs a person <span class="aw-type-mono">({{ queue.count }})</span>
+          <i class="aw-icon aw-icon-clipboard-check" aria-hidden="true" /> Needs your review
         </h2>
         <RouterLink class="card-link" :to="to({ destination: 'review' })">
           Review all <i class="aw-icon aw-icon-arrow-right" aria-hidden="true" />
@@ -191,9 +193,9 @@ function rowText(row: OverviewRow): string {
       <ul class="callout-rows">
         <li v-for="item in queue.items" :key="`${item.kind}:${item.id}`">
           <RouterLink class="callout-row" :to="to({ destination: 'review', state: { kind: item.kind } })">
-            <span class="callout-row__title">{{ item.title }}</span>
+            <span class="callout-row__title" :title="item.title">{{ item.title }}</span>
             <span class="callout-row__meta">
-              {{ ACT_VERB[item.act] ?? item.act }}{{ item.state === 'changed_since' ? ' · changed since' : '' }}
+              <strong v-if="item.state === 'changed_since'">Changed · </strong>{{ ACT_VERB[item.act] ?? item.act }}
             </span>
             <i class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
           </RouterLink>
@@ -219,32 +221,34 @@ function rowText(row: OverviewRow): string {
         <div class="card-head">
           <span class="card-title">
             <UiStateIcon v-if="row.state" :state="row.state" />
-            <strong>{{ row.label }}</strong>
+            <strong :title="row.label">{{ row.label }}</strong>
           </span>
-          <span class="card-meta aw-type-mono">
+          <span class="card-meta">
             {{ row.figures.join(' · ') }}
             <i v-if="row.link" class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
           </span>
         </div>
 
-        <div v-if="barSegments(row.bar, row.kind).length" class="bar-wrap">
+        <div v-if="row.segments.length" class="bar-wrap">
           <div
             class="bar"
             role="img"
-            :aria-label="barSegments(row.bar, row.kind).map(s => `${s.count} ${s.word}`).join(', ')"
+            :aria-label="row.segments.map(s => `${s.count} ${s.word}`).join(', ')"
           >
             <span
-              v-for="segment in barSegments(row.bar, row.kind)"
+              v-for="segment in row.segments"
               :key="segment.key"
               class="segment"
+              v-tooltip.top="`${segment.count} ${segment.word}`"
+              :data-result="segment.key"
               :data-tone="segment.tone"
               :style="{ flexGrow: segment.count }"
             />
           </div>
           <div class="legend">
-            <span v-for="segment in barSegments(row.bar, row.kind)" :key="segment.key" class="legend-item">
-              <span class="dot" :data-tone="segment.tone" aria-hidden="true" />
-              <strong class="aw-type-mono">{{ segment.count }}</strong>
+            <span v-for="segment in row.segments" :key="segment.key" class="legend-item">
+              <span class="dot" :data-result="segment.key" :data-tone="segment.tone" aria-hidden="true" />
+              <strong class="aw-figure">{{ segment.count }}</strong>
               <span>{{ segment.word }}</span>
             </span>
           </div>
@@ -255,7 +259,7 @@ function rowText(row: OverviewRow): string {
     <section v-else-if="emptyCriteria.length" class="card empty-criteria" aria-label="Criteria">
       <div class="empty-criteria__copy">
         <strong>No criteria yet</strong>
-        <span>Add a risk &amp; control matrix or a requirement register to define what this engagement assesses.</span>
+        <span>Add a matrix or register to define what to assess.</span>
       </div>
       <div class="empty-criteria__actions">
         <button
@@ -276,7 +280,7 @@ function rowText(row: OverviewRow): string {
       <!-- Card 1: Sources & prep -->
       <div class="card compact-card">
         <div class="card-head">
-          <span class="card-eyebrow">Sources &amp; prep</span>
+          <span class="card-eyebrow"><i class="aw-icon aw-icon-folder-open" aria-hidden="true" /> Sources &amp; prep</span>
         </div>
         <ul class="mini-rows">
           <li v-for="row in prepRows" :key="row.id">
@@ -287,8 +291,8 @@ function rowText(row: OverviewRow): string {
               v-bind="row.link && !row.create ? { to: to(row.link) } : {}"
             >
               <UiStateIcon v-if="row.state" :state="row.state" class="mini-row__icon" />
-              <span class="mini-row__label">{{ row.label }}</span>
-              <span v-if="rowText(row)" class="mini-row__meta aw-type-mono">{{ rowText(row) }}</span>
+              <span class="mini-row__label" :title="row.label">{{ row.label }}</span>
+              <span v-if="rowText(row)" class="mini-row__meta">{{ rowText(row) }}</span>
               <button
                 v-if="row.create"
                 type="button"
@@ -329,7 +333,7 @@ function rowText(row: OverviewRow): string {
         </div>
         <div v-if="testingStats" class="stat-body">
           <div class="stat-hero">
-            <strong class="aw-type-mono">{{ testingStats.headline }}</strong>
+            <strong class="aw-figure">{{ testingStats.headline }}</strong>
             <span v-if="testingStats.unit">{{ testingStats.unit }}</span>
           </div>
           <span
@@ -349,7 +353,7 @@ function rowText(row: OverviewRow): string {
         :class="{ 'card--next': findingsRow?.state === 'next' || reportRow?.state === 'next' }"
       >
         <div class="card-head">
-          <span class="card-eyebrow">Findings &amp; report</span>
+          <span class="card-eyebrow"><i class="aw-icon aw-icon-flag" aria-hidden="true" /> Findings &amp; report</span>
         </div>
 
         <component
@@ -361,8 +365,8 @@ function rowText(row: OverviewRow): string {
         >
           <div class="outcome-top">
             <UiStateIcon v-if="findingsRow.state" :state="findingsRow.state" />
-            <div v-if="findingsStats" class="stat-hero stat-hero--compact">
-              <strong class="aw-type-mono">{{ findingsStats.total }}</strong>
+            <div v-if="findingsStats" class="stat-hero">
+              <strong class="aw-figure">{{ findingsStats.total }}</strong>
               <span>{{ Number(findingsStats.total) === 1 ? 'finding' : 'findings' }}</span>
             </div>
             <span v-else class="mini-row__label muted">Findings</span>
@@ -376,7 +380,7 @@ function rowText(row: OverviewRow): string {
             ><i class="aw-icon aw-icon-plus" aria-hidden="true" /></button>
             <i v-else-if="findingsRow.link" class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
           </div>
-          <span v-if="findingsStats?.detail" class="outcome-sub aw-type-mono">{{ findingsStats.detail }}</span>
+          <span v-if="findingsStats?.detail" class="outcome-sub">{{ findingsStats.detail }}</span>
         </component>
 
         <div class="outcome-divider" />
@@ -404,7 +408,7 @@ function rowText(row: OverviewRow): string {
         <RouterLink v-if="otherRow?.link" class="mini-row clickable" :to="to(otherRow.link)">
           <i class="aw-icon aw-icon-folder-tree mini-row__icon muted" aria-hidden="true" />
           <span class="mini-row__label">{{ otherRow.label }}</span>
-          <span class="mini-row__meta aw-type-mono">{{ otherRow.figures.join(' · ') }}</span>
+          <span class="mini-row__meta">{{ otherRow.figures.join(' · ') }}</span>
           <i class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
         </RouterLink>
       </div>
@@ -418,7 +422,9 @@ function rowText(row: OverviewRow): string {
 .overview-status {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: var(--aw-space-3);
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
 }
 
 /* --- Header --------------------------------------------------------------- */
@@ -430,11 +436,9 @@ function rowText(row: OverviewRow): string {
   gap: 0.75rem 1rem;
 }
 .identity {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0.3rem 0.6rem;
+  flex: 1 1 12rem;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .title {
   margin: 0;
@@ -445,28 +449,31 @@ function rowText(row: OverviewRow): string {
   line-height: 1.2;
 }
 .subtitle {
-  margin: 0;
+  margin: 0.2rem 0 0;
   color: var(--aw-muted);
   font-size: var(--aw-text-sm);
 }
 .head-actions {
   display: flex;
   flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 0.5rem;
 }
-.head-btn {
+.head-btn, .chat-pill, .review-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.3rem 0.65rem;
+  gap: 0.375rem;
+  min-height: var(--aw-control-height);
+  padding: 0.25rem 0.625rem;
   border: 1px solid var(--aw-border);
-  border-radius: var(--aw-radius-pill);
+  border-radius: var(--aw-radius-control);
   background: var(--aw-panel);
   color: var(--aw-ink-soft);
   font: inherit;
-  font-size: var(--aw-text-xs);
+  font-size: var(--aw-text-sm);
   font-weight: 500;
+  text-decoration: none;
   cursor: pointer;
   transition: border-color 0.12s, background-color 0.12s, color 0.12s;
 }
@@ -476,17 +483,11 @@ function rowText(row: OverviewRow): string {
   color: var(--aw-ink-strong);
 }
 .review-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.3rem 0.65rem;
   border-radius: var(--aw-radius-pill);
   font-size: var(--aw-text-xs);
   font-weight: 600;
-  text-decoration: none;
-  transition: filter 0.12s;
 }
-.review-pill:hover { filter: brightness(0.97); }
+.review-pill:hover { border-color: currentColor; }
 .review-pill--ok {
   background: var(--aw-ok-soft);
   border: 1px solid var(--aw-ok-line);
@@ -498,20 +499,9 @@ function rowText(row: OverviewRow): string {
   color: var(--aw-warn-ink);
 }
 .chat-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  max-width: 16rem;
-  padding: 0.3rem 0.65rem;
-  border: 1px solid var(--aw-border-strong);
-  border-radius: var(--aw-radius-pill);
-  background: var(--aw-panel);
+  min-width: 0;
+  max-width: min(14rem, 26cqi);
   color: var(--aw-ink);
-  font: inherit;
-  font-size: var(--aw-text-xs);
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.12s, background-color 0.12s;
 }
 .chat-pill:hover {
   border-color: var(--aw-teal-line);
@@ -530,11 +520,11 @@ function rowText(row: OverviewRow): string {
 .callout {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  padding: 0.75rem 1rem;
+  gap: 0.25rem;
+  padding: 0.625rem 1rem;
   border: 1px solid var(--aw-warn-line);
   border-radius: var(--aw-radius-surface);
-  background: var(--aw-warn-soft);
+  background: color-mix(in srgb, var(--aw-warn-soft) 45%, var(--aw-panel));
 }
 .callout-head {
   display: flex;
@@ -542,7 +532,14 @@ function rowText(row: OverviewRow): string {
   justify-content: space-between;
   gap: 0.75rem;
 }
-.callout-head h2 { margin: 0; color: var(--aw-warn-ink); }
+.callout-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  color: var(--aw-warn-ink);
+  font-size: var(--aw-text-sm);
+}
 .callout-rows {
   list-style: none;
   margin: 0;
@@ -555,23 +552,27 @@ function rowText(row: OverviewRow): string {
   grid-template-columns: minmax(0, 1fr) auto 1rem;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.3rem 0.4rem;
+  min-height: var(--aw-control-height-sm);
+  padding: 0.2rem 0.4rem;
   margin-inline: -0.4rem;
   border-radius: var(--aw-radius-control);
   color: var(--aw-ink);
   font-size: var(--aw-text-sm);
   text-decoration: none;
 }
-.callout-row:hover { background: color-mix(in srgb, var(--aw-panel) 65%, transparent); }
+.callout-row:hover { background: var(--aw-warn-soft); }
 .callout-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.callout-row__meta { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); white-space: nowrap; }
+.callout-row__meta { color: var(--aw-ink-soft); font-size: var(--aw-text-xs); }
+.callout-row__meta strong { color: var(--aw-warn-ink); font-weight: 600; }
 
 /* --- Shared cards -------------------------------------------------------- */
 .card {
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
-  padding: 0.9rem 1.05rem;
+  min-width: 0;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  box-shadow: var(--aw-shadow-sm);
   border: 1px solid var(--aw-border);
   border-radius: var(--aw-radius-surface);
   background: var(--aw-panel);
@@ -580,8 +581,8 @@ function rowText(row: OverviewRow): string {
   transition: border-color 0.14s, background-color 0.14s;
 }
 .card.clickable:hover {
-  border-color: var(--aw-border-strong);
-  background: color-mix(in srgb, var(--aw-panel) 92%, var(--aw-raised));
+  border-color: var(--aw-teal-600);
+  background: color-mix(in srgb, var(--aw-panel) 88%, var(--aw-teal-soft));
 }
 .card--next {
   border-color: var(--aw-teal-line);
@@ -597,10 +598,11 @@ function rowText(row: OverviewRow): string {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  color: var(--aw-muted);
-  font-size: var(--aw-text-xs);
+  color: var(--aw-ink-strong);
+  font-size: var(--aw-text-sm);
   font-weight: 600;
 }
+.card-eyebrow > i { color: var(--aw-muted); }
 .card-title {
   display: inline-flex;
   align-items: center;
@@ -637,11 +639,11 @@ function rowText(row: OverviewRow): string {
 /* --- Criteria hero ------------------------------------------------------- */
 .criteria-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
 }
 .criteria-grid--multi {
-  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
 }
 .bar-wrap {
   display: flex;
@@ -651,26 +653,32 @@ function rowText(row: OverviewRow): string {
 .bar {
   display: flex;
   gap: 2px;
-  height: 0.4375rem;
+  height: 0.625rem;
   border-radius: var(--aw-radius-pill);
   overflow: hidden;
   background: var(--aw-raised);
 }
 .segment {
   min-width: 3px;
-  border-radius: 2px;
+  transition: opacity 0.12s;
 }
+.bar:has(.segment:hover) .segment:not(:hover) { opacity: 0.65; }
 .segment[data-tone='ok'], .dot[data-tone='ok'] { background: var(--aw-ok); }
 .segment[data-tone='warn'], .dot[data-tone='warn'] { background: var(--aw-warn); }
 .segment[data-tone='danger'], .dot[data-tone='danger'] { background: var(--aw-danger); }
 .segment[data-tone='muted'], .dot[data-tone='muted'] { background: var(--aw-muted); }
 .segment[data-tone='track'], .dot[data-tone='track'] { background: var(--aw-border-strong); }
 
+/* A missing control and an ineffective one both need attention. */
+.segment[data-result='no_control'], .dot[data-result='no_control'] {
+  background-image: repeating-linear-gradient(120deg, transparent 0 3px, color-mix(in srgb, var(--aw-panel) 60%, transparent) 3px 5px);
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem 0.9rem;
+  gap: 0.35rem 1rem;
   font-size: var(--aw-text-xs);
   color: var(--aw-muted);
 }
@@ -684,8 +692,8 @@ function rowText(row: OverviewRow): string {
   font-weight: 600;
 }
 .dot {
-  width: 0.45rem;
-  height: 0.45rem;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: var(--aw-radius-pill);
   flex: none;
 }
@@ -696,7 +704,9 @@ function rowText(row: OverviewRow): string {
   align-items: center;
   justify-content: space-between;
   border-style: dashed;
-  background: transparent;
+  border-color: var(--aw-border-strong);
+  box-shadow: none;
+  background: var(--aw-panel-wash);
 }
 .empty-criteria__copy {
   display: flex;
@@ -714,7 +724,8 @@ function rowText(row: OverviewRow): string {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.35rem 0.7rem;
+  min-height: var(--aw-control-height);
+  padding: 0.25rem 0.7rem;
   border: 1px solid var(--aw-border-strong);
   border-radius: var(--aw-radius-control);
   background: var(--aw-panel);
@@ -733,14 +744,8 @@ function rowText(row: OverviewRow): string {
 /* --- 3-column workstream strip ------------------------------------------- */
 .workstream-grid {
   display: grid;
-  grid-template-columns: minmax(15rem, 1.35fr) minmax(11rem, 1fr) minmax(12rem, 1.1fr);
-  gap: 0.75rem;
-  align-items: stretch;
-}
-@media (max-width: 54rem) {
-  .workstream-grid {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: minmax(18rem, 1.45fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: var(--aw-space-3);
 }
 
 .mini-rows {
@@ -749,13 +754,13 @@ function rowText(row: OverviewRow): string {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.125rem;
+  gap: 0;
 }
 .mini-row {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  min-height: 1.75rem;
+  min-height: var(--aw-control-height-sm);
   padding: 0.2rem 0.4rem;
   margin-inline: -0.4rem;
   border-radius: var(--aw-radius-control);
@@ -763,10 +768,11 @@ function rowText(row: OverviewRow): string {
   font-size: var(--aw-text-sm);
   text-decoration: none;
 }
-.mini-row.clickable:hover { background: var(--aw-raised); }
+.mini-row.clickable:hover, .outcome-block.clickable:hover { background: var(--aw-teal-soft); }
+.clickable:hover .go, .callout-row:hover .go { color: var(--aw-teal); }
 .mini-row.empty .mini-row__label { color: var(--aw-muted); }
 .mini-row.next .mini-row__label { font-weight: 600; }
-.mini-row__icon { flex: none; font-size: var(--aw-text-xs); }
+.mini-row__icon { flex: none; }
 .mini-row__label {
   flex: 1;
   min-width: 0;
@@ -777,39 +783,34 @@ function rowText(row: OverviewRow): string {
 .mini-row__meta {
   color: var(--aw-muted);
   font-size: var(--aw-text-xs);
-  white-space: nowrap;
+  text-align: right;
 }
 
 /* --- Stat card (Testing) ------------------------------------------------- */
-.stat-card {
-  justify-content: space-between;
-}
 .stat-body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.45rem;
-  margin-top: auto;
+  gap: 0.5rem;
   padding-top: 0.25rem;
 }
 .stat-hero {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 0.4rem;
   line-height: 1.1;
 }
 .stat-hero strong {
   color: var(--aw-ink-strong);
-  font-size: var(--aw-text-xl);
+  font-size: var(--aw-text-2xl);
   font-weight: var(--aw-weight-title);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.04em;
+  overflow-wrap: anywhere;
 }
 .stat-hero span {
   color: var(--aw-muted);
   font-size: var(--aw-text-xs);
-}
-.stat-hero--compact strong {
-  font-size: var(--aw-text-lg);
 }
 .stat-badge {
   display: inline-flex;
@@ -826,15 +827,13 @@ function rowText(row: OverviewRow): string {
   color: var(--aw-warn-ink);
 }
 .stat-empty {
-  margin: auto 0 0;
+  margin: 0.25rem 0 0;
   color: var(--aw-muted);
   font-size: var(--aw-text-sm);
 }
 
 /* --- Outcomes card (Findings & Report) ----------------------------------- */
-.outcomes-card {
-  gap: 0.4rem;
-}
+.outcomes-card { gap: 0.5rem; }
 .outcome-block {
   display: flex;
   flex-direction: column;
@@ -845,27 +844,26 @@ function rowText(row: OverviewRow): string {
   color: inherit;
   text-decoration: none;
 }
-.outcome-block.clickable:hover { background: var(--aw-raised); }
 .outcome-top {
   display: flex;
   align-items: center;
   gap: 0.45rem;
 }
 .outcome-sub {
-  padding-left: 1.45rem;
+  padding-left: calc(var(--aw-text-sm) + 0.45rem);
   color: var(--aw-muted);
   font-size: var(--aw-text-xs);
 }
 .outcome-divider {
   height: 1px;
   background: var(--aw-border);
-  margin: 0.1rem 0;
+  margin-top: auto;
 }
 
 /* --- Shared micro controls ----------------------------------------------- */
 .go {
   color: var(--aw-muted);
-  font-size: var(--aw-text-2xs);
+  font-size: var(--aw-text-xs);
   flex: none;
 }
 .muted { color: var(--aw-muted); }
@@ -873,18 +871,45 @@ function rowText(row: OverviewRow): string {
 .add-btn {
   display: inline-grid;
   place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: var(--aw-control-height-sm);
+  height: var(--aw-control-height-sm);
   padding: 0;
   border: 0;
   border-radius: var(--aw-radius-control);
-  background: transparent;
-  color: var(--aw-muted);
+  background: var(--aw-canvas);
+  color: var(--aw-teal);
   cursor: pointer;
   flex: none;
 }
 .add-btn:hover {
-  background: var(--aw-raised);
-  color: var(--aw-ink);
+  background: var(--aw-teal-soft);
+  color: var(--aw-teal-strong);
+}
+
+@media (max-height: 50rem) {
+  .card { padding-block: 0.625rem; }
+  .callout { padding-block: 0.5rem; }
+  .callout-row { min-height: 1.625rem; }
+}
+
+@container (max-width: 47rem) {
+  .workstream-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .compact-card { grid-column: 1 / -1; }
+  .mini-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.5rem; }
+  .chat-pill { max-width: 14rem; }
+}
+@container (max-width: 38rem) {
+  .mini-rows { display: flex; }
+  .callout-row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 0.5rem; padding-block: 0.35rem; }
+  .callout-row .go { grid-column: 2; grid-row: 1 / 3; }
+  .callout-row__meta { grid-column: 1; }
+}
+@container (max-width: 29rem) {
+  .workstream-grid { grid-template-columns: minmax(0, 1fr); }
+  .card, .callout { padding-inline: 0.75rem; }
+  .criteria-card .card-head { flex-wrap: wrap; gap: 0.25rem; }
+  .card-meta { white-space: normal; }
+  .chat-pill { max-width: 100%; }
+  .mini-row__meta { max-width: 48%; }
 }
 </style>

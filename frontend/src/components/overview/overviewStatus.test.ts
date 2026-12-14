@@ -92,9 +92,9 @@ describe('overviewSections', () => {
 describe('barSegments', () => {
   it('says a matrix and a register in their own words, skipping zeros', () => {
     expect(barSegments({ met: 14, not_met: 4, no_control: 2, partly_met: 0 }, 'rcm').map(s => `${s.count} ${s.word}`))
-      .toEqual(['14 effective', '4 exc', '2 no ctrl'])
+      .toEqual(['14 effective', '4 ineffective', '2 no control'])
     expect(barSegments({ met: 30, partly_met: 10, not_met: 8 }, 'register').map(s => `${s.count} ${s.word}`))
-      .toEqual(['30 covered', '10 partly', '8 gap'])
+      .toEqual(['30 covered', '10 partly covered', '8 gaps'])
   })
 })
 
