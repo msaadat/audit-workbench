@@ -69,16 +69,15 @@ const DrawerStub = {
 
 async function mountView() {
   vi.spyOn(api, 'get').mockImplementation((url: string) => {
-    if (url.endsWith('/report')) return Promise.resolve(reportPayload())
-    if (url.endsWith('/report/context')) {
-      return Promise.resolve({
+    expect(url).toBe('/api/workspaces/WS-1/report/page')
+    return Promise.resolve({
+      report: reportPayload(),
+      context: {
         statistics: { rcm_rows: 32, tests: 4, findings: 0, draft_findings: 18 },
         scope_limitations: [], draft_findings_excluded: ['F-0571DE'],
         preliminary: true, completion: { coverage: { rows_without_tests: ['R1', 'R2'] } },
-      })
-    }
-    return Promise.resolve({
-      items: [
+      },
+      findings: [
         { id: 'F-0571DE', title: 'One', rcm_refs: [], test_refs: ['T'], evidence_refs: [{ id: 'E' }], management_response: 'x', cause_pending: false, auditor_confirmed: false },
         { id: 'F-43AEAB', title: 'Two', rcm_refs: ['R'], test_refs: ['T'], evidence_refs: [{ id: 'E' }], evidence_warnings: ['moved'], management_response: 'x', cause_pending: false, auditor_confirmed: true },
       ],

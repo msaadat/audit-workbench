@@ -87,7 +87,7 @@ async function openRuns() {
   runsOpen.value = true
   runsLoading.value = true
   try {
-    const data = await api.get<{ runs: AgentRunSummary[] }>(`/api/workspaces/${workspace.value.id}/agent/runs`)
+    const data = await api.get<{ runs: AgentRunSummary[] }>(`/api/workspaces/${workspace.value.id}/agent/runs?compact=true`)
     runs.value = data.runs ?? []
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Could not load runs', detail: error instanceof ApiError ? error.message : String(error), life: 5000 })

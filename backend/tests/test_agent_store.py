@@ -292,3 +292,14 @@ def test_unit_sidecar_still_reads_an_uncapped_name_from_an_earlier_run(
     assert UnitSidecarStore(shallow_workspace, run["id"]).load_proposal(
         unit_id
     ) == payload
+
+
+def test_compact_history_leaves_usage_in_full_run_summaries(workspace_with_data):
+    from app.routes.agent_routes import list_runs
+
+    ws = workspace_with_data
+    store.new_run(ws, "auto")
+    compact = list_runs(ws.id, compact=True)["runs"][0]
+    full = list_runs(ws.id)["runs"][0]
+    assert "usage" in full
+    assert compact == {key: value for key, value in full.items() if key != "usage"}

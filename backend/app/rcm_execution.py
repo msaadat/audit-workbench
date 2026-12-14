@@ -1577,6 +1577,13 @@ def completion(
     # outcomes without turning a read into an optimistic-concurrency write.
     document_tests = document_tests or document_test_index(workspace)
     rolled = rollup(workspace, persist=False, document_tests=document_tests)
+    return completion_from_rollup(workspace, document_tests, rolled)
+
+
+def completion_from_rollup(
+    workspace: Workspace, document_tests: DocumentTestIndex, rolled: dict
+) -> dict:
+    """Read completion from the workspace and index just updated by this rollup."""
     cov = rolled["coverage"]
     linked = [
         (row, test)

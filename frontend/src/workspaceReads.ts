@@ -5,6 +5,8 @@ const snapshots = new Map<string, { text: string; at: number }>()
 const pageReads = new Set([
   'engagement/overview', 'files/tree', 'documents', 'sign-off/queue', 'planning', 'report',
   'report/context', 'rcm/files', 'findings', 'findings/consolidation', 'registers',
+  'planning?view=memo', 'planning?view=matrix', 'planning?view=tests',
+  'findings?compact=true', 'data-tests?compact=true', 'report/page',
   'analyses', 'data-tests', 'doc-tests/summary', 'rulesets',
 ])
 

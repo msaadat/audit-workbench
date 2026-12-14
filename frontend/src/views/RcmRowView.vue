@@ -25,7 +25,7 @@ import UiEmptyState from '../components/ui/UiEmptyState.vue'
 import UiOverflowMenu from '../components/ui/UiOverflowMenu.vue'
 import type {
   AuditDocument, AuditObservation, CriterionRef, CycleVouchMetadata,
-  DocumentSchemaCatalogEntry, PlanningPayload, TestRollup, WorkingPaper,
+  DocumentSchemaCatalogEntry, MatrixPlanning, TestRollup, WorkingPaper,
 } from '../types'
 import { plural, sentenceCase } from '../format'
 
@@ -62,7 +62,7 @@ const TABS = [
 ] as const
 type TabKey = typeof TABS[number]['key']
 
-const data = ref<PlanningPayload | null>(null)
+const data = ref<MatrixPlanning | null>(null)
 const cycleMeta = ref<CycleVouchMetadata | null>(null)
 const documentSchemas = ref<DocumentSchemaCatalogEntry[]>([])
 const documents = ref<AuditDocument[]>([])
@@ -116,7 +116,7 @@ function goTab(key: TabKey) {
 }
 
 async function reload() {
-  data.value = await api.get<PlanningPayload>(`/api/workspaces/${props.id}/planning`)
+  data.value = await api.get<MatrixPlanning>(`/api/workspaces/${props.id}/planning?view=matrix`)
 }
 onMounted(() => {
   void reload().catch(error => fail('Could not load the RCM row', error))

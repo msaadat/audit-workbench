@@ -387,8 +387,13 @@ def test_queued_commands_keep_fifo_order_and_survive_a_terminal_crash(
     ]
     store.save_run(workspace_with_data, started)
 
-    launched: list[dict] = []
-    monkeypatch.setattr(runner, "_launch", lambda *args: launched.append(args))
+    launched = []
+
+    def capture_launch(workspace, run_id, *, handle):
+        launched.append(run_id)
+        runner._release_handle(run_id, handle)
+
+    monkeypatch.setattr(runner, "_launch", capture_launch)
 
     runner._launch_next_command(workspace_with_data, started)
     finished = store.load_run(workspace_with_data, started["id"])
@@ -403,6 +408,7 @@ def test_queued_commands_keep_fifo_order_and_survive_a_terminal_crash(
         if item["parent_run_id"] == started["id"]
     )
     # A queued follow-up is a sentence, so it drains to the steering loop.
+    assert launched == [follow_up["id"]]
     assert follow_up["route"]["route"] == "agent"
     carried = store.load_run(workspace_with_data, follow_up["id"])["pending_commands"]
     assert [item["text"] for item in carried] == ["Pin this result"]
@@ -456,9 +462,14 @@ def test_a_stopped_run_holds_its_queue_instead_of_launching_it(
     assert {item["status"] for item in stopped["unrun_commands"]} == {"not_run"}
 
 
+def _skip_worker(workspace, run_id, *, handle):
+    # No worker thread will release the reservation after this simulated run.
+    runner._release_handle(run_id, handle)
+
+
 def test_retry_and_continue_link_to_their_parent_run(monkeypatch, workspace_with_data):
     _configured(monkeypatch)
-    monkeypatch.setattr(runner, "_launch", lambda *args: None)
+    monkeypatch.setattr(runner, "_launch", _skip_worker)
 
     failed = store.new_command_run(
         workspace_with_data,
@@ -555,7 +566,7 @@ def test_a_run_with_no_instruction_has_no_instruction_key(workspace_with_data):
 
 def _failed_run(monkeypatch, workspace, *, target_refs=None):
     _configured(monkeypatch)
-    monkeypatch.setattr(runner, "_launch", lambda *args: None)
+    monkeypatch.setattr(runner, "_launch", _skip_worker)
     failed = store.new_command_run(
         workspace,
         "auto",

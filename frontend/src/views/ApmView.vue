@@ -13,7 +13,7 @@ import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type {
   AnalysisDetail, AnalysisExceptions, ArtifactProvenance, AuditDocument, FramePayload,
-  PlanningPayload, SavedAnalysis, WorkspaceSummary,
+  MemoPlanning, SavedAnalysis, WorkspaceSummary,
 } from '../types'
 import type { RiskExtractStatus } from '../planTypes'
 import { classificationTone, foundSummary } from '../components/analysis/analysisStatus'
@@ -52,7 +52,7 @@ const nav = useWorkspaceNav()
 const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 
-const data = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
+const data = ref(snapshot<MemoPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=memo`))
 const provenance = ref<ArtifactProvenance | null>(null)
 const documents = ref<AuditDocument[]>([])
 const analyses = ref<SavedAnalysis[]>([])
@@ -140,7 +140,7 @@ function fail(summary: string, error: unknown) {
 }
 
 async function reload() {
-  const next = await api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`)
+  const next = await api.get<MemoPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=memo`)
   if (editing.value || saving.value) { void refreshPage(); return }
   data.value = next
   // Provenance and the document list are what the rail is made of; neither

@@ -118,7 +118,7 @@ function payload(rows: RcmRow[]): PlanningPayload {
 function mountView(rowId = 'RCM-A', query: Record<string, string> = {}) {
   routeState.query = query
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-    if (url.endsWith('/planning')) return payload([row('RCM-A'), row('RCM-B')]) as never
+    if (url.endsWith('/planning?view=matrix')) return payload([row('RCM-A'), row('RCM-B')]) as never
     if (url.endsWith('/working-paper')) return PAPER as never
     if (url.endsWith('/documents')) return { items: [] } as never
     if (url.endsWith('/doc-tests/meta')) return { cycle_vouch: {} } as never

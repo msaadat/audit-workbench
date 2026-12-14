@@ -129,7 +129,7 @@ const confirmRequire = vi.fn((options: { message: string; accept: () => unknown 
 function mountTab(rows: RcmRow[], query: Record<string, string> = {}) {
   routeState.query = query
   vi.spyOn(api, 'get').mockImplementation((url: string) => {
-    if (url.endsWith('/planning')) return Promise.resolve(payload(rows) as never)
+    if (url.endsWith('/planning?view=matrix')) return Promise.resolve(payload(rows) as never)
     if (url.endsWith('/documents')) return Promise.resolve({ items: [] } as never)
     if (url.endsWith('/doc-tests/meta')) return Promise.resolve({ cycle_vouch: {} } as never)
     if (url.endsWith('/rcm/files')) return Promise.resolve({ items: [{ id: 'default', file_id: 'rcm.default', title: 'Risk and control matrix', description: '', default: true, rows: rows.length, updated: null }] } as never)

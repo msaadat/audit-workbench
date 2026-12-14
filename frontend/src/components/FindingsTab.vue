@@ -22,7 +22,7 @@ import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type {
   AuditFinding, ConsolidationAcceptResult, ConsolidationGroup, ConsolidationPayload, ConsolidationRelation, CriteriaItem,
-  EvidenceRef, FindingsPayload, WorkspaceSummary,
+  EvidenceRef, FindingsPayload, FindingsRegister, WorkspaceSummary,
 } from '../types'
 import EvidenceAnchorDialog from './EvidenceAnchorDialog.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
@@ -50,7 +50,8 @@ const agent = useAgentRun(props.workspace.id)
 const { isActive, launchMode } = agent
 const assistantChat = useAssistantChat(props.workspace.id)
 
-const data = ref(snapshot<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`))
+const registerUrl = `/api/workspaces/${props.workspace.id}/findings?compact=true`
+const data = ref(snapshot<FindingsRegister>(registerUrl))
 const selectedId = usePageValue<string | null>('findings.selected', null)
 const saving = ref(false)
 const confirmingAll = ref(false)
@@ -170,7 +171,29 @@ const testOptions = computed(() => [
   ...(data.value?.data_tests ?? []).map(item => ({ label: `${item.id} · ${item.title}`, value: item.id })),
   ...(data.value?.document_tests ?? []).map(item => ({ label: `${item.id} · ${item.title}`, value: item.id })),
 ])
-const availableEvidence = computed(() => (data.value?.evidence_options ?? []).filter(
+const evidence = ref<FindingsPayload['evidence_options']>([])
+const evidenceState = ref<'loading' | 'ready' | 'error'>('loading')
+let evidenceRequest: AbortController | undefined
+function clearEvidence() {
+  evidenceRequest?.abort()
+  evidence.value = []
+  evidenceState.value = 'loading'
+}
+async function loadEvidence() {
+  clearEvidence()
+  const request = evidenceRequest = new AbortController()
+  try {
+    const response = await api.get<{ items: FindingsPayload['evidence_options'] }>(
+      `/api/workspaces/${props.workspace.id}/findings/evidence-options`, { signal: request.signal },
+    )
+    if (request.signal.aborted) return
+    evidence.value = response.items
+    evidenceState.value = 'ready'
+  } catch {
+    if (!request.signal.aborted) evidenceState.value = 'error'
+  }
+}
+const availableEvidence = computed(() => evidence.value.filter(
   option => !selected.value?.evidence_refs.some(item => item.id === option.anchor.id),
 ))
 const unconfirmed = computed(() => items.value.filter(item => !item.auditor_confirmed))
@@ -232,9 +255,10 @@ const editing = computed(() => !!editingHeader.value || editingNarrative.value |
 let loadSeq = 0
 async function reload(preferred?: string) {
   const seq = ++loadSeq
-  const next = await api.get<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`)
+  const next = await api.get<FindingsRegister>(registerUrl)
   if (seq !== loadSeq) return
   if (!preferred && editing.value) { void refreshFindings(); return }
+  evidencePicker.value?.hide()
   data.value = next
   const requested = preferred || String(route.query.finding || '')
   const wanted = data.value.items.find(item => item.id === requested)
@@ -389,12 +413,13 @@ async function restoreFinding(item: AuditFinding) {
 onMounted(() => void reload().catch(error => fail('Could not load findings', error)))
 const refreshFindings = usePageRefresh(agent, () => reload().catch(error => fail('Could not refresh findings', error)),
   ['report'], () => editing.value || saving.value)
-onUnmounted(() => { loadSeq++ })
+onUnmounted(() => { loadSeq++; clearEvidence() })
 watch(() => route.query.finding, value => {
   const id = String(value || '')
   if (id && data.value?.items.some(item => item.id === id)) selectedId.value = id
 })
 watch(selectedId, id => {
+  evidencePicker.value?.hide()
   // A different finding is a different document; none of the editors stay open
   // across the change, or the next finding opens in a mode nobody chose.
   editingHeader.value = null
@@ -1005,7 +1030,7 @@ const staleSentence = computed(() => {
             <span class="part-links">
               <button type="button" class="link quiet" @click="riskPicker?.toggle($event)">{{ riskLinks.length ? 'Change risk' : 'Link a risk' }}</button>
               <button type="button" class="link quiet" @click="testPicker?.toggle($event)">Link a test</button>
-              <button type="button" class="link quiet" :disabled="!availableEvidence.length" @click="evidencePicker?.toggle($event)">Add evidence</button>
+              <button type="button" class="link quiet" @click="evidencePicker?.toggle($event)">Add evidence</button>
             </span>
           </section>
 
@@ -1084,12 +1109,14 @@ const staleSentence = computed(() => {
           @change="save()"
         />
       </Popover>
-      <Popover ref="evidencePicker">
+      <Popover ref="evidencePicker" @show="loadEvidence" @hide="clearEvidence">
         <div class="picker evidence-picker">
+          <p v-if="evidenceState === 'loading'" class="none" role="status">Loading evidence…</p>
+          <button v-else-if="evidenceState === 'error'" type="button" @click="loadEvidence">Could not load evidence. Retry</button>
+          <p v-else-if="!availableEvidence.length" class="none">Nothing further has been captured in fieldwork.</p>
           <button v-for="option in availableEvidence" :key="option.anchor.id" type="button" @click="addEvidence(option.anchor)">
             <i class="aw-icon aw-icon-plus" aria-hidden="true" />{{ option.label }}
           </button>
-          <p v-if="!availableEvidence.length" class="none">Nothing further has been captured in fieldwork.</p>
         </div>
       </Popover>
     </template>

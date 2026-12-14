@@ -503,7 +503,7 @@ def _hydrate_run(run: dict) -> None:
         workflow.setdefault("stages", [])
 
 
-def list_runs(workspace: Workspace) -> list[dict]:
+def list_runs(workspace: Workspace, *, include_usage: bool = True) -> list[dict]:
     """Newest-first run summaries (no plan/approval/message payloads)."""
     root = runs_dir(workspace)
     if not root.exists():
@@ -520,15 +520,17 @@ def list_runs(workspace: Workspace) -> list[dict]:
             with _run_summary_cache_lock:
                 cached = _run_summary_cache.get(cache_key)
             if cached is not None and cached[:3] == signature:
-                summaries.append(copy.deepcopy(cached[3]))
-                continue
-            run = json.loads(path.read_text(encoding="utf-8"))
-            _hydrate_run(run)
-            summary = run_summary(run)
-            with _run_summary_cache_lock:
-                if len(_run_summary_cache) >= _RUN_SUMMARY_CACHE_MAX:
-                    _run_summary_cache.clear()
-                _run_summary_cache[cache_key] = (*signature, summary)
+                summary = cached[3]
+            else:
+                run = json.loads(path.read_text(encoding="utf-8"))
+                _hydrate_run(run)
+                summary = run_summary(run)
+                with _run_summary_cache_lock:
+                    if len(_run_summary_cache) >= _RUN_SUMMARY_CACHE_MAX:
+                        _run_summary_cache.clear()
+                    _run_summary_cache[cache_key] = (*signature, summary)
+            if not include_usage:
+                summary = {key: value for key, value in summary.items() if key != "usage"}
             summaries.append(copy.deepcopy(summary))
         except (OSError, json.JSONDecodeError):
             continue

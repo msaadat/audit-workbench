@@ -39,6 +39,7 @@ import sqlite3
 import os
 import threading
 from collections import OrderedDict
+from concurrent.futures import Future, wait
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, TypeVar
 
@@ -69,6 +70,41 @@ MAX_ENTRIES = 64
 _entries: "OrderedDict[tuple[str, str], tuple[str, object]]" = OrderedDict()
 _entries_lock = threading.Lock()
 _inflight: dict[tuple[str, str], threading.Lock] = {}
+_scans: dict[str, Future[str]] = {}
+
+
+def _shared_signature(root: Path | str) -> str:
+    """Batch callers waiting behind the walk already running for this root.
+
+    A walk may already have passed a file that changed before a new reader
+    arrived. Only join a queued walk, never one that has started. There is
+    no time window in which a completed signature can be reused.
+    """
+    key = str(root)
+    with _entries_lock:
+        previous = _scans.get(key)
+        if previous is not None and not previous.running() and not previous.done():
+            queued = previous
+        else:
+            queued = None
+            scan = _scans[key] = Future()
+    if queued is not None:
+        return queued.result()
+    try:
+        if previous is not None:
+            wait([previous])
+        scan.set_running_or_notify_cancel()
+        signature = workspace_signature(root)
+    except BaseException as error:
+        scan.set_exception(error)
+        raise
+    else:
+        scan.set_result(signature)
+        return signature
+    finally:
+        with _entries_lock:
+            if _scans.get(key) is scan:
+                del _scans[key]
 
 
 def workspace_signature(root: Path | str) -> str:
@@ -176,9 +212,9 @@ def cached(
     a projection that might straddle a change.
     """
     key = (str(root), name)
-    signature = workspace_signature(root)
+    signature = _shared_signature(root)
     for folder in also:
-        signature += ":" + workspace_signature(folder)
+        signature += ":" + _shared_signature(folder)
     with _entries_lock:
         hit = _entries.get(key)
         if hit is not None and hit[0] == signature:

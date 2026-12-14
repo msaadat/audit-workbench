@@ -517,7 +517,7 @@ async function loadRuns(workspaceId: string) {
   const seq = ++life.history
   const runs = (
     await api.get<{ runs: AgentRunSummary[] }>(
-      `/api/workspaces/${workspaceId}/agent/runs`,
+      `/api/workspaces/${workspaceId}/agent/runs?compact=true`,
     )
   ).runs
   if (attached(store) && life.history === seq) store.runs = runs

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+from typing import Literal
 
 import polars as pl
 from fastapi import APIRouter, Body, File, Query, UploadFile
@@ -81,8 +82,16 @@ def _planning(ws) -> dict:
 
 
 @router.get("/planning")
-def get_planning(workspace_id: str):
+def get_planning(
+    workspace_id: str, view: Literal["full", "memo", "matrix", "tests"] = "full"
+):
     ws = _ws(workspace_id)
+    if view == "memo":
+        # No execution state is displayed on the memorandum or setup screens.
+        return {
+            "planning": _planning(ws),
+            "rcm": [{"process": row.get("process")} for row in ws.rcm],
+        }
 
     def draw() -> dict:
         # The rollup and the document-test listing below independently resolve
@@ -106,7 +115,27 @@ def get_planning(workspace_id: str):
 
     # A pure function of the workspace's files, and the largest read the
     # planning surface makes: kept between requests until any of them changes.
-    return projection_cache.cached(ws.root, "planning", draw)
+    data = projection_cache.cached(ws.root, "planning", draw)
+    if view == "full":
+        return data
+    # Slice the shared projection without changing it. The test tabs already
+    # fetch their own registers and the matrix only links to those tests.
+    common = {key: data[key] for key in ("planning", "rcm", "observations")}
+    if view == "tests":
+        return {**common, "findings": data["findings"]}
+    return {
+        **common,
+        "finding_rollups": data["finding_rollups"],
+        "working_papers": data.get("working_papers", {}),
+        "data_tests": [
+            {key: item.get(key) for key in ("id", "title", "rcm_id", "exception_count")}
+            for item in data["data_tests"]
+        ],
+        "document_tests": [
+            {key: item.get(key) for key in ("id", "title", "status", "rcm_id", "rcm_refs")}
+            for item in data["document_tests"]
+        ],
+    }
 
 
 @router.patch("/planning")
@@ -326,7 +355,10 @@ async def import_rcm(
 
 @router.get("/rcm/coverage")
 def get_rcm_coverage(workspace_id: str):
-    return rcm_execution.coverage(_ws(workspace_id))
+    with doc_tests.request_cache_scope():
+        return projection_cache.cached_for_workspace(
+            _ws(workspace_id), "rcm_coverage", rcm_execution.coverage
+        )
 
 
 @router.post("/rcm/rollup")
@@ -336,7 +368,10 @@ def rollup_rcm(workspace_id: str):
 
 @router.get("/rcm/completion")
 def get_rcm_completion(workspace_id: str):
-    return rcm_execution.completion(_ws(workspace_id))
+    with doc_tests.request_cache_scope():
+        return projection_cache.cached_for_workspace(
+            _ws(workspace_id), "rcm_completion", rcm_execution.completion
+        )
 
 
 @router.get("/rcm/{row_id}/working-paper")

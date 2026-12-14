@@ -92,7 +92,7 @@ describe('useAgentRun fetchRun cache and context_read SSE', () => {
   it('skips unrelated changes but never skips a mixed burst or a bare revision', async () => {
     const { useAgentRun } = await import('./useAgentRun')
     const run = makeRun('R1', 'executing')
-    get.mockImplementation(async (url: string) => url.endsWith('/runs') ? { runs: [run] } : run)
+    get.mockImplementation(async (url: string) => url.endsWith('/runs?compact=true') ? { runs: [run] } : run)
     const agent = useAgentRun('WS-1')
     const release = agent.acquire()
     await agent.init()
@@ -118,7 +118,7 @@ describe('useAgentRun fetchRun cache and context_read SSE', () => {
   it('shares a connection, retains its cursor and ignores late events from a closed stream', async () => {
     const { useAgentRun } = await import('./useAgentRun')
     const run = makeRun('R1', 'executing')
-    get.mockImplementation(async (url: string) => url.endsWith('/runs') ? { runs: [run] } : run)
+    get.mockImplementation(async (url: string) => url.endsWith('/runs?compact=true') ? { runs: [run] } : run)
     const agent = useAgentRun('WS-1')
     const leave = agent.acquire()
     const other = useAgentRun('WS-1').acquire()

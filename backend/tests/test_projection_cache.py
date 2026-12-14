@@ -223,3 +223,54 @@ def test_clear_forgets_the_stored_projections_too(tmp_path):
     projection_cache.clear()
     projection_cache.cached(tmp_path, "record", draw)
     assert calls["n"] == 2
+
+
+def test_overlapping_readers_batch_after_an_external_edit(tmp_path, monkeypatch):
+    """Readers arriving after an edit cannot inherit the first reader's scan."""
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    artifact = tmp_path / "artifact.json"
+    _write(artifact, "old")
+    started = threading.Event()
+    joined = threading.Event()
+    release = threading.Event()
+    original = projection_cache.workspace_signature
+    signatures = []
+
+    def scan(root):
+        signature = original(root)
+        signatures.append(signature)
+        if len(signatures) == 1:
+            started.set()
+            assert release.wait(5)
+        return signature
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout=timeout)
+
+    monkeypatch.setattr(projection_cache, "Future", ObservedFuture)
+    monkeypatch.setattr(projection_cache, "workspace_signature", scan)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(projection_cache._shared_signature, tmp_path)
+        assert started.wait(5)
+        _write(artifact, "changed")
+        second = pool.submit(projection_cache._shared_signature, tmp_path)
+        third = pool.submit(projection_cache._shared_signature, tmp_path)
+        assert joined.wait(5)
+        release.set()
+        assert first.result() != second.result() == third.result() == original(tmp_path)
+    assert len(signatures) == 2
+    assert str(tmp_path) not in projection_cache._scans
+
+
+def test_failed_scan_does_not_block_next_reader(tmp_path, monkeypatch):
+    with monkeypatch.context() as m:
+        def fail(root):
+            raise RuntimeError("unreadable")
+
+        m.setattr(projection_cache, "workspace_signature", fail)
+        with pytest.raises(RuntimeError, match="unreadable"):
+            projection_cache.cached(tmp_path, "status", lambda: 1)
+    assert projection_cache.cached(tmp_path, "status", lambda: 2) == 2

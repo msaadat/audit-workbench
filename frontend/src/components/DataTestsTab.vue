@@ -24,7 +24,7 @@ import type {
   DataTestEngine,
   DataTestResult,
   DataTestStep,
-  PlanningPayload,
+  TestPlanning,
   WorkspaceSummary,
 } from '../types'
 import DataTestDefinitionForm from './data-tests/DataTestDefinitionForm.vue'
@@ -54,8 +54,17 @@ const assistantChat = useAssistantChat(props.workspace.id)
 const agent = useAgentRun(props.workspace.id)
 const { launchMode } = agent
 
-const tests = ref(snapshot<{ items: DataTest[] }>(`/api/workspaces/${props.workspace.id}/data-tests`)?.items ?? [])
-const planning = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
+type TestList = { items: (Omit<DataTest, 'steps'> & { steps?: DataTestStep[] })[] }
+const testsUrl = `/api/workspaces/${props.workspace.id}/data-tests?compact=true`
+function displayTests(payload: TestList | null): DataTest[] {
+  return (payload?.items ?? []).map(item => ({
+    ...item,
+    // The API omits display steps only when they repeat the spec without IDs.
+    steps: item.steps ?? (item.spec.steps as DataTestStep[]).map(({ step_id, ...step }) => step),
+  }))
+}
+const tests = ref(displayTests(snapshot<TestList>(testsUrl)))
+const planning = ref(snapshot<TestPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=tests`))
 const selectedId = usePageValue<string | null>('data-tests.selected', null)
 // Captured before the first selection rewrites the query.
 const createRequested = Boolean(route.query.create)
@@ -281,12 +290,12 @@ let loadSeq = 0
 async function load(background = false) {
   const seq = ++loadSeq
   const [testPayload, planningPayload] = await Promise.all([
-    api.get<{ items: DataTest[] }>(`/api/workspaces/${props.workspace.id}/data-tests`),
-    api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`),
+    api.get<TestList>(testsUrl),
+    api.get<TestPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=tests`),
   ])
   if (seq !== loadSeq) return
   const previous = selected.value
-  tests.value = testPayload.items
+  tests.value = displayTests(testPayload)
   planning.value = planningPayload
   const target = tests.value.find(item => item.id === selectedId.value) ?? visibleTests.value[0] ?? tests.value[0]
   if (background && previous && target?.id === previous.id) {

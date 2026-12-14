@@ -69,7 +69,10 @@ vi.mock('primevue/select', () => ({
 vi.mock('primevue/popover', () => ({
   default: {
     template: '<div class="popover"><slot /></div>',
-    methods: { toggle() {}, hide() {} },
+    methods: {
+      toggle(this: { $emit: (event: string) => void }) { this.$emit('show') },
+      hide(this: { $emit: (event: string) => void }) { this.$emit('hide') },
+    },
   },
 }))
 
@@ -119,6 +122,25 @@ async function mountTab(items: AuditFinding[], extra: Partial<FindingsPayload> =
 }
 
 describe('FindingsTab', () => {
+  it('loads evidence on demand, allows retry and excludes existing links', async () => {
+    const wrapper = await mountTab([finding('F-1')])
+    const get = vi.mocked(api.get)
+    expect(get).toHaveBeenCalledWith('/api/workspaces/WS-1/findings?compact=true')
+    expect(get.mock.calls.some(([url]) => url.endsWith('/evidence-options'))).toBe(false)
+    get.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ items: [
+      { anchor: { id: 'EV-1' }, label: 'Already linked' },
+      { anchor: { id: 'EV-2' }, label: 'Another test' },
+    ] })
+    await wrapper.findAll('button').find(button => button.text() === 'Add evidence')!.trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/workspaces/WS-1/findings/evidence-options', expect.anything())
+    expect(wrapper.get('.evidence-picker').text()).toContain('Retry')
+    await wrapper.get('.evidence-picker button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.evidence-picker').text()).toBe('Another test')
+    wrapper.unmount()
+  })
+
   it('preserves a response being edited during background invalidation', async () => {
     const wrapper = await mountTab([finding('F-1')])
     await wrapper.get('[aria-label="Management response"] .part-bar button').trigger('click')

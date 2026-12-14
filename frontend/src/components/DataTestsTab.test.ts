@@ -105,10 +105,10 @@ const failing = dataTest('DAT-A', {
 })
 const tests = [failing, dataTest('DAT-B'), dataTest('DAT-C', { semantic_warnings: ['Check the join'] })]
 
-function mountTab(findings: unknown[] = []) {
+function mountTab(findings: unknown[] = [], records = tests) {
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-    if (url.endsWith('/data-tests')) return { items: tests.map(item => ({ ...item })) }
-    if (url.endsWith('/planning')) {
+    if (url.endsWith('/data-tests?compact=true')) return { items: records.map(item => ({ ...item })) }
+    if (url.endsWith('/planning?view=tests')) {
       return {
         rcm: [{ id: 'RCM-1', process: 'Invoice', risk: 'Risk', control: 'Control', execution_rollup: {} }],
         planning: { cycle: { steps: [{ name: 'Order' }, { name: 'Invoice' }] } },
@@ -136,6 +136,17 @@ function mountTab(findings: unknown[] = []) {
 afterEach(() => { vi.restoreAllMocks(); navReplace.mockReset() })
 
 describe('DataTestsTab header', () => {
+  it('restores repeated display steps without changing executable step IDs', async () => {
+    const step = { label: 'Filter', code: 'result = invoices', instruction: 'Check invoices' }
+    const spec = { steps: [{ ...step, step_id: 'S1' }] }
+    const wrapper = mountTab([], [dataTest('A', { engine: 'polars', spec, steps: undefined })])
+    await flushPromises()
+    const panel = wrapper.getComponent({ name: 'DataTestResultPanel' })
+    expect(panel.props('test').steps).toEqual([step])
+    expect(panel.props('test').spec).toEqual(spec)
+    wrapper.unmount()
+  })
+
   it('names the page and leaves the counting to the chips under it', async () => {
     const wrapper = mountTab()
     await flushPromises()

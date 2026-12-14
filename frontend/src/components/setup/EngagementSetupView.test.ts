@@ -39,7 +39,7 @@ beforeEach(() => {
   vi.restoreAllMocks()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.spyOn(api, 'get').mockImplementation(async url => {
-    if (url.endsWith('/planning')) {
+    if (url.endsWith('/planning?view=memo')) {
       return { planning: { context: { entity: 'Acme Corp', period: 'FY26' } } } as never
     }
     if (url.includes('/templates/')) {

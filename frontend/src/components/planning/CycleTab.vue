@@ -6,7 +6,7 @@ import { useToast } from 'primevue/usetoast'
 import { api, ApiError } from '../../api'
 import { useSession } from '../../composables/useSession'
 import type {
-  CycleEdge, CycleGraph, CycleShape, PlanningPayload, RcmMatrix, WorkspaceSummary,
+  CycleEdge, CycleGraph, CycleShape, MemoPlanning, RcmMatrix, WorkspaceSummary,
 } from '../../types'
 import CycleRulesetReview from '../doc-tests/CycleRulesetReview.vue'
 import CycleRulesPanel from './CycleRulesPanel.vue'
@@ -294,7 +294,7 @@ async function load() {
   try {
     const [drawn, planning, testsPayload, files] = await Promise.all([
       api.get<CycleGraph>(`${base.value}/planning/cycle/graph${matrixQuery.value}`),
-      api.get<PlanningPayload>(`${base.value}/planning`),
+      api.get<MemoPlanning>(`${base.value}/planning?view=memo`),
       api.get<{ items?: Array<Record<string, unknown>> }>(`${base.value}/doc-tests`).catch(() => ({ items: [] })),
       api.get<{ items?: RcmMatrix[] }>(`${base.value}/rcm/files`).catch(() => ({ items: [] as RcmMatrix[] })),
     ])

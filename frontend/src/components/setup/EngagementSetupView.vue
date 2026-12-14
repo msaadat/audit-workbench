@@ -12,7 +12,7 @@ import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
-import type { KnowledgePack, MarkdownTemplate, PlanningPayload, WorkspaceSummary } from '../../types'
+import type { KnowledgePack, MarkdownTemplate, MemoPlanning, WorkspaceSummary } from '../../types'
 import CriteriaSources from '../registers/CriteriaSources.vue'
 
 /**
@@ -69,7 +69,7 @@ const briefDirty = computed(() => entity.value.trim() !== savedEntity.value || p
 async function loadScope() {
   scopeLoading.value = true
   try {
-    const data = await api.get<PlanningPayload>(`${base.value}/planning`)
+    const data = await api.get<MemoPlanning>(`${base.value}/planning?view=memo`)
     const ctx = data.planning?.context ?? {}
     entity.value = savedEntity.value = String(ctx.entity ?? '')
     period.value = savedPeriod.value = String(ctx.period ?? '')

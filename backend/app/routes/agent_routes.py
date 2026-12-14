@@ -119,10 +119,10 @@ def action_coverage():
 
 
 @router.get("/workspaces/{workspace_id}/agent/runs")
-def list_runs(workspace_id: str):
+def list_runs(workspace_id: str, compact: bool = False):
     ws = workspaces.load_workspace(workspace_id)
     runner.recover_workspace(ws)
-    return {"runs": store.list_runs(ws)}
+    return {"runs": store.list_runs(ws, include_usage=not compact)}
 
 
 @router.get("/workspaces/{workspace_id}/agent/runs/{run_id}")

@@ -494,7 +494,7 @@ def _incomplete_coverage(
     workspace: Workspace,
     workflow: dict | None = None,
     *,
-    document_tests: rcm_execution.DocumentTestIndex | None = None,
+    completion: dict | None = None,
 ) -> dict:
     """Summarize coverage lost before deterministic report generation.
 
@@ -517,7 +517,8 @@ def _incomplete_coverage(
         if stage.get("capability") == "tests.specified"
         for unit in stage.get("units") or []
     )
-    completion = rcm_execution.completion(workspace, document_tests=document_tests)
+    if completion is None:
+        completion = rcm_execution.completion(workspace)
     coverage = completion.get("coverage") or {}
     # Counted apart from the artifacts that do not exist. A control with no
     # procedure was not tested, which a reader must be able to tell from a
@@ -655,7 +656,9 @@ def _report_test_projection(workspace: Workspace, test: dict) -> dict:
     return projection
 
 
-def build_context(workspace: Workspace, *, workflow: dict | None = None) -> dict:
+def build_context(
+    workspace: Workspace, *, workflow: dict | None = None, persist_rollup: bool = False
+) -> dict:
     """Build report context without structured rows or document excerpts.
 
     This is the engagement's reporting state, and it is deliberately one view of
@@ -673,13 +676,18 @@ def build_context(workspace: Workspace, *, workflow: dict | None = None) -> dict
     fan-out, as ``quality_checks`` does for the identical reason.
     """
     with doc_tests.request_cache_scope():
-        return _build_context(workspace, workflow=workflow)
+        return _build_context(
+            workspace, rcm_execution.document_test_index(workspace),
+            workflow=workflow, persist_rollup=persist_rollup,
+        )
 
 
-def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dict:
-    document_tests = rcm_execution.document_test_index(workspace)
-    rolled = rcm_execution.rollup(workspace, document_tests=document_tests)
-    completion = rcm_execution.completion(workspace, document_tests=document_tests)
+def _build_context(
+    workspace: Workspace, document_tests: rcm_execution.DocumentTestIndex,
+    *, workflow: dict | None = None, persist_rollup: bool = False,
+) -> dict:
+    rolled = rcm_execution.rollup(workspace, persist=persist_rollup, document_tests=document_tests)
+    completion = rcm_execution.completion_from_rollup(workspace, document_tests, rolled)
     totals = {
         "items": 0,
         "tested_items": 0,
@@ -712,7 +720,7 @@ def _build_context(workspace: Workspace, *, workflow: dict | None = None) -> dic
         for rating in ("critical", "high", "medium", "low")
     }
     incomplete_coverage = _incomplete_coverage(
-        workspace, workflow, document_tests=document_tests,
+        workspace, workflow, completion=completion,
     )
     rolled_by_rcm = {item["rcm_id"]: item for item in rolled["rows"]}
     # Read after the roll-up, so each item's result is the one just computed.
@@ -1769,7 +1777,7 @@ def generate(
     workspace: Workspace, *, use_model: bool = True, run_id: str | None = None,
     workflow: dict | None = None, model: ModelTurn | None = None,
 ) -> dict:
-    context = build_context(workspace, workflow=workflow)
+    context = build_context(workspace, workflow=workflow, persist_rollup=True)
     band = rating_band(context)
     sections = _deterministic_sections(workspace, context, band)
     warnings = _coverage_warnings(context["incomplete_coverage"])
@@ -1911,7 +1919,7 @@ def quality_checks(
     ``completion`` is ``rcm_execution.completion`` already computed by the
     caller over this same workspace instance and ``document_tests``. Its
     roll-up has left every row's result current on that instance, so the
-    checks reuse it rather than rolling up twice more.
+    checks can reuse it.
 
     The pass below resolves the same Document Test scope once per finding —
     ``support_issues`` asks for the set of known test IDs, which lists and
@@ -1921,22 +1929,17 @@ def quality_checks(
     exactly this fan-out.
     """
     with doc_tests.request_cache_scope():
-        return _quality_checks(
-            workspace, markdown, document_tests=document_tests, completion=completion
-        )
+        index = document_tests or rcm_execution.document_test_index(workspace)
+        text = hydrate(workspace)["markdown"] if markdown is None else str(markdown)
+        issues, supported = _support_checks(workspace, index, text)
+        if completion is None:
+            completion = rcm_execution.completion(workspace, document_tests=index)
+        return _finish_quality_checks(workspace, text, issues, supported, completion)
 
 
-def _quality_checks(
-    workspace: Workspace,
-    markdown: str | None = None,
-    *,
-    document_tests: rcm_execution.DocumentTestIndex | None = None,
-    completion: dict | None = None,
-) -> dict:
-    document_tests = document_tests or rcm_execution.document_test_index(workspace)
-    rolled_up = completion is not None
-    report = hydrate(workspace)
-    text = report["markdown"] if markdown is None else str(markdown)
+def _support_checks(
+    workspace: Workspace, document_tests: rcm_execution.DocumentTestIndex, text: str
+) -> tuple[list[dict], list[dict]]:
     issues: list[dict] = []
     in_scope = _Criteria(workspace, document_tests)
     known_criteria = {item.ref for item in in_scope.items}
@@ -2131,8 +2134,13 @@ def _quality_checks(
             "Recorded test scope limitations are not disclosed in the report.",
             [f"test:{test['id']}" for _row, test in limitations],
         ))
-    if completion is None:
-        completion = rcm_execution.completion(workspace, document_tests=document_tests)
+    return issues, supported_findings
+
+
+def _finish_quality_checks(
+    workspace: Workspace, text: str, issues: list[dict], supported_findings: list[dict],
+    completion: dict,
+) -> dict:
     if completion["status"] != "completed" and text.strip() and "preliminary" not in text.casefold():
         issues.append(_issue(
             "preliminary_label_missing", "error",
@@ -2144,8 +2152,6 @@ def _quality_checks(
     # judgment the evidence does not contradict. The band is computed from the
     # three inputs it needs rather than from a full report context, because this
     # runs on every report read and a context build is not free.
-    if not rolled_up:
-        rcm_execution.rollup(workspace, document_tests=document_tests)
     band = rating_band({
         "preliminary": completion["status"] != "completed",
         "findings": supported_findings,
@@ -2224,3 +2230,18 @@ def editorial_review(workspace: Workspace) -> dict:
 def payload(workspace: Workspace) -> dict:
     current = hydrate(workspace)
     return {**current, "quality": quality_checks(workspace)}
+
+
+def page(workspace: Workspace) -> dict:
+    """The draft, its checks and their context share one read-only rollup."""
+    with doc_tests.request_cache_scope():
+        index = rcm_execution.document_test_index(workspace)
+        current = hydrate(workspace)
+        # A rollup can synthesize observations in memory. An exception with no
+        # observation on disk must still be flagged when opening the report.
+        issues, supported = _support_checks(workspace, index, current["markdown"])
+        context = _build_context(workspace, index)
+        quality = _finish_quality_checks(
+            workspace, current["markdown"], issues, supported, context["completion"]
+        )
+        return {"report": {**current, "quality": quality}, "context": context}

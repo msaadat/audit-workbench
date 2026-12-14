@@ -11,7 +11,7 @@ import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
 import type {
-  AuditReport, FindingsPayload,
+  AuditReport, AuditFinding,
   ReportContext, ReportQualityIssue, WorkspaceSummary,
 } from '../types'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
@@ -50,9 +50,16 @@ const nav = useWorkspaceNav()
 const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 
-const report = ref(snapshot<AuditReport>(`/api/workspaces/${props.workspace.id}/report`))
-const context = ref(snapshot<ReportContext>(`/api/workspaces/${props.workspace.id}/report/context`))
-const findings = ref(snapshot<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`)?.items ?? [])
+interface ReportPage {
+  report: AuditReport
+  context: ReportContext
+  findings: AuditFinding[]
+}
+const pageUrl = `/api/workspaces/${props.workspace.id}/report/page`
+const initial = snapshot<ReportPage>(pageUrl)
+const report = ref(initial?.report ?? null)
+const context = ref(initial?.context ?? null)
+const findings = ref(initial?.findings ?? [])
 const busy = ref(false)
 const editing = ref(false)
 /** Set when a regeneration came back with a draft that would overwrite an edit. */
@@ -109,15 +116,11 @@ function fail(summary: string, error: unknown) {
 }
 
 async function reload() {
-  const [next, ctx, register] = await Promise.all([
-    api.get<AuditReport>(`/api/workspaces/${props.workspace.id}/report`),
-    api.get<ReportContext>(`/api/workspaces/${props.workspace.id}/report/context`),
-    api.get<FindingsPayload>(`/api/workspaces/${props.workspace.id}/findings`),
-  ])
+  const { report: next, context: ctx, findings: items } = await api.get<ReportPage>(pageUrl)
   if (editing.value) { void refreshPage(); return }
   report.value = next
   context.value = ctx
-  findings.value = register.items
+  findings.value = items
   if (awaitingDraftSince.value !== null && next.generated_at && next.generated_at !== awaitingDraftSince.value) {
     awaitingDraftSince.value = null
     if (next.edited && next.generated_markdown && next.generated_markdown !== next.markdown) {

@@ -1046,3 +1046,58 @@ def test_removed_artifact_statuses_are_discarded_when_loading(workspace_with_dat
     assert "status" not in planning
     assert "status" not in finding
     assert "status" not in report_artifact
+
+
+def test_report_page_shares_one_read_only_rollup(workspace_with_data, monkeypatch):
+    from app import rcm_execution
+
+    ws, row, procedure, execution, _, anchor = linked_workspace(workspace_with_data)
+    findings.add(ws, complete_finding_payload(row, procedure, execution, anchor))
+    doc_tests.create_test(ws, {
+        "kind": "review", "title": "Unresolved exception", "rcm_id": row["id"],
+        "items": [{"label": "Minutes", "state": "exception", "auditor_disposition": "exception"}],
+    })
+    base = f"/api/workspaces/{ws.id}"
+    revision = ws.revision
+    monkeypatch.setattr(report, "_now", lambda: "2026-01-01T00:00:00Z")
+    client = TestClient(create_app())
+    expected = {
+        "report": client.get(base + "/report").json(),
+        "context": client.get(base + "/report/context").json(),
+        "findings": client.get(base + "/findings").json()["items"],
+    }
+    calls = []
+    rollup = rcm_execution.rollup
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs["persist"])
+        return rollup(*args, **kwargs)
+
+    monkeypatch.setattr(rcm_execution, "rollup", counted)
+    response = client.get(base + "/report/page")
+    assert response.status_code == 200
+    assert response.json() == expected
+    assert "unresolved_exception" in {i["code"] for i in expected["report"]["quality"]["issues"]}
+    assert calls == [False]
+    assert workspaces.read_revision(ws.id) == revision
+
+
+def test_register_and_evidence_picker_match_full_response(workspace_with_data, monkeypatch):
+    from app.routes import report_routes
+
+    ws, row, procedure, execution, _, anchor = linked_workspace(workspace_with_data)
+    findings.add(ws, complete_finding_payload(row, procedure, execution, anchor))
+    ws.work_program[0]["evidence_refs"] = [anchor]
+    ws.save()
+    client = TestClient(create_app())
+    url = f"/api/workspaces/{ws.id}/findings"
+    full = client.get(url).json()
+    assert full["evidence_options"]
+    assert client.get(url + "/evidence-options").json()["items"] == full["evidence_options"]
+    monkeypatch.setattr(report_routes, "_evidence_options", lambda ws: pytest.fail("eager picker"))
+    register = client.get(url + "?compact=true").json()
+    assert register["items"] == full["items"]
+    assert register["criteria"] == full["criteria"]
+    assert register["document_tests"] == [{"id": execution["id"], "title": execution["title"]}]
+    assert "evidence_options" not in register
+    assert "rcm" not in register

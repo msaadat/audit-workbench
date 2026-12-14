@@ -212,7 +212,9 @@ def test_continue_endpoint_creates_linked_run_from_next_outcomes(
         "stages": [],
     }
     store.save_run(workspace_with_data, previous)
-    monkeypatch.setattr(runner, "_launch", lambda *_args: None)
+    monkeypatch.setattr(
+        runner, "_launch", lambda ws, run_id, *, handle: runner._release_handle(run_id, handle)
+    )
 
     response = client.post(
         f"/api/workspaces/{ws_id}/agent/runs/{previous['id']}/continue"

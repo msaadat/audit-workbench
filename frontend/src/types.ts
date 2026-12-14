@@ -1864,6 +1864,16 @@ export interface PlanningPayload {
   working_papers?: Record<string, string>
 }
 
+export type MemoPlanning = Pick<PlanningPayload, 'planning'> & {
+  rcm: Pick<RcmRow, 'process'>[]
+}
+
+export type MatrixPlanning = Pick<PlanningPayload,
+  'planning' | 'rcm' | 'observations' | 'finding_rollups' | 'working_papers' | 'document_tests'
+> & { data_tests: Pick<DataTest, 'id' | 'title' | 'rcm_id' | 'exception_count'>[] }
+
+export type TestPlanning = Pick<PlanningPayload, 'planning' | 'rcm' | 'observations' | 'findings'>
+
 export interface RcmCoverage {
   ok: boolean
   issue_count: number
@@ -2244,6 +2254,14 @@ export interface FindingsPayload {
   document_tests: Array<Pick<DocTest, 'id' | 'title' | 'status'>>
   rollups: FindingRollups
   evidence_options: Array<{ anchor: EvidenceRef; label: string }>
+}
+
+export type FindingsRegister = Pick<FindingsPayload, 'items' | 'criteria'> & {
+  rcm?: RcmRow[]
+  data_tests: Array<Pick<DataTest, 'id' | 'title' | 'open_exception_count'> & {
+    evaluation: Pick<DataTestEvaluation, 'exception_count'>
+  }>
+  document_tests: Pick<DocTest, 'id' | 'title'>[]
 }
 
 export interface ReportQualityIssue {

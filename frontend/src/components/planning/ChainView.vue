@@ -10,7 +10,7 @@ import InputText from 'primevue/inputtext'
 import { api, ApiError } from '../../api'
 import { useWorkspaceNav } from '../../composables/useWorkspaceNavigation'
 import type {
-  AuditDocument, CriterionRef, DataTest, FindingSummary, PlanningPayload, RcmRow, WorkspaceSummary,
+  AuditDocument, CriterionRef, FindingSummary, MatrixPlanning, RcmRow, WorkspaceSummary,
 } from '../../types'
 import EvidenceAnchorDialog from '../EvidenceAnchorDialog.vue'
 import UiEmptyState from '../ui/UiEmptyState.vue'
@@ -44,7 +44,7 @@ const route = useRoute()
 const toast = useToast()
 const nav = useWorkspaceNav()
 
-const data = ref<PlanningPayload | null>(null)
+const data = ref<MatrixPlanning | null>(null)
 const documents = ref<AuditDocument[]>([])
 const selectedId = ref<string | null>(String(route.query.rcm || '') || null)
 const search = ref('')
@@ -61,7 +61,7 @@ function fail(summary: string, error: unknown) {
 onMounted(async () => {
   try {
     const [planning, catalogue] = await Promise.all([
-      api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`),
+      api.get<MatrixPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=matrix`),
       api.get<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`)
         .then(result => result.items)
         .catch(() => [] as AuditDocument[]),
@@ -121,7 +121,7 @@ function pickFilters(keys: ChainFilter[]) {
   }
 }
 
-const linkedDataTests = computed<DataTest[]>(() =>
+const linkedDataTests = computed(() =>
   (data.value?.data_tests ?? []).filter(test => test.rcm_id === selectedId.value))
 const linkedDocTests = computed(() =>
   (data.value?.document_tests ?? []).filter(test =>

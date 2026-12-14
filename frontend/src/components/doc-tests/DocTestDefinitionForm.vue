@@ -61,7 +61,7 @@ export interface DocTestDraft {
 const props = defineProps<{
   workspace: WorkspaceSummary
   documents: AuditDocument[]
-  planning: PlanningPayload | null
+  planning: Pick<PlanningPayload, 'rcm'> | null
   documentTypes: string[]
   cycleMetadata: CycleVouchMetadata | null
 }>()

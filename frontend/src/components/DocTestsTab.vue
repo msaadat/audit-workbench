@@ -30,7 +30,7 @@ import type {
   DocTestSummaryCycleTest,
   DocTestSummaryPayload,
   EvidenceRef,
-  PlanningPayload,
+  TestPlanning,
   WorkspaceSummary,
   CycleRulesetDefinition, CycleVouchMetadata,
   EvidenceRequest,
@@ -69,7 +69,7 @@ const { launchMode } = agent
 
 const summary = ref(snapshot<DocTestSummaryPayload>(`/api/workspaces/${props.workspace.id}/doc-tests/summary`))
 const documents = ref<AuditDocument[]>([])
-const planning = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
+const planning = ref(snapshot<TestPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=tests`))
 const documentTypes = ref<string[]>([])
 const cycleMetadata = ref<CycleVouchMetadata | null>(null)
 const currentTest = ref<DocTest | null>(null)
@@ -263,7 +263,7 @@ async function loadDocuments() {
   documents.value = (await api.get<{ items: AuditDocument[] }>(`/api/workspaces/${props.workspace.id}/documents`)).items
 }
 async function loadPlanning() {
-  planning.value = await api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`)
+  planning.value = await api.get<TestPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=tests`)
 }
 async function loadMeta() {
   const meta = await api.get<{ document_types: string[]; cycle_vouch: CycleVouchMetadata }>(

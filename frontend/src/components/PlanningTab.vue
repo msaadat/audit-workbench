@@ -16,7 +16,7 @@ import { api, ApiError } from '../api'
 import { useAgentRun } from '../composables/useAgentRun'
 import { useAssistantChat } from '../composables/useAssistantChat'
 import { useWorkspaceNav } from '../composables/useWorkspaceNavigation'
-import type { CycleShape, CycleVouchMetadata, DocumentSchemaCatalogEntry, FindingSummary, PlanningPayload, RcmCompletion, RcmMatrix, RcmRow, TestRollup, WorkspaceSummary } from '../types'
+import type { CycleShape, CycleVouchMetadata, DocumentSchemaCatalogEntry, FindingSummary, MatrixPlanning, RcmCompletion, RcmMatrix, RcmRow, TestRollup, WorkspaceSummary } from '../types'
 import { RCM_CHIPS, filterRows, owesFinding, rcmStatus } from './planning/rcmStatus'
 import type { RcmFilter } from './planning/rcmStatus'
 import RcmCycleMap from './planning/RcmCycleMap.vue'
@@ -39,7 +39,7 @@ const agent = useAgentRun(props.workspace.id)
 const assistantChat = useAssistantChat(props.workspace.id)
 const { isActive, launchMode } = agent
 
-const data = ref(snapshot<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`))
+const data = ref(snapshot<MatrixPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=matrix`))
 const cycleMeta = ref<CycleVouchMetadata | null>(null)
 // The vocabulary a cycle requirement may address. Empty until induction has
 // run, which is what the RCM stage now waits for.
@@ -254,7 +254,7 @@ async function onMatricesChanged() {
   emit('changed')
 }
 async function reload() {
-  data.value = await api.get<PlanningPayload>(`/api/workspaces/${props.workspace.id}/planning`)
+  data.value = await api.get<MatrixPlanning>(`/api/workspaces/${props.workspace.id}/planning?view=matrix`)
   void loadMatrices()
   void loadMatrixSignOff()
   // The gates only feed the bar's disclosures. A matrix that loads is more use

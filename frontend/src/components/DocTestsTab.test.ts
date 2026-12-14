@@ -206,7 +206,7 @@ describe('DocTestsTab test view', () => {
     const get = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return summary
       if (url.endsWith('/documents')) return { items: [] }
-      if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/planning?view=tests')) return { findings: [] }
       if (url.endsWith('/evidence-requests')) return { items: [] }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.includes('/doc-tests/DT-CYCLE/grid?')) return grid
@@ -250,7 +250,7 @@ describe('DocTestsTab test view', () => {
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return summary
       if (url.endsWith('/documents')) return { items: [] }
-      if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/planning?view=tests')) return { findings: [] }
       if (url.endsWith('/evidence-requests')) return { items: [] }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.includes('/doc-tests/DT-CYCLE/grid?')) return agreeingGrid
@@ -301,7 +301,7 @@ describe('DocTestsTab test view', () => {
     const get = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return qaSummary
       if (url.endsWith('/documents')) return { items: [] }
-      if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/planning?view=tests')) return { findings: [] }
       if (url.endsWith('/evidence-requests')) return { items: [] }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.endsWith('/doc-tests/DT-QA')) return qaDetail
@@ -347,7 +347,7 @@ describe('DocTestsTab test view', () => {
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return waitSummary
       if (url.endsWith('/documents')) return { items: [] }
-      if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/planning?view=tests')) return { findings: [] }
       if (url.endsWith('/evidence-requests')) return { items: requests }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.endsWith('/doc-tests/DT-WAIT')) return waitDetail
@@ -418,7 +418,7 @@ describe('DocTestsTab filtering', () => {
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return payload
       if (url.endsWith('/documents')) return { items: [] }
-      if (url.endsWith('/planning')) return { findings: [] }
+      if (url.endsWith('/planning?view=tests')) return { findings: [] }
       if (url.endsWith('/evidence-requests')) return { items: [] }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.includes('/doc-tests/DT-')) {
@@ -504,7 +504,7 @@ describe('DocTestsTab finding generation', () => {
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/doc-tests/summary')) return summary
       if (url.endsWith('/documents')) return { items: [] }
-      if (url.endsWith('/planning')) return { findings }
+      if (url.endsWith('/planning?view=tests')) return { findings }
       if (url.endsWith('/doc-tests/meta')) return { document_types: [], cycle_vouch: {} }
       if (url.includes('/doc-tests/DT-CYCLE/grid?')) return grid
       if (url.endsWith('/doc-tests/DT-CYCLE')) return detail

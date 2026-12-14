@@ -17,8 +17,18 @@ def _ws(workspace_id: str):
 
 
 @router.get("/data-tests")
-def list_data_tests(workspace_id: str):
-    return {"items": data_tests.list_payload(_ws(workspace_id))}
+def list_data_tests(workspace_id: str, compact: bool = False):
+    items = data_tests.list_payload(_ws(workspace_id))
+    if compact:
+        for item in items:
+            # Most Polars records repeat the entire executable spec in their
+            # display steps, minus the generated IDs. Keep distinct steps intact.
+            steps = (item.get("spec") or {}).get("steps")
+            if steps and all(isinstance(step, dict) for step in steps) and item.get("steps") == [
+                {k: v for k, v in step.items() if k != "step_id"} for step in steps
+            ]:
+                del item["steps"]
+    return {"items": items}
 
 
 @router.post("/data-tests")

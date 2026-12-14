@@ -1595,3 +1595,23 @@ def test_a_sound_step_that_finds_real_exceptions_still_concludes():
     assert result["exception_count"] == 2
     assert result["semantic_valid"] is True
     assert result["suggested_control_conclusion"] == "ineffective"
+
+
+def test_compact_list_only_omits_repeated_display_steps(workspace_with_data):
+    from app.routes.data_test_routes import list_data_tests
+
+    ws = workspace_with_data
+    test = data_tests.create(ws, {
+        "title": "Screen transactions", "objective": "Review invoices", "engine": "polars",
+        "spec": _polars_spec(table_refs=["transactions"], code="result = transactions.head(2)"),
+    })
+    test["steps"] = [
+        {k: v for k, v in step.items() if k != "step_id"} for step in test["spec"]["steps"]
+    ]
+    ws.save()
+    full = list_data_tests(ws.id)["items"][0]
+    compact = list_data_tests(ws.id, compact=True)["items"][0]
+    assert compact == {key: value for key, value in full.items() if key != "steps"}
+    test["steps"][0]["instruction"] = "Review the first two rows"
+    ws.save()
+    assert list_data_tests(ws.id, compact=True) == list_data_tests(ws.id)

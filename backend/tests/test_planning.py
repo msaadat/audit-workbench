@@ -1351,3 +1351,50 @@ def test_a_cycle_is_not_redesigned_because_the_memorandum_moved(monkeypatch):
     ws = workspaces.load_workspace(ws.id)
     assert _cycle_ready(ws, {}).state == "satisfied"
     assert ws.planning["cycle"]["apm_sha1"] == drafted_from
+
+
+@pytest.mark.parametrize("name", ["coverage", "completion"])
+def test_rcm_reads_are_cached_until_a_sidecar_or_workspace_changes(
+    workspace_with_data, name, monkeypatch
+):
+    from app import rcm_execution
+    from app.routes import planning_routes
+
+    ws = workspace_with_data
+    read = getattr(planning_routes, "get_rcm_" + name)
+    original = getattr(rcm_execution, name)
+    calls = []
+
+    def counted(workspace):
+        calls.append(workspace.revision)
+        assert doc_tests._cache.get() is not None
+        return original(workspace)
+
+    monkeypatch.setattr(rcm_execution, name, counted)
+    initial = read(ws.id)
+    assert read(ws.id) == initial
+    assert calls == [ws.revision]
+    (ws.root / "extra.json").write_text("{}")
+    assert read(ws.id) == initial
+    assert len(calls) == 2
+    row = ws.add_rcm({"process": "Sales", "risk": "Missing invoices"})
+    updated = read(ws.id)
+    assert row["id"] in updated.get("coverage", updated)["rows_without_tests"]
+    assert len(calls) == 3
+    assert workspaces.read_revision(ws.id) == ws.revision
+
+
+def test_planning_views_leave_full_projection_intact(workspace_with_data):
+    ws = workspace_with_data
+    ws.add_rcm({"process": "Sales", "risk": "Missing invoices"})
+    client = TestClient(create_app())
+    url = f"/api/workspaces/{ws.id}/planning"
+    full = client.get(url).json()
+    memo = client.get(url + "?view=memo").json()
+    assert memo == {"planning": full["planning"], "rcm": [{"process": "Sales"}]}
+    tests = client.get(url + "?view=tests").json()
+    assert tests == {key: full[key] for key in ("planning", "rcm", "observations", "findings")}
+    matrix = client.get(url + "?view=matrix").json()
+    assert "findings" not in matrix
+    assert matrix["rcm"] == full["rcm"]
+    assert client.get(url).json() == full
