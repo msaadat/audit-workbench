@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import Button from 'primevue/button'
+import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 
 import { ApiError, api } from '../../api'
@@ -11,20 +12,29 @@ import { plural } from '../../format'
 import UiEmptyState from '../ui/UiEmptyState.vue'
 import UiLoading from '../ui/UiLoading.vue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
-import { ACT_BUTTON, GROUP_TITLE, narrowed, pageFor, preparedWords, standing } from './reviewQueue'
-import type { QueueItem, ReviewQueue } from './reviewQueue'
+import {
+  GROUP_TITLE,
+  GROUP_UNIT,
+  blockedItems,
+  groupActionLabel,
+  groupBlockedNote,
+  groupPageFor,
+  groupStanding,
+  groupSummary,
+  narrowed,
+  signableItems,
+} from './reviewQueue'
+import type { BatchSignOffResult, QueueGroup, ReviewQueue } from './reviewQueue'
 
 /**
- * Everything a person still owes a sign-off, in one list.
+ * Consolidated review queue: one row per pending act.
  *
- * Six acts carry a person's sign-off — a finding confirmed for reporting, a
- * matrix reviewed as a whole, cycle rules approved, a document's reading
- * reviewed (optional, so never listed here), a file signed off, a skill
- * accepted — and each stays its own act, on its own
- * page. This page collects what is owed across them: what was never signed,
- * and, first in each act, what moved after it was. Every item opens on its
- * page, and can be signed from here as it reads now; nothing is signed in
- * bulk, because reading it is the act.
+ * Six acts carry a person's sign-off — findings confirmed for reporting,
+ * matrices reviewed as a whole, cycle rules approved, document readings
+ * reviewed (optional, so never listed here), files signed off, and skills
+ * accepted. Each act is presented as a single consolidated row linking to its
+ * surface (e.g. Findings, Files, Matrices) alongside an inline action to
+ * approve/sign off every ready item in the group directly from here.
  */
 
 const props = defineProps<{ workspace: WorkspaceSummary }>()
@@ -32,10 +42,11 @@ const emit = defineEmits<{ changed: [] }>()
 const route = useRoute()
 const nav = useWorkspaceNav()
 const toast = useToast()
+const confirm = useConfirm()
 
 const queue = ref<ReviewQueue | null>(null)
 const loading = ref(false)
-/** The ref being signed, so only its row waits. */
+/** The group kind currently being signed off, so only its row shows progress. */
 const signing = ref('')
 
 const base = computed(() => `/api/workspaces/${props.workspace.id}/sign-off`)
@@ -46,6 +57,9 @@ async function load() {
   loading.value = true
   try {
     queue.value = await api.get<ReviewQueue>(`${base.value}/queue`)
+    if (kind.value && queue.value.groups.length && !narrowed(queue.value, kind.value).length) {
+      void nav.replace('review', {})
+    }
   } catch (error) {
     toast.add({ severity: 'error', summary: 'The review queue could not be read', detail: message(error), life: 6000 })
   } finally {
@@ -60,13 +74,14 @@ function message(error: unknown): string {
   return error instanceof ApiError ? error.message : String(error)
 }
 
-function show(value: string) {
-  void nav.replace('review', value ? { kind: value } : {})
+function clearFilter() {
+  void nav.replace('review', {})
 }
 
-/** Sign one item as the person read it: refused if it moved since. */
-async function sign(item: QueueItem) {
-  signing.value = item.ref
+async function signSingle(group: QueueGroup) {
+  const item = signableItems(group)[0]
+  if (!item) return
+  signing.value = group.kind
   try {
     await api.post(base.value, { ref: item.ref, sha1: item.sha1 ?? undefined })
     emit('changed')
@@ -83,6 +98,70 @@ async function sign(item: QueueItem) {
     await load()
   }
 }
+
+async function executeBatch(group: QueueGroup) {
+  const targets = signableItems(group)
+  if (!targets.length) return
+  const [one, many] = GROUP_UNIT[group.kind]
+  signing.value = group.kind
+  try {
+    const result = await api.post<BatchSignOffResult>(`${base.value}/batch`, {
+      items: targets.map(item => ({ ref: item.ref, sha1: item.sha1 ?? undefined })),
+    })
+    if (result.signed_count > 0) {
+      emit('changed')
+      toast.add({
+        severity: 'success',
+        summary: `${plural(result.signed_count, one, many)} approved`,
+        life: 3000,
+      })
+    }
+    if (result.skipped_count > 0) {
+      const reasons = result.skipped.map(entry => entry.reason).slice(0, 3).join(' · ')
+      toast.add({
+        severity: 'warn',
+        summary: `${plural(result.skipped_count, one, many)} could not be approved`,
+        detail: reasons,
+        life: 7000,
+      })
+    }
+  } catch (error) {
+    toast.add({
+      severity: 'error',
+      summary: `${GROUP_TITLE[group.kind]} could not be approved`,
+      detail: message(error),
+      life: 6000,
+    })
+  } finally {
+    signing.value = ''
+    await load()
+  }
+}
+
+/** Approve every ready item in a consolidated group. */
+function approveGroup(group: QueueGroup) {
+  const targets = signableItems(group)
+  if (!targets.length) return
+  if (group.items.length === 1 && targets.length === 1) {
+    void signSingle(group)
+    return
+  }
+  const [one, many] = GROUP_UNIT[group.kind]
+  const blocked = blockedItems(group).length
+  const skipNote = blocked
+    ? ` ${plural(blocked, one, many)} missing required support will be skipped.`
+    : ''
+  confirm.require({
+    header: `Approve all ${GROUP_TITLE[group.kind].toLowerCase()}`,
+    message: `Approve ${plural(targets.length, one, many)} now?${skipNote}`,
+    icon: 'aw-icon aw-icon-square-check',
+    acceptProps: { label: groupActionLabel(group) },
+    rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
+    accept: () => {
+      void executeBatch(group)
+    },
+  })
+}
 </script>
 
 <template>
@@ -94,6 +173,14 @@ async function sign(item: QueueItem) {
       </span>
       <span class="grow" />
       <Button
+        v-if="kind && queue && queue.groups.length"
+        label="Show all"
+        size="small"
+        text
+        severity="secondary"
+        @click="clearFilter"
+      />
+      <Button
         icon="aw-icon aw-icon-refresh-cw"
         size="small"
         outlined
@@ -104,22 +191,6 @@ async function sign(item: QueueItem) {
       />
     </header>
 
-    <nav v-if="queue && queue.groups.length > 1" class="acts" aria-label="Acts">
-      <button type="button" class="act" :aria-pressed="!kind" @click="show('')">
-        All <span class="aw-type-meta">{{ queue.count }}</span>
-      </button>
-      <button
-        v-for="group in queue.groups"
-        :key="group.kind"
-        type="button"
-        class="act"
-        :aria-pressed="kind === group.kind"
-        @click="show(group.kind)"
-      >
-        {{ GROUP_TITLE[group.kind] }} <span class="aw-type-meta">{{ group.count }}</span>
-      </button>
-    </nav>
-
     <UiLoading v-if="loading && !queue" label="Loading reviews…" />
     <UiEmptyState
       v-else-if="queue && !groups.length"
@@ -128,66 +199,102 @@ async function sign(item: QueueItem) {
       description="All sign-offs are current."
     />
 
-    <section v-for="group in groups" :key="group.kind" class="group">
-      <h2 class="aw-type-section">{{ GROUP_TITLE[group.kind] }} <span class="aw-type-meta">{{ group.count }}</span></h2>
-      <ul class="items">
-        <li v-for="item in group.items" :key="item.ref" class="item" :data-state="item.state">
-          <UiStateIcon :state="standing(item).state" :label="standing(item).label" />
-          <div class="item__copy">
-            <RouterLink :to="nav.to(pageFor(item).destination, pageFor(item).state)" class="item__title">
-              {{ item.title }}
-            </RouterLink>
-            <span
-              v-if="item.state === 'changed_since' || (item.kind === 'rcm_matrix' && item.detail?.rows) || preparedWords(item)"
-              class="aw-type-meta"
-            >
-              {{ [
-                item.state === 'changed_since' ? standing(item).label : '',
-                item.kind === 'rcm_matrix' && item.detail?.rows ? plural(item.detail.rows, 'row') : '',
-                preparedWords(item),
-              ].filter(Boolean).join(' · ') }}
-            </span>
-            <span v-if="item.blocked?.length" class="blocked">
-              Blocked: {{ item.blocked.join(' · ') }}
-            </span>
-          </div>
+    <ul v-else-if="groups.length" class="items">
+      <li
+        v-for="group in groups"
+        :key="group.kind"
+        class="item"
+        :data-kind="group.kind"
+        :data-state="groupStanding(group).state"
+      >
+        <UiStateIcon :state="groupStanding(group).state" :label="groupStanding(group).label" />
+        <div class="item__copy">
+          <RouterLink
+            :to="nav.to(groupPageFor(group).destination, groupPageFor(group).state)"
+            class="item__title"
+          >
+            <span>{{ GROUP_TITLE[group.kind] }}</span>
+            <span class="count-pill">{{ group.count }}</span>
+            <i class="aw-icon aw-icon-arrow-right item__go" aria-hidden="true" />
+          </RouterLink>
+          <span v-if="groupSummary(group)" class="aw-type-meta">
+            {{ groupSummary(group) }}
+          </span>
+          <span v-if="groupBlockedNote(group)" class="blocked">
+            {{ groupBlockedNote(group) }}
+          </span>
+        </div>
+        <div class="item__actions">
           <Button
-            v-if="!item.blocked?.length"
-            :label="ACT_BUTTON[item.kind]"
+            v-if="signableItems(group).length"
+            :label="groupActionLabel(group)"
             size="small"
             outlined
             severity="secondary"
-            :loading="signing === item.ref"
+            :loading="signing === group.kind"
             :disabled="Boolean(signing)"
-            @click="sign(item)"
+            @click="approveGroup(group)"
           />
-        </li>
-      </ul>
-    </section>
+        </div>
+      </li>
+    </ul>
   </section>
 </template>
 
 <style scoped>
 .review { display: flex; flex-direction: column; gap: var(--aw-section-gap, 1rem); }
 .grow { flex: 1; }
-.acts { display: flex; flex-wrap: wrap; gap: .375rem; }
-.act {
-  display: inline-flex; align-items: baseline; gap: .375rem;
-  padding: .25rem .625rem;
-  border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control);
-  background: var(--aw-panel); color: var(--aw-ink);
-  font: inherit; font-size: var(--aw-text-sm); cursor: pointer;
+.items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--aw-border);
 }
-.act[aria-pressed='true'] { border-color: var(--aw-accent); background: var(--aw-accent-soft); }
-.group { display: flex; flex-direction: column; gap: .375rem; }
-.group h2 { margin: 0; display: flex; align-items: baseline; gap: .5rem; }
-.items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
 .item {
-  display: flex; align-items: center; gap: .75rem;
-  padding: .5rem 0; border-bottom: 1px solid var(--aw-border);
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .75rem .25rem;
+  border-bottom: 1px solid var(--aw-border);
 }
-.item__copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .125rem; }
-.item__title { color: var(--aw-ink); text-decoration: none; }
-.item__title:hover { text-decoration: underline; }
+.item__copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .2rem; }
+.item__title {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  width: fit-content;
+  color: var(--aw-ink-strong, var(--aw-ink));
+  font-weight: 600;
+  text-decoration: none;
+}
+.item__title:hover { color: var(--aw-teal, var(--aw-accent)); }
+.item__title:hover .item__go { color: var(--aw-teal, var(--aw-accent)); transform: translateX(2px); }
+.item__go {
+  font-size: var(--aw-text-xs);
+  color: var(--aw-muted);
+  transition: color .12s, transform .12s;
+}
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  padding: .05rem .45rem;
+  border-radius: var(--aw-radius-pill, 999px);
+  background: var(--aw-raised);
+  border: 1px solid var(--aw-border);
+  color: var(--aw-ink-soft, var(--aw-muted));
+  font-size: var(--aw-text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.item__actions {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex-shrink: 0;
+}
 .blocked { color: var(--aw-warn); font-size: var(--aw-text-sm); max-width: var(--aw-measure); }
 </style>

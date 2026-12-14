@@ -132,3 +132,71 @@ def test_the_queue_signs_nothing_itself(workspace_with_data):
     _queue(ws)
     _queue(ws)
     assert sign_off.of(ws.reload(), f"rcm:{row['id']}")["state"] == "open"
+
+
+def test_batch_sign_off_approves_all_eligible_findings_and_skips_blocked_or_stale(workspace_with_data):
+    from test_report import complete_finding_payload, linked_workspace
+
+    ws, rcm, procedure, execution, _analysis, anchor = linked_workspace(workspace_with_data)
+    payload = complete_finding_payload(rcm, procedure, execution, anchor)
+    first = findings.add(ws, {**payload, "title": "First finding", "auditor_confirmed": False})
+    second = findings.add(ws, {**payload, "title": "Second finding", "auditor_confirmed": False})
+    blocked = findings.add(ws, {"title": "Unsupported finding"})
+    ws = ws.reload()
+
+    queue = _queue(ws)
+    finding_items = {item["id"]: item for item in _group(queue, "finding")["items"]}
+    assert set(finding_items) == {first["id"], second["id"], blocked["id"]}
+
+    client = TestClient(create_app())
+    response = client.post(
+        f"/api/workspaces/{ws.id}/sign-off/batch",
+        json={
+            "items": [
+                {"ref": finding_items[first["id"]]["ref"], "sha1": finding_items[first["id"]]["sha1"]},
+                {"ref": finding_items[second["id"]]["ref"], "sha1": "0" * 40},
+                {"ref": finding_items[blocked["id"]]["ref"], "sha1": finding_items[blocked["id"]]["sha1"]},
+            ]
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["signed_count"] == 1
+    assert body["signed"][0]["ref"] == f"finding:{first['id']}"
+    assert body["skipped_count"] == 2
+    by_ref = {entry["ref"]: entry for entry in body["skipped"]}
+    assert by_ref[f"finding:{second['id']}"]["conflict"] is True
+    assert by_ref[f"finding:{blocked['id']}"]["conflict"] is False
+
+    # Now approve the second finding with its real hash.
+    second_resp = client.post(
+        f"/api/workspaces/{ws.id}/sign-off/batch",
+        json={"items": [{"ref": finding_items[second["id"]]["ref"], "sha1": finding_items[second["id"]]["sha1"]}]},
+    )
+    assert second_resp.status_code == 200
+    assert second_resp.json()["signed_count"] == 1
+    remaining = {item["id"] for item in _group(_queue(ws.reload()), "finding")["items"]}
+    assert remaining == {blocked["id"]}
+
+
+def test_batch_sign_off_works_across_files_and_skills(workspace_with_data):
+    ws = workspace_with_data
+    first_note = free_files.add(ws, free_files.build(title="Notes 1", content="# One\n", content_type="markdown"))
+    second_note = free_files.add(ws, free_files.build(title="Notes 2", content="# Two\n", content_type="markdown"))
+    ws = ws.reload()
+
+    file_group = _group(_queue(ws), "file")
+    assert file_group["count"] == 2
+
+    client = TestClient(create_app())
+    response = client.post(
+        f"/api/workspaces/{ws.id}/sign-off/batch",
+        json={"items": [{"ref": item["ref"], "sha1": item["sha1"]} for item in file_group["items"]]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["signed_count"] == 2
+    assert body["skipped_count"] == 0
+    assert _group(_queue(ws.reload()), "file") is None
+    assert sign_off.of(ws.reload(), f"file:{first_note['id']}")["state"] == "signed"
+    assert sign_off.of(ws.reload(), f"file:{second_note['id']}")["state"] == "signed"

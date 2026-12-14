@@ -661,6 +661,43 @@ def sign(workspace: Workspace, ref: str, *, sha1: str | None = None) -> dict:
     return of(workspace.reload(), ref)
 
 
+def sign_many(workspace: Workspace, items: list[Mapping[str, object]]) -> dict:
+    """Sign off a batch of records, each through its own kind's act.
+
+    Records are processed in order against the latest workspace state so one
+    conflicting or blocked item never prevents the rest from succeeding. Every
+    validation, support check, and ``sha1`` conflict guard from :func:`sign`
+    still applies to each item.
+    """
+
+    signed: list[dict] = []
+    skipped: list[dict] = []
+    current_ws = workspace
+    with doc_tests.request_cache_scope():
+        for entry in items:
+            if not isinstance(entry, Mapping):
+                raise WorkspaceError("Each item in a sign-off batch must be an object with ref.")
+            ref = str(entry.get("ref") or "").strip()
+            if not ref:
+                raise WorkspaceError("Name what is signed off, as ref.")
+            sha1 = str(entry.get("sha1") or "") or None
+            try:
+                result = sign(current_ws, ref, sha1=sha1)
+            except SignOffConflict as exc:
+                skipped.append({"ref": ref, "reason": str(exc), "conflict": True})
+            except WorkspaceError as exc:
+                skipped.append({"ref": ref, "reason": str(exc), "conflict": False})
+            else:
+                signed.append(result)
+                current_ws = current_ws.reload()
+    return {
+        "signed": signed,
+        "signed_count": len(signed),
+        "skipped": skipped,
+        "skipped_count": len(skipped),
+    }
+
+
 def withdraw(workspace: Workspace, ref: str) -> dict:
     """A person withdraws a sign-off; the record is open again."""
 
@@ -708,6 +745,7 @@ __all__ = [
     "rcm_matrix_sha1",
     "rcm_row_sha1",
     "sign",
+    "sign_many",
     "signable",
     "withdraw",
 ]

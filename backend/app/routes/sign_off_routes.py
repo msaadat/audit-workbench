@@ -49,6 +49,16 @@ def sign(workspace_id: str, payload: dict = Body(default={})):
     )
 
 
+@router.post("/batch")
+def sign_batch(workspace_id: str, payload: dict = Body(default={})):
+    """A person signs off a group of records at once, each via its own act."""
+
+    items = (payload or {}).get("items")
+    if not isinstance(items, list):
+        raise workspaces.WorkspaceError("Provide items as a list of {ref, sha1?} objects.")
+    return sign_off.sign_many(_ws(workspace_id), items)
+
+
 @router.post("/withdraw")
 def withdraw(workspace_id: str, payload: dict = Body(default={})):
     return sign_off.withdraw(_ws(workspace_id), _ref(payload))
