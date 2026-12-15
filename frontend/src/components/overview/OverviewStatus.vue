@@ -179,19 +179,37 @@ const otherRow = computed(() => {
   return row && !row.empty ? row : null
 })
 
-/** Parse `62/62 run` + `145 exceptions` into a crisp hero figure + sub-stat. */
+/** Structured Testing card summary: specified, run | exceptions, waiting, and data/doc pills. */
 const testingStats = computed(() => {
-  const figs = testingRow.value?.figures ?? []
+  const row = testingRow.value
+  if (!row) return null
+  if (row.testing && row.testing.specified > 0) {
+    return {
+      specified: row.testing.specified,
+      run: row.testing.run,
+      exceptions: row.testing.exceptions,
+      waitingEvidence: row.testing.waiting_evidence,
+      concludedUnrun: row.testing.concluded_unrun,
+      dataTests: row.testing.data_tests,
+      docTests: row.testing.doc_tests,
+      hasCounts: true,
+    }
+  }
+  const figs = row.figures ?? []
   if (!figs.length) return null
   const primary = figs[0] ?? ''
   const runMatch = /^(\d+)\/(\d+)\s+run$/.exec(primary)
   const secondary = figs.slice(1).join(' · ')
   const excCount = Number.parseInt(secondary, 10) || 0
   return {
-    headline: runMatch ? `${runMatch[1]}/${runMatch[2]}` : primary,
-    unit: runMatch ? 'tests run' : '',
-    secondary,
-    hasExceptions: excCount > 0,
+    specified: runMatch ? Number.parseInt(runMatch[2], 10) : 0,
+    run: runMatch ? Number.parseInt(runMatch[1], 10) : 0,
+    exceptions: excCount,
+    waitingEvidence: 0,
+    concludedUnrun: 0,
+    dataTests: 0,
+    docTests: 0,
+    hasCounts: false,
   }
 })
 
@@ -468,15 +486,10 @@ function rowText(row: OverviewRow): string {
       </div>
 
       <!-- Card 2: Testing -->
-      <component
-        :is="testingRow?.link && !testingRow?.create ? RouterLink : 'div'"
+      <div
         v-if="testingRow"
         class="card stat-card"
-        :class="{
-          clickable: Boolean(testingRow.link && !testingRow.create),
-          'card--next': testingRow.state === 'next',
-        }"
-        v-bind="testingRow.link && !testingRow.create ? { to: to(testingRow.link) } : {}"
+        :class="{ 'card--next': testingRow.state === 'next' }"
       >
         <div class="card-head">
           <span class="card-eyebrow">
@@ -490,23 +503,60 @@ function rowText(row: OverviewRow): string {
             aria-label="Add to Testing"
             @click="offer(testingRow.create, $event)"
           ><i class="aw-icon aw-icon-plus" aria-hidden="true" /></button>
-          <i v-else-if="testingRow.link" class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
         </div>
         <div v-if="testingStats" class="stat-body">
           <div class="stat-hero">
-            <strong class="aw-figure">{{ testingStats.headline }}</strong>
-            <span v-if="testingStats.unit">{{ testingStats.unit }}</span>
+            <strong class="aw-figure">{{ testingStats.specified }}</strong>
+            <span>{{ testingStats.specified === 1 ? 'test specified' : 'tests specified' }}</span>
           </div>
-          <span
-            v-if="testingStats.secondary"
-            class="stat-badge"
-            :class="{ 'stat-badge--warn': testingStats.hasExceptions }"
-          >{{ testingStats.secondary }}</span>
+          <div class="testing-metrics">
+            <span class="testing-run aw-figure">{{ testingStats.run }} run</span>
+            <span class="testing-sep" aria-hidden="true">|</span>
+            <span
+              class="testing-exc aw-figure"
+              :class="{ 'testing-exc--warn': testingStats.exceptions > 0 }"
+            >{{ testingStats.exceptions }} {{ testingStats.exceptions === 1 ? 'exception' : 'exceptions' }}</span>
+          </div>
+          <RouterLink
+            v-if="testingStats.waitingEvidence > 0"
+            class="stat-badge stat-badge--warn testing-note-link"
+            :to="to({ destination: 'doc-tests' })"
+          >
+            <i class="aw-icon aw-icon-hourglass" aria-hidden="true" />
+            <span>{{ testingStats.waitingEvidence }} waiting for evidence</span>
+          </RouterLink>
+          <RouterLink
+            v-if="testingStats.concludedUnrun > 0"
+            class="stat-badge testing-note-link"
+            :to="to({ destination: 'doc-tests' })"
+          >
+            <span>{{ testingStats.concludedUnrun }} concluded without run</span>
+          </RouterLink>
+          <div class="testing-pills">
+            <RouterLink
+              v-if="!testingStats.hasCounts || testingStats.dataTests > 0"
+              class="testing-pill"
+              :to="to({ destination: 'data-tests' })"
+            >
+              <strong v-if="testingStats.hasCounts" class="aw-figure">{{ testingStats.dataTests }}</strong>
+              <span>{{ testingStats.hasCounts && testingStats.dataTests === 1 ? 'data test' : 'data tests' }}</span>
+              <i class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
+            </RouterLink>
+            <RouterLink
+              v-if="!testingStats.hasCounts || testingStats.docTests > 0"
+              class="testing-pill"
+              :to="to({ destination: 'doc-tests' })"
+            >
+              <strong v-if="testingStats.hasCounts" class="aw-figure">{{ testingStats.docTests }}</strong>
+              <span>{{ testingStats.hasCounts && testingStats.docTests === 1 ? 'doc test' : 'doc tests' }}</span>
+              <i class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
+            </RouterLink>
+          </div>
         </div>
         <p v-else class="stat-empty">
           {{ testingRow.state === 'waiting' ? 'Waiting on criteria' : 'No tests yet' }}
         </p>
-      </component>
+      </div>
 
       <!-- Card 3: Findings & report -->
       <div
@@ -1148,6 +1198,71 @@ function rowText(row: OverviewRow): string {
 .stat-badge--warn {
   background: var(--aw-warn-soft);
   color: var(--aw-warn-ink);
+}
+.testing-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--aw-text-xs);
+  color: var(--aw-ink-soft);
+}
+.testing-run {
+  color: var(--aw-ink-strong);
+  font-weight: 600;
+}
+.testing-sep {
+  color: var(--aw-border-strong);
+}
+.testing-exc {
+  font-weight: 600;
+  color: var(--aw-muted);
+}
+.testing-exc--warn {
+  color: var(--aw-warn-ink);
+}
+.testing-note-link {
+  gap: 0.3rem;
+  text-decoration: none;
+}
+.testing-note-link:hover {
+  filter: brightness(0.96);
+}
+.testing-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.15rem;
+}
+.testing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.22rem 0.55rem;
+  border: 1px solid var(--aw-border-strong);
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-canvas);
+  color: var(--aw-ink);
+  font-size: var(--aw-text-xs);
+  font-weight: 500;
+  text-decoration: none;
+}
+.testing-pill strong {
+  color: var(--aw-ink-strong);
+  font-weight: 600;
+}
+.testing-pill .go {
+  font-size: var(--aw-text-2xs);
+  color: var(--aw-muted);
+}
+.testing-pill:hover {
+  border-color: var(--aw-teal-line);
+  background: var(--aw-teal-soft);
+  color: var(--aw-teal-strong);
+}
+.testing-pill:hover strong,
+.testing-pill:hover .go {
+  color: var(--aw-teal-strong);
 }
 .stat-empty {
   margin: 0.25rem 0 0;

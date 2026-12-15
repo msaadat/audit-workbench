@@ -148,4 +148,57 @@ describe('OverviewStatus active run banner', () => {
     expect(banner.text()).toContain('Needs approval')
     expect(banner.find('.run-banner__open').text()).toContain('Review now')
   })
+
+  it('renders Testing card with specified, run | exceptions, waiting, and data/doc pills', () => {
+    const payload = makePayload()
+    const testingRow = payload.sections[1].rows.find(row => row.id === 'testing')!
+    testingRow.figures = ['48/56 run', '12 exceptions']
+    testingRow.testing = {
+      specified: 56,
+      data_tests: 29,
+      doc_tests: 27,
+      run: 48,
+      exceptions: 12,
+      waiting_evidence: 8,
+      concluded_unrun: 0,
+    }
+    const sections = overviewSections(payload, buildRail(null, 0))
+    const wrapper = mount(OverviewStatus, {
+      props: {
+        workspaceId: 'WS-1',
+        payload,
+        sections,
+        create: null,
+        recentChatTitle: undefined,
+        activeRun: null,
+      },
+      global: {
+        plugins: [PrimeVue],
+        directives: { tooltip: () => {} },
+        stubs: {
+          RouterLink: {
+            props: ['to'],
+            template: '<a :data-to="typeof to === \'string\' ? to : JSON.stringify(to)"><slot /></a>',
+          },
+          Menu: true,
+        },
+      },
+    })
+
+    const card = wrapper.find('.stat-card')
+    expect(card.text()).toContain('56')
+    expect(card.text()).toContain('tests specified')
+    expect(card.text()).toContain('48 run')
+    expect(card.text()).toContain('12 exceptions')
+    expect(card.text()).toContain('8 waiting for evidence')
+
+    const pills = card.findAll('.testing-pill')
+    expect(pills).toHaveLength(2)
+    expect(pills[0].text()).toContain('29')
+    expect(pills[0].text()).toContain('data tests')
+    expect(pills[0].attributes('data-to')).toContain('data-tests')
+    expect(pills[1].text()).toContain('27')
+    expect(pills[1].text()).toContain('doc tests')
+    expect(pills[1].attributes('data-to')).toContain('doc-tests')
+  })
 })

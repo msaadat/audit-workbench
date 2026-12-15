@@ -168,3 +168,60 @@ def test_overview_needs_a_person_groups_pending_items_by_kind():
     ]
     assert needs["items"][1]["id"] == note["id"]
     assert needs["items"][1]["title"] == "Notes"
+
+
+def test_overview_testing_metrics_distinguish_run_waiting_and_concluded_unrun(monkeypatch):
+    from app import doc_tests, documents
+
+    ws = workspaces.create_workspace("Testing Breakdown")
+    row = ws.add_rcm({"process": "Procurement", "risk": "Pricing", "control": "PO approval"})
+    doc = documents.add_document(ws, "po.txt", b"PO 100")
+
+    # 1 executed data test with 2 exceptions
+    dt = data_tests.create_draft(ws, {"title": "PO duplicates", "objective": "Duplicates", "rcm_id": row["id"]})
+    ws = workspaces.load_workspace(ws.id)
+    stored_dt = next(item for item in ws.data_tests if item["id"] == dt["id"])
+    stored_dt["status"] = "completed_with_exception"
+    stored_dt["last_run"] = {"id": "run-1", "exception_count": 2}
+    ws.save()
+
+    # 1 executed Q&A doc test in review_required (inconclusive) -> still counts as run
+    ran_doc = doc_tests.create_test(ws, {
+        "kind": "qa", "title": "Check pricing", "rcm_id": row["id"],
+        "items": [{"label": "Q1", "question": "Supported?", "document_ids": [doc["id"]]}],
+    })
+    loaded_ran = doc_tests.load_test(ws, ran_doc["id"])
+    doc_tests.record_evaluation(ws, loaded_ran, loaded_ran["items"][0], "inconclusive", "Unclear")
+    doc_tests.refresh_test_status(loaded_ran)
+    doc_tests.save_test(ws, loaded_ran)
+
+    # 1 unrun doc test blocked on evidence
+    blocked_doc = doc_tests.create_test(ws, {
+        "kind": "qa", "title": "Waiting doc", "rcm_id": row["id"],
+        "items": [{"label": "Q2", "question": "Missing?", "document_ids": []}],
+    })
+    loaded_blocked = doc_tests.load_test(ws, blocked_doc["id"])
+    loaded_blocked["status"] = "blocked"
+    loaded_blocked["scope_limitations"] = "Missing invoice."
+    doc_tests.save_test(ws, loaded_blocked)
+
+    # 1 unrun doc test concluded by auditor without attaching a document
+    concluded_doc = doc_tests.create_test(ws, {
+        "kind": "qa", "title": "Concluded unrun", "rcm_id": row["id"],
+        "items": [{"label": "Q3", "question": "No doc?", "document_ids": []}],
+    })
+    doc_tests.update_test(ws, concluded_doc["id"], {"control_conclusion": "effective"})
+
+    monkeypatch.setattr(engagement_overview, "_readiness", lambda workspace: {})
+    rows = _rows(engagement_overview.overview(workspaces.load_workspace(ws.id)))
+    metrics = rows["testing"]["testing"]
+
+    assert metrics == {
+        "specified": 4,
+        "data_tests": 1,
+        "doc_tests": 3,
+        "run": 2,
+        "exceptions": 2,
+        "waiting_evidence": 1,
+        "concluded_unrun": 1,
+    }

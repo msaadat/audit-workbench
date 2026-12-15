@@ -173,14 +173,66 @@ def _overview(workspace: Workspace) -> dict:
     # the last roll-up: tests written and run before any roll-up are tests.
     procedures = [procedure for item in items for procedure in item.procedures]
     tests = len(procedures)
-    run = sum(1 for procedure in procedures if procedure.status.startswith("completed"))
-    exceptions = sum(
-        rcm_execution.test_exceptions(procedure.kind, linked.records[procedure.ref])
-        for procedure in procedures
-        if procedure.status.startswith("completed")
-    )
+    open_request_ids = {
+        str(req.get("id") or "")
+        for req in workspace.evidence_requests
+        if req.get("status") == "open"
+    }
+    data_test_count = 0
+    doc_test_count = 0
+    run = 0
+    exceptions = 0
+    waiting_evidence = 0
+    concluded_unrun = 0
+    unsettled = 0
+    for procedure in procedures:
+        record = linked.records[procedure.ref]
+        if procedure.kind == "datatest":
+            data_test_count += 1
+            executed = rcm_execution.data_test_has_durable_result(record)
+        else:
+            doc_test_count += 1
+            executed = rcm_execution.doc_test_has_durable_result(record)
+        if executed:
+            run += 1
+            exceptions += rcm_execution.test_exceptions(procedure.kind, record)
+            continue
+        auditor_concluded = (
+            str(record.get("control_conclusion_source") or "none") == "auditor"
+            and str(record.get("control_conclusion") or "no_conclusion") != "no_conclusion"
+        )
+        has_open_request = procedure.kind == "doctest" and any(
+            str(req_id) in open_request_ids
+            for item_rec in record.get("items") or []
+            for req_id in item_rec.get("evidence_request_ids") or []
+        )
+        is_waiting = procedure.kind == "doctest" and (
+            has_open_request
+            or doc_tests.evidence_blocked(record, open_request_ids=open_request_ids)
+        )
+        if is_waiting:
+            waiting_evidence += 1
+            if not auditor_concluded:
+                unsettled += 1
+        elif auditor_concluded:
+            concluded_unrun += 1
+        else:
+            unsettled += 1
     untested = bool(items) and (
-        any(not item.procedures for item in items) or run < tests
+        any(not item.procedures for item in items) or unsettled > 0
+    )
+    testing_metrics = (
+        {
+            "specified": tests,
+            "data_tests": data_test_count,
+            "doc_tests": doc_test_count,
+            "run": run,
+            "exceptions": exceptions,
+            "waiting_evidence": waiting_evidence,
+            "concluded_unrun": concluded_unrun,
+        }
+        if tests
+        else None
     )
 
     findings = [item for item in workspace.findings if not finding_consolidation.is_absorbed(item)]
@@ -237,8 +289,13 @@ def _overview(workspace: Workspace) -> dict:
             *(matrices or [_row("rcm", "Risk & control matrix", "not_started", [], kind="rcm", empty=True)]),
             *(registers or [_row("registers", "Requirement registers", "not_started", [], kind="register", empty=True)]),
         ]),
-        _row("testing", "Testing", state("testing", testing_state),
-             [f"{run}/{tests} run", _plural(exceptions, "exception")] if tests else []),
+        _row(
+            "testing",
+            "Testing",
+            state("testing", testing_state),
+            [f"{run}/{tests} run", _plural(exceptions, "exception")] if tests else [],
+            **({"testing": testing_metrics} if testing_metrics else {}),
+        ),
         _row("findings", "Findings", state("findings", findings_state),
              [str(len(findings)), f"{confirmed} confirmed", f"{len(findings) - confirmed} draft"] if findings else []),
         _row("report", "Draft report", state("report", "done" if report else "waiting" if not confirmed else "not_started"), []),

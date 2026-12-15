@@ -24,6 +24,16 @@ export type CriteriaBar = Partial<Record<
   number
 >>
 
+export interface OverviewTestingMetrics {
+  specified: number
+  data_tests: number
+  doc_tests: number
+  run: number
+  exceptions: number
+  waiting_evidence: number
+  concluded_unrun: number
+}
+
 export interface OverviewRowPayload {
   id: string
   label: string
@@ -31,6 +41,7 @@ export interface OverviewRowPayload {
   figures: string[]
   kind?: 'rcm' | 'register'
   bar?: CriteriaBar
+  testing?: OverviewTestingMetrics
   empty?: boolean
   children?: OverviewRowPayload[]
 }

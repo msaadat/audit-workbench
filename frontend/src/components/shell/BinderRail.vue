@@ -164,9 +164,22 @@ function toggle(id: string) {
   expanded.value = next
 }
 
-/** Collapsed, the rail keeps the top-level rows as icons. */
+/**
+ * Collapsed, the rail keeps top-level destinations as icons — expanding
+ * grouping headings (Criteria) and split testing registers (Data tests +
+ * Document tests) so every primary workpaper stays reachable without
+ * expanding the sidebar.
+ */
 const iconRows = computed(() => sections.value.flatMap(section =>
-  section.entries.filter(entry => entry.link).map(entry => ({ section: section.id, entry }))))
+  section.entries.flatMap(entry => {
+    if ((entry.group && !entry.link) || (entry.id === 'testing' && entry.children?.length)) {
+      return (entry.children ?? [])
+        .filter(child => child.link)
+        .map(child => ({ section: section.id, entry: child }))
+    }
+    return entry.link ? [{ section: section.id, entry }] : []
+  }),
+))
 </script>
 
 <template>
@@ -228,8 +241,8 @@ const iconRows = computed(() => sections.value.flatMap(section =>
         :key="row.entry.id"
         :to="routeFor(row.entry.link!)"
         class="rail__icon"
-        :class="{ 'rail__icon--active': activePath[0] === row.entry.id }"
-        :aria-current="activePath[0] === row.entry.id ? 'page' : undefined"
+        :class="{ 'rail__icon--active': activePath.includes(row.entry.id) }"
+        :aria-current="activePath.includes(row.entry.id) ? 'page' : undefined"
         :aria-label="row.entry.label"
         :title="row.entry.label"
       ><i :class="row.entry.icon" aria-hidden="true" /></RouterLink>
@@ -267,7 +280,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
   flex-basis: 2.75rem;
   align-items: center;
   gap: 0.25rem;
-  padding-top: 0.375rem;
+  padding: 0.375rem 0 0.5rem;
 }
 
 .rail__head {
@@ -277,6 +290,7 @@ const iconRows = computed(() => sections.value.flatMap(section =>
 }
 .rail__collapse,
 .rail__icon {
+  flex: none;
   display: inline-grid;
   place-items: center;
   width: 2rem;
