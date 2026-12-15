@@ -12,6 +12,7 @@ import InputIcon from 'primevue/inputicon'
 import InputText from 'primevue/inputtext'
 import Popover from 'primevue/popover'
 import Select from 'primevue/select'
+import SplitButton from 'primevue/splitbutton'
 import Textarea from 'primevue/textarea'
 
 import { api, ApiError } from '../api'
@@ -202,6 +203,28 @@ const findingsPending = computed(() => tests.value.filter(test =>
   && test.status === 'completed_with_exception'
   && !coverage.value.spokenFor(test.id)))
 const staleTestIds = computed(() => tests.value.filter(test => test.result_stale).map(test => test.id))
+const concludingBatch = ref(false)
+function hasUnreviewedDoubt(test: DataTest): boolean {
+  const doubted = test.semantic_warnings.length > 0 || test.last_run?.semantic_valid === false
+  return doubted && !test.semantic_review
+}
+const readyToConclude = computed(() => tests.value.filter(test =>
+  test.evaluation.state !== 'not_run'
+  && test.evaluation.state !== 'inconclusive'
+  && test.evaluation.suggested_control_conclusion !== 'no_conclusion'
+  && !hasUnreviewedDoubt(test)
+  && (
+    test.control_conclusion_source !== 'auditor'
+    || test.control_conclusion === 'no_conclusion'
+    || test.control_conclusion_stale
+  )))
+const cleanToConclude = computed(() => readyToConclude.value.filter(test =>
+  test.evaluation.suggested_control_conclusion === 'effective'
+  && test.evaluation.exception_count === 0))
+const agentToConfirm = computed(() => readyToConclude.value.filter(test =>
+  test.control_conclusion_source === 'agent'
+  && test.control_conclusion !== 'no_conclusion'
+  && !test.control_conclusion_stale))
 
 /* ---- What the conclusion bar says ---------------------------------------- */
 
@@ -457,12 +480,52 @@ async function saveConclusion() {
   finally { saving.value = false }
 }
 // One click for the commonest case: the run read it one way and the auditor
-// agrees. It still records an auditor conclusion, because agreeing is a
-// decision somebody made.
+// agrees. Any still-unruled exception groups are accepted as exceptions first
+// so concluding never stalls on clicking each reason group individually.
 async function acceptRunReading() {
   if (!selected.value || !conclusionDraft.value) return
-  conclusionDraft.value.control_conclusion = selected.value.evaluation.suggested_control_conclusion
-  await saveConclusion()
+  const testId = selected.value.id
+  const pendingGroups = unruledGroups.value
+  saving.value = true
+  try {
+    for (const reason of pendingGroups) {
+      await api.post(
+        `/api/workspaces/${props.workspace.id}/data-tests/${testId}/exception-dispositions`,
+        { key: reason.label, state: 'exception', note: '' },
+      )
+    }
+    await api.patch(`/api/workspaces/${props.workspace.id}/data-tests/${testId}`, {
+      conclusion: conclusionDraft.value.conclusion,
+      control_conclusion: selected.value.evaluation.suggested_control_conclusion,
+    })
+    await load()
+    emit('changed')
+    toast.add({ severity: 'success', summary: 'Conclusion saved', life: 1800 })
+  } catch (error) {
+    fail('Could not save the conclusion', error)
+    await load()
+  } finally { saving.value = false }
+}
+async function concludeBatch(mode: 'all_ready' | 'clean_only' | 'confirm_agent' | 'adopt_agent') {
+  concludingBatch.value = true
+  try {
+    const res = await api.post<{ count: number; skipped: number }>(
+      `/api/workspaces/${props.workspace.id}/data-tests/conclude-batch`,
+      { mode },
+    )
+    await load()
+    emit('changed')
+    const verb = mode === 'confirm_agent' ? 'Confirmed' : mode === 'adopt_agent' ? 'Auto-concluded' : 'Concluded'
+    toast.add({
+      severity: res.count ? 'success' : 'info',
+      summary: res.count
+        ? `${verb} ${plural(res.count, 'data test')}`
+        : 'No data tests needed concluding',
+      detail: res.skipped ? `${plural(res.skipped, 'test')} skipped (unrun, semantic warnings, or already concluded).` : undefined,
+      life: 3200,
+    })
+  } catch (error) { fail('Could not conclude data tests', error) }
+  finally { concludingBatch.value = false }
 }
 async function ruleExceptionGroup(
   payload: { key: string; state: string; note: string },
@@ -692,6 +755,26 @@ const detailMenu = computed(() => [
     command: () => deleteTest(),
   },
 ])
+const concludeBatchOptions = computed(() => [
+  {
+    label: `Accept all ${readyToConclude.value.length} suggested conclusions`,
+    icon: 'aw-icon aw-icon-check-check',
+    disabled: !readyToConclude.value.length || concludingBatch.value,
+    command: () => void concludeBatch('all_ready'),
+  },
+  {
+    label: `Confirm ${cleanToConclude.value.length} clean as Effective`,
+    icon: 'aw-icon aw-icon-circle-check',
+    disabled: !cleanToConclude.value.length || concludingBatch.value,
+    command: () => void concludeBatch('clean_only'),
+  },
+  {
+    label: `Confirm ${agentToConfirm.value.length} AI-concluded`,
+    icon: 'aw-icon aw-icon-sparkles',
+    disabled: !agentToConfirm.value.length || concludingBatch.value,
+    command: () => void concludeBatch('confirm_agent'),
+  },
+])
 const menuItems = computed(() => [
   {
     label: `Re-run ${plural(staleTestIds.value.length, 'stale test')}`,
@@ -721,6 +804,18 @@ onUnmounted(() => { loadSeq++ })
       <h1>Data tests</h1>
       <span class="grow" />
       <Button v-if="tests.length" label="New test" icon="aw-icon aw-icon-plus" size="small" outlined severity="secondary" @click="openNewDefinition" />
+      <SplitButton
+        v-if="readyToConclude.length"
+        :label="agentToConfirm.length === readyToConclude.length ? `Confirm ${agentToConfirm.length} AI` : `Conclude ${readyToConclude.length} ready`"
+        icon="aw-icon aw-icon-check"
+        size="small"
+        outlined
+        severity="secondary"
+        :model="concludeBatchOptions"
+        :loading="concludingBatch"
+        :disabled="running || runningAll || concludingBatch"
+        @click="concludeBatch(agentToConfirm.length === readyToConclude.length ? 'confirm_agent' : 'all_ready')"
+      />
       <Button
         v-if="tests.length && (findingsPending.length || unrunTestIds.length)"
         label="Run all"
@@ -878,10 +973,7 @@ onUnmounted(() => { loadSeq++ })
             </p>
           </div>
           <span class="decision-actions">
-            <span v-if="canAccept && unruledGroups.length" class="decision-hint">
-              Rule all reasons first
-            </span>
-            <span v-else-if="canAccept && hasDoubt" class="decision-hint">The run doubts this test</span>
+            <span v-if="canAccept && hasDoubt" class="decision-hint">The run doubts this test</span>
             <Button
               v-if="selected.rcm_id && selected.last_run && (selected.status === 'completed_with_exception' || linkedFindings.length)"
               :label="linkedFindings.length ? 'Regenerate finding' : 'Draft finding'"
@@ -902,7 +994,7 @@ onUnmounted(() => { loadSeq++ })
               @click="changePanel?.toggle($event)"
             />
             <Button
-              v-if="canAccept && hasDoubt && !unruledGroups.length"
+              v-if="canAccept && hasDoubt"
               :label="`Conclude ${conclusionLabel(selected.evaluation.suggested_control_conclusion)} anyway…`"
               size="small"
               outlined
@@ -912,11 +1004,12 @@ onUnmounted(() => { loadSeq++ })
             />
             <Button
               v-else-if="canAccept"
-              :label="`Conclude ${conclusionLabel(selected.evaluation.suggested_control_conclusion)}`"
+              :label="unruledGroups.length
+                ? `Accept exceptions & Conclude ${conclusionLabel(selected.evaluation.suggested_control_conclusion)}`
+                : `Conclude ${conclusionLabel(selected.evaluation.suggested_control_conclusion)}`"
               icon="aw-icon aw-icon-check"
               size="small"
               :loading="saving"
-              :disabled="unruledGroups.length > 0"
               @click="acceptRunReading"
             />
           </span>

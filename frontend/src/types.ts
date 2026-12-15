@@ -1661,6 +1661,7 @@ export interface TestRollup {
   result_summary: string
   conclusion: string
   control_conclusion: ControlConclusion
+  control_conclusion_source?: 'auditor' | 'agent' | 'none'
   conclusion_eligible?: boolean
   assurance_scope?: CycleAssuranceScope | null
   assurance_label?: string | null

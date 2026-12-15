@@ -127,6 +127,9 @@ def adopt_pending_conclusions(
         # rather than what it asked for.
         if item.get("control_conclusion") in rcm_execution.CONCLUDED_CONTROL_CONCLUSIONS:
             concluded.append(data_test_id)
+    concluded.extend(
+        doc_tests.adopt_pending_agent_conclusions(workspace, rcm_ids=rcm_ids)
+    )
     return concluded
 
 
@@ -322,14 +325,18 @@ def run_document_test(
         )
     if test.get("kind") == "cycle_vouch":
         evaluated = cycle_vouching.evaluate_cycle_test(workspace, test)
+        doc_tests.refresh_agent_cycle_conclusion(evaluated)
         if (
             evaluated.get("items") == test.get("items")
             and evaluated.get("status") == test.get("status")
+            and evaluated.get("control_conclusion") == test.get("control_conclusion")
+            and evaluated.get("control_conclusion_source")
+            == test.get("control_conclusion_source")
         ):
             return ExecutionOutcome(reference, "succeeded", executed=False)
-        # The deterministic outcome is complete, but it is not an auditor
-        # decision.  The test remains review_required until every current item
-        # has a current confirmed/exception disposition.
+        # The deterministic outcome is complete, and an AI suggestion is
+        # recorded on the test when all items settled. Auditor item sign-off
+        # remains explicit.
         doc_tests.save_test(workspace, evaluated)
         return ExecutionOutcome(reference, "succeeded")
     for item in test.get("items") or []:
@@ -813,6 +820,7 @@ def execute_cycle_vouch(request: ExecutorRequest, raw_target: object) -> Executo
         evaluated = cycle_vouching.evaluate_cycle_test(
             fresh, test, judgments={target.item_id: judgments}
         )
+        doc_tests.refresh_agent_cycle_conclusion(evaluated)
         doc_tests.save_test(fresh, evaluated)
         stamped = _stamp_item(fresh, target.test_id, target.item_id, request, target.run_id)
         return stamped or next(

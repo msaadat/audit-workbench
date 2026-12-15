@@ -779,3 +779,71 @@ def test_disclosed_override_conclusion_is_auditor_not_stale_until_inputs_drift(
     # Withdrawing sign-off on the item that WAS confirmed when concluded makes it stale.
     doc_tests.update_item(ws, test["id"], item1, {"state": "pending"})
     assert state() == "stale"
+
+
+def test_population_qa_agent_conclusion_uses_record_keys_and_batch_concludes(
+    workspace_with_data,
+):
+    """Population Q&A answers keyed as `doc#0` must produce agent conclusions and batch-conclude cleanly."""
+    ws = workspace_with_data
+    doc1 = documents.add_document(ws, "req1.txt", b"Requisition 1\nApproved.")
+    doc2 = documents.add_document(ws, "req2.txt", b"Requisition 2\nApproved.")
+    test = doc_tests.create_test(ws, {
+        "kind": "qa",
+        "title": "Population Q&A approval check",
+        "items": [{
+            "label": "Check approvals",
+            "question": "Is each requisition approved?",
+            "document_ids": [doc1["id"], doc2["id"]],
+        }],
+    })
+    stored = doc_tests.load_test(ws, test["id"])
+    stored["items"][0]["population"] = {
+        "document_type": "purchase_requisition",
+        "resolved_records": [
+            {"document_id": doc1["id"], "record_index": 0},
+            {"document_id": doc2["id"], "record_index": 0},
+        ],
+        "resolved_document_ids": [doc1["id"], doc2["id"]],
+    }
+    stored["items"][0]["qa_answers"] = {
+        f"{doc1['id']}#0": {
+            "outcome": "accepted",
+            "conclusion": "Approved.",
+            "control_conclusion": "effective",
+        },
+        f"{doc2['id']}#0": {
+            "outcome": "accepted",
+            "conclusion": "Approved.",
+            "control_conclusion": "effective",
+        },
+    }
+    doc_tests.record_evaluation(
+        ws, stored, stored["items"][0], "passed", "Model assessment outcome: accepted."
+    )
+    doc_tests.save_test(ws, stored)
+
+    # Also create an unclear test that batch conclude must skip.
+    unclear = doc_tests.create_test(ws, {
+        "kind": "qa",
+        "title": "Unclear check",
+        "items": [{
+            "label": "Unclear question",
+            "question": "Is cost justified?",
+            "document_ids": [doc1["id"]],
+            "evaluation": {"state": "inconclusive", "note": "Needs manual check."},
+        }],
+    })
+
+    adopted = doc_tests.conclude_batch(ws, mode="adopt_agent")
+    assert test["id"] in adopted["concluded"]
+    reloaded = doc_tests.load_test(ws, test["id"])
+    assert reloaded["control_conclusion"] == "effective"
+    assert reloaded["control_conclusion_source"] == "agent"
+
+    confirmed = doc_tests.conclude_batch(ws, mode="confirm_agent")
+    assert confirmed["concluded"] == [test["id"]]
+    final = doc_tests.load_test(ws, test["id"])
+    assert final["control_conclusion"] == "effective"
+    assert final["control_conclusion_source"] == "auditor"
+    assert doc_tests.load_test(ws, unclear["id"])["control_conclusion"] == "no_conclusion"

@@ -1636,6 +1636,57 @@ def record_semantic_review(
     return item
 
 
+def _apply_auto_disposition(item: dict, *, actor: str = "agent") -> bool:
+    """In-memory helper for adopting a deterministic evaluation verdict."""
+    evaluation = item["evaluation"]
+    if evaluation["state"] in {"not_run", "inconclusive"}:
+        return False
+    suggested = str(evaluation.get("suggested_control_conclusion") or "no_conclusion")
+    if suggested == "no_conclusion":
+        return False
+    changed = False
+    for index, disposition in enumerate(list(item["exception_dispositions"])):
+        if disposition["source"] == "auditor":
+            continue
+        if (
+            disposition.get("state") == "exception"
+            and disposition.get("source") == "agent"
+            and not disposition.get("stale")
+        ):
+            continue
+        item["exception_dispositions"][index] = new_disposition(
+            disposition["key"],
+            "exception",
+            "Recorded by the unattended run; no auditor has reviewed it.",
+            rows=disposition["rows"],
+            records=disposition["records"],
+            actor=actor,
+            source="agent",
+            at=utcnow(),
+            evaluated_input_sha1=evaluation["input_sha1"],
+        )
+        changed = True
+    if item["control_conclusion_source"] != "auditor":
+        if (
+            item.get("control_conclusion") != suggested
+            or item.get("control_conclusion_source") != "agent"
+            or item.get("control_conclusion_input_sha1") != evaluation["input_sha1"]
+        ):
+            item["control_conclusion"] = suggested
+            item["control_conclusion_source"] = "agent"
+            item["control_conclusion_input_sha1"] = evaluation["input_sha1"]
+            changed = True
+    if item["conclusion_source"] != "auditor" and not str(item.get("conclusion") or "").strip():
+        if str(evaluation.get("note") or "").strip():
+            item["conclusion"] = evaluation["note"]
+            item["conclusion_source"] = "agent"
+            changed = True
+    if changed:
+        _normalize_marking(item)
+        item["updated"] = utcnow()
+    return changed
+
+
 def auto_disposition(
     workspace: Workspace, data_test_id: str, *, actor: str = "agent"
 ) -> dict:
@@ -1655,36 +1706,161 @@ def auto_disposition(
     evaluation = item["evaluation"]
     if evaluation["state"] in {"not_run", "inconclusive"}:
         return item
-    for disposition in item["exception_dispositions"]:
-        if disposition["source"] == "auditor":
-            continue
-        item["exception_dispositions"] = [
-            new_disposition(
-                disposition["key"],
-                "exception",
-                "Recorded by the unattended run; no auditor has reviewed it.",
-                rows=disposition["rows"],
-                records=disposition["records"],
-                actor=actor,
-                source="agent",
-                at=utcnow(),
-                evaluated_input_sha1=evaluation["input_sha1"],
-            )
-            if existing is disposition
-            else existing
-            for existing in item["exception_dispositions"]
-        ]
-    if item["control_conclusion_source"] != "auditor":
-        item["control_conclusion"] = evaluation["suggested_control_conclusion"]
-        item["control_conclusion_source"] = "agent"
-        item["control_conclusion_input_sha1"] = evaluation["input_sha1"]
-    if item["conclusion_source"] != "auditor" and not str(item.get("conclusion") or "").strip():
-        item["conclusion"] = evaluation["note"]
-        item["conclusion_source"] = "agent"
+    _apply_auto_disposition(item, actor=actor)
     _normalize_marking(item)
     item["updated"] = utcnow()
     workspace.save()
     return item
+
+
+def conclude_batch(
+    workspace: Workspace,
+    *,
+    mode: str = "all_ready",
+    test_ids: list[str] | None = None,
+    actor: str = "auditor",
+    run_rollup: bool = True,
+) -> dict:
+    """Conclude or confirm multiple executed Data Tests in one save.
+
+    Modes:
+      - ``all_ready``: accept suggested conclusions (and exception rulings) as
+        ``auditor`` on all executed tests without unreviewed semantic warnings.
+      - ``clean_only``: same as ``all_ready``, limited to zero-exception
+        ``effective`` tests.
+      - ``confirm_agent``: promote existing ``agent`` conclusions (without
+        unreviewed semantic warnings) to ``auditor``.
+      - ``adopt_agent``: adopt suggested conclusions as ``agent`` for executed
+        tests that have no conclusion yet (never overriding auditor sign-off).
+    """
+    if mode not in {"all_ready", "clean_only", "confirm_agent", "adopt_agent"}:
+        raise WorkspaceError(f"Unknown batch conclude mode '{mode}'.")
+    requested = {str(value) for value in test_ids} if test_ids is not None else None
+    concluded: list[str] = []
+    skipped = 0
+    for item in workspace.data_tests:
+        test_id = str(item.get("id") or "")
+        if requested is not None and test_id not in requested:
+            continue
+        _normalize_marking(item)
+        evaluation = item.get("evaluation") or {}
+        eval_state = str(evaluation.get("state") or "not_run")
+        suggested = str(evaluation.get("suggested_control_conclusion") or "no_conclusion")
+        if eval_state in {"not_run", "inconclusive"} or suggested == "no_conclusion":
+            skipped += 1
+            continue
+        if mode == "adopt_agent":
+            if (
+                str(item.get("control_conclusion_source") or "none") == "auditor"
+                or (
+                    str(item.get("control_conclusion") or "no_conclusion") != "no_conclusion"
+                    and not item.get("control_conclusion_stale")
+                )
+            ):
+                skipped += 1
+                continue
+            if _apply_auto_disposition(item, actor="agent"):
+                concluded.append(test_id)
+            else:
+                skipped += 1
+            continue
+
+        has_doubt = bool(
+            (
+                item.get("semantic_warnings")
+                or (item.get("last_run") or {}).get("semantic_valid") is False
+            )
+            and not item.get("semantic_review")
+        )
+        if has_doubt:
+            skipped += 1
+            continue
+        current_conclusion = str(item.get("control_conclusion") or "no_conclusion")
+        current_source = str(item.get("control_conclusion_source") or "none")
+        if mode == "confirm_agent":
+            if (
+                current_source != "agent"
+                or current_conclusion == "no_conclusion"
+                or item.get("control_conclusion_stale")
+            ):
+                skipped += 1
+                continue
+            target_conclusion = current_conclusion
+        else:
+            if (
+                current_source == "auditor"
+                and current_conclusion != "no_conclusion"
+                and not item.get("control_conclusion_stale")
+            ):
+                skipped += 1
+                continue
+            if mode == "clean_only" and (
+                suggested != "effective" or int(evaluation.get("exception_count") or 0) > 0
+            ):
+                skipped += 1
+                continue
+            target_conclusion = suggested
+
+        reasons = list(evaluation.get("reasons") or [])
+        by_key = {
+            str(entry.get("key") or ""): entry
+            for entry in item.get("exception_dispositions") or []
+        }
+        updated_dispositions = []
+        seen_keys: set[str] = set()
+        for reason in reasons:
+            key = str(reason.get("label") or "")
+            seen_keys.add(key)
+            existing = by_key.get(key)
+            if (
+                existing
+                and existing.get("source") == "auditor"
+                and existing.get("state") != "pending"
+                and not existing.get("stale")
+            ):
+                updated_dispositions.append(existing)
+            else:
+                state = (
+                    str(existing.get("state"))
+                    if existing and existing.get("state") in {"exception", "false_positive", "explained"}
+                    else "exception"
+                )
+                updated_dispositions.append(
+                    new_disposition(
+                        key,
+                        state,
+                        str((existing or {}).get("note") or ""),
+                        rows=int(reason.get("rows") or 0),
+                        records=int(reason.get("records") or 0),
+                        actor=actor,
+                        source="auditor",
+                        at=utcnow(),
+                        evaluated_input_sha1=evaluation.get("input_sha1"),
+                    )
+                )
+        for key, existing in by_key.items():
+            if key not in seen_keys and existing.get("state") != "pending":
+                updated_dispositions.append(existing)
+        item["exception_dispositions"] = updated_dispositions
+        item["control_conclusion"] = target_conclusion
+        item["control_conclusion_source"] = "auditor"
+        item["control_conclusion_input_sha1"] = evaluation.get("input_sha1")
+        _normalize_marking(item)
+        item["updated"] = utcnow()
+        concluded.append(test_id)
+
+    if concluded:
+        workspace.save()
+        if run_rollup:
+            from . import rcm_execution
+
+            rcm_execution.rollup(workspace)
+    return {
+        "mode": mode,
+        "concluded": concluded,
+        "skipped": skipped,
+        "count": len(concluded),
+    }
 
 
 def commit_result(
@@ -1778,7 +1954,9 @@ def commit_result(
     return committed.value
 
 
-def run(workspace: Workspace, data_test_id: str) -> dict:
+def run(
+    workspace: Workspace, data_test_id: str, *, auto_conclude: bool = False
+) -> dict:
     expected = None
     from .workspace_transactions import parent_hashes
 
@@ -1786,12 +1964,15 @@ def run(workspace: Workspace, data_test_id: str) -> dict:
         f"datatest:{data_test_id}"
     ]
     result = compute(workspace, data_test_id)
-    return commit_result(
+    committed = commit_result(
         workspace,
         data_test_id,
         result,
         expected_definition_sha1=expected,
     )
+    if auto_conclude and committed.get("status") != "review_required":
+        auto_disposition(workspace, data_test_id)
+    return committed
 
 
 def _redundancy_sweep(workspace: Workspace) -> None:
@@ -1813,13 +1994,15 @@ def _redundancy_sweep(workspace: Workspace) -> None:
         pass
 
 
-def _run_all(workspace: Workspace, test_ids: list[str]) -> dict:
+def _run_all(
+    workspace: Workspace, test_ids: list[str], *, auto_conclude: bool = False
+) -> dict:
     """Run a selected set of Data Tests one at a time."""
     completed: list[dict] = []
     failed: list[dict] = []
     for data_test_id in test_ids:
         try:
-            result = run(workspace, data_test_id)
+            result = run(workspace, data_test_id, auto_conclude=auto_conclude)
             completed.append(
                 {
                     "data_test_id": data_test_id,
@@ -1843,7 +2026,12 @@ def _run_all(workspace: Workspace, test_ids: list[str]) -> dict:
     }
 
 
-def run_all(workspace: Workspace, test_ids: list[str] | None = None) -> dict:
+def run_all(
+    workspace: Workspace,
+    test_ids: list[str] | None = None,
+    *,
+    auto_conclude: bool = False,
+) -> dict:
     """Run Data Tests in the workspace, including exploratory tests.
 
     ``test_ids`` restricts the batch to a subset, which is how the status bar
@@ -1856,11 +2044,14 @@ def run_all(workspace: Workspace, test_ids: list[str] | None = None) -> dict:
     if test_ids is not None:
         requested = {str(value) for value in test_ids}
         known = [test_id for test_id in known if test_id in requested]
-    return _run_all(workspace, known)
+    return _run_all(workspace, known, auto_conclude=auto_conclude)
 
 
 def run_all_rcm_linked(
-    workspace: Workspace, test_ids: list[str] | None = None
+    workspace: Workspace,
+    test_ids: list[str] | None = None,
+    *,
+    auto_conclude: bool = False,
 ) -> dict:
     """Run Data Tests linked to an RCM row, one at a time.
 
@@ -1881,7 +2072,7 @@ def run_all_rcm_linked(
     if test_ids is not None:
         requested = {str(value) for value in test_ids}
         linked = [test_id for test_id in linked if test_id in requested]
-    return _run_all(workspace, linked)
+    return _run_all(workspace, linked, auto_conclude=auto_conclude)
 
 
 def load_result(workspace: Workspace, data_test_id: str, run_id: str) -> dict:

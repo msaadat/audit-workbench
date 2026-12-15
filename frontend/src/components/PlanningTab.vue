@@ -11,6 +11,7 @@ import Drawer from 'primevue/drawer'
 import IconField from 'primevue/iconfield'
 import InputIcon from 'primevue/inputicon'
 import InputText from 'primevue/inputtext'
+import SplitButton from 'primevue/splitbutton'
 
 import { api, ApiError } from '../api'
 import { useAgentRun } from '../composables/useAgentRun'
@@ -163,10 +164,15 @@ const aiRcmSummary = computed(() => {
     }
   }
   let testsRun = 0
+  let concludedRows = 0
   let adverse = 0
   let adverseCovered = 0
+  let noControlCount = 0
   for (const row of rows) {
     testsRun += row.execution_rollup.completed ?? 0
+    const cc = String(row.execution_rollup.control_conclusion ?? 'no_conclusion')
+    if (cc && cc !== 'no_conclusion') concludedRows += 1
+    if (cc === 'no_control') noControlCount += 1
     if (owesFinding(row, data.value?.finding_rollups)) {
       adverse += 1
       if (data.value?.finding_rollups.by_rcm[row.id]?.length) adverseCovered += 1
@@ -174,8 +180,42 @@ const aiRcmSummary = computed(() => {
   }
   return {
     total: rows.length, aiCount, policyCited, dataTests, docTests, reviewed,
-    tests: dataTests + docTests, testsRun, adverse, adverseCovered,
+    tests: dataTests + docTests, testsRun, concludedRows, adverse, adverseCovered, noControlCount,
   }
+})
+const concludingTests = ref(false)
+const rcmTestConclusionCounts = computed(() => {
+  const seen = new Set<string>()
+  let unconcludedExecuted = 0
+  let unconcludedWithExceptions = 0
+  let agentConcluded = 0
+  for (const row of matrixRows.value) {
+    for (const item of row.execution_rollup.test_rollups ?? []) {
+      const key = `${item.kind}:${item.test_id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const cc = String(item.control_conclusion ?? 'no_conclusion')
+      const source = String(item.control_conclusion_source ?? 'none')
+      const status = String(item.status ?? '')
+      const isExecuted = status.startsWith('completed')
+        || (
+          item.kind === 'doctest'
+          && status === 'review_required'
+          && (item.tested_items ?? 0) > 0
+          && (item.incomplete_items ?? 0) === 0
+          && (item.needs_review_items ?? 0) === 0
+        )
+      if (cc === 'no_conclusion' && isExecuted) {
+        unconcludedExecuted += 1
+        if ((item.exception_count ?? 0) > 0 || (item.failed_items ?? 0) > 0) {
+          unconcludedWithExceptions += 1
+        }
+      } else if (source === 'agent' && cc !== 'no_conclusion') {
+        agentConcluded += 1
+      }
+    }
+  }
+  return { unconcludedExecuted, unconcludedWithExceptions, agentConcluded }
 })
 const rcmStatusModel = computed(() => rcmStatus(
   matrixRows.value, data.value?.finding_rollups, completion.value,
@@ -495,6 +535,31 @@ async function refreshRollup() {
   }
   catch (error) { fail('Could not refresh the roll-up', error) }
 }
+async function concludeReadyTests(mode: 'adopt_agent' | 'all_ready' | 'clean_only' | 'confirm_agent') {
+  concludingTests.value = true
+  try {
+    const res = await api.post<{ count: number; skipped: number }>(
+      `/api/workspaces/${props.workspace.id}/rcm/conclude-ready`,
+      { mode },
+    )
+    await reload()
+    emit('changed')
+    const verb = mode === 'adopt_agent'
+      ? 'Auto-concluded'
+      : mode === 'confirm_agent'
+        ? 'Confirmed'
+        : 'Concluded'
+    toast.add({
+      severity: res.count ? 'success' : 'info',
+      summary: res.count
+        ? `${verb} ${plural(res.count, 'test')} and updated the RCM`
+        : 'No ready tests needed concluding',
+      detail: res.skipped ? `${plural(res.skipped, 'test')} still need manual review (waiting, unclear, or semantic warnings).` : undefined,
+      life: 3600,
+    })
+  } catch (error) { fail('Could not conclude ready tests', error) }
+  finally { concludingTests.value = false }
+}
 async function generatePlannedTests(rowIds: string[] = rowsWithoutTests.value.map(row => row.id)) {
   if (!rowIds.length) return
   generatingTests.value = true
@@ -656,7 +721,33 @@ const agentBusy = computed(() => isActive.value || !agent.state.status?.configur
 const rcmBusy = computed(() => isActive.value
   || generatingTests.value || generatingFindings.value || generatingPapers.value
   || runningAllDataTests.value || runningAllDocumentTests.value
-  || markingReviewed.value)
+  || markingReviewed.value || concludingTests.value)
+const concludeRcmOptions = computed(() => [
+  {
+    label: 'Auto-conclude executed tests as AI',
+    icon: 'aw-icon aw-icon-sparkles',
+    disabled: concludingTests.value || !rcmTestConclusionCounts.value.unconcludedExecuted,
+    command: () => void concludeReadyTests('adopt_agent'),
+  },
+  {
+    label: 'Conclude all ready tests (as auditor)',
+    icon: 'aw-icon aw-icon-check-check',
+    disabled: concludingTests.value || !(rcmTestConclusionCounts.value.unconcludedExecuted + rcmTestConclusionCounts.value.agentConcluded),
+    command: () => void concludeReadyTests('all_ready'),
+  },
+  {
+    label: 'Confirm clean tests as Effective',
+    icon: 'aw-icon aw-icon-circle-check',
+    disabled: concludingTests.value || !(rcmTestConclusionCounts.value.unconcludedExecuted + rcmTestConclusionCounts.value.agentConcluded),
+    command: () => void concludeReadyTests('clean_only'),
+  },
+  {
+    label: `Confirm ${rcmTestConclusionCounts.value.agentConcluded} AI conclusions`,
+    icon: 'aw-icon aw-icon-user-round-check',
+    disabled: concludingTests.value || !rcmTestConclusionCounts.value.agentConcluded,
+    command: () => void concludeReadyTests('confirm_agent'),
+  },
+])
 /**
  * The rows the file still owes a finding.
  *
@@ -724,6 +815,12 @@ const rcmActions = computed(() => [
     command: () => void generatePlannedTests(),
   },
   { separator: true },
+  {
+    label: 'Auto-conclude executed tests (AI)',
+    icon: 'aw-icon aw-icon-sparkles',
+    disabled: concludingTests.value,
+    command: () => void concludeReadyTests('adopt_agent'),
+  },
   {
     label: 'Refresh roll-up',
     icon: 'aw-icon aw-icon-refresh-cw',
@@ -795,6 +892,20 @@ const rcmActions = computed(() => [
         </li>
       </ol>
       <span class="grow" />
+      <SplitButton
+        v-if="rcmTestConclusionCounts.unconcludedExecuted || rcmTestConclusionCounts.agentConcluded"
+        :label="rcmTestConclusionCounts.unconcludedExecuted
+          ? `Conclude ${rcmTestConclusionCounts.unconcludedExecuted} tests`
+          : `Confirm ${rcmTestConclusionCounts.agentConcluded} AI`"
+        icon="aw-icon aw-icon-check"
+        size="small"
+        outlined
+        severity="secondary"
+        :model="concludeRcmOptions"
+        :loading="concludingTests"
+        :disabled="rcmBusy"
+        @click="concludeReadyTests(rcmTestConclusionCounts.unconcludedExecuted ? 'all_ready' : 'confirm_agent')"
+      />
       <Button
         v-if="!findingsPending.length"
         label="Add risk"
@@ -814,6 +925,39 @@ const rcmActions = computed(() => [
       />
       <UiOverflowMenu :items="rcmActions" tooltip="More RCM actions" />
     </header>
+    <div v-if="rcmTestConclusionCounts.unconcludedWithExceptions > 0" class="rcm-conclude-banner" role="status">
+      <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
+      <span class="rcm-conclude-copy">
+        <b>{{ plural(rcmTestConclusionCounts.unconcludedWithExceptions, 'executed test') }} with exceptions {{ rcmTestConclusionCounts.unconcludedWithExceptions === 1 ? 'is' : 'are' }} not concluded yet.</b>
+        <template v-if="findingsPending.length">
+          “Draft {{ plural(findingsPending.length, 'finding') }}” currently reflects only
+          {{ aiRcmSummary && aiRcmSummary.noControlCount === findingsPending.length
+            ? `${aiRcmSummary.noControlCount} missing-control risks`
+            : 'already-concluded adverse rows' }}.
+          Conclude ready tests first so findings cover every adverse control.
+        </template>
+      </span>
+      <span class="rcm-conclude-actions">
+        <Button
+          label="Auto-conclude as AI"
+          icon="aw-icon aw-icon-sparkles"
+          size="small"
+          outlined
+          severity="secondary"
+          :loading="concludingTests"
+          :disabled="rcmBusy"
+          @click="concludeReadyTests('adopt_agent')"
+        />
+        <Button
+          label="Conclude all ready"
+          icon="aw-icon aw-icon-check"
+          size="small"
+          :loading="concludingTests"
+          :disabled="rcmBusy"
+          @click="concludeReadyTests('all_ready')"
+        />
+      </span>
+    </div>
     <RcmMatrices
       v-if="matrices.length"
       ref="matricesPanel"
@@ -975,6 +1119,16 @@ const rcmActions = computed(() => [
 .step .muted { color:var(--aw-muted); font-size:var(--aw-text-xs) }
 .step-sep { color:var(--aw-border-strong); font-size:var(--aw-text-xs) }
 .planning-tab { display:flex; flex-direction:column; gap: var(--aw-section-gap); min-height:100% }
+.rcm-conclude-banner {
+  display:flex; align-items:center; flex-wrap:wrap; gap:.625rem .75rem;
+  padding:.625rem .875rem; border:1px solid var(--aw-warn-line, var(--aw-border));
+  border-radius:var(--aw-radius-control); background:var(--aw-warn-soft);
+  color:var(--aw-ink); font-size:var(--aw-text-xs); line-height:1.45;
+}
+.rcm-conclude-banner > .aw-icon { color:var(--aw-warn-ink); font-size:var(--aw-text-sm); flex:none }
+.rcm-conclude-copy { flex:1 1 20rem; min-width:0 }
+.rcm-conclude-copy b { color:var(--aw-ink-strong) }
+.rcm-conclude-actions { display:inline-flex; flex-wrap:wrap; gap:.5rem; margin-left:auto }
 .muted { color:var(--aw-muted); font-size:var(--aw-text-sm) }
 .section-toolbar { display:flex; align-items:center; gap:.55rem }
 .section-toolbar>div { display:flex; flex-direction:column }

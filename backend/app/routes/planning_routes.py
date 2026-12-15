@@ -14,6 +14,7 @@ from .. import (
     criteria,
     analysis_memos,
     apm_analytics,
+    data_tests,
     doc_tests,
     findings,
     planning_cycle_graph,
@@ -364,6 +365,24 @@ def get_rcm_coverage(workspace_id: str):
 @router.post("/rcm/rollup")
 def rollup_rcm(workspace_id: str):
     return rcm_execution.rollup(_ws(workspace_id))
+
+
+@router.post("/rcm/conclude-ready")
+def conclude_ready_rcm_tests(workspace_id: str, payload: dict = Body(default={})):
+    """Conclude or adopt AI conclusions on ready Data and Document Tests, then roll up."""
+    ws = _ws(workspace_id)
+    mode = str(payload.get("mode") or "all_ready")
+    data_result = data_tests.conclude_batch(ws, mode=mode, run_rollup=False)
+    doc_result = doc_tests.conclude_batch(ws, mode=mode, run_rollup=False)
+    rolled = rcm_execution.rollup(ws)
+    return {
+        "mode": mode,
+        "data_tests": data_result,
+        "doc_tests": doc_result,
+        "count": int(data_result["count"]) + int(doc_result["count"]),
+        "skipped": int(data_result["skipped"]) + int(doc_result["skipped"]),
+        "rollup": rolled,
+    }
 
 
 @router.get("/rcm/completion")

@@ -217,6 +217,17 @@ def get_population_options(workspace_id: str):
     }
 
 
+@router.post("/doc-tests/conclude-batch")
+async def conclude_doc_tests_batch(workspace_id: str, payload: dict = Body(default={})):
+    """Conclude or confirm multiple decisive Document Tests in one call."""
+    return await asyncio.to_thread(
+        doc_tests.conclude_batch,
+        _ws(workspace_id),
+        mode=str(payload.get("mode") or "all_ready"),
+        test_ids=payload.get("test_ids"),
+    )
+
+
 @router.post("/doc-tests/build/vouching")
 async def build_vouching_test(workspace_id: str, payload: dict = Body(...)):
     return await asyncio.to_thread(doc_tests.build_vouching, _ws(workspace_id), payload)

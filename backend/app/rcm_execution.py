@@ -1085,7 +1085,11 @@ def _rollup_test(workspace: Workspace, criterion: criteria.Item, test: dict) -> 
         "tested_items": int(detailed_rollup.get("tested_items") or 0),
         "failed_items": int(detailed_rollup.get("failed_items") or 0),
         "incomplete_items": int(detailed_rollup.get("incomplete_items") or 0),
-        "needs_review_items": int(detailed_rollup.get("needs_review_items") or 0),
+        "needs_review_items": int(
+            detailed_rollup.get("needs_review_items")
+            or detailed_rollup.get("manual_review")
+            or 0
+        ),
         "confirmed_items": int(detailed_rollup.get("confirmed_items") or detailed_rollup.get("confirmed") or 0),
         "assertion_mismatches": int(detailed_rollup.get("assertion_mismatches") or 0),
         "scope_limitations": item.get("scope_limitations") or "",

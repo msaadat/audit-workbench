@@ -561,22 +561,27 @@ const headline = computed<{ text: string; tone: string }>(() => {
     return { text: 'Not run yet', tone: 'open' }
   }
   const failing = new Set<string>()
+  const unclear = new Set<string>()
   const all = new Set<string>()
   for (const q of answered) {
     if (q.single) {
       all.add(q.item.id)
       if (q.single.outcome === 'exception') failing.add(q.item.id)
+      else if (q.single.outcome === 'needs_manual_check' && q.single.state === 'pending') unclear.add(q.item.id)
       continue
     }
     for (const record of q.records) {
       all.add(record.key)
       if (record.row.outcome === 'exception') failing.add(record.key)
+      else if (record.row.outcome === 'needs_manual_check' && record.row.disposition === 'pending') unclear.add(record.key)
     }
   }
-  const noun = answered[0].records.length ? answered[0].noun : 'questions'
-  return failing.size
-    ? { text: `${failing.size} of ${all.size} ${noun} fail`, tone: 'bad' }
-    : { text: `None of the ${all.size} ${noun} fail`, tone: 'ok' }
+  const noun = answered[0].records.length
+    ? (all.size === 1 ? answered[0].nounOne : answered[0].noun)
+    : (all.size === 1 ? 'question' : 'questions')
+  if (failing.size) return { text: `${failing.size} of ${all.size} ${noun} fail`, tone: 'bad' }
+  if (unclear.size) return { text: `${unclear.size} of ${all.size} ${noun} unclear`, tone: 'warn' }
+  return { text: `None of the ${all.size} ${noun} fail`, tone: 'ok' }
 })
 
 const sourceLine = computed(() => {
@@ -792,7 +797,10 @@ const changePanel = ref<InstanceType<typeof Popover> | null>(null)
 const draftConclusion = ref<ControlConclusion>('no_conclusion')
 const draftScope = ref('')
 function openChange(event: Event) {
-  draftConclusion.value = props.test.control_conclusion ?? 'no_conclusion'
+  const current = props.test.control_conclusion
+  draftConclusion.value = current && current !== 'no_conclusion'
+    ? current
+    : (ruling.value.total > 0 && !allWaiting.value ? suggested.value : 'no_conclusion')
   draftScope.value = props.test.scope_limitation_note ?? ''
   changePanel.value?.toggle(event)
 }
@@ -1385,6 +1393,9 @@ const concludeButtonLabel = computed(() => {
             <i class="aw-icon aw-icon-sparkles ai" aria-hidden="true" /><b>{{ filed.label }}</b> · AI concluded (unreviewed)
           </template>
           <template v-else-if="allWaiting">Not run yet.</template>
+          <template v-else-if="ruling.total && concludeBlocked && !ruling.parked">
+            <b>Needs your ruling</b> · AI could not decide
+          </template>
           <template v-else-if="ruling.total">
             <i v-if="!isCycle" class="aw-icon aw-icon-sparkles ai" aria-hidden="true" /><b :data-tone="suggested">{{ conclusionLabel(suggested) }}</b> · {{ isCycle ? 'suggested' : 'AI suggestion' }}
           </template>

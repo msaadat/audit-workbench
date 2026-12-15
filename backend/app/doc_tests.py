@@ -2290,9 +2290,9 @@ def update_dispositions(workspace: Workspace, entries: list[dict]) -> dict:
 def _refresh_agent_conclusion(test: dict) -> None:
     """Roll worker-authored item conclusions into the completed test result.
 
-    The worker evaluates one item/document pair, while the durable result is a
-    Document Test. This deterministic roll-up needs no extra model turn and
-    never overwrites an explicit auditor conclusion.
+    The worker evaluates one item/document pair (or population record), while
+    the durable result is a Document Test. This deterministic roll-up needs no
+    extra model turn and never overwrites an explicit auditor conclusion.
     """
     # Gated on the run having produced every answer, not on the test being
     # signed off: this rolls up what the worker concluded, which is complete the
@@ -2303,9 +2303,10 @@ def _refresh_agent_conclusion(test: dict) -> None:
     item_conclusions: list[tuple[str, str]] = []
     for item in test.get("items") or []:
         answers = item.get(answer_key) or {}
+        keys = [unit["key"] for unit in document_population.assessment_units(item)]
         conclusions = [
-            str((answers.get(document_id) or {}).get("conclusion") or "").strip()
-            for document_id in item.get("document_ids") or []
+            str((answers.get(key) or {}).get("conclusion") or "").strip()
+            for key in keys
         ]
         conclusions = [conclusion for conclusion in conclusions if conclusion]
         if not conclusions:
@@ -2336,9 +2337,10 @@ def _refresh_agent_control_conclusion(test: dict) -> None:
     conclusions: list[str] = []
     for item in test.get("items") or []:
         answers = item.get(answer_key) or {}
-        for document_id in item.get("document_ids") or []:
+        keys = [unit["key"] for unit in document_population.assessment_units(item)]
+        for key in keys:
             conclusion = str(
-                (answers.get(document_id) or {}).get("control_conclusion")
+                (answers.get(key) or {}).get("control_conclusion")
                 or "no_conclusion"
             )
             if conclusion not in CONTROL_CONCLUSIONS:
@@ -2359,7 +2361,295 @@ def _refresh_agent_control_conclusion(test: dict) -> None:
     else:
         result = "no_conclusion"
     test["control_conclusion"] = result
+    test["control_conclusion_source"] = "agent" if result != "no_conclusion" else "none"
+
+
+def refresh_agent_cycle_conclusion(test: dict) -> bool:
+    """Propose an ``agent`` control conclusion for a fully settled cycle test.
+
+    Only fires when every item has a decisive evaluation (``passed`` or
+    ``failed``) and no auditor conclusion is recorded. Never writes auditor
+    item dispositions, so human review stays explicit.
+    """
+    if (
+        not is_cycle_test(test)
+        or test.get("control_conclusion_source") == "auditor"
+    ):
+        return False
+    items = test.get("items") or []
+    if not items:
+        return False
+    states = [
+        str((item.get("evaluation") or {}).get("state") or "not_run")
+        for item in items
+    ]
+    if any(state not in {"passed", "failed"} for state in states):
+        return False
+    desired = "ineffective" if "failed" in states else "effective"
+    if (
+        test.get("control_conclusion") == desired
+        and test.get("control_conclusion_source") == "agent"
+    ):
+        return False
+    test["control_conclusion"] = desired
     test["control_conclusion_source"] = "agent"
+    return True
+
+
+def adopt_pending_agent_conclusions(
+    workspace: Workspace,
+    *,
+    rcm_ids: set[str] | None = None,
+    test_ids: set[str] | None = None,
+) -> list[str]:
+    """Adopt decisive ``agent`` conclusions on executed Document Tests.
+
+    Rescues executed Population Q&A tests and settled Cycle Vouch tests whose
+    verdicts were computed but left at ``no_conclusion``. Never overwrites an
+    auditor conclusion.
+    """
+    adopted: list[str] = []
+    for path in sorted(tests_dir(workspace).glob("*.json")):
+        test_id = path.stem
+        if test_ids is not None and test_id not in test_ids:
+            continue
+        try:
+            test = load_test(workspace, test_id)
+        except (OSError, json.JSONDecodeError, WorkspaceError):
+            continue
+        if rcm_ids is not None and str(test.get("rcm_id") or "") not in rcm_ids:
+            continue
+        if test.get("control_conclusion_source") == "auditor":
+            continue
+        before = (
+            test.get("control_conclusion"),
+            test.get("control_conclusion_source"),
+        )
+        if is_cycle_test(test):
+            refresh_agent_cycle_conclusion(test)
+        else:
+            _refresh_agent_conclusion(test)
+            _refresh_agent_control_conclusion(test)
+        after = (
+            test.get("control_conclusion"),
+            test.get("control_conclusion_source"),
+        )
+        if after != before and str(after[0] or "no_conclusion") != "no_conclusion":
+            save_test(workspace, test)
+            adopted.append(test_id)
+    return adopted
+
+
+def _decisive_doc_test_plan(
+    test: dict, *, open_request_ids: set[str]
+) -> tuple[str | None, bool]:
+    """Return ``(suggested_conclusion, can_auto_settle)`` for one Document Test.
+
+    Returns ``(None, False)`` when any item or record is waiting for evidence,
+    unrun, unclear (``needs_manual_check`` / ``inconclusive``), incomplete, or
+    parked as ``needs_review`` — those always remain for explicit auditor call.
+    """
+    items = test.get("items") or []
+    if not items:
+        return None, False
+    if is_cycle_test(test):
+        has_exception = False
+        for item in items:
+            eval_state = str((item.get("evaluation") or {}).get("state") or "not_run")
+            if eval_state not in {"passed", "failed"}:
+                return None, False
+            disp_state = str((item.get("disposition") or {}).get("state") or "pending")
+            if disp_state == "exception" or (
+                disp_state == "pending" and eval_state == "failed"
+            ):
+                has_exception = True
+        return ("ineffective" if has_exception else "effective"), True
+
+    if test.get("status") == "blocked":
+        return None, False
+    has_exception = False
+    for item in items:
+        item_req_ids = {str(v) for v in item.get("evidence_request_ids") or []}
+        if item_req_ids & open_request_ids:
+            return None, False
+        if document_population.has_population(item):
+            units = document_population.assessment_units(item)
+            if not units:
+                return None, False
+            answers = item_answers(item)
+            for unit in units:
+                disp = record_disposition_state(item, unit["key"])
+                if disp == "needs_review":
+                    return None, False
+                if disp == "exception":
+                    has_exception = True
+                    continue
+                if disp == "confirmed":
+                    continue
+                outcome = str((answers.get(unit["key"]) or {}).get("outcome") or "")
+                if outcome == "exception":
+                    has_exception = True
+                elif outcome != "accepted":
+                    return None, False
+        else:
+            disp_state = str((item.get("disposition") or {}).get("state") or "pending")
+            if disp_state == "needs_review":
+                return None, False
+            if disp_state == "exception":
+                has_exception = True
+                continue
+            if disp_state == "confirmed":
+                continue
+            eval_state = str((item.get("evaluation") or {}).get("state") or "not_run")
+            if eval_state == "failed":
+                has_exception = True
+            elif eval_state != "passed":
+                return None, False
+    return ("ineffective" if has_exception else "effective"), True
+
+
+def conclude_batch(
+    workspace: Workspace,
+    *,
+    mode: str = "all_ready",
+    test_ids: list[str] | None = None,
+    actor: str = "auditor",
+    run_rollup: bool = True,
+) -> dict:
+    """Conclude or confirm multiple decisive Document Tests in one request.
+
+    Modes:
+      - ``all_ready``: accept agreeing dispositions and conclude as ``auditor``
+        for every test whose items/records all have decisive verdicts (skipping
+        waiting, unrun, unclear, and parked tests).
+      - ``clean_only``: same as ``all_ready``, limited to zero-exception
+        ``effective`` tests.
+      - ``confirm_agent``: promote tests carrying an ``agent`` conclusion to
+        ``auditor`` (recording any pending agreeing item/record dispositions).
+      - ``adopt_agent``: populate ``agent`` conclusions on executed tests that
+        carry decisive verdicts but still have ``no_conclusion``.
+    """
+    if mode not in {"all_ready", "clean_only", "confirm_agent", "adopt_agent"}:
+        raise WorkspaceError(f"Unknown batch conclude mode '{mode}'.")
+    requested = {str(value) for value in test_ids} if test_ids is not None else None
+    if mode == "adopt_agent":
+        adopted = adopt_pending_agent_conclusions(workspace, test_ids=requested)
+        if adopted and run_rollup:
+            from . import rcm_execution
+
+            rcm_execution.rollup(workspace)
+        return {
+            "mode": mode,
+            "concluded": adopted,
+            "skipped": 0,
+            "count": len(adopted),
+        }
+
+    open_request_ids = {
+        str(req.get("id") or "")
+        for req in workspace.evidence_requests
+        if req.get("status") == "open"
+    }
+    concluded: list[str] = []
+    skipped = 0
+    for path in sorted(tests_dir(workspace).glob("*.json")):
+        test_id = path.stem
+        if requested is not None and test_id not in requested:
+            continue
+        try:
+            test = load_test(workspace, test_id)
+        except (OSError, json.JSONDecodeError, WorkspaceError):
+            skipped += 1
+            continue
+        rollup = result_rollup(test)
+        current_state = _conclusion_state(test, rollup)
+        if current_state == "auditor":
+            skipped += 1
+            continue
+        if mode == "confirm_agent" and current_state != "agent":
+            skipped += 1
+            continue
+
+        suggested, decisive = _decisive_doc_test_plan(
+            test, open_request_ids=open_request_ids
+        )
+        if not decisive or suggested is None:
+            skipped += 1
+            continue
+        if mode == "clean_only" and suggested != "effective":
+            skipped += 1
+            continue
+        target_conclusion = (
+            str(test.get("control_conclusion") or suggested)
+            if mode == "confirm_agent"
+            and str(test.get("control_conclusion") or "no_conclusion") != "no_conclusion"
+            else suggested
+        )
+
+        if is_cycle_test(test):
+            for item in test.get("items") or []:
+                disp = item.get("disposition") or {}
+                if str(disp.get("state") or "pending") != "pending" and not disp.get("stale"):
+                    continue
+                evaluation = item.get("evaluation") or {}
+                eval_state = str(evaluation.get("state") or "")
+                item["disposition"] = {
+                    "state": "exception" if eval_state == "failed" else "confirmed",
+                    "evaluated_definition_sha1": evaluation.get("definition_sha1"),
+                    "stale": False,
+                }
+                item["runner_note"] = "Auditor sign-off."
+            test["status"] = "completed"
+        else:
+            for item in test.get("items") or []:
+                if document_population.has_population(item):
+                    answers = item_answers(item)
+                    stored = item.setdefault(POPULATION_DISPOSITIONS_KEY, {})
+                    changed_pop = False
+                    for unit in document_population.assessment_units(item):
+                        key = unit["key"]
+                        if record_disposition_state(item, key) != "pending":
+                            continue
+                        outcome = str((answers.get(key) or {}).get("outcome") or "")
+                        stored[key] = {
+                            "state": "exception" if outcome == "exception" else "confirmed",
+                            "note": "",
+                            "actor": actor,
+                            "at": utcnow(),
+                        }
+                        changed_pop = True
+                    if changed_pop or str((item.get("disposition") or {}).get("state") or "pending") == "pending":
+                        _fold_population_disposition(workspace, test, item, actor=actor)
+                else:
+                    disp = item.get("disposition") or {}
+                    if str(disp.get("state") or "pending") != "pending" and not disp.get("stale"):
+                        continue
+                    eval_state = str((item.get("evaluation") or {}).get("state") or "")
+                    record_disposition(
+                        workspace,
+                        test,
+                        item,
+                        "exception" if eval_state == "failed" else "confirmed",
+                        actor=actor,
+                    )
+            refresh_test_status(test)
+
+        test["control_conclusion"] = target_conclusion
+        test["control_conclusion_source"] = "auditor"
+        record_conclusion_override(test)
+        save_test(workspace, test)
+        concluded.append(test_id)
+
+    if concluded and run_rollup:
+        from . import rcm_execution
+
+        rcm_execution.rollup(workspace)
+    return {
+        "mode": mode,
+        "concluded": concluded,
+        "skipped": skipped,
+        "count": len(concluded),
+    }
 
 
 def settle_llm_assessment(

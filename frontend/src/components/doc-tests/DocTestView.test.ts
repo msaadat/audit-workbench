@@ -272,4 +272,39 @@ describe('DocTestView', () => {
     )
     expect(wrapper.emitted('saveConclusion')?.[0]).toEqual([{ control_conclusion: 'effective' }])
   })
+
+  it('pre-selects the suggested conclusion when opening Change and shows unclear headline for inconclusive Q&A', async () => {
+    const test = {
+      id: 'DT-UNCLEAR',
+      title: 'Authorization of vendor bank-detail changes',
+      kind: 'qa',
+      status: 'review_required',
+      control_conclusion: 'no_conclusion',
+      items: [{
+        id: 'ITEM-1',
+        label: 'Inspect documented authorization requirements',
+        question: 'Does the SOP require authorization?',
+        document_ids: ['doc-1'],
+        response: 'The extract does not state this.',
+        evaluation: { state: 'inconclusive' },
+        disposition: { state: 'pending' },
+      }],
+    } as unknown as DocTest
+
+    const wrapper = mountView({ test })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('1 of 1 question unclear')
+    expect(wrapper.text()).toContain('Needs your ruling')
+
+    const changeBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Change')
+    expect(changeBtn).toBeTruthy()
+    await changeBtn!.trigger('click')
+
+    const saveBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Save')
+    expect(saveBtn).toBeTruthy()
+    await saveBtn!.trigger('click')
+
+    expect(wrapper.emitted('saveConclusion')?.[0]).toEqual([{ control_conclusion: 'effective' }])
+  })
 })

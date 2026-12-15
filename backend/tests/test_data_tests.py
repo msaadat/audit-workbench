@@ -1615,3 +1615,44 @@ def test_compact_list_only_omits_repeated_display_steps(workspace_with_data):
     test["steps"][0]["instruction"] = "Review the first two rows"
     ws.save()
     assert list_data_tests(ws.id, compact=True) == list_data_tests(ws.id)
+
+
+def test_run_with_auto_conclude_and_batch_conclude_modes(workspace_with_data):
+    ws = workspace_with_data
+    row = _rcm_row(ws)
+    clean = data_tests.create(ws, {
+        "title": "Clean check",
+        "objective": "No missing amounts",
+        "rcm_id": row["id"],
+        "engine": "polars",
+        "spec": _polars_spec(
+            table_refs=["transactions"],
+            code="result = transactions.filter(pl.col('amount') < 0)",
+        ),
+    })
+    failing = data_tests.create(ws, _analytics_payload(row))
+
+    # Running with auto_conclude=True stamps agent conclusions immediately.
+    data_tests.run(ws, clean["id"], auto_conclude=True)
+    assert clean["control_conclusion"] == "effective"
+    assert clean["control_conclusion_source"] == "agent"
+
+    # Running without auto_conclude leaves failing unconcluded, then adopt_agent picks it up.
+    data_tests.run(ws, failing["id"])
+    assert failing["control_conclusion"] == "no_conclusion"
+    adopted = data_tests.conclude_batch(ws, mode="adopt_agent")
+    assert adopted["concluded"] == [failing["id"]]
+    assert failing["control_conclusion"] == "ineffective"
+    assert failing["control_conclusion_source"] == "agent"
+
+    # clean_only promotes only zero-exception tests to auditor.
+    clean_res = data_tests.conclude_batch(ws, mode="clean_only")
+    assert clean_res["concluded"] == [clean["id"]]
+    assert clean["control_conclusion_source"] == "auditor"
+    assert failing["control_conclusion_source"] == "agent"
+
+    # confirm_agent promotes remaining agent-concluded tests (including exception rulings) to auditor.
+    confirm_res = data_tests.conclude_batch(ws, mode="confirm_agent")
+    assert confirm_res["concluded"] == [failing["id"]]
+    assert failing["control_conclusion_source"] == "auditor"
+    assert all(d["source"] == "auditor" for d in failing["exception_dispositions"])

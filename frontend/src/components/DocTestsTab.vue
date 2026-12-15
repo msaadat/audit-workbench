@@ -219,6 +219,104 @@ const outstandingTestIds = computed(() => {
   }
   return Array.from(ids)
 })
+const concludingBatch = ref(false)
+const batchConcludeCounts = computed(() => {
+  const byTest = new Map<string, DocTestSummaryEntry[]>()
+  for (const entry of summary.value?.entries ?? []) {
+    const list = byTest.get(entry.test_id) ?? []
+    list.push(entry)
+    byTest.set(entry.test_id, list)
+  }
+  let ready = 0
+  let clean = 0
+  let agent = 0
+  for (const group of byTest.values()) {
+    const first = group[0]
+    if (first.conclusion_state === 'auditor') continue
+    let decisive = false
+    let hasException = false
+    if (first.entry_type === 'cycle_test') {
+      const counts = first.evaluation_counts
+      const settled = (counts.passed ?? 0) + (counts.failed ?? 0)
+      decisive = first.item_count > 0
+        && settled === first.item_count
+        && (counts.not_run ?? 0) === 0
+        && (counts.stale ?? 0) === 0
+        && (counts.incomplete ?? 0) === 0
+        && (counts.needs_review ?? 0) === 0
+      hasException = (counts.failed ?? 0) > 0 || (first.disposition_counts.exception ?? 0) > 0
+    } else {
+      decisive = group.every(entry => {
+        if (entry.entry_type !== 'item') return false
+        if (entry.classification === 'awaiting_evidence' || entry.classification === 'not_run') return false
+        const disp = entry.disposition?.state ?? 'pending'
+        if (disp === 'needs_review') return false
+        if (entry.population) {
+          const pop = entry.population
+          const oc = pop.outcome_counts
+          const settledCount = (oc.accepted ?? 0) + (oc.exception ?? 0)
+          return pop.resolved > 0 && settledCount === pop.resolved && (oc.needs_manual_check ?? 0) === 0
+        }
+        const evalState = entry.evaluation?.state ?? 'not_run'
+        return disp === 'confirmed' || disp === 'exception' || evalState === 'passed' || evalState === 'failed'
+      })
+      hasException = group.some(entry =>
+        entry.entry_type === 'item'
+        && (
+          entry.classification === 'exception'
+          || entry.disposition?.state === 'exception'
+          || entry.evaluation?.state === 'failed'
+          || ((entry.population?.outcome_counts.exception ?? 0) > 0)
+        ))
+    }
+    if (decisive) {
+      ready += 1
+      if (!hasException) clean += 1
+      if (first.conclusion_state === 'agent') agent += 1
+    }
+  }
+  return { ready, clean, agent }
+})
+async function concludeDocBatch(mode: 'all_ready' | 'clean_only' | 'confirm_agent' | 'adopt_agent') {
+  concludingBatch.value = true
+  try {
+    const res = await api.post<{ count: number; skipped: number }>(
+      `/api/workspaces/${props.workspace.id}/doc-tests/conclude-batch`,
+      { mode },
+    )
+    await refresh()
+    const verb = mode === 'confirm_agent' ? 'Confirmed' : mode === 'adopt_agent' ? 'Auto-concluded' : 'Concluded'
+    toast.add({
+      severity: res.count ? 'success' : 'info',
+      summary: res.count
+        ? `${verb} ${plural(res.count, 'document test')}`
+        : 'No document tests needed concluding',
+      detail: res.skipped ? `${plural(res.skipped, 'test')} skipped (waiting, unclear, or already concluded).` : undefined,
+      life: 3200,
+    })
+  } catch (error) { fail('Could not conclude document tests', error) }
+  finally { concludingBatch.value = false }
+}
+const concludeBatchOptions = computed(() => [
+  {
+    label: `Conclude all ${batchConcludeCounts.value.ready} decisive tests`,
+    icon: 'aw-icon aw-icon-check-check',
+    disabled: !batchConcludeCounts.value.ready || concludingBatch.value,
+    command: () => void concludeDocBatch('all_ready'),
+  },
+  {
+    label: `Confirm ${batchConcludeCounts.value.clean} clean as Effective`,
+    icon: 'aw-icon aw-icon-circle-check',
+    disabled: !batchConcludeCounts.value.clean || concludingBatch.value,
+    command: () => void concludeDocBatch('clean_only'),
+  },
+  {
+    label: `Confirm ${batchConcludeCounts.value.agent} AI-concluded`,
+    icon: 'aw-icon aw-icon-sparkles',
+    disabled: !batchConcludeCounts.value.agent || concludingBatch.value,
+    command: () => void concludeDocBatch('confirm_agent'),
+  },
+])
 
 function entryId(entry: DocTestSummaryEntry) {
   return entry.entry_type === 'cycle_test' ? entry.test_id : entry.item_id
@@ -875,6 +973,20 @@ function onRulesetApproved(): void {
         severity="secondary"
         :disabled="assistantUnavailable"
         @click="prepareTests"
+      />
+      <SplitButton
+        v-if="batchConcludeCounts.ready > 0"
+        :label="batchConcludeCounts.agent === batchConcludeCounts.ready
+          ? `Confirm ${batchConcludeCounts.agent} AI`
+          : `Conclude ${batchConcludeCounts.ready} ready`"
+        icon="aw-icon aw-icon-check"
+        size="small"
+        outlined
+        severity="secondary"
+        :model="concludeBatchOptions"
+        :loading="concludingBatch"
+        :disabled="concludingBatch || runningAll || runningOutstanding"
+        @click="concludeDocBatch(batchConcludeCounts.agent === batchConcludeCounts.ready ? 'confirm_agent' : 'all_ready')"
       />
       <SplitButton
         v-if="hasTests && findingsPending.size"

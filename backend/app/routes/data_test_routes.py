@@ -56,6 +56,16 @@ def post_data_test_redundancy(workspace_id: str):
     return data_test_redundancy.annotate(_ws(workspace_id), persist=True)
 
 
+@router.post("/data-tests/conclude-batch")
+def conclude_data_tests_batch(workspace_id: str, payload: dict = Body(default={})):
+    """Conclude or confirm multiple executed Data Tests in one call."""
+    return data_tests.conclude_batch(
+        _ws(workspace_id),
+        mode=str(payload.get("mode") or "all_ready"),
+        test_ids=payload.get("test_ids"),
+    )
+
+
 @router.get("/data-tests/{data_test_id}")
 def get_data_test(workspace_id: str, data_test_id: str):
     ws = _ws(workspace_id)
@@ -106,13 +116,18 @@ def post_data_test_semantic_review(
 
 @router.post("/data-tests/{data_test_id}/run")
 async def run_data_test(workspace_id: str, data_test_id: str):
-    return await asyncio.to_thread(data_tests.run, _ws(workspace_id), data_test_id)
+    return await asyncio.to_thread(
+        data_tests.run, _ws(workspace_id), data_test_id, auto_conclude=True
+    )
 
 
 @router.post("/data-tests/run-all")
 async def run_all_data_tests(workspace_id: str, payload: dict = Body(default={})):
     return await asyncio.to_thread(
-        data_tests.run_all, _ws(workspace_id), test_ids=payload.get("test_ids")
+        data_tests.run_all,
+        _ws(workspace_id),
+        test_ids=payload.get("test_ids"),
+        auto_conclude=True,
     )
 
 
@@ -127,6 +142,7 @@ async def run_all_rcm_data_tests(workspace_id: str, payload: dict = Body(default
         data_tests.run_all_rcm_linked,
         _ws(workspace_id),
         test_ids=payload.get("test_ids"),
+        auto_conclude=True,
     )
 
 
