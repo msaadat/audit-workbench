@@ -742,3 +742,40 @@ def test_the_auditors_note_and_the_disclosure_come_back_apart(workspace_with_dat
     assert doc_tests.scope_limitation_parts({"scope_limitations": "Just mine."}) == (
         "Just mine.", "",
     )
+
+
+def test_disclosed_override_conclusion_is_auditor_not_stale_until_inputs_drift(
+    workspace_with_data,
+):
+    """An intentional conclusion over unresolved items is not stale on arrival."""
+    ws = workspace_with_data
+    document = documents.add_document(ws, "req.txt", b"Requisition 1\nEstimate 100.")
+    test = doc_tests.create_test(ws, {
+        "kind": "qa",
+        "title": "Requisition cost basis",
+        "items": [
+            {"label": "Requisition 1", "document_ids": [document["id"]], "question": "Supported?"},
+            {"label": "Requisition 2", "document_ids": [], "question": "Supported?"},
+        ],
+    })
+    item1, item2 = test["items"][0]["id"], test["items"][1]["id"]
+    doc_tests.update_item(ws, test["id"], item1, {"state": "confirmed"})
+    doc_tests.update_item(ws, test["id"], item2, {"state": "needs_review"})
+    doc_tests.update_test(ws, test["id"], {"control_conclusion": "effective"})
+
+    def state():
+        return next(
+            entry["conclusion_state"]
+            for entry in doc_tests.summary_payload(ws)["entries"]
+            if entry["test_id"] == test["id"]
+        )
+
+    assert state() == "auditor"
+
+    # Re-saving scope limitations without changing items keeps it auditor, not stale.
+    doc_tests.update_test(ws, test["id"], {"scope_limitations": ""})
+    assert state() == "auditor"
+
+    # Withdrawing sign-off on the item that WAS confirmed when concluded makes it stale.
+    doc_tests.update_item(ws, test["id"], item1, {"state": "pending"})
+    assert state() == "stale"

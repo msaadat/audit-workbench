@@ -12,6 +12,7 @@ import {
   requestGroups,
   requestListText,
   rulingOptions,
+  settledAgreeingRuling,
   testRows,
 } from './docTestReading'
 
@@ -47,6 +48,12 @@ describe('rulings', () => {
     expect(agreeingRuling('accepted')).toBe('confirmed')
     expect(agreeingRuling('exception')).toBe('exception')
     expect(agreeingRuling('needs_manual_check')).toBe('needs_review')
+  })
+
+  it('only treats decisive AI verdicts as settled for bulk acceptance', () => {
+    expect(settledAgreeingRuling('accepted')).toBe('confirmed')
+    expect(settledAgreeingRuling('exception')).toBe('exception')
+    expect(settledAgreeingRuling('needs_manual_check')).toBeNull()
   })
 })
 

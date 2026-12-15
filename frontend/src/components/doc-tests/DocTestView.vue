@@ -29,7 +29,6 @@ import type { ConclusionChanges } from './conclusionDraft'
 import CycleVouchGrid from './CycleVouchGrid.vue'
 import PopulationGrid from './PopulationGrid.vue'
 import {
-  agreeingRuling,
   answerWord,
   coverageSentence,
   documentNoun,
@@ -39,6 +38,7 @@ import {
   plainCitation,
   plainQuestion,
   rulingOptions,
+  settledAgreeingRuling,
 } from './docTestReading'
 
 const props = defineProps<{
@@ -64,6 +64,7 @@ const emit = defineEmits<{
   openDocument: [documentId: string]
   anchor: [ref: EvidenceRef]
   attach: [itemId: string, documentId: string]
+  updateEvidenceRequest: [requestId: string, status: 'received' | 'cancelled']
   /** Open the item detail (advanced matching rules / attributes / cycle assertion detail). */
   openItem: [itemId: string, assertionKey?: string | null]
   openRules: []
@@ -121,11 +122,21 @@ const grids = ref<Record<string, PopulationGridPayload>>({})
 const cycle = ref<CycleVouchGridPayload | null>(null)
 const loading = ref(false)
 
+function itemOpenRequest(item: DocTestItem): EvidenceRequest | null {
+  const itemReqIds = new Set(item.evidence_request_ids ?? [])
+  return props.requests.find(request => request.item_id === item.id)
+    ?? (itemReqIds.size ? props.requests.find(request => itemReqIds.has(request.id)) : undefined)
+    ?? props.requests.find(request => !request.item_id)
+    ?? null
+}
+
 function isWaiting(item: DocTestItem): boolean {
   const ran = (item.evaluation?.state ?? 'not_run') !== 'not_run'
   if (ran) return false
-  return props.test.status === 'blocked' || Boolean(item.evidence_request_ids?.length)
-    || props.requests.some(request => request.item_id === item.id)
+  const ruled = (item.disposition?.state ?? 'pending') !== 'pending'
+  if (ruled) return false
+  if (itemOpenRequest(item)) return true
+  return props.test.status === 'blocked' && props.requests.length === 0
 }
 
 async function load() {
@@ -198,6 +209,7 @@ interface QuestionView {
   raw: string
   waiting: boolean
   request: EvidenceRequest | null
+  disposition: DocTestDispositionState
   records: RecordView[]
   single: { answer: string; outcome: string; quotes: QuoteView[]; state: DocTestDispositionState } | null
   noun: string
@@ -207,6 +219,8 @@ interface QuestionView {
   pass: number
   total: number
   open: number
+  settledOpen: number
+  parked: number
 }
 
 function quotesOf(refs: EvidenceRef[], title: string): QuoteView[] {
@@ -258,6 +272,9 @@ const questions = computed<QuestionView[]>(() => props.test.items.map((item, ind
     : null
   const outcomes = single ? [single.outcome] : records.map(record => record.row.outcome)
   const states = single ? [single.state] : records.map(record => record.row.disposition)
+  const settledOpen = records.filter(
+    record => record.row.disposition === 'pending' && settledAgreeingRuling(record.row.outcome) !== null,
+  ).length
   return {
     item,
     number: index + 1,
@@ -265,8 +282,8 @@ const questions = computed<QuestionView[]>(() => props.test.items.map((item, ind
     question: plainQuestion(grid?.question || item.question || item.instruction || ''),
     raw: [grid?.question || item.question, item.instruction].filter(Boolean).join('\n\n'),
     waiting,
-    request: props.requests.find(request => request.item_id === item.id)
-      ?? props.requests.find(request => !request.item_id) ?? null,
+    request: itemOpenRequest(item),
+    disposition: disposition?.state ?? 'pending',
     records,
     single,
     noun: documentNoun(docType, 2),
@@ -276,6 +293,8 @@ const questions = computed<QuestionView[]>(() => props.test.items.map((item, ind
     pass: outcomes.filter(outcome => outcome === 'accepted').length,
     total: outcomes.length,
     open: states.filter(state => !state || state === 'pending').length,
+    settledOpen,
+    parked: states.filter(state => state === 'needs_review').length,
   }
 }))
 
@@ -314,8 +333,13 @@ function setQuestionMode(itemId: string, mode: 'cards' | 'table') {
 
 function questionResult(q: QuestionView): { main: string; sub: string; tone: string } {
   if (q.waiting) return { main: 'Waiting for evidence', sub: '', tone: 'warn' }
-  if (!q.total) return { main: 'Not run', sub: '', tone: 'open' }
-  const sub = q.open ? `${q.open} to rule` : 'All ruled'
+  if (!q.total) {
+    if (q.disposition === 'confirmed') return { main: 'Confirmed', sub: 'Ruled by auditor', tone: 'ok' }
+    if (q.disposition === 'exception') return { main: 'Exception', sub: 'Ruled by auditor', tone: 'bad' }
+    if (q.disposition === 'needs_review') return { main: 'Needs evidence', sub: 'Unresolved', tone: 'warn' }
+    return { main: 'Not run', sub: '', tone: 'open' }
+  }
+  const sub = q.open ? `${q.open} to rule` : q.parked ? `${q.parked} unresolved` : 'All ruled'
   if (q.fail) return { main: q.total === 1 ? 'Fails' : `${q.fail} of ${q.total} fail`, sub, tone: 'bad' }
   if (q.unclear) return { main: q.total === 1 ? 'Unclear' : `${q.unclear} of ${q.total} unclear`, sub, tone: 'warn' }
   return { main: q.total === 1 ? 'Passes' : `All ${q.total} pass`, sub, tone: 'ok' }
@@ -523,7 +547,19 @@ const headline = computed<{ text: string; tone: string }>(() => {
   }
   if (allWaiting.value) return { text: 'Waiting for evidence', tone: 'warn' }
   const answered = questions.value.filter(q => q.total)
-  if (!answered.length) return { text: 'Not run yet', tone: 'open' }
+  if (!answered.length) {
+    const manual = questions.value.filter(q => !q.waiting && q.disposition !== 'pending')
+    if (manual.length) {
+      const manualExceptions = manual.filter(q => q.disposition === 'exception').length
+      if (manualExceptions) return { text: `${manualExceptions} of ${questions.value.length} ruled exception`, tone: 'bad' }
+      if (manual.some(q => q.disposition === 'needs_review')) return { text: 'Needs evidence', tone: 'warn' }
+      return {
+        text: manual.length === questions.value.length ? 'Confirmed by auditor' : `${manual.length} of ${questions.value.length} confirmed by auditor`,
+        tone: 'ok',
+      }
+    }
+    return { text: 'Not run yet', tone: 'open' }
+  }
   const failing = new Set<string>()
   const all = new Set<string>()
   for (const q of answered) {
@@ -616,8 +652,20 @@ function commitNote(itemId: string, key: string) {
 function agreeWithAll(q: QuestionView) {
   const entries = q.records
     .filter(record => record.row.disposition === 'pending')
-    .map(record => ({ key: record.key, state: agreeingRuling(record.row.outcome) }))
+    .flatMap(record => {
+      const state = settledAgreeingRuling(record.row.outcome)
+      return state ? [{ key: record.key, state }] : []
+    })
   if (entries.length) void ruleRecords(q.item.id, entries)
+}
+
+const MANUAL_RULING_OPTIONS = [
+  { value: 'confirmed' as const, label: 'Confirmed', tone: 'ok' as const },
+  { value: 'exception' as const, label: 'Exception', tone: 'bad' as const },
+  { value: 'needs_review' as const, label: 'Needs evidence', tone: 'warn' as const },
+]
+function ruleManual(q: QuestionView, state: DocTestDispositionState) {
+  void ruleItem(q.item.id, q.disposition === state ? 'pending' : state)
 }
 
 async function ruleItem(itemId: string, state: DocTestDispositionState | 'pending') {
@@ -661,32 +709,72 @@ function ruleDeal(itemId: string, state: 'confirmed' | 'exception') {
 const ruling = computed(() => {
   if (isCycle.value) {
     const tested = deals.value.filter(row => !['not_run', 'stale'].includes(row.evaluation_state))
+    const pendingDeals = tested.filter(row => row.disposition_state === 'pending')
+    const settled = tested.filter(row => row.disposition_state === 'confirmed' || row.disposition_state === 'exception').length
+    const allPendingDecisive = pendingDeals.length > 0
+      && pendingDeals.every(row => row.evaluation_state === 'passed' || row.evaluation_state === 'failed')
+      && tested.length === deals.value.length
     return {
       total: tested.length,
-      ruled: tested.filter(row => row.disposition_state !== 'pending').length,
+      ruled: settled,
+      parked: 0,
+      unruled: pendingDeals.length,
+      canAutoAccept: allPendingDecisive,
       exceptions: tested.filter(row => row.disposition_state === 'exception' || (row.disposition_state === 'pending' && row.evaluation_state === 'failed')).length,
       noun: dealNounOne.value,
     }
   }
   let total = 0
-  let ruled = 0
+  let settled = 0
+  let parked = 0
+  let unruled = 0
   let exceptions = 0
+  let allPendingDecisive = true
+  let hasWaitingOrUnrunPending = false
   for (const q of questions.value) {
     if (q.single) {
       total += 1
-      if (q.single.state !== 'pending') ruled += 1
+      if (q.single.state === 'confirmed' || q.single.state === 'exception') settled += 1
+      else if (q.single.state === 'needs_review') parked += 1
+      else {
+        unruled += 1
+        if (settledAgreeingRuling(q.single.outcome) === null) allPendingDecisive = false
+      }
       if (q.single.state === 'exception' || (q.single.state === 'pending' && q.single.outcome === 'exception')) exceptions += 1
       continue
     }
-    for (const record of q.records) {
+    if (q.records.length) {
+      for (const record of q.records) {
+        total += 1
+        if (record.row.disposition === 'confirmed' || record.row.disposition === 'exception') settled += 1
+        else if (record.row.disposition === 'needs_review') parked += 1
+        else {
+          unruled += 1
+          if (settledAgreeingRuling(record.row.outcome) === null) allPendingDecisive = false
+        }
+        if (record.row.disposition === 'exception' || (record.row.disposition === 'pending' && record.row.outcome === 'exception')) exceptions += 1
+      }
+      continue
+    }
+    if (!q.waiting && !q.item.population && q.disposition !== 'pending') {
       total += 1
-      if (record.row.disposition !== 'pending') ruled += 1
-      if (record.row.disposition === 'exception' || (record.row.disposition === 'pending' && record.row.outcome === 'exception')) exceptions += 1
+      if (q.disposition === 'confirmed' || q.disposition === 'exception') settled += 1
+      else if (q.disposition === 'needs_review') parked += 1
+      if (q.disposition === 'exception') exceptions += 1
+    } else if (q.waiting || !q.item.population) {
+      hasWaitingOrUnrunPending = true
     }
   }
-  return { total, ruled, exceptions, noun: 'answer' }
+  return {
+    total,
+    ruled: settled,
+    parked,
+    unruled,
+    canAutoAccept: unruled > 0 && parked === 0 && allPendingDecisive && !hasWaitingOrUnrunPending,
+    exceptions,
+    noun: 'answer',
+  }
 })
-const unruled = computed(() => ruling.value.total - ruling.value.ruled)
 const suggested = computed<ControlConclusion>(() => (ruling.value.exceptions ? 'ineffective' : 'effective'))
 function conclusionLabel(value: string) {
   return CONTROL_CONCLUSIONS.find(item => item.value === value)?.label ?? value
@@ -715,12 +803,71 @@ function saveChange() {
   if (Object.keys(changes).length) emit('saveConclusion', changes)
   changePanel.value?.hide()
 }
-function conclude() {
+async function conclude() {
+  if (ruling.value.unruled > 0 && ruling.value.canAutoAccept) {
+    saving.value = 'conclude'
+    try {
+      if (isCycle.value) {
+        const pendingDeals = deals.value.filter(
+          row => !['not_run', 'stale'].includes(row.evaluation_state) && row.disposition_state === 'pending',
+        )
+        for (const deal of pendingDeals) {
+          const state = deal.evaluation_state === 'failed' ? 'exception' : 'confirmed'
+          await api.patch(
+            `/api/workspaces/${props.workspaceId}/doc-tests/${props.test.id}/items/${deal.item_id}`,
+            { state },
+          )
+        }
+      } else {
+        for (const q of questions.value) {
+          if (q.single && q.single.state === 'pending') {
+            const state = settledAgreeingRuling(q.single.outcome)
+            if (state) {
+              await api.patch(
+                `/api/workspaces/${props.workspaceId}/doc-tests/${props.test.id}/items/${q.item.id}`,
+                { state },
+              )
+            }
+          } else if (q.records.length) {
+            const entries = q.records
+              .filter(record => record.row.disposition === 'pending')
+              .flatMap(record => {
+                const state = settledAgreeingRuling(record.row.outcome)
+                return state ? [{ key: record.key, state }] : []
+              })
+            if (entries.length) {
+              await api.post(
+                `/api/workspaces/${props.workspaceId}/doc-tests/${props.test.id}/items/${q.item.id}/record-dispositions`,
+                { dispositions: entries },
+              )
+            }
+          }
+        }
+      }
+      emit('saveConclusion', { control_conclusion: suggested.value })
+    } catch (error) {
+      emit('error', 'Could not record rulings before concluding', error)
+      emit('changed')
+    } finally {
+      saving.value = null
+    }
+    return
+  }
   emit('saveConclusion', { control_conclusion: suggested.value })
 }
 const showConclude = computed(() =>
   !allWaiting.value && ruling.value.total > 0
   && !(filed.value?.by === 'you' && filed.value.value === suggested.value))
+const concludeBlocked = computed(() =>
+  ruling.value.parked > 0 || (ruling.value.unruled > 0 && !ruling.value.canAutoAccept))
+const concludeButtonLabel = computed(() => {
+  if (ruling.value.unruled > 0 && ruling.value.canAutoAccept) {
+    return suggested.value === 'effective'
+      ? 'Confirm all & Conclude Effective'
+      : 'Accept verdicts & Conclude Ineffective'
+  }
+  return `Conclude ${conclusionLabel(suggested.value)}`
+})
 </script>
 
 <template>
@@ -895,6 +1042,26 @@ const showConclude = computed(() =>
                   </div>
                   <span class="waiting-actions">
                     <Button label="Attach a document" icon="aw-icon aw-icon-paperclip" size="small" :disabled="busy" @click="startAttach(q.item)" />
+                    <Button
+                      v-if="q.request"
+                      label="Clear request"
+                      icon="aw-icon aw-icon-x"
+                      size="small"
+                      outlined
+                      severity="secondary"
+                      :disabled="busy"
+                      @click="emit('updateEvidenceRequest', q.request.id, 'cancelled')"
+                    />
+                    <Button
+                      v-if="q.request"
+                      label="Mark received"
+                      icon="aw-icon aw-icon-check"
+                      size="small"
+                      outlined
+                      severity="secondary"
+                      :disabled="busy"
+                      @click="emit('updateEvidenceRequest', q.request.id, 'received')"
+                    />
                     <span class="muted">Or <button type="button" class="link" @click="emit('redraft')">let the AI rewrite the test</button> to answer from what the engagement holds.</span>
                   </span>
                   <div v-if="attachingItemId === q.item.id" class="inline-attach">
@@ -1009,12 +1176,18 @@ const showConclude = computed(() =>
                     </div>
                   </div>
 
-                  <div v-if="q.open && questionMode(q.item.id) === 'cards'" class="bulk">
-                    <span class="muted">{{ q.open }} of {{ q.total }} not yet ruled.</span>
-                    <button type="button" class="bulk-btn" :disabled="busy || saving === q.item.id" @click="agreeWithAll(q)">
+                  <div v-if="(q.open || q.parked) && questionMode(q.item.id) === 'cards'" class="bulk">
+                    <span v-if="q.open" class="muted">{{ q.open }} of {{ q.total }} not yet ruled.</span>
+                    <button v-if="q.settledOpen > 0" type="button" class="bulk-btn" :disabled="busy || saving === q.item.id" @click="agreeWithAll(q)">
                       <i class="aw-icon aw-icon-check" aria-hidden="true" />
-                      Agree with the AI on all {{ q.open }}
+                      {{ q.settledOpen === q.open ? `Agree with the AI on all ${q.settledOpen}` : `Agree with the AI on ${q.settledOpen} settled` }}
                     </button>
+                    <span v-if="q.open > q.settledOpen" class="muted">
+                      {{ q.open - q.settledOpen }} unclear — rule Explained or Exception.
+                    </span>
+                    <span v-else-if="q.parked" class="muted">
+                      {{ q.parked }} marked Needs evidence — rule Explained or Exception to settle.
+                    </span>
                   </div>
 
                   <PopulationGrid
@@ -1089,7 +1262,46 @@ const showConclude = computed(() =>
                   </template>
                 </template>
 
-                <span v-if="!q.waiting" class="entry-links">
+                <!-- Unrun / manually ruled without attached document -->
+                <div v-else class="unrun-item">
+                  <div v-if="!q.item.population" class="record-head">
+                    <span class="ruling-pill" :data-state="q.disposition">
+                      {{ q.disposition === 'confirmed' ? 'Confirmed' : q.disposition === 'exception' ? 'Exception' : q.disposition === 'needs_review' ? 'Needs evidence' : 'Not run' }}
+                    </span>
+                    <span class="grow" />
+                    <span class="rulings" role="group" :aria-label="`Your ruling on ${q.name}`">
+                      <button
+                        v-for="option in MANUAL_RULING_OPTIONS"
+                        :key="option.value"
+                        type="button"
+                        :data-tone="option.tone"
+                        :aria-pressed="q.disposition === option.value"
+                        :disabled="busy || saving === q.item.id"
+                        @click="ruleManual(q, option.value)"
+                      >{{ option.label }}</button>
+                    </span>
+                  </div>
+                  <p v-if="q.item.instruction" class="answer-text">{{ humanizeWords(q.item.instruction) }}</p>
+                  <p v-else-if="q.item.population" class="muted small">No {{ q.noun }} found to test yet.</p>
+                  <span v-if="!q.item.population" class="unrun-actions">
+                    <Button label="Attach a document" icon="aw-icon aw-icon-paperclip" size="small" outlined severity="secondary" :disabled="busy" @click="startAttach(q.item)" />
+                  </span>
+                  <div v-if="attachingItemId === q.item.id" class="inline-attach">
+                    <Select
+                      v-model="attachDocId"
+                      :options="attachableDocs(q.item)"
+                      optionLabel="label"
+                      optionValue="value"
+                      filter
+                      size="small"
+                      placeholder="Select a document to attach"
+                    />
+                    <Button label="Attach" icon="aw-icon aw-icon-check" size="small" :disabled="!attachDocId || busy" @click="confirmAttach(q.item.id)" />
+                    <Button label="Cancel" size="small" text severity="secondary" @click="attachingItemId = null" />
+                  </div>
+                </div>
+
+                <span class="entry-links">
                   <button v-if="q.raw" type="button" class="link quiet" :aria-expanded="rawShown.has(q.item.id)" @click="toggleRaw(q.item.id)">
                     {{ rawShown.has(q.item.id) ? 'Hide prompt' : 'Show prompt' }}
                   </button>
@@ -1187,7 +1399,14 @@ const showConclude = computed(() =>
         </p>
       </div>
       <span class="decision-actions">
-        <span v-if="showConclude && unruled" class="decision-hint">Rule all {{ ruling.noun }}s first</span>
+        <span v-if="showConclude && concludeBlocked" class="decision-hint">
+          <template v-if="ruling.parked">
+            {{ plural(ruling.parked, ruling.noun) }} marked Needs evidence — rule Explained or Exception, or use Change
+          </template>
+          <template v-else>
+            Rule unclear {{ ruling.noun }}s first
+          </template>
+        </span>
         <template v-if="findings.length">
           <button v-for="finding in findings" :key="finding.id" type="button" class="finding-flag" :title="finding.title" @click="emit('openFinding', finding.id)">
             <i class="aw-icon aw-icon-flag" aria-hidden="true" />Finding<template v-if="finding.severity"> · {{ finding.severity }}</template>
@@ -1204,8 +1423,8 @@ const showConclude = computed(() =>
           @click="emit('generateFinding', findings.length > 0)"
         />
         <Button
-          :label="allWaiting ? 'Scope limitation…' : 'Change'"
-          :icon="allWaiting ? undefined : 'aw-icon aw-icon-chevron-down'"
+          :label="filed || showConclude ? 'Change' : 'Conclude…'"
+          :icon="filed || showConclude ? 'aw-icon aw-icon-chevron-down' : undefined"
           iconPos="right"
           size="small"
           outlined
@@ -1215,10 +1434,11 @@ const showConclude = computed(() =>
         />
         <Button
           v-if="showConclude"
-          :label="`Conclude ${conclusionLabel(suggested)}`"
+          :label="concludeButtonLabel"
           icon="aw-icon aw-icon-check"
           size="small"
-          :disabled="busy || unruled > 0"
+          :loading="saving === 'conclude'"
+          :disabled="busy || saving !== null || concludeBlocked"
           @click="conclude"
         />
       </span>
@@ -1405,9 +1625,13 @@ const showConclude = computed(() =>
 .obtain { display: flex; flex-direction: column; gap: .2rem; margin-left: 1.5rem; }
 .obtain-label { color: var(--aw-warn-ink); font-size: var(--aw-text-xs); font-weight: 600; }
 .obtain p { margin: 0; color: var(--aw-ink); font-size: var(--aw-text-sm); line-height: 1.55; }
-.waiting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-left: 1.5rem; }
+.waiting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-left: 1.5rem; }
 .inline-attach { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-left: 1.5rem; }
 .inline-attach :deep(.p-select) { min-width: 16rem; flex: 1 1 16rem; }
+.unrun-item { display: flex; flex-direction: column; gap: .625rem; padding: .75rem 0; }
+.unrun-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.unrun-item .inline-attach { margin-left: 0; }
+.ruling-pill[data-state='needs_review'] { background: var(--aw-warn-soft); color: var(--aw-warn-ink); }
 
 .compare { display: grid; grid-template-columns: minmax(0, 1fr) 2.25rem minmax(0, 1fr); border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); overflow: hidden; }
 .side { display: flex; flex-direction: column; gap: .15rem; padding: .5rem .75rem; min-width: 0; }

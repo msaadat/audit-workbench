@@ -1719,7 +1719,10 @@ def update_evidence_request(
         )
         if not has_open_request:
             test = load_test(workspace, test_id)
+            if test.get("status") == "blocked":
+                refresh_test_status(test)
             test["scope_limitations"] = ""
+            record_conclusion_override(test)
             write_test(workspace, test)
     workspace.save()
     return request
@@ -2814,17 +2817,24 @@ def execution_issues(test: dict) -> list[str]:
     return issues
 
 
-def evidence_blocked(test: dict) -> bool:
+def evidence_blocked(
+    test: dict, *, open_request_ids: set[str] | None = None
+) -> bool:
     """Whether a valid worklist is intentionally waiting on requested evidence."""
     if test.get("status") not in {"blocked", "review_required"}:
         return False
-    return bool(
-        str(test.get("scope_limitations") or "").strip()
-        or any(
-            item.get("evidence_request_ids")
-            for item in test.get("items") or []
-        )
-    )
+    auditor_note, _disclosure = scope_limitation_parts(test)
+    if auditor_note.strip():
+        return True
+    for item in test.get("items") or []:
+        req_ids = [str(value) for value in item.get("evidence_request_ids") or []]
+        if not req_ids:
+            continue
+        if open_request_ids is None or any(
+            req_id in open_request_ids for req_id in req_ids
+        ):
+            return True
+    return False
 
 
 #: How one assessment's outcome reads in a population count. The worker's
@@ -3311,7 +3321,12 @@ SUMMARY_CLASSES = ("exception", "needs_review", "awaiting_evidence", "confirmed"
 _SUMMARY_RANK = {name: index for index, name in enumerate(SUMMARY_CLASSES)}
 
 
-def _item_classification(test: dict, item: dict) -> str:
+def _item_classification(
+    test: dict,
+    item: dict,
+    *,
+    open_request_ids: set[str] | None = None,
+) -> str:
     """Bucket one worklist item by what the auditor has to do about it."""
     state = item_state_projection(test, item)
     coverage = item.get("evidence_coverage") or {}
@@ -3323,9 +3338,61 @@ def _item_classification(test: dict, item: dict) -> str:
         return "needs_review"
     if state == "confirmed":
         return "confirmed"
-    if item.get("evidence_request_ids") or coverage.get("missing_document_types"):
+    item_request_ids = [
+        str(value) for value in item.get("evidence_request_ids") or []
+    ]
+    has_open_request = (
+        any(req_id in open_request_ids for req_id in item_request_ids)
+        if open_request_ids is not None
+        else bool(item_request_ids)
+    )
+    # Missing document types stay awaiting_evidence unless explicit evidence
+    # requests were raised for this item and all of them have since been
+    # resolved or cancelled by the auditor.
+    has_unrequested_missing = bool(coverage.get("missing_document_types")) and (
+        not item_request_ids or open_request_ids is None
+    )
+    if has_open_request or has_unrequested_missing:
         return "awaiting_evidence"
     return "not_run"
+
+
+def _override_still_valid(test: dict, rollup: dict) -> bool:
+    """Whether an intentional disclosed conclusion still matches current inputs.
+
+    A conclusion saved via ``conclusion_override`` was explicitly made over the
+    unresolved items recorded in that override. It only becomes ``stale`` if
+    evidence, evaluations, or previously-settled sign-offs drift *after* that
+    conclusion was recorded.
+    """
+    override = test.get("conclusion_override")
+    if not isinstance(override, Mapping):
+        return False
+    items = test.get("items") or []
+    if any(bool((item.get("disposition") or {}).get("stale")) for item in items):
+        return False
+    if is_cycle_test(test) and any(
+        str((item.get("evaluation") or {}).get("state") or "") == "stale"
+        for item in items
+    ):
+        return False
+    if override.get("execution_settled") and not execution_settled(test):
+        return False
+    disclosed_ids = {
+        str(entry.get("id") or "")
+        for entry in override.get("unresolved_items") or []
+        if isinstance(entry, Mapping)
+    }
+    current_ids = {
+        str(entry.get("id") or "")
+        for entry in rollup.get("unresolved_items") or []
+        if isinstance(entry, Mapping)
+    }
+    if not current_ids.issubset(disclosed_ids):
+        return False
+    if incomplete_checks(test) > int(override.get("incomplete_check_items") or 0):
+        return False
+    return True
 
 
 def _conclusion_state(test: dict, rollup: dict) -> str:
@@ -3337,21 +3404,20 @@ def _conclusion_state(test: dict, rollup: dict) -> str:
     The control conclusion alone decides whether one was recorded. Written
     reasoning without it is not a conclusion — a run that narrates a result and
     still reaches `no_conclusion` has left the sign-off outstanding, and burying
-    those in a "concluded" bucket is what the filter exists to prevent. A
-    control conclusion can only be saved while the test is eligible for one, so
-    one recorded against a test that is no longer eligible is a conclusion the
-    evidence has since moved out from under.
+    those in a "concluded" bucket is what the filter exists to prevent. An
+    auditor conclusion stands while the test remains eligible, or while its
+    recorded ``conclusion_override`` still describes the current state without
+    subsequent drift; only when evidence or previously-settled sign-offs move
+    underneath it does it become ``stale``.
     """
 
     if str(test.get("control_conclusion") or "no_conclusion") == "no_conclusion":
         return "none"
     if str(test.get("control_conclusion_source") or "none") != "auditor":
         return "agent"
-    # Only the auditor path is guarded by eligibility, so an auditor conclusion
-    # on a test that is no longer eligible is one whose ground moved. An
-    # unattended run writes its own conclusion without that guard, and an
-    # ineligible test is no reason to hide it from the auditor reviewing them.
-    return "auditor" if rollup.get("conclusion_eligible") else "stale"
+    if rollup.get("conclusion_eligible") or _override_still_valid(test, rollup):
+        return "auditor"
+    return "stale"
 
 
 def _cycle_test_classification(test: dict, rollup: dict) -> str:
@@ -3399,6 +3465,11 @@ def summary_payload(workspace: Workspace) -> dict:
 
 def _summary_payload(workspace: Workspace) -> dict:
 
+    open_request_ids = {
+        str(req.get("id") or "")
+        for req in workspace.evidence_requests
+        if req.get("status") == "open"
+    }
     entry_counts = {name: 0 for name in SUMMARY_CLASSES}
     test_counts = {
         "total": 0,
@@ -3482,7 +3553,9 @@ def _summary_payload(workspace: Workspace) -> dict:
 
         test_counts["item_first"] += 1
         for item in test.get("items") or []:
-            classification = _item_classification(test, item)
+            classification = _item_classification(
+                test, item, open_request_ids=open_request_ids
+            )
             entry_counts[classification] += 1
             coverage = item.get("evidence_coverage") or {}
             checks = item.get("checks") or []
@@ -3542,7 +3615,11 @@ def _summary_payload(workspace: Workspace) -> dict:
                 ),
                 "missing_document_types": list(coverage.get("missing_document_types") or []),
                 "image_only": bool(coverage.get("image_only")),
-                "evidence_request_count": len(item.get("evidence_request_ids") or []),
+                "evidence_request_count": sum(
+                    1
+                    for req_id in (item.get("evidence_request_ids") or [])
+                    if str(req_id) in open_request_ids
+                ),
                 "has_conflict": bool(conflicts.get("duplicate_documents")),
                 # One row per item still, which is right — but the row has to
                 # say what the item is *over*. Eighty-four records behind one

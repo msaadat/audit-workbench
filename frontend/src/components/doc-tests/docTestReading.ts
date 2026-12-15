@@ -101,6 +101,20 @@ export function agreeingRuling(outcome: PopulationRowOutcome | string) {
   return 'needs_review' as const
 }
 
+/**
+ * The settled ruling that agrees with a decisive AI call.
+ * `needs_manual_check` ("Unclear") has no settled verdict — bulk-accepting it
+ * as `needs_review` parked the record unresolved and silently forced an
+ * override conclusion.
+ */
+export function settledAgreeingRuling(
+  outcome: PopulationRowOutcome | string,
+): 'confirmed' | 'exception' | null {
+  if (outcome === 'accepted') return 'confirmed'
+  if (outcome === 'exception') return 'exception'
+  return null
+}
+
 /* ---- Cross-document coverage ---------------------------------------------- */
 
 /**

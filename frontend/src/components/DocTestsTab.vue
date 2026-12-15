@@ -995,6 +995,7 @@ function onRulesetApproved(): void {
           @openDocument="openDocument"
           @anchor="showAnchor"
           @attach="attachDocumentToItem"
+          @updateEvidenceRequest="updateEvidenceRequest"
           @openItem="openItem"
           @openRules="rulesetReviewOpen = true"
           @redraft="redraftTest"

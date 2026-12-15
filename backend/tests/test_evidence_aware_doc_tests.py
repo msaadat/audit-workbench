@@ -169,4 +169,45 @@ def test_evidence_request_status_is_auditable():
 
     assert updated["status"] == "received"
     assert updated["auditor_note"] == "Received from Accounts Payable."
-    assert doc_tests.load_test(ws, test["id"])["scope_limitations"] == ""
+    reloaded = doc_tests.load_test(ws, test["id"])
+    assert reloaded["scope_limitations"] == ""
+    assert reloaded["status"] == "in_progress"
+    summary = doc_tests.summary_payload(ws)["entries"]
+    entry = next(item for item in summary if item["test_id"] == test["id"])
+    assert entry["classification"] == "not_run"
+    assert entry["evidence_request_count"] == 0
+
+
+def test_cancelling_evidence_request_unblocks_test_and_keeps_conclusion_disclosure():
+    ws, row = _workspace_with_procurement_population()
+    test = doc_tests.prepare_evidence_aware_vouching(
+        ws,
+        {
+            "title": "Cancel request after concluding",
+            "table": "procurement",
+            "size": 1,
+            "rcm_id": row["id"],
+            "identifier_fields": ["invoice_id"],
+            "required_document_types": ["invoice"],
+        },
+    )
+    request_id = test["evidence_requests"][0]["id"]
+    assert doc_tests.load_test(ws, test["id"])["status"] == "blocked"
+
+    # Auditor concludes over the blocked test, then cancels the request.
+    doc_tests.update_test(ws, test["id"], {"control_conclusion": "effective"})
+    doc_tests.update_evidence_request(
+        ws, request_id, status="cancelled", note="Request no longer required."
+    )
+
+    reloaded = doc_tests.load_test(ws, test["id"])
+    assert reloaded["status"] == "in_progress"
+    assert "[Concluded over unresolved items]" in reloaded["scope_limitations"]
+    entry = next(
+        item
+        for item in doc_tests.summary_payload(ws)["entries"]
+        if item["test_id"] == test["id"]
+    )
+    assert entry["classification"] == "not_run"
+    assert entry["evidence_request_count"] == 0
+    assert entry["conclusion_state"] == "auditor"
