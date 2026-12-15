@@ -44,7 +44,7 @@ const mockState: { run: AgentRun | null } = { run: null }
 
 vi.mock('../../api', () => ({
   api: {
-    get: vi.fn(async () => ({})),
+    get: vi.fn(async () => ({ approvals: [], interactions: [] })),
     post: (...args: unknown[]) => post(...(args as [])),
   },
 }))
@@ -181,18 +181,25 @@ describe('TurnActivity polish', () => {
     expect(wrapper.find('.bar .title').text()).toContain('4 sources read')
   })
 
-  it('lifts primary Pause/Stop controls onto the bar and hides duplicate controls and narration in ChatRunCard', async () => {
+  it('collapses an active run by default, lifts Pause/Stop onto the bar, and expands on click without duplicating controls', async () => {
     const activeRun = makeRun({ status: 'executing', status_label: 'Running' })
     mockState.run = await fetchRun('R1')
     const wrapper = mountActivity(makeTurn({ runs: [activeRun] }), activeRun)
     await flushPromises()
 
-    // Bar owns Pause and Stop
+    // Collapsed by default even while active; progress line and Pause/Stop bar controls stay visible
+    expect(wrapper.find('.bar').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.body').exists()).toBe(false)
+    expect(wrapper.find('.progress-line').exists()).toBe(true)
+
     const barControls = wrapper.find('.bar-controls')
     expect(barControls.find('[aria-label="Pause the run"]').exists()).toBe(true)
     expect(barControls.find('[aria-label="Stop the run"]').exists()).toBe(true)
 
-    // ChatRunCard inside the body does NOT duplicate Pause/Stop or AgentNarration
+    // Expanding shows ChatRunCard without duplicating Pause/Stop or AgentNarration
+    await wrapper.find('.bar').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.bar').attributes('aria-expanded')).toBe('true')
     const runCard = wrapper.find('.run-card')
     expect(runCard.exists()).toBe(true)
     expect(runCard.find('[aria-label="Pause the run"]').exists()).toBe(false)
@@ -202,6 +209,19 @@ describe('TurnActivity polish', () => {
     // Clicking Pause on the bar calls the pause endpoint
     await barControls.find('[aria-label="Pause the run"]').trigger('click')
     expect(post).toHaveBeenCalledWith('/api/workspaces/WS-1/agent/runs/R1/pause')
+  })
+
+  it('opens a foreign run by default when it needs auditor attention', async () => {
+    const foreignAttention = makeRun({
+      status: 'awaiting_approval',
+      status_label: 'Awaiting approval',
+      foreign: true,
+      pending_attention: true,
+    })
+    const wrapper = mountActivity(makeTurn({ runs: [foreignAttention] }))
+    await flushPromises()
+    expect(wrapper.find('.bar').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('.body').exists()).toBe(true)
   })
 
   it('fetches historical run plans through the shared agent.fetchRun cache when opened', async () => {

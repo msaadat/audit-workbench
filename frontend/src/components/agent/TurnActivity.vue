@@ -43,13 +43,15 @@ const active = computed(() => props.turn.runs.some(run => !TERMINAL_STATUSES.inc
 const failed = computed(() => props.turn.runs.some(run => ['failed', 'completed_with_failures'].includes(run.status)))
 const attention = computed(() => props.turn.runs.some(run => run.pending_attention))
 
-// Open only while the run is active; once a run reaches a terminal status,
-// fold to one summary line unless the reader opens it. Pending approvals and
-// questions render outside TurnActivity (`turn.attention`), so folding settled
-// runs never hides a decision owed by the auditor.
+// Collapsed by default — including while a run is active — so the compact bar
+// and progress line stay out of the way until the user clicks to inspect
+// stages. Pending approvals and questions render outside TurnActivity
+// (`turn.attention`), except for a foreign run whose attention cards live
+// inside the body.
 const opened = ref<boolean | null>(null)
 watch(active, value => { if (!value) opened.value = null })
-const open = computed(() => opened.value ?? active.value)
+const defaultOpen = computed(() => Boolean(primary.value?.foreign && attention.value))
+const open = computed(() => opened.value ?? defaultOpen.value)
 
 function shouldRenderRunCard(run: AssistantRunProjection) {
   if (run.run_id !== primary.value?.run_id) return true
@@ -156,7 +158,7 @@ const record = computed<AgentRun | null>(() => {
 watch(
   () => {
     const run = primary.value
-    if (!run || !open.value || agent.state.run?.id === run.run_id) return ''
+    if (!run || (!open.value && !workingNow.value) || agent.state.run?.id === run.run_id) return ''
     return [run.run_id, run.status, run.activity_revision ?? 0, run.task_counts.completed].join(':')
   },
   async (key, _, cleanup) => {
@@ -229,9 +231,16 @@ const summary = computed(() => {
   if (reads.value) parts.push(`${plural(reads.value, 'source')} read`)
   return parts.join(' · ')
 })
+const liveActivityLabel = computed(() => {
+  const act = record.value?.activity
+  if (!act?.label) return ''
+  const parts = [act.label]
+  if (act.total != null && act.total > 0 && act.current != null) parts.push(`(${act.current}/${act.total})`)
+  return parts.join(' ')
+})
 const activity = computed(() => {
   if (!workingNow.value) return summary.value
-  return props.working?.current_activity || primary.value?.current_activity || 'Working'
+  return liveActivityLabel.value || props.working?.current_activity || primary.value?.current_activity || 'Working'
 })
 const icon = computed(() => workingNow.value
   ? 'aw-icon aw-icon-spin aw-icon-loader-circle'

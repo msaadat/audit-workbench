@@ -23,6 +23,7 @@ Step statuses: ``pending``, ``running``, ``done``, ``skipped``, ``blocked``,
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import re
 from typing import Any
 
@@ -90,7 +91,16 @@ def step_count(run: dict) -> dict | None:
 def graph_plan(run: dict) -> dict:
     workflow = run.get("workflow") or {}
     run_status = str(run.get("status") or "")
-    steps = [_stage_step(stage, run_status, run.get("error")) for stage in workflow.get("stages") or []]
+    stages = list(workflow.get("stages") or [])
+    by_capability = {
+        str(stage.get("capability") or ""): stage
+        for stage in stages
+        if stage.get("capability")
+    }
+    steps = [
+        _stage_step(stage, run_status, run.get("error"), by_capability=by_capability)
+        for stage in stages
+    ]
     reused = [str(item) for item in workflow.get("reused_capabilities") or []]
     return {
         "source": "graph",
@@ -104,7 +114,36 @@ def graph_plan(run: dict) -> dict:
     }
 
 
-def _stage_step(stage: dict, run_status: str, run_error: object) -> dict:
+def _parent_stages_being_created_first_time(
+    refs: list[str], by_capability: Mapping[str, dict] | None
+) -> bool:
+    """Whether every referenced parent stage is creating missing work for the first time.
+
+    A downstream stage whose readiness is vacuously ``satisfied`` before any
+    upstream records exist (for example ``analysis.inputs_ready`` when no
+    analysis definitions exist yet) gets scheduled as ``parent_rescheduled``.
+    When none of its referenced parents existed before this run, describing it
+    as "being redone because … are being rewritten" contradicts reality.
+    """
+    if not refs or not by_capability:
+        return False
+    matched = [by_capability[ref] for ref in refs if ref in by_capability]
+    if len(matched) != len(refs):
+        return False
+    return all(
+        stage.get("scheduled_because") == "not_satisfied"
+        and (stage.get("readiness_before") or {}).get("state") == "missing"
+        for stage in matched
+    )
+
+
+def _stage_step(
+    stage: dict,
+    run_status: str,
+    run_error: object,
+    *,
+    by_capability: Mapping[str, dict] | None = None,
+) -> dict:
     status = _STAGE_STATUS.get(str(stage.get("status") or ""), "pending")
     if status == "running" and run_status in _HALTED:
         status = _HALTED[run_status]
@@ -148,9 +187,16 @@ def _stage_step(stage: dict, run_status: str, run_error: object) -> dict:
     blocking_on = [str(item) for item in readiness.get("blocking_on") or []]
     if blocking_on and status == "pending":
         step["waiting_on"] = blocking_on
-    if stage.get("scheduled_because") in {"named", "parent_rescheduled"}:
-        step["scheduled_because"] = stage.get("scheduled_because")
-        step["scheduled_because_refs"] = list(stage.get("scheduled_because_refs") or [])
+    scheduled_because = stage.get("scheduled_because")
+    scheduled_refs = [str(item) for item in stage.get("scheduled_because_refs") or []]
+    if scheduled_because == "parent_rescheduled" and _parent_stages_being_created_first_time(
+        scheduled_refs, by_capability
+    ):
+        if status == "pending" and scheduled_refs and not step.get("waiting_on"):
+            step["waiting_on"] = scheduled_refs
+    elif scheduled_because in {"named", "parent_rescheduled"}:
+        step["scheduled_because"] = scheduled_because
+        step["scheduled_because_refs"] = scheduled_refs
     return step
 
 

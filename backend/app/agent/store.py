@@ -399,6 +399,20 @@ def save_run(workspace: Workspace, run: dict) -> None:
                 before = None
         write_json_atomic(path, run)
         try:
+            stat = path.stat()
+            summary = run_summary(run)
+            with _run_summary_cache_lock:
+                if len(_run_summary_cache) >= _RUN_SUMMARY_CACHE_MAX:
+                    _run_summary_cache.clear()
+                _run_summary_cache[str(path)] = (
+                    stat.st_ino,
+                    stat.st_mtime_ns,
+                    stat.st_size,
+                    summary,
+                )
+        except OSError:
+            pass
+        try:
             with debug_store.trace_context(workspace_root=str(workspace.root)):
                 debug_store.record_run_save(workspace.id, run["id"], before, run)
         except Exception:
@@ -511,24 +525,38 @@ def list_runs(workspace: Workspace, *, include_usage: bool = True) -> list[dict]
     summaries = []
     for folder in sorted(root.iterdir(), reverse=True):
         path = folder / "run.json"
-        if not path.exists():
-            continue
         try:
-            stat = path.stat()
-            cache_key = str(path)
-            signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-            with _run_summary_cache_lock:
-                cached = _run_summary_cache.get(cache_key)
-            if cached is not None and cached[:3] == signature:
-                summary = cached[3]
-            else:
-                run = json.loads(path.read_text(encoding="utf-8"))
-                _hydrate_run(run)
-                summary = run_summary(run)
+            # Acquire the same per-run lock ``save_run`` holds so Windows
+            # ``os.replace`` swaps cannot make ``exists()`` return False or
+            # raise ``PermissionError`` and drop a live run from the list.
+            with _run_lock(path):
+                if not path.exists():
+                    continue
+                stat = path.stat()
+                cache_key = str(path)
+                signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
                 with _run_summary_cache_lock:
-                    if len(_run_summary_cache) >= _RUN_SUMMARY_CACHE_MAX:
-                        _run_summary_cache.clear()
-                    _run_summary_cache[cache_key] = (*signature, summary)
+                    cached = _run_summary_cache.get(cache_key)
+                if cached is not None and cached[:3] == signature:
+                    summary = cached[3]
+                else:
+                    run = None
+                    for attempt in range(10):
+                        try:
+                            run = json.loads(path.read_text(encoding="utf-8"))
+                            break
+                        except PermissionError:
+                            if attempt == 9:
+                                raise
+                            time.sleep(0.02 * (attempt + 1))
+                    if run is None:
+                        continue
+                    _hydrate_run(run)
+                    summary = run_summary(run)
+                    with _run_summary_cache_lock:
+                        if len(_run_summary_cache) >= _RUN_SUMMARY_CACHE_MAX:
+                            _run_summary_cache.clear()
+                        _run_summary_cache[cache_key] = (*signature, summary)
             if not include_usage:
                 summary = {key: value for key, value in summary.items() if key != "usage"}
             summaries.append(copy.deepcopy(summary))

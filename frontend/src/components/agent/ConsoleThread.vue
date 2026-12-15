@@ -177,10 +177,12 @@ onMounted(async () => {
 // Mid-run ticks arrive in bursts (a stage settling emits a dozen events);
 // one transcript fetch per burst is enough to keep the thread current.
 let transcriptTimer: number | undefined
+let transcriptDelay = Infinity
 async function sync(light = false) {
   if (!light) {
     window.clearTimeout(transcriptTimer)
     transcriptTimer = undefined
+    transcriptDelay = Infinity
   }
   try {
     await chats.init()
@@ -206,12 +208,17 @@ async function refreshAfterStatus() {
   await Promise.resolve()
   if (revision === transcriptRevision && opened) void sync()
 }
-function scheduleTranscriptRefresh() {
-  if (transcriptTimer !== undefined) return
+function scheduleTranscriptRefresh(delay = 400) {
+  if (transcriptTimer !== undefined) {
+    if (delay >= transcriptDelay) return
+    window.clearTimeout(transcriptTimer)
+  }
+  transcriptDelay = delay
   transcriptTimer = window.setTimeout(() => {
     transcriptTimer = undefined
+    transcriptDelay = Infinity
     void sync(true)
-  }, 400)
+  }, delay)
 }
 // Status transitions refresh suggestions and the chat list; mid-run activity
 // ticks only refresh the open transcript without recomputing 34-capability
@@ -220,21 +227,34 @@ watch(() => [agent.state.run?.id, agent.state.run?.status].join(':'), () => {
   if (opened && chats.state.activeChatId) void refreshAfterStatus()
 })
 
+// Transcript-visible changes (messages, milestones, narration, context reads,
+// approvals, interactions, child runs) refresh promptly; pure progress/unit
+// ticks (`activity_revision` / `eventRevision`) are already read live from
+// `agent.state.run` by TurnActivity and PlanSpine, so throttle full-chat
+// refreshes to avoid hammering the transcript endpoint mid-stage.
 watch(() => [
-  agent.state.run?.activity_revision ?? 0,
   agent.state.run?.graph_revision ?? 0,
-  agent.state.eventRevision ?? 0,
   agent.state.run?.warnings.length ?? 0,
   agent.state.run?.pending_commands?.length ?? 0,
-  // Narration, context reads, and the agent's own turns are the live content of
-  // the transcript, so they pull a chat refresh the same way status changes do.
+  agent.state.run?.approvals?.length ?? 0,
+  agent.state.run?.interactions?.length ?? 0,
+  agent.state.run?.children?.length ?? 0,
   agent.state.run?.narration?.length ?? 0,
   agent.state.run?.milestones?.length ?? 0,
   agent.state.run?.messages?.length ?? 0,
   agent.state.run?.context_reads?.length ?? 0,
 ].join(':'), () => {
   if (!opened || !chats.state.activeChatId) return
-  if (runActive.value) scheduleTranscriptRefresh()
+  if (runActive.value) scheduleTranscriptRefresh(400)
+  else void refreshAfterStatus()
+})
+
+watch(() => [
+  agent.state.run?.activity_revision ?? 0,
+  agent.state.eventRevision ?? 0,
+].join(':'), () => {
+  if (!opened || !chats.state.activeChatId) return
+  if (runActive.value) scheduleTranscriptRefresh(1500)
   else void refreshAfterStatus()
 })
 

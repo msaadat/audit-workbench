@@ -261,3 +261,89 @@ def test_a_stage_left_running_by_a_failed_run_is_failed():
     assert [unit["id"] for unit in step["units"]] == ["a", "b"]
     assert step["units"][1]["status"] == "failed"
     assert step["detail"] == "1/2" and step["artifacts"] == ["datatest:DT-1"]
+
+
+def test_first_time_parent_rescheduled_stage_shows_waiting_on_instead_of_being_redone():
+    plan = execution_plan.project(None, _graph_run(
+        {
+            "id": "analysis_definitions",
+            "capability": "analysis.definitions_ready",
+            "title": "Analysis definitions",
+            "status": "queued",
+            "units": [],
+            "scheduled_because": "not_satisfied",
+            "readiness_before": {"state": "missing", "reasons": ["no definitions yet"]},
+        },
+        {
+            "id": "analysis_inputs",
+            "capability": "analysis.inputs_ready",
+            "title": "Prepare accepted analysis inputs",
+            "status": "queued",
+            "units": [],
+            "scheduled_because": "parent_rescheduled",
+            "scheduled_because_refs": ["analysis.definitions_ready"],
+            "readiness_before": {"state": "satisfied", "reasons": []},
+        },
+        status="executing",
+    ))
+
+    inputs_step = plan["steps"][1]
+    assert "scheduled_because" not in inputs_step
+    assert inputs_step["waiting_on"] == ["analysis.definitions_ready"]
+
+
+def test_parent_rescheduled_stage_stays_marked_when_parent_is_being_rewritten():
+    plan = execution_plan.project(None, _graph_run(
+        {
+            "id": "apm",
+            "capability": "planning.apm_ready",
+            "title": "Audit planning memorandum",
+            "status": "queued",
+            "units": [],
+            "scheduled_because": "forced",
+            "readiness_before": {"state": "satisfied", "reasons": []},
+        },
+        {
+            "id": "rcm",
+            "capability": "planning.rcm_ready",
+            "title": "Risk and control matrix",
+            "status": "queued",
+            "units": [],
+            "scheduled_because": "parent_rescheduled",
+            "scheduled_because_refs": ["planning.apm_ready"],
+            "readiness_before": {"state": "satisfied", "reasons": []},
+        },
+        status="executing",
+    ))
+
+    rcm_step = plan["steps"][1]
+    assert rcm_step["scheduled_because"] == "parent_rescheduled"
+    assert rcm_step["scheduled_because_refs"] == ["planning.apm_ready"]
+
+
+def test_list_runs_never_drops_active_run_during_concurrent_saves(workspace_with_data):
+    import threading
+
+    run = store.new_command_run(
+        workspace_with_data, "auto", {"source": "chat", "text": "Analyse tables"}
+    )
+    store.save_run(workspace_with_data, run)
+    errors: list[str] = []
+    stop = threading.Event()
+
+    def writer():
+        for step in range(40):
+            run["activity_revision"] = step + 1
+            store.save_run(workspace_with_data, run)
+        stop.set()
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    reads = 0
+    while not stop.is_set() or reads < 20:
+        ids = {item["id"] for item in store.list_runs(workspace_with_data)}
+        if run["id"] not in ids:
+            errors.append(f"missing {run['id']} on read {reads}")
+        reads += 1
+    thread.join()
+    assert not errors
