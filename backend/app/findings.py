@@ -218,7 +218,7 @@ def rcm_semantic_refs(
 
 def _known_test_ids(workspace: Workspace) -> set[str]:
     return {str(item.get("id")) for item in workspace.data_tests} | {
-        str(summary.get("id")) for summary in doc_tests.list_tests(workspace)
+        str(summary.get("id")) for summary in doc_tests.stored_tests(workspace)
     }
 
 
@@ -229,7 +229,7 @@ def _test_criterion(workspace: Workspace, test_id: str) -> str | None:
         None,
     )
     if record is None and doc_tests.exists(workspace, str(test_id)):
-        record = doc_tests.load_test(workspace, str(test_id))
+        record = doc_tests.load_stored_test(workspace, str(test_id))
     return criteria.test_criterion(record) or None if record else None
 
 
@@ -456,7 +456,7 @@ def _reference_issues(
             if not doc_tests.exists(workspace, source_id):
                 issues.append(f"missing Document Test {source_id}")
                 continue
-            execution = doc_tests.load_test(workspace, source_id)
+            execution = doc_tests.load_stored_test(workspace, source_id)
             if str(execution.get("id")) not in test_refs:
                 issues.append(f"unlinked Document Test {source_id}")
             if not str(execution.get("status") or "").startswith("completed"):

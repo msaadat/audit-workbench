@@ -838,10 +838,13 @@ class LoopTools:
                 "generation_mode": mode,
             },
         )
+        from .. import doc_tests as doc_test_service
+
         registry = audit_capabilities.REGISTRY_BY_WORKFLOW[definition_id]
-        plan = workflow.materialize(
-            registry, self.ws, outcomes, scope, generation_mode=mode
-        )
+        with doc_test_service.request_cache_scope():
+            plan = workflow.materialize(
+                registry, self.ws, outcomes, scope, generation_mode=mode
+            )
         resolved, stages, reused = plan.resolved, plan.stages, plan.reused
         blocked = []
         for stage in stages:

@@ -281,14 +281,17 @@ def preview(workspace: Workspace, plan_: FilePlan, *, mode: str = "auto", force:
             "generation_mode": command_["generation_mode"],
         },
     )
+    from .. import doc_tests as doc_test_service
+
     registry = audit_capabilities.REGISTRY_BY_WORKFLOW[definition_id]
-    result = workflow.materialize(
-        registry,
-        workspace,
-        command_["requested_outcomes"],
-        scope,
-        generation_mode=command_["generation_mode"],
-    )
+    with doc_test_service.request_cache_scope():
+        result = workflow.materialize(
+            registry,
+            workspace,
+            command_["requested_outcomes"],
+            scope,
+            generation_mode=command_["generation_mode"],
+        )
     return {
         **payload,
         "stages": [

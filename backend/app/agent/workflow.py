@@ -272,6 +272,7 @@ class CapabilityRegistry:
         scope: dict | None = None,
         *,
         only: Iterable[str] | None = None,
+        precomputed: Mapping[str, Readiness] | None = None,
     ) -> dict[str, dict]:
         """Readiness of every capability, or of ``only`` and what they depend on.
 
@@ -282,6 +283,10 @@ class CapabilityRegistry:
         runs the readiness of thirty-four capabilities it never shows. Names in
         ``only`` this registry does not declare are skipped rather than refused,
         because one list is put to several registries.
+
+        When ``precomputed`` supplies readiness results already evaluated on the
+        same workspace and scope (for instance from :func:`materialize`), those
+        entries are reused instead of running the same readiness checks twice.
         """
         scope = dict(scope or {})
         wanted: set[str] | None = None
@@ -291,7 +296,11 @@ class CapabilityRegistry:
         for capability in self.all():
             if wanted is not None and capability.id not in wanted:
                 continue
-            readiness = capability.readiness(workspace, scope)
+            readiness = (
+                precomputed[capability.id]
+                if precomputed is not None and capability.id in precomputed
+                else capability.readiness(workspace, scope)
+            )
             payload = readiness.payload()
             unmet = [dep for dep in capability.depends_on if result.get(dep, {}).get("state") != "satisfied"]
             if unmet:
@@ -350,6 +359,9 @@ class Materialization:
     stages: list[dict]
     reused: list[str]
     reused_details: list[dict]
+    readiness: Mapping[str, Readiness] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
 
 def materialize(
@@ -444,6 +456,15 @@ def materialize(
         scheduled: set[str] = set()
         for capability_id in order:
             capability = registry.get(capability_id)
+            if requested_only and capability_id not in requested_outcomes:
+                reused.append(capability_id)
+                reused_details.append(
+                    {
+                        "capability": capability_id,
+                        "currency_status": "not_assessed",
+                    }
+                )
+                continue
             state = readiness(capability)
             unstamped = file_driven and _currency_status(state) == "unstamped"
             # Producers of this capability's declared parents that this run is
@@ -553,7 +574,7 @@ def materialize(
             item for item in registry.closure(sorted(needed)) if item in needed
         ]
     stages, reused, reused_details = plan(resolved)
-    return Materialization(resolved, stages, reused, reused_details)
+    return Materialization(resolved, stages, reused, reused_details, dict(readiness_of))
 
 
 #: Readiness states a narrowed run leaves upstream in: the artifact exists.

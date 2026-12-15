@@ -498,11 +498,13 @@ class AuditWorkflowExecution(ActionExecution):
 
     # ------------------------------------------------------------ ledger
     def _refresh_dynamic_limits(self) -> None:
-        test_count = len(self.ws.data_tests) + len(doc_tests.list_tests(self.ws))
-        qa_pairs = assessment_pairs(
-            doc_tests.load_test(self.ws, summary["id"])
-            for summary in doc_tests.list_tests(self.ws)
-        )
+        with doc_tests.request_cache_scope():
+            self._refresh_dynamic_limits_in_scope()
+
+    def _refresh_dynamic_limits_in_scope(self) -> None:
+        stored = doc_tests.stored_tests(self.ws)
+        test_count = len(self.ws.data_tests) + len(stored)
+        qa_pairs = assessment_pairs(stored)
         eligible_findings = sum(
             item.get("outcome") == "exception"
             for item in self.ws.observations

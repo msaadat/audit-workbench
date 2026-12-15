@@ -492,8 +492,10 @@ def workflow_state(
     ``only`` narrows the sweep to those capabilities and their dependency
     closure — see :meth:`CapabilityRegistry.workflow_state`.
     """
+    from ... import doc_tests as doc_tests_service
 
-    return REGISTRY.workflow_state(workspace, scope, only=only)
+    with doc_tests_service.request_cache_scope():
+        return REGISTRY.workflow_state(workspace, scope, only=only)
 
 
 def analysis_workflow_state(
@@ -508,16 +510,20 @@ def documents_workflow_state(
     workspace, scope: dict | None = None, *, only: Iterable[str] | None = None
 ) -> dict[str, dict]:
     """Deterministic readiness projection for every document capability."""
+    from ... import doc_tests as doc_tests_service
 
-    return DOCUMENTS_REGISTRY.workflow_state(workspace, scope, only=only)
+    with doc_tests_service.request_cache_scope():
+        return DOCUMENTS_REGISTRY.workflow_state(workspace, scope, only=only)
 
 
 def doc_tests_workflow_state(
     workspace, scope: dict | None = None, *, only: Iterable[str] | None = None
 ) -> dict[str, dict]:
     """Deterministic readiness projection for every document-test capability."""
+    from ... import doc_tests as doc_tests_service
 
-    return DOC_TESTS_REGISTRY.workflow_state(workspace, scope, only=only)
+    with doc_tests_service.request_cache_scope():
+        return DOC_TESTS_REGISTRY.workflow_state(workspace, scope, only=only)
 
 
 __all__ = [

@@ -1021,6 +1021,64 @@ def test_requested_only_reuses_the_closure_and_forces_only_what_was_asked():
     ]
 
 
+def test_requested_only_skips_upstream_readiness_checks():
+    """Upstream capabilities reused unconditionally under requested_only do not run readiness."""
+    from dataclasses import replace
+
+    called: list[str] = []
+    base = synthetic_registry()
+    tracked = workflow.CapabilityRegistry()
+    for capability in base.all():
+        def _wrap(cap=capability):
+            def _readiness(ws, scope):
+                called.append(cap.id)
+                return cap.readiness(ws, scope)
+            return _readiness
+
+        tracked.register(replace(capability, readiness=_wrap()))
+
+    catalog = SyntheticCatalog(ready_outcomes=frozenset())
+    plan = workflow.materialize(
+        tracked,
+        catalog,
+        [PUBLISHED],
+        {"requested_only": True},
+        generation_mode="force",
+    )
+
+    assert called == [PUBLISHED]
+    assert list(plan.readiness.keys()) == [PUBLISHED]
+    assert all(
+        detail["currency_status"] == "not_assessed"
+        for detail in plan.reused_details
+    )
+
+
+def test_workflow_state_reuses_precomputed_readiness_from_materialize():
+    """Passing plan.readiness to workflow_state avoids running readiness twice."""
+    from dataclasses import replace
+
+    calls: dict[str, int] = {}
+    base = synthetic_registry()
+    tracked = workflow.CapabilityRegistry()
+    for capability in base.all():
+        def _wrap(cap=capability):
+            def _readiness(ws, scope):
+                calls[cap.id] = calls.get(cap.id, 0) + 1
+                return cap.readiness(ws, scope)
+            return _readiness
+
+        tracked.register(replace(capability, readiness=_wrap()))
+
+    catalog = SyntheticCatalog(ready_outcomes=frozenset({SOURCES_READY}))
+    plan = workflow.materialize(tracked, catalog, [PUBLISHED], {})
+    state = tracked.workflow_state(catalog, {}, precomputed=plan.readiness)
+
+    assert state == tracked.workflow_state(catalog, {}, precomputed=plan.readiness)
+    for cap_id in plan.resolved:
+        assert calls[cap_id] == 1
+
+
 def test_generation_mode_normalization_is_explicit_and_deterministic():
     assert workflow.command_generation_mode({"text": "Prepare the APM"}) == (
         "reuse_existing"

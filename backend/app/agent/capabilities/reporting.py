@@ -87,6 +87,11 @@ def _pending_lead_observations(workspace: Workspace, eligible: list[dict]) -> se
 
 
 def _findings_ready(workspace: Workspace, scope: dict) -> Readiness:
+    with doc_tests.request_cache_scope():
+        return _findings_ready_in_scope(workspace, scope)
+
+
+def _findings_ready_in_scope(workspace: Workspace, scope: dict) -> Readiness:
     eligible = _eligible_observations(workspace, scope)
     linked = {
         str(item.get("source_observation_id") or ""): item

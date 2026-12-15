@@ -491,14 +491,12 @@ def _document_test_unit_ceiling(workspace: Workspace, scope: dict) -> int:
 def _audit_model_turns(workspace: Workspace) -> int:
     """Size the audit model budget from real RCM, test, and Q&A counts."""
 
-    from .. import doc_tests as doc_test_service
     from .capabilities.doc_tests import assessment_pairs
 
-    test_count = len(workspace.data_tests) + len(doc_test_service.list_tests(workspace))
-    qa_pairs = assessment_pairs(
-        doc_tests.load_test(workspace, summary["id"])
-        for summary in doc_tests.list_tests(workspace)
-    )
+    with doc_tests.request_cache_scope():
+        stored = doc_tests.stored_tests(workspace)
+        test_count = len(workspace.data_tests) + len(stored)
+        qa_pairs = assessment_pairs(stored)
     eligible_findings = sum(
         item.get("outcome") == "exception"
         for item in workspace.observations
@@ -860,6 +858,13 @@ def resolution_scope(
 def install_resolution(workspace: Workspace, run: dict, resolution: dict) -> None:
     """Materialize a validated workflow route on the durable run."""
 
+    with doc_tests.request_cache_scope():
+        _install_resolution_in_scope(workspace, run, resolution)
+
+
+def _install_resolution_in_scope(
+    workspace: Workspace, run: dict, resolution: dict
+) -> None:
     definition_id, scope = resolution_scope(workspace, run, resolution)
     definition = WORKFLOW_MODULES[definition_id]
     registry = audit_capabilities.REGISTRY_BY_WORKFLOW[definition_id]
@@ -879,9 +884,13 @@ def install_resolution(workspace: Workspace, run: dict, resolution: dict) -> Non
     resolved, stages, reused = plan.resolved, plan.stages, plan.reused
     from .capabilities.documents import requirement_mapping_unit_ceiling
 
+    scheduled_capabilities = {str(stage.get("capability") or "") for stage in stages}
+    needs_doc_test_ceiling = (
+        doc_test_route or "fieldwork.executed" in scheduled_capabilities
+    )
     maximum_units = max(
         int(run.get("limits", {}).get("max_units_per_stage") or 250),
-        _document_test_unit_ceiling(workspace, scope),
+        _document_test_unit_ceiling(workspace, scope) if needs_doc_test_ceiling else 0,
         int(scope.get("visual_page_limit") or 0) if document_scope_route else 0,
         (
             requirement_mapping_unit_ceiling(workspace, scope)
@@ -957,7 +966,17 @@ def install_resolution(workspace: Workspace, run: dict, resolution: dict) -> Non
         "reused_capabilities": reused,
         "reused_capability_details": plan.reused_details,
         "workspace_revision": workspace.revision,
-        "state_at_resolution": registry.workflow_state(workspace, scope),
+        "state_at_resolution": (
+            {
+                capability_id: plan.readiness[capability_id].payload()
+                for capability_id in requested
+                if capability_id in plan.readiness
+            }
+            if scope.get("requested_only")
+            else registry.workflow_state(
+                workspace, scope, precomputed=plan.readiness
+            )
+        ),
         "stages": stages,
     }
     run["workflow_explanation"] = explanation

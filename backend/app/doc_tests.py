@@ -893,6 +893,33 @@ def list_tests(workspace: Workspace) -> list[dict]:
     return result
 
 
+def load_stored_test(workspace: Workspace, test_id: str) -> dict:
+    """One test as stored and hydrated, without materializing cycle items.
+
+    For callers that only read test-level fields (id, kind, status, criterion
+    links, or Q&A items). Inside :func:`request_cache_scope`, reuses any
+    already-cached test from ``load_test``/``list_tests`` or ``stored_tests``.
+    """
+    cache = _cache.get()
+    if cache is not None:
+        cached = (cache.get("tests") or {}).get(test_id)
+        if cached is not None:
+            return cached
+        stored = cache.setdefault("stored_by_id", {}).get(test_id)
+        if stored is not None:
+            return stored
+    path = _test_path(workspace, test_id)
+    if not path.exists():
+        raise WorkspaceError(f"Document test '{test_id}' not found.")
+    try:
+        result = _hydrate(json.loads(path.read_text(encoding="utf-8")), workspace)
+    except json.JSONDecodeError as error:
+        raise WorkspaceError(f"Document test '{test_id}' is unreadable.") from error
+    if cache is not None:
+        cache.setdefault("stored_by_id", {})[test_id] = result
+    return result
+
+
 def stored_tests(workspace: Workspace) -> list[dict]:
     """Every document test as it is stored, without materializing its items.
 
@@ -911,17 +938,25 @@ def stored_tests(workspace: Workspace) -> list[dict]:
     describe the evidence. Nothing derived from them may be trusted: use
     ``list_tests`` for anything that reads an item.
     """
+    cache = _cache.get()
+    if cache is not None:
+        cached = cache.get("stored_tests")
+        if cached is not None:
+            return cached
     tests = []
     for path in sorted(tests_dir(workspace).glob("*.json")):
         try:
-            tests.append(
-                _hydrate(json.loads(path.read_text(encoding="utf-8")), workspace)
-            )
-        except (json.JSONDecodeError, WorkspaceError):
+            test = _hydrate(json.loads(path.read_text(encoding="utf-8")), workspace)
+        except (OSError, json.JSONDecodeError, WorkspaceError):
             # A single unreadable test must not take down a status projection
             # that spans the whole engagement, for the same reason the
             # workspace listing tolerates a folder that has gone missing.
             continue
+        if cache is not None and test.get("id"):
+            cache.setdefault("stored_by_id", {})[test["id"]] = test
+        tests.append(test)
+    if cache is not None:
+        cache["stored_tests"] = tests
     return tests
 
 
