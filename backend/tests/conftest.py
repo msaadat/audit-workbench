@@ -15,7 +15,7 @@ _TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_TESTS_DIR.parent))
 sys.path.insert(0, str(_TESTS_DIR))
 
-from app import accounts, assistant_settings, config, db, llm, loader, registry, stage_status, telemetry_db, usage, workspaces  # noqa: E402
+from app import accounts, assistant_chats, assistant_settings, config, db, llm, loader, registry, stage_status, telemetry_db, usage, workspaces  # noqa: E402
 from app.agent import runner as agent_runner  # noqa: E402
 from app.agent import store as agent_store  # noqa: E402
 from helpers.fake_llm import FakeAgentLLM  # noqa: E402, F401
@@ -116,6 +116,7 @@ def isolated_workspaces(tmp_path, monkeypatch):
     loader.clear_cache()
     workspaces.clear_artifact_cache()
     monkeypatch.setattr(stage_status, "ENABLED", False)
+    monkeypatch.setattr(assistant_chats, "LLM_TITLING_ENABLED", False)
     yield
     _stop_leftover_runs()
     db.close_all()

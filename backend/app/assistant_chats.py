@@ -15,13 +15,23 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import assistant, chat_conversation, doc_tests, engagement_progress, llm, planning_delta, sign_off
+from . import assistant, chat_conversation, debug_store, doc_tests, engagement_progress, llm, llm_replay, planning_delta, sign_off
 from .agent import commands, execution_plan, narration, routing, runner, store
 from .agent import workflow as agent_workflow
 from .workspaces import Workspace, WorkspaceError, write_json_atomic
 
 CHATS_DIRNAME = chat_conversation.CHATS_DIRNAME
 CHAT_SCHEMA_VERSION = 1
+# Non-blocking LLM title generation for newly started chats. Disabled in
+# isolated unit tests (just like stage_status.ENABLED) so tests never make
+# unintended background provider calls.
+LLM_TITLING_ENABLED = True
+_LLM_TITLE_PROMPT = (
+    "Write a concise, descriptive title (3 to 6 words) for an internal audit chat "
+    "that opens with the user's message below. Use plain sentence case. "
+    "Return ONLY the title text — no quotes, no markdown, no prefix, and no trailing period."
+)
+_LLM_TITLE_INPUT_CHARS = 800
 # A pending message younger than this is assumed to still be processing (the
 # in-process marker cannot be seen from other workers); older ones are
 # recovered as failed.
@@ -343,6 +353,105 @@ def _auto_title(workspace: Workspace, content: str, command_id: str | None) -> s
     while f"{command.label} ({ordinal})" in taken:
         ordinal += 1
     return f"{command.label} ({ordinal})"
+
+
+def _clean_llm_title(raw: object) -> str | None:
+    """Normalize a model-generated chat title, or return None if unusable."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    line = next((part.strip() for part in text.splitlines() if part.strip()), "")
+    if not line:
+        return None
+    line = re.sub(r"^(?:title\s*:\s*|[-*#>\s]+)", "", line, flags=re.I).strip()
+    line = line.strip("\"'`“”‘’").strip()
+    line = line.rstrip(".:;").strip()
+    if len(line) < 2:
+        return None
+    cleaned = _clean_title(line)
+    return None if not cleaned or cleaned.lower() == "new chat" else cleaned
+
+
+def _generate_llm_title(workspace: Workspace, content: str) -> str | None:
+    if not LLM_TITLING_ENABLED or llm_replay.enabled():
+        return None
+    try:
+        if not llm.status().get("configured"):
+            return None
+    except Exception:
+        return None
+    snippet = str(content or "").strip()[:_LLM_TITLE_INPUT_CHARS]
+    if not snippet:
+        return None
+    with debug_store.trace_context(
+        workspace_id=workspace.id,
+        workspace_root=str(workspace.root),
+        stage="chat:title",
+    ):
+        reply = llm.chat(
+            [
+                {"role": "system", "content": _LLM_TITLE_PROMPT},
+                {"role": "user", "content": snippet},
+            ],
+            temperature=0.2,
+            profile="assistant",
+            reasoning="off",
+        )
+    return _clean_llm_title(reply.get("content"))
+
+
+def _apply_llm_title(workspace: Workspace, chat_id: str, title: str) -> bool:
+    path = _chat_path(workspace, chat_id)
+    with _lock(path):
+        if not path.is_file():
+            return False
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        # Never overwrite a title the user explicitly renamed.
+        if record.get("title_source") != "auto":
+            return False
+        record["title"] = title
+        record["title_source"] = "llm"
+        record["updated_at"] = utcnow()
+        write_json_atomic(path, record)
+        return True
+
+
+def _schedule_llm_title(
+    workspace: Workspace,
+    chat_id: str,
+    content: str,
+    command_id: str | None,
+) -> threading.Thread | None:
+    """Name a chat via a fast background LLM call without blocking message send."""
+    if not LLM_TITLING_ENABLED or llm_replay.enabled():
+        return None
+    # Registered shortcut commands already carry short, curated labels.
+    if command_id and str(command_id) in commands.COMMANDS:
+        return None
+    try:
+        if not llm.status().get("configured"):
+            return None
+    except Exception:
+        return None
+
+    def _run() -> None:
+        try:
+            title = _generate_llm_title(workspace, content)
+            if title:
+                _apply_llm_title(workspace, chat_id, title)
+        except Exception:
+            pass
+
+    thread = threading.Thread(
+        target=_run,
+        name=f"chat-title-{chat_id[-6:]}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 def update_chat(workspace: Workspace, chat_id: str, changes: dict) -> dict:
@@ -883,10 +992,16 @@ def send_message(
                 }
                 record["next_ordinal"] += 1
                 record["messages"].append(user)
-                if record.get("title_source") != "user" and not any(item.get("role") == "user" for item in record["messages"][:-1]):
+                auto_titled = (
+                    record.get("title_source") != "user"
+                    and not any(item.get("role") == "user" for item in record["messages"][:-1])
+                )
+                if auto_titled:
                     record["title"] = _auto_title(workspace, content, command_id)
                 record["updated_at"] = utcnow()
                 write_json_atomic(path, record)
+            if auto_titled:
+                _schedule_llm_title(workspace, chat_id, content, command_id)
 
             run_kind = str(payload.get("run_kind") or "").strip() or None
             run_context = payload.get("run_context") or {}

@@ -178,6 +178,12 @@ export function useAssistantChat(workspaceId: string) {
     }
     store.chat = chat
     store.capabilities = chat.capabilities
+    // Keep the chat list title in sync when a background LLM rename lands.
+    const summary = store.summaries.find(item => item.id === chatId)
+    if (summary && summary.title !== chat.title) {
+      summary.title = chat.title
+      summary.title_source = chat.title_source
+    }
     return true
   }
 
@@ -414,6 +420,19 @@ export function useAssistantChat(workspaceId: string) {
         throw new Error(outcome.message || 'The assistant could not process this message.')
       }
       await loadSummaries()
+      // Background LLM titling finishes shortly after the opening message; do
+      // one lightweight poll so the refined title appears even on fast turns.
+      if (
+        result.chat.title_source === 'auto'
+        && result.chat.messages.filter(item => item.role === 'user').length === 1
+      ) {
+        window.setTimeout(() => {
+          if (!currentSession() || store.activeChatId !== chatId) return
+          if (store.chat?.id === chatId && store.chat.title_source === 'auto') {
+            void fetchChat(chatId, false).catch(() => undefined)
+          }
+        }, 2500)
+      }
       return result
     } catch (error) {
       settle()

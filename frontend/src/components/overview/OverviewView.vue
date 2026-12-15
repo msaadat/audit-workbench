@@ -9,6 +9,7 @@ import Drawer from 'primevue/drawer'
 import InputText from 'primevue/inputtext'
 import Popover from 'primevue/popover'
 import Tag from 'primevue/tag'
+import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
 
 import { api, ApiError } from '../../api'
@@ -43,6 +44,7 @@ import type { OverviewPayload } from './overviewStatus'
 const { workspace, phases, refreshed, reload } = inject(workspaceContextKey)!
 const create = inject(binderCreateKey, null)
 const vRememberScroll = useScrollMemory()
+const confirm = useConfirm()
 const toast = useToast()
 const agent = useAgentRun(workspace.value.id)
 const chats = useAssistantChat(workspace.value.id)
@@ -153,10 +155,63 @@ onMounted(() => {
 })
 
 const runLive = computed(() => agent.isActive.value)
+const activeRun = computed(() => runLive.value ? agent.state.run : null)
+const runControlBusy = ref(false)
 const chatOpen = ref(runLive.value)
 watch(runLive, live => { if (live) chatOpen.value = true })
 watch(() => chats.state.busy, busy => { if (busy) chatOpen.value = true })
 watch(runLive, (live, was) => { if (was && !live) void load() })
+
+function openActiveRun() {
+  const targetChatId = activeRun.value?.chat_id
+  if (targetChatId && targetChatId !== chats.state.activeChatId) {
+    void chats.switchChat(targetChatId).catch(chatFailed)
+  }
+  chatOpen.value = true
+}
+
+async function controlActiveRun(action: 'pause' | 'resume') {
+  if (runControlBusy.value) return
+  runControlBusy.value = true
+  try {
+    if (action === 'pause') await agent.pause()
+    else await agent.resume()
+  } catch (error) {
+    toast.add({
+      severity: 'error',
+      summary: action === 'pause' ? 'Could not pause run' : 'Could not resume run',
+      detail: error instanceof ApiError ? error.message : String(error),
+      life: 5000,
+    })
+  } finally {
+    runControlBusy.value = false
+  }
+}
+
+function stopActiveRun() {
+  confirm.require({
+    header: 'Stop the run',
+    message: 'Stop the agent here? Work already committed to the workspace is kept.',
+    icon: 'aw-icon aw-icon-circle-stop',
+    acceptProps: { label: 'Stop', severity: 'danger' },
+    rejectProps: { label: 'Keep going', severity: 'secondary', outlined: true },
+    accept: async () => {
+      runControlBusy.value = true
+      try {
+        await agent.cancel()
+      } catch (error) {
+        toast.add({
+          severity: 'error',
+          summary: 'Could not stop the run',
+          detail: error instanceof ApiError ? error.message : String(error),
+          life: 5000,
+        })
+      } finally {
+        runControlBusy.value = false
+      }
+    },
+  })
+}
 
 const sections = computed(() => payload.value ? overviewSections(payload.value, buildRail(files.tree, files.reviewCount)) : [])
 const offered = computed(() => payload.value ? suggestions(payload.value, sections.value) : [])
@@ -213,7 +268,13 @@ function suggest(message: string) {
           :sections="sections"
           :create="create"
           :recent-chat-title="recentChatTitle"
+          :active-run="activeRun"
+          :run-control-busy="runControlBusy"
           @open-chat="chatOpen = true"
+          @open-run="openActiveRun"
+          @pause-run="controlActiveRun('pause')"
+          @resume-run="controlActiveRun('resume')"
+          @stop-run="stopActiveRun"
           @open-brief="openBrief"
           @open-runs="openRuns"
         />

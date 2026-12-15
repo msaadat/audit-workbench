@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Menu from 'primevue/menu'
 import type { MenuItem } from 'primevue/menuitem'
 
 import type { BinderCreate } from '../../composables/useBinderCreate'
 import { workspaceRoute } from '../../composables/useWorkspaceNavigation'
+import type { AgentRun } from '../../types'
 import { createOptions } from '../shell/binderCreate'
 import type { CreatableHeading } from '../shell/binderCreate'
 import type { RailLink } from '../shell/binderRail'
@@ -34,13 +35,92 @@ const props = defineProps<{
   sections: OverviewSection[]
   create: BinderCreate | null
   recentChatTitle?: string
+  activeRun?: AgentRun | null
+  runControlBusy?: boolean
 }>()
 
 const emit = defineEmits<{
   'open-chat': []
+  'open-run': []
+  'pause-run': []
+  'resume-run': []
+  'stop-run': []
   'open-brief': []
   'open-runs': []
 }>()
+
+const runWorking = computed(() => Boolean(
+  props.activeRun && ['queued', 'interpreting', 'executing', 'verifying'].includes(props.activeRun.status),
+))
+const runNeedsAttention = computed(() => Boolean(
+  props.activeRun && ['awaiting_approval', 'awaiting_input'].includes(props.activeRun.status),
+))
+const runPaused = computed(() => props.activeRun?.status === 'paused')
+const runStatusLabel = computed(() => {
+  switch (props.activeRun?.status) {
+    case 'queued': return 'Queued'
+    case 'interpreting': return 'Planning'
+    case 'executing': return 'Working'
+    case 'verifying': return 'Verifying'
+    case 'paused': return 'Paused'
+    case 'awaiting_approval': return 'Needs approval'
+    case 'awaiting_input': return 'Needs your input'
+    default: return 'Active'
+  }
+})
+const runTitle = computed(() => {
+  const run = props.activeRun
+  if (!run) return ''
+  return (
+    run.execution_plan?.summary?.trim()
+    || run.command?.text?.trim()
+    || run.goal?.objective?.trim()
+    || 'Agent run underway'
+  )
+})
+const runPlanSteps = computed(() => props.activeRun?.execution_plan?.steps ?? [])
+const runStepTotal = computed(() => runPlanSteps.value.length)
+const runStepSettled = computed(() =>
+  runPlanSteps.value.filter(step => ['done', 'skipped'].includes(step.status)).length,
+)
+const runActivityText = computed(() => {
+  const act = props.activeRun?.activity
+  if (!act?.label) return ''
+  if (act.total != null && act.total > 0 && act.current != null) {
+    return `${act.label} (${act.current}/${act.total})`
+  }
+  return act.label
+})
+const runClock = ref(Date.now())
+let runTimer: number | undefined
+watch(runWorking, live => {
+  window.clearInterval(runTimer)
+  runTimer = undefined
+  if (live) {
+    runClock.value = Date.now()
+    runTimer = window.setInterval(() => { runClock.value = Date.now() }, 1000)
+  }
+}, { immediate: true })
+onBeforeUnmount(() => window.clearInterval(runTimer))
+
+const runElapsed = computed(() => {
+  const started = props.activeRun?.started ? Date.parse(props.activeRun.started) : NaN
+  if (!Number.isFinite(started)) return ''
+  const secs = Math.max(0, Math.round((runClock.value - started) / 1000))
+  if (secs < 60) return `${secs}s`
+  const mins = Math.floor(secs / 60)
+  return secs % 60 ? `${mins}m ${secs % 60}s` : `${mins}m`
+})
+const runDetailParts = computed(() => {
+  const parts: string[] = []
+  if (runActivityText.value) parts.push(runActivityText.value)
+  if (runStepTotal.value > 0) {
+    const unit = props.activeRun?.execution_plan?.source === 'graph' ? 'stages' : 'steps'
+    parts.push(`${runStepSettled.value}/${runStepTotal.value} ${unit} settled`)
+  }
+  if (runWorking.value && runElapsed.value) parts.push(runElapsed.value)
+  return parts
+})
 
 const to = (link: RailLink) => workspaceRoute(props.workspaceId, link.destination, link.state ?? {})
 
@@ -192,6 +272,70 @@ function rowText(row: OverviewRow): string {
         </button>
       </div>
     </header>
+
+    <!-- Active agent run banner: shown whenever a run is underway or paused/waiting -->
+    <section
+      v-if="activeRun"
+      class="run-banner"
+      :class="runNeedsAttention || runPaused ? 'run-banner--warn' : 'run-banner--working'"
+      aria-label="Active agent run"
+    >
+      <div class="run-banner__main">
+        <span class="run-banner__badge">
+          <i
+            class="aw-icon"
+            :class="runWorking ? 'aw-icon-spin aw-icon-loader-circle' : runNeedsAttention ? 'aw-icon-triangle-alert' : 'aw-icon-circle-pause'"
+            aria-hidden="true"
+          />
+          <span>{{ runStatusLabel }}</span>
+        </span>
+        <div class="run-banner__copy">
+          <strong class="run-banner__title" :title="runTitle">{{ runTitle }}</strong>
+          <div v-if="runDetailParts.length" class="run-banner__detail aw-figure">
+            <progress
+              v-if="runStepTotal > 0"
+              class="run-banner__progress"
+              :value="runStepSettled"
+              :max="runStepTotal"
+              aria-label="Run progress"
+            />
+            <span>{{ runDetailParts.join(' · ') }}</span>
+          </div>
+        </div>
+      </div>
+      <div class="run-banner__actions">
+        <button
+          v-if="runWorking"
+          type="button"
+          class="run-banner__icon-btn"
+          :disabled="runControlBusy"
+          title="Pause run"
+          aria-label="Pause run"
+          @click="emit('pause-run')"
+        ><i class="aw-icon aw-icon-pause" aria-hidden="true" /></button>
+        <button
+          v-else-if="runPaused"
+          type="button"
+          class="run-banner__icon-btn"
+          :disabled="runControlBusy"
+          title="Resume run"
+          aria-label="Resume run"
+          @click="emit('resume-run')"
+        ><i class="aw-icon aw-icon-play" aria-hidden="true" /></button>
+        <button
+          type="button"
+          class="run-banner__icon-btn run-banner__icon-btn--danger"
+          :disabled="runControlBusy"
+          title="Stop run"
+          aria-label="Stop run"
+          @click="emit('stop-run')"
+        ><i class="aw-icon aw-icon-circle-stop" aria-hidden="true" /></button>
+        <button type="button" class="run-banner__open" @click="emit('open-run')">
+          <span>{{ runNeedsAttention ? 'Review now' : 'View run' }}</span>
+          <i class="aw-icon aw-icon-arrow-right" aria-hidden="true" />
+        </button>
+      </div>
+    </section>
 
     <!-- Needs a person: only rendered when items actually await sign-off -->
     <section v-if="queue.count" class="callout" aria-labelledby="needs-a-person">
@@ -531,6 +675,136 @@ function rowText(row: OverviewRow): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* --- Active run banner --------------------------------------------------- */
+.run-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding: 0.65rem 1rem;
+  border-radius: var(--aw-radius-surface);
+  border: 1px solid var(--aw-teal-line);
+  background: color-mix(in srgb, var(--aw-teal-soft) 55%, var(--aw-panel));
+}
+.run-banner--warn {
+  border-color: var(--aw-warn-line);
+  background: color-mix(in srgb, var(--aw-warn-soft) 55%, var(--aw-panel));
+}
+.run-banner__main {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.run-banner__badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--aw-radius-pill);
+  border: 1px solid var(--aw-teal-line);
+  background: var(--aw-panel);
+  color: var(--aw-teal);
+  font-size: var(--aw-text-xs);
+  font-weight: 600;
+}
+.run-banner--warn .run-banner__badge {
+  border-color: var(--aw-warn-line);
+  color: var(--aw-warn-ink);
+}
+.run-banner__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.run-banner__title {
+  color: var(--aw-ink-strong);
+  font-size: var(--aw-text-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-banner__detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--aw-ink-soft);
+  font-size: var(--aw-text-xs);
+}
+.run-banner__progress {
+  width: 4.5rem;
+  height: 0.38rem;
+  accent-color: var(--aw-teal);
+}
+.run-banner--warn .run-banner__progress {
+  accent-color: var(--aw-warn);
+}
+.run-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+}
+.run-banner__icon-btn {
+  display: grid;
+  place-items: center;
+  width: var(--aw-control-height-sm);
+  height: var(--aw-control-height-sm);
+  border: 1px solid var(--aw-border);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-panel);
+  color: var(--aw-ink-soft);
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s, color 0.12s;
+}
+.run-banner__icon-btn:hover:not(:disabled) {
+  border-color: var(--aw-border-strong);
+  background: var(--aw-raised);
+  color: var(--aw-ink-strong);
+}
+.run-banner__icon-btn--danger:hover:not(:disabled) {
+  border-color: var(--aw-danger);
+  color: var(--aw-danger);
+}
+.run-banner__icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.run-banner__open {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: var(--aw-control-height-sm);
+  padding: 0.2rem 0.65rem;
+  border: 1px solid var(--aw-teal-line);
+  border-radius: var(--aw-radius-control);
+  background: var(--aw-panel);
+  color: var(--aw-teal);
+  font: inherit;
+  font-size: var(--aw-text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+.run-banner__open:hover {
+  border-color: var(--aw-teal);
+  background: var(--aw-teal-soft);
+}
+.run-banner--warn .run-banner__open {
+  border-color: var(--aw-warn-line);
+  color: var(--aw-warn-ink);
+}
+.run-banner--warn .run-banner__open:hover {
+  border-color: var(--aw-warn);
+  background: var(--aw-warn-soft);
 }
 
 /* --- Needs a person callout ---------------------------------------------- */

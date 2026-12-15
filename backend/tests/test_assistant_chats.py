@@ -1350,3 +1350,43 @@ def test_chat_export_recomputes_beyond_saved_preview(workspace_with_data):
     revision = assistant_chats._artifact(ws, chat["id"], aid)["revision"]
     full = assistant_chats.export_artifact_frame(ws, chat["id"], aid, revision)
     assert full.height == 3
+
+
+def test_llm_title_names_new_chat_and_preserves_user_renames(workspace_with_data, monkeypatch):
+    ws = workspace_with_data
+    configured(monkeypatch)
+    monkeypatch.setattr(assistant_chats, "LLM_TITLING_ENABLED", True)
+
+    assert assistant_chats._clean_llm_title('Title: "Duplicate invoice check."') == "Duplicate invoice check"
+    assert assistant_chats._clean_llm_title("New chat") is None
+
+    calls: list[dict] = []
+
+    def fake_chat(messages, **kwargs):
+        calls.append({"messages": messages, "kwargs": kwargs})
+        return {"content": '"Vendor approval matrix review."'}
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+
+    chat = assistant_chats.create_chat(ws)
+    thread = assistant_chats._schedule_llm_title(
+        ws, chat["id"], "Please check whether vendor approvals follow the delegation matrix.", None
+    )
+    assert thread is not None
+    thread.join(timeout=5)
+
+    updated = assistant_chats.get_chat(ws, chat["id"])
+    assert updated["title"] == "Vendor approval matrix review"
+    assert updated["title_source"] == "llm"
+    assert calls[0]["kwargs"].get("reasoning") == "off"
+
+    # A user-renamed chat must never be overwritten by an LLM title.
+    renamed = assistant_chats.update_chat(ws, chat["id"], {"title": "My custom title"})
+    assert renamed["title_source"] == "user"
+    assert assistant_chats._apply_llm_title(ws, chat["id"], "Should not win") is False
+    assert assistant_chats.get_chat(ws, chat["id"])["title"] == "My custom title"
+
+    # Curated slash-command shortcuts skip LLM titling.
+    from app.agent import commands as agent_commands
+    first_cmd = next(iter(agent_commands.COMMANDS))
+    assert assistant_chats._schedule_llm_title(ws, chat["id"], "Run command", first_cmd) is None

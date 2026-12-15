@@ -2985,7 +2985,7 @@ export interface AssistantChatSummary {
   id: string
   workspace_id: string
   title: string
-  title_source: 'auto' | 'user'
+  title_source: 'auto' | 'llm' | 'user'
   created_at: string
   updated_at: string
   message_count: number
