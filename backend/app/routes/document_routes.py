@@ -26,9 +26,8 @@ from .. import (
 # Aliased: this module already binds the name ``uploads`` to a request's files.
 from .. import uploads as upload_limits
 from ..text import counted, plural_word
-from ..agent import runner, store
+from ..agent import capabilities, runner, store
 from ..agent.capabilities import documents as document_capabilities
-from ..agent.workflows import documents as documents_workflow
 
 WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["documents"])
@@ -207,6 +206,8 @@ def _analysis_command(
             "Document analysis action must be analyze, refresh, or "
             "revise_vocabulary."
         )
+    if ws.kind == workspaces.AUDIT_PLAN_WORKSPACE_KIND and action == "revise_vocabulary":
+        raise workspaces.WorkspaceError("Evidence schemas are only available in audit engagements.")
     return runner.start_command_run(
         ws,
         mode if mode in {"auto", "permission"} else "auto",
@@ -214,9 +215,7 @@ def _analysis_command(
             "source": "tab_button",
             "text": f"Analyse {counted(len(document_ids), 'selected document')}.",
             "goal_template": "document_analysis",
-            "requested_outcomes": list(
-                documents_workflow.FULL_DOCUMENT_OUTCOMES
-            ),
+            "requested_outcomes": list(capabilities.document_analysis_outcomes(ws.kind)),
             "target_refs": [f"document:{value}" for value in document_ids],
             "generation_mode": (
                 "reuse_existing" if action == "analyze" else "force"

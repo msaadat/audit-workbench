@@ -5,7 +5,7 @@ and since step 7 of ``docs/agent-loop-redesign.md`` it makes that decision
 without a model turn and without guessing from wording.
 
 * **Deterministic classification** (:func:`classify_command` and the pure
-  helpers above it) reads only the durable command dict. It never loads a
+  helpers above it) reads the durable command dict and workspace kind. It never loads a
   workspace, executes an action, gathers domain context, or mutates anything.
   It always returns a normalized route.
 * **Route installation** (:func:`resolve_route`, :func:`install_resolution`)
@@ -37,7 +37,7 @@ from __future__ import annotations
 import os
 
 from .. import doc_tests, document_media, report
-from ..workspaces import Workspace, WorkspaceError
+from ..workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, WorkspaceError
 from . import capabilities as audit_capabilities
 from . import narration, store, workflow
 from .base import BaseRunner, LimitExceeded
@@ -199,9 +199,11 @@ TEMPLATE_RUN_CONTEXT_KEYS: dict[str, frozenset[str]] = {
 }
 
 
-def template_outcomes(template: str) -> list[str] | None:
+def template_outcomes(template: str, *, workspace_kind: str = "audit") -> list[str] | None:
     """Registered outcome set for a goal template, or ``None`` if unknown."""
 
+    if template == "document_analysis":
+        return list(audit_capabilities.document_analysis_outcomes(workspace_kind))
     return (
         audit_capabilities.outcomes_for_template(template)
         or audit_capabilities.analysis_outcomes_for_template(template)
@@ -345,7 +347,7 @@ def _workflow_route(
     )
 
 
-def classify_command(command: dict) -> dict:
+def classify_command(command: dict, *, workspace_kind: str = "audit") -> dict:
     """Classify one command into exactly one route. Pure.
 
     Four cases, in this order, and no model turn in any of them:
@@ -379,7 +381,7 @@ def classify_command(command: dict) -> dict:
         )
     template = str(command.get("goal_template") or "").strip()
     if template:
-        outcomes = template_outcomes(template)
+        outcomes = template_outcomes(template, workspace_kind=workspace_kind)
         if outcomes is None:
             raise WorkspaceError(f"Unknown goal template '{template}'.")
         return _workflow_route(
@@ -974,7 +976,8 @@ def _install_resolution_in_scope(
             }
             if scope.get("requested_only")
             else registry.workflow_state(
-                workspace, scope, precomputed=plan.readiness
+                workspace, scope, precomputed=plan.readiness,
+                only=requested if document_route and workspace.kind == AUDIT_PLAN_WORKSPACE_KIND else None,
             )
         ),
         "stages": stages,
@@ -1025,21 +1028,21 @@ def _install_resolution_in_scope(
     )
 
 
-def resolve_route(workspace: Workspace, run: dict) -> str:
+def resolve_route(workspace: Workspace, run: dict) -> str | None:
     """Classify once and persist the route and engine before thread launch.
 
-    Always returns an engine. Since step 7 there is no pending route and no
-    router turn: every command is one of the four cases
-    :func:`classify_command` decides, and a sentence is the loop's.
+    Unsupported workspace goals finish without an engine. Check the requested
+    outcomes, since the documents workflow also contains audit-only stages.
     """
     ws_kind = getattr(workspace, "kind", "audit")
-    route = classify_command(run.get("command") or {})
-    is_risk_workflow = (
-        route.get("route") == ROUTE_WORKFLOW
-        and route.get("workflow_definition") == risk_workflow.WORKFLOW_ID
+    route = classify_command(run.get("command") or {}, workspace_kind=ws_kind)
+    requested = set(route["requested_outcomes"])
+    allowed = not requested or requested <= audit_capabilities.available_outcomes(ws_kind)
+    rebuild = (
+        route["workflow_definition"] == documents_workflow.WORKFLOW_ID
+        and (run.get("context") or {}).get("action") == "revise_vocabulary"
     )
-    is_agent_loop = route.get("route") == ROUTE_AGENT
-    if ws_kind != "audit" and not (is_risk_workflow or is_agent_loop):
+    if ws_kind != "audit" and (not allowed or rebuild):
         route = {
             "route": ROUTE_UNSUPPORTED,
             "engine": None,
@@ -1049,11 +1052,7 @@ def resolve_route(workspace: Workspace, run: dict) -> str:
                 "plan workspace."
             ),
         }
-        run["route"] = route
-        run["engine"] = None
-        store.save_run(workspace, run)
-        return route["engine"]
-    if ws_kind == "audit" and is_risk_workflow:
+    elif not allowed:
         route = {
             "route": ROUTE_UNSUPPORTED,
             "engine": None,
@@ -1063,10 +1062,6 @@ def resolve_route(workspace: Workspace, run: dict) -> str:
                 "plan workspace."
             ),
         }
-        run["route"] = route
-        run["engine"] = None
-        store.save_run(workspace, run)
-        return route["engine"]
 
     run["route"] = route
     run["engine"] = route["engine"]
@@ -1079,10 +1074,8 @@ def resolve_route(workspace: Workspace, run: dict) -> str:
 class _TerminalRouteRun(BaseRunner):
     """Just enough runner to finish a record whose route selects no engine.
 
-    Nothing produces a ``clarification`` or ``unsupported`` route any more —
-    the compound-request rule and the router worker that raised them are gone.
-    A record persisted before that still carries one, and must reach a terminal
-    status with a reply rather than failing closed on an engine it never had.
+    This includes workflow goals unavailable in the current workspace and
+    legacy clarification requests. Both must reach a terminal status.
     """
 
     def execute(self) -> None:  # pragma: no cover - not scheduled

@@ -335,6 +335,8 @@ The backend defines **5 declared workflow graphs**. `documents_workflow_v1` (11 
 
 ### 6.1 Document Analysis Pipeline (`documents_workflow_v1`)
 
+Annual Plan and Audit use the same document workflow. In an `audit_plan` workspace the Documents tab and assistant request only `documents.analysis_generated` and its prerequisites. This produces section notes and cited readings. The run reports any transaction evidence skipped after categorization. In an `audit` workspace the command also requests the evidence branch. `agent.capabilities.available_outcomes` limits which goals the assistant can offer and the router can start. Risk revisions remain a separate Plan request.
+
 After extraction, optional vision transcription, and opening-page categorization, documents split deterministically into a **Prose branch** (policies, SOPs, regulations, minutes) and an **Evidence branch** (vouchers, invoices, statements, confirmations):
 
 ```text

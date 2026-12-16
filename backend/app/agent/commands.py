@@ -174,8 +174,9 @@ COMMANDS: dict[str, Command] = {
         ),
         Command(
             "analyze_documents", "document_analysis", "Analyze documents",
-            slash=("analyze documents", "document analysis"),
+            slash=("analyze documents", "analyse documents", "document analysis"),
             description="Analyse the documents in scope.",
+            workspace_kinds=("audit", "audit_plan"),
             phrases=(
                 "analyze the documents", "analyse the documents",
                 "summarize the documents", "summarise the documents",

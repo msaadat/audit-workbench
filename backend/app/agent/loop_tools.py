@@ -202,9 +202,8 @@ def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
         "type": "array",
         "items": {"type": "string"},
         "description": (
-            "Registered workflow outcome ids — in an audit_plan workspace, "
-            "use ['risk.revised'] to propose top-down drivers and unit score "
-            "changes with a before/after review diff."
+            "Request ['documents.analysis_generated'] for cited document readings "
+            "or ['risk.revised'] for proposed drivers and score changes. Run separately."
             if is_plan
             else (
                 "Registered workflow outcome ids, all from one workflow — "
@@ -217,8 +216,8 @@ def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
         "type": "array",
         "items": {"type": "string"},
         "description": (
-            "Typed refs to scope the risk revision: audit_plan:assessment.<year> "
-            "and any document:<id> refs to read."
+            "Use document:<id> refs for readings. For risk revisions use "
+            "audit_plan:assessment.<year> and any document:<id> refs to read."
             if is_plan
             else (
                 "What to work on, as typed refs: "
@@ -269,9 +268,8 @@ def tool_schemas(*, workspace_kind: str = "audit") -> list[dict]:
         _function(
             "run_outcomes",
             (
-                "Run risk.revised as a durable child run to propose top-down "
-                "drivers and unit score revisions from what changed this year "
-                "(or preview with plan_only)."
+                "Generate document readings or propose risk revisions in a durable "
+                "child run. Preview either with plan_only."
                 if is_plan
                 else (
                     "Run outcomes as a durable child run and wait for it, or with "
@@ -805,6 +803,14 @@ class LoopTools:
                 f"Name at least one registered outcome to {verb}, or the files to "
                 "bring up to date."
             )
+        if self.ws_kind == "audit_plan" and outcomes == ["documents.analysis_generated"]:
+            if not target_refs:
+                target_refs = [
+                    f"document:{doc_id}"
+                    for doc_id in (self.run.get("context") or {}).get("document_ids") or []
+                ]
+            if any(not ref.startswith("document:") and ref != WORKSPACE_TARGET for ref in target_refs):
+                raise ToolError("Use document:<id> targets for document analysis.")
         # Named targets keep the run to the work about them, unless asked for
         # the whole closure (``workflow.materialize``, ``narrow_upstream``).
         if (
@@ -1320,7 +1326,7 @@ class LoopTools:
                 + ". Finish them, mark them completed with update_plan, or "
                 "finish again and say in your summary why each was left."
             )
-        suggestions = _suggestions(args.get("suggestions"))
+        suggestions = _suggestions(args.get("suggestions"), workspace_kind=self.ws_kind)
         citations = [
             item for item in (args.get("citations") or [])[:12] if isinstance(item, dict)
         ]
@@ -1516,23 +1522,8 @@ def _not_available(kind: str, name: str, known: set[str]) -> str:
     return f"{kind} '{name}' is not available.{hint} {where}"
 
 
-def _supported_outcomes_for_kind(workspace_kind: str = "audit") -> set[str]:
-    from .workflows import risk_assessment as risk_workflow
-
-    is_plan = str(workspace_kind or "audit") == "audit_plan"
-    result: set[str] = set()
-    for wf_id, registry in audit_capabilities.REGISTRY_BY_WORKFLOW.items():
-        if is_plan and wf_id != risk_workflow.WORKFLOW_ID:
-            continue
-        if not is_plan and wf_id == risk_workflow.WORKFLOW_ID:
-            continue
-        for capability in registry.all():
-            result.add(capability.id)
-    return result
-
-
 def _validated_outcomes(outcomes: list[str], *, workspace_kind: str = "audit") -> str:
-    supported = _supported_outcomes_for_kind(workspace_kind)
+    supported = audit_capabilities.available_outcomes(workspace_kind)
     unknown = [item for item in outcomes if item not in supported]
     if unknown:
         raise ToolError(_not_available("Outcome", unknown[0], supported))
@@ -1583,12 +1574,12 @@ def _clip_list(values: list[str], count: int, characters: int) -> list[str]:
     return kept
 
 
-def _suggestions(value: object) -> list[dict]:
+def _suggestions(value: object, *, workspace_kind: str = "audit") -> list[dict]:
     """Validate the closing turn's offers; a bad one is dropped, not fatal."""
 
     if not isinstance(value, (list, tuple)):
         return []
-    supported = routing.supported_outcomes()
+    supported = audit_capabilities.available_outcomes(workspace_kind)
     kept: list[dict] = []
     for item in value:
         if not isinstance(item, dict):

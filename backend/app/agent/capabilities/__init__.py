@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from ...workspaces import AUDIT_PLAN_WORKSPACE_KIND, DEFAULT_WORKSPACE_KIND
 from ..context import PRESETS
 from ..runtime import CapabilityExecutionRegistry
 from ..workflow import CapabilityRegistry
@@ -457,6 +458,27 @@ REGISTRY_BY_WORKFLOW = {
 }
 
 
+def document_analysis_outcomes(workspace_kind: str) -> tuple[str, ...]:
+    """The Documents command, whether started by chat, a file or the API."""
+    if workspace_kind == AUDIT_PLAN_WORKSPACE_KIND:
+        return documents_workflow.NARRATIVE_OUTCOMES
+    return tuple(FULL_DOCUMENT_OUTCOMES)
+
+
+def available_outcomes(workspace_kind: str) -> set[str]:
+    """Public goals only. A prerequisite need not itself be callable."""
+    if workspace_kind == AUDIT_PLAN_WORKSPACE_KIND:
+        return {*FULL_RISK_OUTCOMES, *document_analysis_outcomes(workspace_kind)}
+    if workspace_kind != DEFAULT_WORKSPACE_KIND:
+        return set()
+    return {
+        capability.id
+        for workflow_id, registry in REGISTRY_BY_WORKFLOW.items()
+        if workflow_id != risk_workflow.WORKFLOW_ID
+        for capability in registry.all()
+    }
+
+
 def workflow_for_outcomes(outcomes) -> str | None:
     """The workflow definition ID that declares every requested outcome.
 
@@ -575,6 +597,8 @@ __all__ = [
     "grouped_capability_ids",
     "outcomes_for_template",
     "all_tests",
+    "available_outcomes",
+    "document_analysis_outcomes",
     "planning_basis_sha1",
     "rcm_row_sha1",
     "validate_analysis_composition",

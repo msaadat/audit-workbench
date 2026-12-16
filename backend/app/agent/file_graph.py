@@ -155,7 +155,7 @@ def _one(workspace: Workspace, file_id: str) -> FilePlan | str:
     if kind == "document":
         return FilePlan(
             documents_workflow.WORKFLOW_ID,
-            tuple(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+            audit_capabilities.document_analysis_outcomes(workspace.kind),
             {"document_ids": [instance]},
             (f"document:{instance}",),
         )

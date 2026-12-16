@@ -38,7 +38,7 @@ from .. import (
 from .. import documents as document_service
 from ..text import counted
 from ..workspace_transactions import parent_hashes
-from ..workspaces import Workspace, WorkspaceError
+from ..workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, WorkspaceError
 from . import narration, store, workflow
 from .base import BaseRunner
 from .workflow import semantic_unit_id
@@ -3511,7 +3511,15 @@ class DocumentWorkflowExecution(BaseRunner):
                 document_analysis.set_run_state(
                     subject, document_id, "failed" if failed else "idle"
                 )
-        terminal = fold_terminal_status(stages)
+        # Category can be established during this very run. Report evidence
+        # excluded by the prose pass even if no reduction unit was expanded.
+        skipped_evidence = 0
+        if subject.kind == AUDIT_PLAN_WORKSPACE_KIND:
+            skipped_evidence = sum(
+                document_classification.category(subject, doc_id) in intake.EVIDENCE_DOCUMENT_CATEGORIES
+                for doc_id in document_scope.document_ids
+            )
+        terminal = fold_terminal_status(stages, complete=not skipped_evidence)
         if failed:
             self.run["error"] = first_unit_error(
                 stages, "One or more document units failed."
@@ -3527,6 +3535,14 @@ class DocumentWorkflowExecution(BaseRunner):
             "Generated content is awaiting auditor review and is not evidence that "
             "controls operated.",
         )
+        if skipped_evidence:
+            message = (
+                f"Skipped {counted(skipped_evidence, 'transaction evidence document')}. "
+                "Transaction evidence is analysed in audit engagements. "
+                "Check the document category if it was assigned incorrectly."
+            )
+            self._warn_once(message)
+            summary += f"\n\n{message}"
         requested = set((self.run.get("workflow") or {}).get("requested_outcomes") or [])
         if requested == {"documents.checklist_scoped"}:
             summary = self._checklist_summary(subject, failed)

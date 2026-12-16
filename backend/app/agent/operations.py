@@ -58,9 +58,12 @@ def artifact_operations(kind: str, *, workspace_kind: str = "audit") -> dict:
     ]
     seen: set[str] = set()
     outcomes = []
+    allowed = audit_capabilities.available_outcomes(workspace_kind)
     for workflow_id, registry in sorted(audit_capabilities.REGISTRY_BY_WORKFLOW.items()):
         for capability in registry.all():
-            if wanted not in capability.produces or capability.id in seen:
+            if capability.id not in allowed or wanted not in capability.produces or capability.id in seen:
+                continue
+            if workflow_id != audit_capabilities.workflow_for_outcomes([capability.id]):
                 continue
             seen.add(capability.id)
             outcomes.append(

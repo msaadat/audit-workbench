@@ -3979,3 +3979,96 @@ def test_compact_outline_for_merge_caps_large_heading_lists():
 
 
 
+
+
+def test_plan_document_button_reuses_narrative_workflow_and_preserves_review(monkeypatch):
+    from app import assistant_chats
+    from app.routes.document_routes import _analysis_command
+
+    ws = workspaces.create_workspace("Annual plan", kind="audit_plan")
+    target = documents.add_document(ws, "Policy.txt", b"Purchases require approval.", category="policy")
+    other = documents.add_document(ws, "Other.txt", b"Another policy.", category="policy")
+    fake = _fake_model(monkeypatch)
+    chat = assistant_chats.create_chat(ws)
+    response = assistant_chats.send_message(ws, chat["id"], {
+        "content": "Analyse Policy.txt.", "command": "analyze_documents",
+        "source": "tab_button", "intent": "act", "request_id": "request-plan-reading",
+        "run_context": {"document_ids": [target["id"]], "action": "analyze"},
+    })
+    run = wait_run(ws, response["outcome"]["run_id"])
+    assert run["status"] == "completed"
+    assert run["workflow"]["definition"] == documents_workflow.WORKFLOW_ID
+    assert run["workflow"]["requested_outcomes"] == ["documents.analysis_generated"]
+    assert set(run["workflow"]["state_at_resolution"]) == set(run["workflow"]["resolved_capabilities"])
+    assert set(run["workflow"]["resolved_capabilities"]) == {
+        "documents.text_ready", "documents.pages_transcribed", "documents.outline_ready",
+        "documents.categorized", "documents.analysis_chunks_ready",
+        "documents.analysis_groups_merged", "documents.analysis_generated",
+    }
+    assert _analysis_tags(fake) == [MAP_TAG]
+    ws = ws.reload()
+    detail = document_analysis.load_analysis(ws, target["id"])
+    assert detail["effective"]["citations"]
+    assert detail["effective"]["coverage"]["state"] == "complete"
+    assert not document_analysis.generated_record(ws, other["id"])
+    active = detail["generated"]["id"]
+
+    reused = wait_run(ws, _analysis_command(ws, [target["id"]], "analyze", "auto")["id"])
+    assert reused["status"] == "completed"
+    assert not reused["workflow"]["stages"]
+    assert _analysis_tags(fake) == [MAP_TAG]
+    refreshed = wait_run(ws, _analysis_command(ws, [target["id"]], "refresh", "auto")["id"])
+    assert refreshed["status"] == "completed"
+    index = document_analysis.load_index(ws.reload(), target["id"])
+    assert index["active_analysis_id"] == active
+    assert index["candidate_analysis_id"] not in (None, active)
+
+
+def test_plan_readings_report_skipped_evidence_and_do_not_induce_schemas(monkeypatch):
+    from app.routes.document_routes import _analysis_command
+
+    ws = workspaces.create_workspace("Mixed sources", kind="audit_plan")
+    policy = documents.add_document(ws, "Policy.txt", b"Purchases require approval.", category="policy")
+    receipt = documents.add_document(ws, "Receipt.txt", b"Receipt 100", category="evidence")
+    fake = _fake_model(monkeypatch)
+    run = wait_run(ws, _analysis_command(ws, [policy["id"], receipt["id"]], "analyze", "auto")["id"])
+    assert run["status"] == "completed_with_open_items"
+    assert "Skipped 1 transaction evidence document" in run["summary_markdown"]
+    assert [c["tag"] for c in fake.calls] == [MAP_TAG]
+    assert document_analysis.generated_record(ws, policy["id"])
+    assert not document_analysis.generated_record(ws, receipt["id"])
+    with pytest.raises(workspaces.WorkspaceError, match="Evidence schemas"):
+        _analysis_command(ws, [receipt["id"]], "revise_vocabulary", "auto")
+
+
+def test_plan_document_goals_agree_across_discovery_preview_and_routing():
+    from app.agent import commands, file_graph, loop_tools, operations
+
+    ws = workspaces.create_workspace("Plan goals", kind="audit_plan")
+    doc = documents.add_document(ws, "Policy.txt", b"Approval required.", category="policy")
+    other = documents.add_document(ws, "Other.txt", b"Another policy.", category="policy")
+    for item in (doc, other):
+        documents.extract_document(ws, item["id"])
+    goal = "documents.analysis_generated"
+    assert commands.match_slash("/analyze documents", workspace_kind=ws.kind).id == "analyze_documents"
+    assert file_graph.plan(ws, [f"document.{doc['id']}"]).outcomes == (goal,)
+    offered = operations.artifact_operations("document", workspace_kind=ws.kind)["outcomes"]
+    assert [(item["outcome"], item["workflow"]) for item in offered] == [(goal, documents_workflow.WORKFLOW_ID)]
+    tools = loop_tools.LoopTools(SimpleNamespace(ws=ws, run={"context": {"document_ids": [doc["id"]]}}))
+    preview = tools.plan_outcomes({"requested_outcomes": [goal]})
+    assert preview["definition"] == documents_workflow.WORKFLOW_ID
+    counts = {stage["capability"]: stage["units"] for stage in preview["stages"]}
+    assert counts["documents.analysis_chunks_ready"] == 1
+    for forbidden in set(documents_workflow.DEPENDENCIES) - {goal}:
+        with pytest.raises(loop_tools.ToolError):
+            tools.plan_outcomes({"requested_outcomes": [forbidden]})
+        run = store.new_command_run(ws, "auto", {
+            "source": "tab_button", "text": "Run", "requested_outcomes": [goal, forbidden],
+        })
+        assert resolve_route(ws, run) is None
+        assert run["route"]["route"] == "unsupported"
+    rebuild = store.new_command_run(
+        ws, "auto", {"source": "tab_button", "text": "Rebuild", "goal_template": "document_analysis"},
+        context={"action": "revise_vocabulary"},
+    )
+    assert resolve_route(ws, rebuild) is None

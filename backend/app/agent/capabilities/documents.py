@@ -40,7 +40,7 @@ from ... import (
     requirement_registers,
 )
 from ...text import counted, verb
-from ...workspaces import Workspace, slugify
+from ...workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, slugify
 from ..context import presets
 from ..workflow import (
     READ_REPAIR_ATTEMPTS,
@@ -1972,6 +1972,10 @@ def preparation_model_turns(workspace: Workspace, scope: dict) -> int:
     with them, and a budget has no use for it.
     """
 
+    transcriptions = len(_pages_transcribed_units(workspace, scope)) * 2
+    if workspace.kind == AUDIT_PLAN_WORKSPACE_KIND:
+        # The narrative branch never segments, types or reads evidence packs.
+        return transcriptions
     document_scope = resolve_document_scope(workspace, scope)
     scoped = set(_expand_segmented_ids(workspace, document_scope.document_ids))
     evidence_ids = {
@@ -2003,7 +2007,6 @@ def preparation_model_turns(workspace: Workspace, scope: dict) -> int:
     # document set to the targeted documents' whole types, which is the honesty
     # the split is for: re-reading eighteen payment instructions to fix one
     # document's vocabulary is expensive, and it is what the repair costs.
-    transcriptions = len(_pages_transcribed_units(workspace, scope)) * 2
     segmentations = len(_segmented_units(workspace, scope)) * 2
     readings = len(_evidence_read_units(workspace, scope)) * (
         1 + READ_REPAIR_ATTEMPTS

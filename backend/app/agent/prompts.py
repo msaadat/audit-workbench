@@ -231,6 +231,12 @@ How to work:
     target_refs=["audit_plan:assessment.<year>", "document:<saved_doc_id>"],
     instruction="...") so the revision worker evaluates all units against the
     saved research brief.
+- To generate or refresh saved readings of planning documents, use
+  run_outcomes(requested_outcomes=["documents.analysis_generated"],
+  target_refs=["document:<id>"]). Name the requested documents. The run
+  prepares text, section notes and cited summaries, skipping transaction
+  evidence. Check coverage before claiming a document was fully read.
+  A document reading does not change scores. Request a risk revision separately.
 - Use run_outcomes(requested_outcomes=["risk.revised"], target_refs=[...],
   instruction="...") when the auditor asks for a broad document-driven or
   annual risk revision that should propose top-down drivers and unit score

@@ -55,9 +55,8 @@ const router = useRouter()
 const nav = useWorkspaceNav()
 /**
  * An annual audit plan shows this same page. It has no workbench route to
- * navigate to, so the open document lives in the plan page's own query, and
- * plans run no document-analysis workflow (the backend refuses it there), so
- * the actions that start one are not offered.
+ * navigate to, so the open document lives in the plan page's own query.
+ * Plans share narrative readings. Evidence schemas belong to engagements.
  */
 const isPlan = computed(() => props.workspace.kind === 'audit_plan')
 function goToDocuments(state: { doc?: string; page?: number }, mode: 'push' | 'replace' = 'replace') {
@@ -221,6 +220,10 @@ const selected = computed(() => documents.value.find(doc => doc.id === selectedI
 // Only transaction evidence has a type-level vocabulary to revise. Planning
 // material is read as prose and carries no fields for a rule to name.
 const isEvidence = computed(() => selected.value?.category === 'evidence')
+const planEvidence = computed(() => isPlan.value && isEvidence.value)
+const readableDocuments = computed(() => isPlan.value
+  ? documents.value.filter(doc => doc.category !== 'evidence')
+  : documents.value)
 
 // What each evidence type is read under. Loaded beside the documents because it
 // is a property of the *type*, not of the selected document — the comparison
@@ -335,7 +338,7 @@ const typeBuckets = computed<TypeBucket[]>(() => {
   const nonEvidence = new Map<string, number>()
   let needsType = 0
   for (const doc of documents.value) {
-    if (doc.category === 'evidence') {
+    if (!isPlan.value && doc.category === 'evidence') {
       const t = doc.classification?.document_type
       if (!t || t === 'other') needsType += 1
       else evidenceTypes.set(t, (evidenceTypes.get(t) ?? 0) + 1)
@@ -352,7 +355,7 @@ const typeBuckets = computed<TypeBucket[]>(() => {
       tone: 'ai' as const,
     }))
   for (const cat of categories) {
-    if (cat === 'evidence') continue
+    if (!isPlan.value && cat === 'evidence') continue
     const count = nonEvidence.get(cat) ?? 0
     if (count > 0) {
       out.push({ key: `category:${cat}`, label: sentenceCase(cat), count, tone: 'neutral' })
@@ -388,9 +391,9 @@ const aiCorpusSummary = computed(() => {
  * buttons with no step to belong to.
  */
 const pipeline = computed(() => {
-  const analysed = documents.value.filter(isAnalysed).length
+  const analysed = readableDocuments.value.filter(isAnalysed).length
   return {
-    total: documents.value.length,
+    total: readableDocuments.value.length,
     classified: aiCorpusSummary.value?.classified ?? 0,
     types: typeBuckets.value.filter(bucket => bucket.key !== 'unidentified').length,
     schemas: vocabulary.value.length,
@@ -413,6 +416,9 @@ const CATEGORY_META: Record<string, { icon: string; role: string }> = {
   evidence: { icon: 'aw-icon-receipt', role: 'Transactions · tested in fieldwork' },
 }
 function categoryMeta(value: string): { icon: string; role: string } {
+  if (isPlan.value && value === 'evidence') {
+    return { icon: 'aw-icon-receipt', role: 'Excluded from planning readings' }
+  }
   return CATEGORY_META[value] ?? { icon: 'aw-icon-file', role: value ? '' : 'Not classified yet' }
 }
 
@@ -687,10 +693,10 @@ const readingActions = computed<MenuItem[]>(() => {
   const doc = selected.value
   const items: MenuItem[] = []
   if (!doc) return items
-  if (!isPlan.value) items.push(analysis.value?.generated
+  if (!planEvidence.value) items.push(analysis.value?.generated
     ? { label: 'Refresh reading', icon: 'aw-icon aw-icon-refresh-cw', disabled: analysisBusy.value, command: () => void startAnalysis('refresh') }
     : { label: 'Analyse document', icon: 'aw-icon aw-icon-sparkles', disabled: analysisBusy.value, command: () => void startAnalysis('analyze') })
-  if (doc.text_state === 'extracted' || doc.text_state === 'partial') {
+  if (!planEvidence.value && (doc.text_state === 'extracted' || doc.text_state === 'partial')) {
     items.push({
       label: fullVisualCoverage.value ? 'Visual reading: on' : 'Include visual reading',
       icon: fullVisualCoverage.value ? 'aw-icon aw-icon-images' : 'aw-icon aw-icon-file',
@@ -740,7 +746,7 @@ async function saveReadingEdit() {
   if (await saveAnalysis(false)) editingReading.value = false
 }
 
-const eligibleDocuments = computed(() => documents.value.filter(document =>
+const eligibleDocuments = computed(() => readableDocuments.value.filter(document =>
   ['extracted', 'partial', 'image_only'].includes(document.text_state)
   && document.analysis_validity_state !== 'current'))
 
@@ -761,7 +767,7 @@ function groupValue(doc: AuditDocument): string {
  * else returns a single unlabelled section that the rail renders flat.
  */
 function subgroups(value: string, items: AuditDocument[]) {
-  if (groupBy.value !== 'type' || value !== 'evidence') {
+  if (isPlan.value || groupBy.value !== 'type' || value !== 'evidence') {
     return [{ key: '', label: '', byModel: false, warn: false, items }]
   }
   const map = new Map<string, AuditDocument[]>()
@@ -1040,7 +1046,7 @@ async function loadDocuments() {
   } else if (selectedId.value && !result.items.some(doc => doc.id === selectedId.value)) {
     selectedId.value = ''
   }
-  await loadVocabulary()
+  if (!isPlan.value) await loadVocabulary()
 }
 
 defineExpose({ refresh: loadDocuments })
@@ -1237,7 +1243,9 @@ async function startAnalysis(action: AnalysisAction) {
     const documentId = selected.value.id
     await assistantChat.createChat()
     const sent = await assistantChat.send(
-      ANALYSIS_REQUESTS[action](selected.value.title || documentId),
+      isPlan.value && action === 'refresh'
+        ? `Refresh the reading of ${selected.value.title || documentId}.`
+        : ANALYSIS_REQUESTS[action](selected.value.title || documentId),
       'act', agent.launchMode.value,
       {
         command: 'analyze_documents', source: 'tab_button',
@@ -1681,14 +1689,14 @@ onUnmounted(() => {
     <template v-else>
     <header v-if="!selected" class="page-head">
       <h1 v-if="!browser">Documents</h1>
-      <div v-if="documents.length && !isPlan" class="pipeline" aria-label="Document analysis status">
+      <div v-if="pipeline.total" class="pipeline" aria-label="Document analysis status">
         <span class="step" data-by="ai">
           <i class="aw-icon aw-icon-sparkles" aria-hidden="true" />
           <span>Analysed</span>
           <b class="aw-figure">{{ pipeline.analysed }}</b>
           <span class="muted">of {{ pipeline.total }}</span>
           <button
-            v-if="eligibleDocuments.length && !isPlan"
+            v-if="eligibleDocuments.length"
             type="button"
             class="step-action"
             :disabled="analysisBusy"
@@ -2142,7 +2150,7 @@ onUnmounted(() => {
           <p v-if="selected.analysis_validity_state === 'stale'" class="strip warn">
             <i class="aw-icon aw-icon-history" aria-hidden="true" />
             <span>This reading was made against an earlier version of the file. Refresh it before relying on it.</span>
-            <button v-if="!isPlan" type="button" :disabled="analysisBusy" @click="startAnalysis('refresh')">Refresh</button>
+            <button v-if="!planEvidence" type="button" :disabled="analysisBusy" @click="startAnalysis('refresh')">Refresh</button>
           </p>
           <p v-else-if="selected.candidate_analysis_id" class="strip info">
             <i class="aw-icon aw-icon-git-compare" aria-hidden="true" />
@@ -2164,7 +2172,7 @@ onUnmounted(() => {
                     :aria-label="readingSource?.edited ? 'Edited by auditor' : selectedClassification.isModel ? 'AI classified' : 'Classified by auditor'"
                   />
                   <button
-                    v-if="isEvidence"
+                    v-if="isEvidence && !isPlan"
                     type="button"
                     class="ai-class-type ai-class-type-btn"
                     v-tooltip.bottom="'Change document type'"
@@ -2303,11 +2311,13 @@ onUnmounted(() => {
               <UiEmptyState
                 v-if="!analysis?.effective"
                 icon="aw-icon aw-icon-sparkles"
-                title="Not analysed yet"
-                :description="isPlan ? 'Document analysis runs in audit workspaces. The assistant reads this document\'s text directly.' : 'Analyse this document to extract key fields and summary notes.'"
+                :title="planEvidence ? 'Transaction evidence' : 'Not analysed yet'"
+                :description="planEvidence
+                  ? 'Transaction evidence is analysed in audit engagements. If this is a planning document, correct its category above.'
+                  : isPlan ? 'Generate a summary and planning notes with references to the source.' : 'Analyse this document to extract key fields and summary notes.'"
                 compact
               >
-                <Button v-if="!isPlan" label="Analyse document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
+                <Button v-if="!planEvidence" label="Analyse document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
               </UiEmptyState>
               <template v-else>
                 <!-- What the AI noticed that a person should weigh. -->
@@ -2551,7 +2561,12 @@ onUnmounted(() => {
       </div>
     </div>
     <p v-else-if="!inventoryReady" class="aw-type-meta">Loading documents…</p>
-    <UiEmptyState v-else icon="aw-icon aw-icon-file-plus" title="Add engagement documents" description="Upload policies, contracts, evidence, and reports.">
+    <UiEmptyState
+      v-else
+      icon="aw-icon aw-icon-file-plus"
+      :title="isPlan ? 'Add planning documents' : 'Add engagement documents'"
+      :description="isPlan ? 'Upload policies, regulations, minutes or background material.' : 'Upload policies, contracts, evidence, and reports.'"
+    >
       <Button label="Add documents" icon="aw-icon aw-icon-plus" @click="emit('import-requested')" />
     </UiEmptyState>
     </template>
@@ -2562,6 +2577,7 @@ onUnmounted(() => {
     />
 
     <DocumentTypeReview
+      v-if="!isPlan"
       v-model="typeReviewOpen"
       :workspace-id="props.workspace.id"
       @retyped="onRetyped"

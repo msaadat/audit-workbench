@@ -114,6 +114,11 @@ BASIS_PRODUCERS: dict[str, tuple[str, ...]] = {
 }
 
 
+# A narrative reading pulls in extraction, transcription, outline, category,
+# section notes and reduction through its dependencies. It never requests the
+# separate transaction evidence branch or a register.
+NARRATIVE_OUTCOMES = ("documents.analysis_generated",)
+
 # "Analyze these documents" requests the generated outcome. Auditor review is
 # never requested on the agent's behalf.
 FULL_DOCUMENT_OUTCOMES = [
@@ -122,7 +127,7 @@ FULL_DOCUMENT_OUTCOMES = [
     "documents.segmented",
     "documents.types_classified",
     "documents.schemas_stamped",
-    "documents.analysis_generated",
+    *NARRATIVE_OUTCOMES,
 ]
 
 # Goal-template routing to requested outcome sets.

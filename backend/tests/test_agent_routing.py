@@ -311,9 +311,9 @@ def test_the_classification_runs_exactly_once_per_run(monkeypatch, workspace_wit
     calls: list[str] = []
     original = routing.classify_command
 
-    def counting(command):
+    def counting(command, *, workspace_kind):
         calls.append(inspect.stack()[1].function)
-        return original(command)
+        return original(command, workspace_kind=workspace_kind)
 
     monkeypatch.setattr(routing, "classify_command", counting)
     _configured(

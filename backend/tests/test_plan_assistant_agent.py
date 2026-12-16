@@ -146,10 +146,10 @@ def test_strict_workspace_kind_isolation_for_tools_commands_actions_and_routing(
     # Slash commands
     plan_cmd_ids = {c.id for c in commands.for_workspace_kind("audit_plan")}
     audit_cmd_ids = {c.id for c in commands.for_workspace_kind("audit")}
-    assert plan_cmd_ids == {"status", "revise_risk"}
+    assert plan_cmd_ids == {"status", "revise_risk", "analyze_documents"}
     assert "revise_risk" not in audit_cmd_ids
 
-    # Routing: audit_plan allows AgentLoop AND risk_assessment_workflow_v1, refuses audit workflows
+    # Routing: the Plan loop can read documents and revise risk, but cannot draft an APM
     plan_ws = workspaces.create_workspace("Routing Plan", kind="audit_plan")
     loop_run = agent_store.new_command_run(
         plan_ws,
@@ -212,7 +212,7 @@ def test_plan_read_tools_and_manifest():
 def test_plan_chat_status_mentions_and_capabilities():
     ws = _seed_plan_workspace("Plan Chat WS")
     chat = assistant_chats.create_chat(ws)
-    assert {c["id"] for c in chat["capabilities"]["commands"]} == {"status", "revise_risk"}
+    assert {c["id"] for c in chat["capabilities"]["commands"]} == {"status", "revise_risk", "analyze_documents"}
     assert chat["guided_workflows"] == []
     assert isinstance(chat["suggestions"], list)
 
@@ -464,7 +464,7 @@ def test_plan_workspace_capabilities_api_endpoint():
     res = client.get("/api/assistant/capabilities?workspace_kind=audit_plan")
     assert res.status_code == 200
     cmd_ids = {c["id"] for c in res.json()["commands"]}
-    assert cmd_ids == {"status", "revise_risk"}
+    assert cmd_ids == {"status", "revise_risk", "analyze_documents"}
 
 
 def _exec(ws, action_type: str, args: dict) -> dict:
