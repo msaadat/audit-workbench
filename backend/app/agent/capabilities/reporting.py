@@ -433,18 +433,36 @@ def _audit_verified() -> Capability:
 # --------------------------------------------------------------------------- #
 # findings.consolidated
 # --------------------------------------------------------------------------- #
-def _consolidation_ready(workspace: Workspace, _scope: dict) -> Readiness:
+def _consolidation_includes_drafts(scope: dict) -> bool:
+    """Include unconfirmed standalone drafts when consolidation is asked for directly."""
+    requested = {str(value) for value in scope.get("requested_outcomes") or ()}
+    return (
+        "findings.consolidated" in requested
+        or str(scope.get("generation_mode") or "") == "force"
+    )
+
+
+def _consolidation_groupable(workspace: Workspace, scope: dict) -> list[dict]:
+    if _consolidation_includes_drafts(scope):
+        return finding_consolidation.groupable_observations(
+            workspace, include_unconfirmed_drafts=True
+        )
+    return finding_consolidation.groupable_observations(workspace)
+
+
+def _consolidation_ready(workspace: Workspace, scope: dict) -> Readiness:
     """Whether the exception observations have been reviewed for grouping.
 
     Satisfied when the current basis has a suggestion and every group in it is
     decided, or when there is nothing to ask — fewer than two observations
-    still undrafted and ungrouped. ``review_required`` while undecided groups
-    exist: drafting proceeds on the partial edge and drafts their members
-    separately, so an undecided suggestion withholds nothing, and accepting it
-    later merges the drafts. ``missing`` when no suggestion exists for the
-    current basis, which is what a new or changed exception looks like.
+    still undrafted and ungrouped (or unconfirmed standalone drafts when the
+    auditor explicitly requests consolidation). ``review_required`` while
+    undecided groups exist: drafting proceeds on the partial edge and drafts
+    their members separately, so an undecided suggestion withholds nothing, and
+    accepting it later merges the drafts. ``missing`` when no suggestion exists
+    for the current basis, which is what a new or changed exception looks like.
     """
-    groupable = finding_consolidation.groupable_observations(workspace)
+    groupable = _consolidation_groupable(workspace, scope)
     basis = finding_consolidation.basis_sha1(workspace)
     suggestion = finding_consolidation.load(workspace, basis)
     details: dict = {"groupable": len(groupable), "basis_sha1": basis}
@@ -476,7 +494,7 @@ def _consolidation_ready(workspace: Workspace, _scope: dict) -> Readiness:
 
 def _consolidation_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
     """One unit per engagement, and only when the basis has no suggestion."""
-    groupable = finding_consolidation.groupable_observations(workspace)
+    groupable = _consolidation_groupable(workspace, scope)
     if len(groupable) < 2:
         return []
     basis = finding_consolidation.basis_sha1(workspace)

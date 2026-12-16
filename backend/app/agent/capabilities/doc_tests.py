@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from ... import doc_tests as doc_test_service
 from ...text import counted, verb
-from ... import cycle_vouching, document_population
+from ... import cycle_vouching, document_population, rcm_execution
 from ...workspaces import Workspace
 from ..workflow import Capability, Readiness, UnitSpec, semantic_unit_id
 from ..workflows import doc_tests as doc_tests_workflow
@@ -241,6 +241,14 @@ def assessment_pairs(tests) -> int:
     )
 
 
+def _open_request_ids(workspace: Workspace) -> set[str]:
+    return {
+        str(req.get("id") or "")
+        for req in workspace.evidence_requests
+        if req.get("status") == "open"
+    }
+
+
 def document_test_units(
     workspace: Workspace,
     test_id: str,
@@ -270,10 +278,11 @@ def document_test_units(
     """
     test = doc_test_service.load_test(workspace, test_id)
     test = _execution_projection(workspace, test)
+    open_request_ids = _open_request_ids(workspace)
     prefix = tuple(parent_refs)
     test_refs = prefix + (f"doctest:{test_id}",)
     if test.get("kind") in {"qa", "attribute", "review"}:
-        if doc_test_service.evidence_blocked(test):
+        if doc_test_service.evidence_blocked(test, open_request_ids=open_request_ids):
             return [
                 UnitSpec(
                     semantic_unit_id("document_test_execution", test_id),
@@ -342,7 +351,9 @@ def document_test_units(
                 {"test_id": test_id},
             )
         ]
-    if test.get("kind") == "cycle_vouch" and not doc_test_service.evidence_blocked(test):
+    if test.get("kind") == "cycle_vouch" and not doc_test_service.evidence_blocked(
+        test, open_request_ids=open_request_ids
+    ):
         # One unit per linked cycle, because one model pass judges one cycle:
         # the reader needs the whole cycle in front of it to tell a difference
         # in presentation from a difference in fact.
@@ -399,9 +410,10 @@ def _definitions_ready(workspace: Workspace, scope: dict) -> Readiness:
     unusable = [
         test_id
         for test_id in test_scope.test_ids
-        if doc_test_service.execution_issues(
-            doc_test_service.load_test(workspace, test_id)
+        if not rcm_execution.doc_test_auditor_concluded(
+            test := doc_test_service.load_test(workspace, test_id)
         )
+        and doc_test_service.execution_issues(test)
     ]
     details = {"tests": len(test_scope.test_ids), "unusable": len(unusable)}
     if not unusable:
@@ -491,9 +503,12 @@ def _executed_ready(workspace: Workspace, scope: dict) -> Readiness:
         return blocked
     pending = 0
     evidence_blocked = 0
+    open_request_ids = _open_request_ids(workspace)
     for test_id in test_scope.test_ids:
         test = doc_test_service.load_test(workspace, test_id)
-        if doc_test_service.evidence_blocked(test):
+        if rcm_execution.doc_test_auditor_concluded(test):
+            continue
+        if doc_test_service.evidence_blocked(test, open_request_ids=open_request_ids):
             evidence_blocked += 1
             continue
         if unexecuted_items(test, workspace):
@@ -524,6 +539,8 @@ def _execution_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
     units: list[UnitSpec] = []
     for test_id in test_scope.test_ids:
         test = doc_test_service.load_test(workspace, test_id)
+        if not forced and rcm_execution.doc_test_auditor_concluded(test):
+            continue
         if doc_test_service.execution_issues(test):
             # An unusable definition is reported by the upstream capability; it
             # is not silently executed here.

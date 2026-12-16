@@ -767,6 +767,31 @@ def validate_consolidation_proposal(
     return {"groups": normalized_groups, "singletons": list(dict.fromkeys(singletons))}
 
 
+def _consolidation_overlaps(request: WorkerRequest) -> dict[str, Any] | None:
+    """Reassemble chunked ``observation_overlaps`` items into one overlap table."""
+    chunks = [
+        item.content
+        for item in request.context.items
+        if item.source_id == CONSOLIDATION_OVERLAPS_SOURCE_ID
+        and isinstance(item.content, Mapping)
+    ]
+    if not chunks:
+        return None
+    if len(chunks) == 1:
+        return dict(chunks[0])
+    pairs: list[Any] = []
+    merged: dict[str, Any] = {}
+    for chunk in chunks:
+        for key in ("entity_pairs", "process_pairs", "total_pairs"):
+            if key in chunk and key not in merged:
+                merged[key] = chunk[key]
+        chunk_pairs = chunk.get("pairs")
+        if isinstance(chunk_pairs, (list, tuple)):
+            pairs.extend(chunk_pairs)
+    merged["pairs"] = pairs
+    return merged
+
+
 def run_consolidation_worker(
     request: WorkerRequest,
     gateway: ModelGateway,
@@ -778,7 +803,7 @@ def run_consolidation_worker(
         for item in request.context.items
         if item.source_id == CONSOLIDATION_KEYS_SOURCE_ID
     ]
-    overlaps = _optional_item(request, CONSOLIDATION_OVERLAPS_SOURCE_ID)
+    overlaps = _consolidation_overlaps(request)
     user = json.dumps(
         {
             **({"auditor_instruction": instruction} if instruction else {}),

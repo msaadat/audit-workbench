@@ -310,7 +310,12 @@ def run_document_test(
 
     reference = document_test_ref(test_id)
     test = doc_tests.load_test(workspace, test_id)
-    if doc_tests.evidence_blocked(test):
+    open_request_ids = {
+        str(req.get("id") or "")
+        for req in workspace.evidence_requests
+        if req.get("status") == "open"
+    }
+    if doc_tests.evidence_blocked(test, open_request_ids=open_request_ids):
         _register_blocked_unit(workspace, test_id, unit_id)
         return ExecutionOutcome(
             reference,

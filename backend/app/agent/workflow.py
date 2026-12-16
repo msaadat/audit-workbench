@@ -431,6 +431,7 @@ def materialize(
     first (6d spike, E01).
     """
     scope = dict(scope or {})
+    scope.setdefault("requested_outcomes", list(requested_outcomes))
     mode = normalize_generation_mode(generation_mode)
     requested_only = bool(scope.get("requested_only"))
     file_driven = bool(scope.get("current_files"))

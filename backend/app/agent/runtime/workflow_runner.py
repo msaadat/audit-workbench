@@ -599,6 +599,10 @@ class WorkflowRunner:
                 state.get("generation_mode") or "reuse_existing"
             ),
         )
+        scope.setdefault(
+            "requested_outcomes",
+            list(state.get("requested_outcomes") or []),
+        )
         return scope
 
     def _dependency_satisfied(

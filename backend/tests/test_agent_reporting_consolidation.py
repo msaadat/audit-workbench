@@ -242,6 +242,50 @@ def test_the_worker_is_told_what_the_auditor_asked_for():
     assert json.loads(gateway.calls[0]["user"])["auditor_instruction"] == "Do not merge across processes."
 
 
+def test_the_worker_merges_chunked_observation_overlaps():
+    """Chunked `observation_overlaps` items must merge cleanly instead of failing."""
+    chunk1 = {
+        "pairs": OVERLAPS["pairs"][:2],
+        "entity_pairs": 2,
+        "process_pairs": 2,
+        "total_pairs": 4,
+    }
+    chunk2 = {"pairs": OVERLAPS["pairs"][2:]}
+    values = [
+        ("exception_observations", f"observation:{item['id']}", ContextRepresentation("current_artifact"), item)
+        for item in OBSERVATIONS
+    ] + [
+        ("observation_exception_keys", f"observation:{keys['observation_id']}:keys", ContextRepresentation("datatest_exception_keys"), keys)
+        for keys in KEYS
+    ] + [
+        ("observation_overlaps", "observations:overlaps", ContextRepresentation("current_artifact"), chunk1),
+        ("observation_overlaps", "observations:overlaps:2", ContextRepresentation("current_artifact"), chunk2),
+    ]
+    items = tuple(
+        ContextBundleItem(
+            source_id=source_id, source_ref=source_ref, representation=representation,
+            content=content, supplied_size=supplied_size(content),
+        )
+        for source_id, source_ref, representation, content in values
+    )
+    bundle = ContextBundle(
+        capability_id="findings.consolidated",
+        unit_id="finding_consolidation",
+        items=items,
+        supplied_size=total_supplied_size(item.supplied_size for item in items),
+    )
+    gateway = _Gateway([json.dumps(_proposal())])
+
+    result = WORKERS.execute(_request(bundle), gateway)
+
+    sent = json.loads(gateway.calls[0]["user"])["OVERLAP TABLE"]
+    assert sent["entity_pairs"] == 2
+    assert sent["process_pairs"] == 2
+    assert sent["total_pairs"] == 4
+    assert len(sent["pairs"]) == 4
+    assert len(result.proposal["groups"]) == 2
+
+
 def test_the_preset_admits_keys_under_their_own_door_and_never_rows():
     spec = PRESETS.compile("reporting.finding_consolidation")
     privacy = spec.privacy
@@ -417,6 +461,29 @@ def test_drafted_observations_are_not_asked_about(workspace_with_data):
     assert finding_consolidation.groupable_observations(ws) == []
     assert capability.readiness(ws, {}).state == "satisfied"
     assert capability.expand_units(ws, {}) == []
+
+
+def test_direct_consolidation_request_reviews_unconfirmed_drafts_and_skips_confirmed(workspace_with_data):
+    """Explicitly requesting findings.consolidated reviews unconfirmed drafts."""
+    ws = _two_drafts(workspace_with_data)
+    capability = audit_capabilities.REGISTRY.get("findings.consolidated")
+    direct_scope = {"requested_outcomes": ["findings.consolidated"]}
+
+    assert len(finding_consolidation.groupable_observations(ws, include_unconfirmed_drafts=True)) == 2
+    assert capability.readiness(ws, direct_scope).state == "missing"
+    units = capability.expand_units(ws, direct_scope)
+    assert len(units) == 1
+    assert len(units[0].input_payload["observation_ids"]) == 2
+
+    # Confirming one finding leaves fewer than two unconfirmed drafts, so
+    # consolidation no longer schedules over confirmed work.
+    first_finding = ws.findings[0]
+    first_finding["auditor_confirmed"] = True
+    ws.save()
+    ws = workspaces.load_workspace(ws.id)
+    assert len(finding_consolidation.groupable_observations(ws, include_unconfirmed_drafts=True)) == 1
+    assert capability.readiness(ws, direct_scope).state == "satisfied"
+    assert capability.expand_units(ws, direct_scope) == []
 
 
 def test_one_exception_needs_no_review(workspace_with_data):

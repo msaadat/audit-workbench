@@ -131,14 +131,33 @@ def _specified(test: dict) -> bool:
     return bool(item.get("engine")) if test["kind"] == "datatest" else bool(item.get("kind"))
 
 
+def doc_test_auditor_concluded(test: dict) -> bool:
+    """Whether an auditor has explicitly concluded this Document Test.
+
+    An auditor may conclude a Document Test even when it could not execute
+    (for example, after clearing an evidence request or recording a scope
+    limitation). Such a test is settled for specification and fieldwork:
+    ``tests.specified`` must not overwrite it and ``fieldwork.executed`` must
+    not re-schedule or report it as an evidence blocker, while
+    :func:`doc_test_has_durable_result` still tracks whether it actually ran.
+    """
+    return (
+        str(test.get("control_conclusion_source") or "none") == "auditor"
+        and str(test.get("control_conclusion") or "no_conclusion") != "no_conclusion"
+    )
+
+
 def _executable(test: dict) -> bool:
     if test["kind"] != "doctest":
         return _specified(test)
     item = test["item"]
     # Preserve auditor-completed historical work even when its older definition
-    # predates the stronger runner preflight metadata.
+    # predates the stronger runner preflight metadata, and never mark an
+    # auditor-concluded test unexecutable so ``tests.specified`` does not
+    # overwrite it after evidence requests are cleared.
     return (
         item.get("status") in _DURABLE_DOC_TEST_STATUSES
+        or doc_test_auditor_concluded(item)
         or doc_tests.evidence_blocked(item)
         or not doc_tests.execution_issues(item)
     )
@@ -210,6 +229,8 @@ def awaits_execution(test: dict) -> bool:
     )
     if has_result or item.get("status") == "blocked":
         return False
+    if test["kind"] == "doctest" and doc_test_auditor_concluded(item):
+        return False
     return not (test["kind"] == "doctest" and item.get("status") == "review_required")
 
 
@@ -233,9 +254,11 @@ def test_manifest(
             if test["kind"] == "datatest":
                 has_result = data_test_has_durable_result(item)
                 result_stale = data_tests.result_stale(workspace, item)
+                auditor_concluded = False
             else:
                 has_result = doc_test_has_durable_result(item)
                 result_stale = False
+                auditor_concluded = doc_test_auditor_concluded(item)
             manifest.append({
                 "rcm_id": row["id"],
                 "rcm_risk": str(row.get("risk") or ""),
@@ -256,6 +279,7 @@ def test_manifest(
                 "created_by": str(item.get("created_by") or ""),
                 "specified": _specified(test),
                 "has_durable_result": has_result,
+                "auditor_concluded": auditor_concluded,
                 "executable": _executable(test),
                 "workflow_parent_sha1": item.get("workflow_parent_sha1"),
                 "result_stale": result_stale,

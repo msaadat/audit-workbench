@@ -69,13 +69,14 @@ def execution_state(
         "done": [], "pending": [], "review": [], "blocked": [],
     }
     for test in _scoped_manifest(workspace, scope, document_tests):
-        # A test with a durable result counts as executed. Whether that result
-        # predates changed inputs (``result_stale``) is currency, not structural
-        # usability, and is not assessed by the framework.
-        if not test.get("executable"):
-            state["review"].append(test)
-        elif test.get("has_durable_result"):
+        # A test with a durable result — or an explicit auditor conclusion —
+        # counts as settled for fieldwork. Whether a result predates changed
+        # inputs (``result_stale``) is currency, not structural usability, and
+        # is not assessed by the framework.
+        if test.get("has_durable_result") or test.get("auditor_concluded"):
             state["done"].append(test)
+        elif not test.get("executable"):
+            state["review"].append(test)
         elif test.get("status") == "blocked":
             state["blocked"].append(test)
         elif test.get("status") == "review_required" and test["kind"] == "doctest":
@@ -117,7 +118,9 @@ def _execution_ready(workspace: Workspace, scope: dict) -> Readiness:
 def _execution_units(workspace: Workspace, scope: dict) -> list[UnitSpec]:
     units = []
     for test in _scoped_manifest(workspace, scope):
-        if test.get("has_durable_result") and scope.get("generation_mode") != "force":
+        if (
+            test.get("has_durable_result") or test.get("auditor_concluded")
+        ) and scope.get("generation_mode") != "force":
             continue
         if test["kind"] == "datatest":
             units.append(

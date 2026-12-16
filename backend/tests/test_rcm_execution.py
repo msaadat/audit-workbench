@@ -763,3 +763,81 @@ def test_an_eligible_test_counts_whoever_concluded_it():
         assert rcm_execution.counts_toward_row_conclusion(
             _conclusion_stub(conclusion_eligible=True, control_conclusion_source=source)
         ) is True
+
+
+def test_auditor_concluded_unrun_doc_test_is_settled_for_spec_and_fieldwork(workspace_with_data):
+    """An auditor-concluded unrun doc test must not be regenerated or block fieldwork."""
+    from app import workspaces
+    from app.agent import capabilities as audit_capabilities
+    from app.agent.capabilities import doc_tests as doc_test_capabilities
+
+    ws = workspace_with_data
+    row = _row(ws)
+    test = doc_tests.create_test(
+        ws,
+        {
+            "title": "Evidence-awaited Q&A",
+            "kind": "qa",
+            "rcm_id": row["id"],
+            "status": "blocked",
+            "items": [
+                {
+                    "label": "Check invoice support",
+                    "question": "Is support present?",
+                    "document_ids": [],
+                }
+            ],
+        },
+    )
+    req = doc_tests._evidence_request(
+        ws,
+        test=test,
+        item=test["items"][0],
+        transaction_identifier="INV-1001",
+        missing_types=["vendor_invoice"],
+    )
+    doc_tests.save_test(ws, test)
+    ws.save()
+    # Conclude as auditor while request is still open.
+    doc_tests.update_test(
+        ws,
+        test["id"],
+        {
+            "control_conclusion": "effective",
+            "scope_limitations": "Alternative procedures performed.",
+        },
+    )
+    ws = workspaces.load_workspace(ws.id)
+    loaded = doc_tests.load_test(ws, test["id"])
+    assert rcm_execution.doc_test_auditor_concluded(loaded) is True
+    assert rcm_execution.doc_test_has_durable_result(loaded) is False
+
+    manifest = rcm_execution.test_manifest(ws)
+    entry = next(item for item in manifest if item["test_id"] == test["id"])
+    assert entry["executable"] is True
+    assert entry["auditor_concluded"] is True
+    assert entry["has_durable_result"] is False
+
+    ts = audit_capabilities.REGISTRY.get("tests.specified")
+    fw = audit_capabilities.REGISTRY.get("fieldwork.executed")
+    assert ts.readiness(ws, {}).state == "satisfied"
+    assert ts.expand_units(ws, {}) == []
+    assert fw.readiness(ws, {}).state == "satisfied"
+    assert fw.expand_units(ws, {}) == []
+
+    # Clearing the evidence request leaves status='in_progress' with no attached
+    # documents; the auditor-concluded test must STILL stay executable & settled.
+    doc_tests.update_evidence_request(ws, req["id"], status="cancelled")
+    ws = workspaces.load_workspace(ws.id)
+    assert ts.readiness(ws, {}).state == "satisfied"
+    assert ts.expand_units(ws, {}) == []
+    assert fw.readiness(ws, {}).state == "satisfied"
+    assert fw.expand_units(ws, {}) == []
+
+    # Standalone doc-test capabilities agree.
+    dt_defs = doc_test_capabilities.capabilities()[0]
+    dt_exec = doc_test_capabilities.capabilities()[1]
+    dt_scope = {"target_refs": [f"doctest:{test['id']}"]}
+    assert dt_defs.readiness(ws, dt_scope).state == "satisfied"
+    assert dt_exec.readiness(ws, dt_scope).state == "satisfied"
+    assert dt_exec.expand_units(ws, dt_scope) == []

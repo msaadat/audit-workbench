@@ -123,22 +123,48 @@ def drafted_observation_ids(workspace: Workspace) -> set[str]:
     return drafted
 
 
-def groupable_observations(workspace: Workspace) -> list[dict]:
+def confirmed_or_grouped_observation_ids(workspace: Workspace) -> set[str]:
+    """Observations whose finding is already auditor-confirmed or consolidated."""
+    locked: set[str] = set()
+    for item in workspace.findings:
+        if not (item.get("auditor_confirmed") or is_lead(item) or is_absorbed(item)):
+            continue
+        source = str(item.get("source_observation_id") or "")
+        if source:
+            locked.add(source)
+        locked.update(
+            str(value) for value in (item.get("consolidation") or {}).get("observations") or []
+        )
+    return locked
+
+
+def groupable_observations(
+    workspace: Workspace,
+    *,
+    include_unconfirmed_drafts: bool = False,
+) -> list[dict]:
     """The observations a grouping turn is shown: undecided and undrafted.
 
     An observation already in a decided group, already drafted, or resting on
-    a test a finding could not be drafted from is not offered. A drafted one
-    may still be merged by the auditor afterwards; asking the model about it
-    would buy the saving this pass exists for only after it was spent.
+    a test a finding could not be drafted from is not offered by default.
+    When ``include_unconfirmed_drafts`` is true — used when the auditor
+    explicitly requests consolidation after drafts already exist — unconfirmed
+    standalone drafts are included as well, because accepting a suggested group
+    merges them through :func:`findings.consolidate`. Auditor-confirmed
+    findings and already-consolidated findings remain excluded.
     """
     from . import findings
 
-    drafted = drafted_observation_ids(workspace)
+    excluded = (
+        confirmed_or_grouped_observation_ids(workspace)
+        if include_unconfirmed_drafts
+        else drafted_observation_ids(workspace)
+    )
     return [
         item
         for item in candidate_observations(workspace)
         if not (item.get("consolidation") or {}).get("role")
-        and str(item.get("id") or "") not in drafted
+        and str(item.get("id") or "") not in excluded
         and not findings.observation_support_issues(workspace, item)
     ]
 
