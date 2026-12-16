@@ -901,6 +901,46 @@ def _visual(getfixture):
     return proposal, request
 
 
+def _plan_reading(cid):
+    return {
+        "executive_summary": {"text": "The order was approved.", "citation_ids": [cid]},
+        "developments": [],
+        "outlook": [],
+        "uncertainties": [],
+        "risk_drivers": [],
+    }
+
+
+@builds("plan_documents.map")
+def _plan_map(getfixture):
+    _, request = _chunk(getfixture)
+    anchor = {"id": "c1", "page": 1, "excerpt": EXCERPT}
+    return {**_plan_reading("c1"), "citations": [anchor]}, request
+
+
+@builds("plan_documents.visual")
+def _plan_visual(getfixture):
+    proposal, request = _visual(getfixture)
+    anchor = {**proposal["citations"][0], "id": "c1"}
+    return {
+        **_plan_reading("c1"),
+        "citations": [anchor],
+        "transcription_markdown": CHUNK_TEXT,
+    }, request
+
+
+@builds("plan_documents.group_merge")
+def _plan_group(getfixture):
+    _, request = _group_merge(getfixture)
+    return _plan_reading("ac01-c1"), request
+
+
+@builds("plan_documents.reduce")
+def _plan_reduce(getfixture):
+    _, request = _reduction(getfixture)
+    return _plan_reading("1"), request
+
+
 @builds("documents.requirement_mapping")
 def _documents_requirement_mapping(_fixture):
     from app.agent.workers.documents import (

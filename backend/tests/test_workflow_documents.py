@@ -28,6 +28,7 @@ from app import (
     document_classification,
     document_context,
     document_schemas,
+    document_search,
     documents,
     llm,
     workspaces,
@@ -157,7 +158,7 @@ def _document_run(workspace, document_ids, *, action="analyze", mode="auto") -> 
             "source": "tab_button",
             "text": f"Analyze {len(document_ids)} selected document(s).",
             "goal_template": "document_analysis",
-            "requested_outcomes": list(documents_workflow.FULL_DOCUMENT_OUTCOMES),
+            "requested_outcomes": list(capability_registries.document_analysis_outcomes(workspace.kind)),
             "target_refs": [f"document:{value}" for value in document_ids],
             "generation_mode": "force" if action == "refresh" else "reuse_existing",
         },
@@ -925,9 +926,11 @@ def test_a_single_chunk_document_commits_without_a_reduction_turn(monkeypatch):
     unit = _stage(run, "documents.analysis_generated")["units"][0]
     assert unit["status"] == "succeeded"
     assert unit["receipt_sidecar"]["receipt_hash"]
-    assert document_analysis.generated_record(
-        workspaces.load_workspace(ws.id), document["id"]
-    )
+    reading = document_analysis.generated_record(ws.reload(), document["id"])
+    assert reading["reading_profile"] == "audit_engagement"
+    assert "planning_reading" not in reading
+    assert reading["prompt_version"] == document_analysis.ANALYSIS_PROMPT_VERSION
+    assert reading["audit_notes_markdown"].startswith("## Notes")
 
 
 # --------------------------------------------------------------------------- #
@@ -3981,6 +3984,29 @@ def test_compact_outline_for_merge_caps_large_heading_lists():
 
 
 
+PLAN_MAP_TAG = "agent:plan_document_map"
+
+
+def _planning_response(cid="c1"):
+    return {
+        "executive_summary": {"text": "Purchases require approval.", "citation_ids": [cid]},
+        "developments": [],
+        "outlook": [],
+        "uncertainties": [],
+        "risk_drivers": [{
+            "driver": "Approval is required.",
+            "possible_exposure": "If demand rises, approvals could delay purchases.",
+            "planning_question": "Which units expect higher purchase volumes?",
+            "citation_ids": [cid],
+        }],
+    }
+
+
+def _planning_chunk(user):
+    anchor = _chunk_response(user)["citations"][0]
+    return {**_planning_response(), "citations": [{**anchor, "id": "c1"}]}
+
+
 def test_plan_document_button_reuses_narrative_workflow_and_preserves_review(monkeypatch):
     from app import assistant_chats
     from app.routes.document_routes import _analysis_command
@@ -3988,7 +4014,7 @@ def test_plan_document_button_reuses_narrative_workflow_and_preserves_review(mon
     ws = workspaces.create_workspace("Annual plan", kind="audit_plan")
     target = documents.add_document(ws, "Policy.txt", b"Purchases require approval.", category="policy")
     other = documents.add_document(ws, "Other.txt", b"Another policy.", category="policy")
-    fake = _fake_model(monkeypatch)
+    fake = _fake_model(monkeypatch, {PLAN_MAP_TAG: _planning_chunk})
     chat = assistant_chats.create_chat(ws)
     response = assistant_chats.send_message(ws, chat["id"], {
         "content": "Analyse Policy.txt.", "command": "analyze_documents",
@@ -4005,18 +4031,27 @@ def test_plan_document_button_reuses_narrative_workflow_and_preserves_review(mon
         "documents.categorized", "documents.analysis_chunks_ready",
         "documents.analysis_groups_merged", "documents.analysis_generated",
     }
-    assert _analysis_tags(fake) == [MAP_TAG]
+    assert _analysis_tags(fake) == [PLAN_MAP_TAG]
     ws = ws.reload()
     detail = document_analysis.load_analysis(ws, target["id"])
-    assert detail["effective"]["citations"]
-    assert detail["effective"]["coverage"]["state"] == "complete"
+    reading = detail["effective"]
+    assert reading["reading_profile"] == "annual_planning"
+    assert reading["reading_profile_version"] == document_analysis.PLAN_PROMPT_VERSION
+    assert reading["coverage"]["state"] == "complete"
+    assert "## Emerging risks" in reading["summary_markdown"]
+    assert reading["audit_notes_markdown"].startswith("- If demand rises")
+    assert len(document_analysis.audit_observations(ws, target["id"])) == 1
+    driver = reading["planning_reading"]["risk_drivers"][0]
+    assert driver["citation_ids"] == [reading["citations"][0]["id"]] == ["ac01-c1"]
+    assert document_analysis.current_section_notes(ws, target["id"])[0]["planning_reading"] == reading["planning_reading"]
+    assert detail["status"]["analysis_validity_state"] == "current"
     assert not document_analysis.generated_record(ws, other["id"])
     active = detail["generated"]["id"]
 
     reused = wait_run(ws, _analysis_command(ws, [target["id"]], "analyze", "auto")["id"])
     assert reused["status"] == "completed"
     assert not reused["workflow"]["stages"]
-    assert _analysis_tags(fake) == [MAP_TAG]
+    assert _analysis_tags(fake) == [PLAN_MAP_TAG]
     refreshed = wait_run(ws, _analysis_command(ws, [target["id"]], "refresh", "auto")["id"])
     assert refreshed["status"] == "completed"
     index = document_analysis.load_index(ws.reload(), target["id"])
@@ -4030,11 +4065,11 @@ def test_plan_readings_report_skipped_evidence_and_do_not_induce_schemas(monkeyp
     ws = workspaces.create_workspace("Mixed sources", kind="audit_plan")
     policy = documents.add_document(ws, "Policy.txt", b"Purchases require approval.", category="policy")
     receipt = documents.add_document(ws, "Receipt.txt", b"Receipt 100", category="evidence")
-    fake = _fake_model(monkeypatch)
+    fake = _fake_model(monkeypatch, {PLAN_MAP_TAG: _planning_chunk})
     run = wait_run(ws, _analysis_command(ws, [policy["id"], receipt["id"]], "analyze", "auto")["id"])
     assert run["status"] == "completed_with_open_items"
     assert "Skipped 1 transaction evidence document" in run["summary_markdown"]
-    assert [c["tag"] for c in fake.calls] == [MAP_TAG]
+    assert [c["tag"] for c in fake.calls] == [PLAN_MAP_TAG]
     assert document_analysis.generated_record(ws, policy["id"])
     assert not document_analysis.generated_record(ws, receipt["id"])
     with pytest.raises(workspaces.WorkspaceError, match="Evidence schemas"):
@@ -4072,3 +4107,137 @@ def test_plan_document_goals_agree_across_discovery_preview_and_routing():
         context={"action": "revise_vocabulary"},
     )
     assert resolve_route(ws, rebuild) is None
+
+
+def test_plan_reading_replaces_legacy_profile_only_after_review(monkeypatch):
+    from app.routes.document_routes import _analysis_command
+
+    ws = workspaces.create_workspace("Existing plan", kind="audit_plan")
+    doc = documents.add_document(ws, "Policy.txt", b"Purchases require approval.", category="policy")
+    extracted = documents.extract_document(ws, doc["id"])
+    with monkeypatch.context() as old:
+        old.setattr(document_analysis, "reading_profile", lambda _: "audit_engagement")
+        document_analysis.persist_analysis(
+            ws, doc, extracted, {"summary_markdown": "Old reading", "audit_notes_markdown": "Audit."},
+            model=None, provider=None,
+        )
+        document_analysis.set_review_state(ws, doc["id"], "reviewed")
+    assert not document_capabilities.has_usable_analysis(ws, doc["id"])
+    assert document_analysis.load_analysis(ws, doc["id"])["status"]["analysis_validity_state"] == "stale"
+    fake = _fake_model(monkeypatch, {PLAN_MAP_TAG: _planning_chunk})
+    run = wait_run(ws, _analysis_command(ws, [doc["id"]], "analyze", "auto")["id"])
+    assert run["status"] == "completed"
+    assert _analysis_tags(fake) == [PLAN_MAP_TAG]
+    ws = ws.reload()
+    detail = document_analysis.load_analysis(ws, doc["id"])
+    assert detail["effective"]["summary_markdown"] == "Old reading"
+    assert detail["candidate"]["reading_profile"] == "annual_planning"
+    assert detail["status"]["planning_candidate_current"]
+    assert not detail["status"]["has_analysis_overrides"]
+    chunks = document_search.section_note_chunks(
+        extracted, document_analysis.current_section_notes(ws, doc["id"])
+    )
+    assert any(
+        "Which units" in item["note_text"] and item["note_citation_id"] == "ac01-c1"
+        for item in chunks
+    )
+    with monkeypatch.context() as changed:
+        changed.setattr(document_analysis, "PLAN_PROMPT_VERSION", "annual_planning:next")
+        with pytest.raises(workspaces.WorkspaceError, match="Refresh this candidate"):
+            document_analysis.accept_candidate(ws, doc["id"], detail)
+    assert detail["candidate"]["cache_identity"] != detail["generated"]["cache_identity"]
+    assert document_capabilities.has_usable_analysis(ws, doc["id"])
+    accepted = document_analysis.accept_candidate(ws, doc["id"], detail)
+    assert accepted["effective"]["id"] == detail["candidate"]["id"]
+    assert accepted["status"]["analysis_validity_state"] == "current"
+    assert accepted["review"]["review_state"] == "needs_review"
+    edited = document_analysis.patch_review(ws, doc["id"], {
+        "review_revision": accepted["review_revision"], "audit_notes_markdown": "- Revised by planner."
+    })
+    assert "planning_reading" not in edited["effective"]
+    assert edited["generated"]["planning_reading"]
+    monkeypatch.setattr(document_analysis, "PLAN_PROMPT_VERSION", "annual_planning:next")
+    assert not document_capabilities.has_usable_analysis(ws, doc["id"])
+    assert not document_analysis.current_section_notes(ws, doc["id"])
+
+
+def test_plan_merge_and_reduction_keep_cited_points(monkeypatch):
+    ws = workspaces.create_workspace("Plan group merge", kind="audit_plan")
+    doc = documents.add_document(ws, "Minutes.txt", LONG_PAGE.encode(), category="policy")
+
+    def verbose_chunk(user):
+        result = _planning_chunk(user)
+        result["developments"] = [{"text": "Approval required. " * 54, "citation_ids": ["c1"]}]
+        return result
+
+    def merge(user):
+        return _planning_response(_first_supplied_citation_id(user))
+
+    fake = _fake_model(monkeypatch, {
+        PLAN_MAP_TAG: verbose_chunk,
+        "agent:plan_document_group_merge": merge,
+        "agent:plan_document_reduce": merge,
+    })
+    run = _document_run(ws, [doc["id"]])
+    run["workflow"]["scope"]["reduction_budget_characters"] = 3800
+    store.save_run(ws, run)
+    build_documents_workflow_runner(ws, run, runner.RunHandle(ws.id, run["id"])).execute()
+    tags = _analysis_tags(fake)
+    assert "agent:plan_document_group_merge" in tags
+    assert tags[-1] == "agent:plan_document_reduce"
+    assert not {MAP_TAG, GROUP_MERGE_TAG, REDUCE_TAG}.intersection(tags)
+    reading = document_analysis.generated_record(ws.reload(), doc["id"])
+    assert reading["coverage"]["state"] == "complete"
+    assert reading["planning_reading"]["executive_summary"]["citation_ids"] == ["ac01-c1"]
+    assert all(item["excerpt"] for item in reading["citations"])
+    note = document_analysis.current_section_notes(ws, doc["id"])[0]
+    moved = document_workers.reprefix_section_note(note, "AC-0099")
+    assert moved["planning_reading"]["risk_drivers"][0]["citation_ids"] == ["ac99-c1"]
+    assert "[ac99-c1]" in moved["abstract_markdown"]
+
+
+def test_plan_visual_reading_can_have_no_implications(monkeypatch):
+    from app.routes.document_routes import _analysis_command
+
+    ws = workspaces.create_workspace("Plan visual", kind="audit_plan")
+    image = BytesIO()
+    Image.new("RGB", (900, 600), "white").save(image, format="PNG")
+    doc = documents.add_document(ws, "Chart.png", image.getvalue(), category="background")
+    _install_vision_snapshot(monkeypatch)
+    result = {
+        **_planning_response(),
+        "risk_drivers": [],
+        "transcription_markdown": "Purchases require approval.",
+        "citations": [{"id": "c1", "kind": "visual", "page": 1, "tile_order": 0,
+                       "description": "The approval label appears under purchases."}],
+    }
+    fake = _fake_model(monkeypatch, {"agent:plan_document_visual": result})
+    run = wait_run(ws, _analysis_command(ws, [doc["id"]], "analyze", "auto")["id"])
+    assert _analysis_tags(fake) == ["agent:plan_document_visual"]
+    assert run["status"] == "completed"
+    reading = document_analysis.generated_record(ws.reload(), doc["id"])
+    assert reading["planning_reading"]["executive_summary"]["citation_ids"] == ["v001-c1"]
+    assert reading["derived_text_markdown"] == result["transcription_markdown"]
+    assert document_analysis.audit_observations(ws, doc["id"]) == []
+
+
+@pytest.mark.parametrize("invalid", ["missing_id", "bad_quote", "missing_question"])
+def test_plan_rejects_unsupported_implications_even_after_repair(monkeypatch, invalid):
+    from app.routes.document_routes import _analysis_command
+
+    ws = workspaces.create_workspace("Plan invalid", kind="audit_plan")
+    doc = documents.add_document(ws, "Policy.txt", b"Purchases require approval.", category="policy")
+    result = _planning_response()
+    result["citations"] = [{"id": "c1", "page": 1, "excerpt": "Purchases require approval."}]
+    driver = result["risk_drivers"][0]
+    if invalid == "missing_question":
+        del driver["planning_question"]
+    else:
+        driver["citation_ids"] = ["c2"]
+        if invalid == "bad_quote":
+            result["citations"].append({"id": "c2", "page": 1, "excerpt": "Invented words."})
+    fake = _fake_model(monkeypatch, {PLAN_MAP_TAG: result})
+    wait_run(ws, _analysis_command(ws, [doc["id"]], "analyze", "auto")["id"])
+    assert _analysis_tags(fake) == [PLAN_MAP_TAG] * 2
+    assert not document_analysis.generated_record(ws.reload(), doc["id"])
+    assert not document_analysis.current_section_notes(ws, doc["id"])

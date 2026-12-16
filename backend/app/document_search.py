@@ -605,6 +605,21 @@ def _section_note_entries(
     entries: list[tuple[str, str, list[str]]] = []
     all_citation_ids = list(dict.fromkeys(citations_by_ci.values()))
 
+    # Plan points have individual anchors. Index each with only its own
+    # citations and skip the duplicate Markdown review projection.
+    planning = note.get("planning_reading")
+    if isinstance(planning, Mapping):
+        summary = planning["executive_summary"]
+        points = [summary, *planning["developments"], *planning["outlook"], *planning["uncertainties"]]
+        for point in points:
+            ids = _normalize_citation_ids(point["citation_ids"], citations_by_ci)
+            entries.append(("purpose" if point is summary else "note", point["text"], ids))
+        for driver in planning["risk_drivers"]:
+            ids = _normalize_citation_ids(driver["citation_ids"], citations_by_ci)
+            text = " ".join(driver[key] for key in ("driver", "possible_exposure", "planning_question"))
+            entries.append(("note", text, ids))
+        return entries
+
     for req in note.get("requirements") or []:
         if not isinstance(req, Mapping):
             continue

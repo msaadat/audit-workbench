@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import embedding
-from .workspaces import Workspace, WorkspaceError, write_json_atomic
+from .workspaces import AUDIT_PLAN_WORKSPACE_KIND, Workspace, WorkspaceError, write_json_atomic
 from .text import non_latin_letter_ratio, plural_word
 
 #: A generated narrative that has drifted into another script scores near 1.0;
@@ -23,12 +23,36 @@ NARRATIVE_NON_LATIN_LIMIT = 0.20
 
 ANALYSIS_SCHEMA_VERSION = "5"
 ANALYSIS_PROMPT_VERSION = "document-analysis-v9-english-narrative-guard"
+AUDIT_ENGAGEMENT = "audit_engagement"
+ANNUAL_PLANNING = "annual_planning"
+PLAN_PROMPT_VERSION = "annual_planning:v1"
 STATUS_SCHEMA_VERSION = 1
 ANALYSIS_CHUNK_CHARACTERS = 24_000
 SECTION_NOTE_SCHEMA_VERSION = 1
 SECTION_NOTE_INDEX_VERSION = 1
 SECTION_NOTE_SOFT_CHARACTER_TARGET = 12_000
 _SECTION_NOTE_SHA_RE = re.compile(r"^[0-9a-f]{12,64}$")
+
+
+def reading_profile(workspace: Workspace) -> str:
+    """The analytical perspective is independent of standard vs structured capture."""
+    return ANNUAL_PLANNING if workspace.kind == AUDIT_PLAN_WORKSPACE_KIND else AUDIT_ENGAGEMENT
+
+
+def prompt_version(workspace: Workspace) -> str:
+    if reading_profile(workspace) == ANNUAL_PLANNING:
+        return PLAN_PROMPT_VERSION
+    return ANALYSIS_PROMPT_VERSION
+
+
+def compatible_reading(workspace: Workspace, record: dict) -> bool:
+    profile = reading_profile(workspace)
+    if record.get("reading_profile", AUDIT_ENGAGEMENT) != profile:
+        return False
+    return profile == AUDIT_ENGAGEMENT or (
+        record.get("reading_profile_version") == prompt_version(workspace)
+        and bool(record.get("planning_reading"))
+    )
 
 
 def _markdown_text(value: object) -> str:
@@ -252,6 +276,10 @@ def analysis_content_sha1(payload: dict) -> str:
     """
     abstract = str(payload.get("abstract_markdown") or "").strip()
     material = {
+        **({
+            "planning_reading": payload["planning_reading"],
+            "reading_profile_version": payload["reading_profile_version"],
+        } if payload.get("planning_reading") else {}),
         **({"abstract_markdown": abstract} if abstract else {}),
         "summary_markdown": str(payload.get("summary_markdown") or "").strip(),
         "summary_origin": str(payload.get("summary_origin") or "model"),
@@ -450,20 +478,26 @@ def _authoritative_status(workspace: Workspace, document: dict) -> dict:
         workspace.root / "Documents" / ".extracted" / f"{document['id']}.json", {}
     )
     current_transcript_sha = document_service.transcript_sha1(extraction)
+
+    def current(record: dict) -> bool:
+        return (
+            compatible_reading(workspace, record)
+            and record.get("source_sha1") == document.get("sha1")
+            and record.get("cache_identity") == cache_identity(
+                str(document.get("sha1") or ""),
+                extracted_text_sha(extraction) if extraction else "",
+                prompt_version=prompt_version(workspace),
+                prepared_media_set_hash=str(record.get("prepared_media_set_hash") or ""),
+            )
+        )
+
+    if reading_profile(workspace) == ANNUAL_PLANNING:
+        candidate = _load_generated(workspace, document["id"], index.get("candidate_analysis_id"))
+        result["planning_candidate_current"] = bool(candidate and current(candidate))
     if active:
         result["analysis_vision_used"] = bool(active.get("vision_used"))
         result["analysis_coverage_state"] = (active.get("coverage") or {}).get("state", "none")
-        current_text_sha = extracted_text_sha(extraction) if extraction else ""
-        current_identity = cache_identity(
-            str(document.get("sha1") or ""),
-            current_text_sha,
-            prepared_media_set_hash=str(
-                active.get("prepared_media_set_hash") or ""
-            ),
-        )
-        result["analysis_validity_state"] = (
-            "current" if active.get("cache_identity") == current_identity and active.get("source_sha1") == document.get("sha1") else "stale"
-        )
+        result["analysis_validity_state"] = "current" if current(active) else "stale"
     search_manifest = _read_json(workspace.root / "Documents" / ".search" / document["id"] / "manifest.json", {})
     if search_manifest:
         from . import document_outline, document_search
@@ -534,7 +568,7 @@ def rebuild_status_catalog(workspace: Workspace) -> dict:
         entries = {doc["id"]: _authoritative_status(workspace, doc) for doc in workspace.documents}
         payload = {"schema_version": STATUS_SCHEMA_VERSION,
                    "search_runtime_identity": embedding.runtime_identity(),
-                   "analysis_prompt_version": ANALYSIS_PROMPT_VERSION, "entries": entries}
+                   "analysis_prompt_version": prompt_version(workspace), "entries": entries}
         write_json_atomic(status_path(workspace), payload)
         return payload
 
@@ -543,7 +577,7 @@ def status_catalog(workspace: Workspace) -> dict:
     payload = _read_json(status_path(workspace), {})
     if (payload.get("schema_version") != STATUS_SCHEMA_VERSION
             or payload.get("search_runtime_identity") != embedding.runtime_identity()
-            or payload.get("analysis_prompt_version") != ANALYSIS_PROMPT_VERSION
+            or payload.get("analysis_prompt_version") != prompt_version(workspace)
             or not isinstance(payload.get("entries"), dict)):
         return rebuild_status_catalog(workspace)
     return payload
@@ -1617,9 +1651,14 @@ def persist_analysis(workspace: Workspace, document: dict, extracted: dict, outp
             "cache_identity": cache_identity(
                 document["sha1"],
                 text_sha,
+                prompt_version=prompt_version(workspace),
                 prepared_media_set_hash=prepared_media_set_hash,
             ),
-            "prompt_version": ANALYSIS_PROMPT_VERSION, "provider": provider,
+            "prompt_version": prompt_version(workspace), "provider": provider,
+            "reading_profile": reading_profile(workspace),
+            "reading_profile_version": prompt_version(workspace),
+            **({"planning_reading": output["planning_reading"]}
+               if output.get("planning_reading") else {}),
             "model": model, "generated_at": utcnow(),
             "vision_used": bool(output.get("vision_used")),
             "generation_profiles": list(
@@ -1675,6 +1714,7 @@ def persist_analysis(workspace: Workspace, document: dict, extracted: dict, outp
             index["candidate_analysis_id"] = analysis_id
         elif index.get("active_analysis_id") and (
             review.get("audit_notes_override") is not None
+            or (reading_profile(workspace) == ANNUAL_PLANNING and review.get("review_state") == "reviewed")
             or (
                 not structured_summary(artifact)
                 and review.get("summary_override") is not None
@@ -1777,6 +1817,10 @@ def load_analysis(
                 else generated.get("audit_notes_markdown", "")
             ),
         }
+        # Edited Markdown can supersede any of the model's structured points.
+        # The unchanged original remains available on the generated record.
+        if review.get("summary_override") is not None or review.get("audit_notes_override") is not None:
+            effective.pop("planning_reading", None)
     return {"document_id": document_id, "index_revision": index["revision"],
             "review_revision": review["revision"], "generated": generated,
             "effective": effective, "candidate": candidate, "review": review,
@@ -1875,6 +1919,9 @@ def accept_candidate(workspace: Workspace, document_id: str, payload: dict) -> d
         candidate_artifact = _load_generated(workspace, document_id, candidate)
         if not candidate_artifact or candidate_artifact.get("source_sha1") != document.get("sha1"):
             raise WorkspaceError("The analysis candidate belongs to an earlier document source and cannot be accepted.")
+        if (reading_profile(workspace) == ANNUAL_PLANNING
+                and not _authoritative_status(workspace, document)["planning_candidate_current"]):
+            raise WorkspaceError("Refresh this candidate using the current workspace reading profile.")
         from .documents import utcnow
         review.setdefault("decisions", []).append({"candidate_analysis_id": candidate, "decision": "accepted", "at": utcnow()})
         review.update(revision=review["revision"] + 1, review_state="needs_review", updated_at=utcnow())
@@ -1907,7 +1954,10 @@ def invalidate_for_replacement(
 ) -> None:
     index = load_index(workspace, document_id)
     if index.get("active_analysis_id"):
-        update_status(workspace, document_id, analysis_validity_state="stale", search_index_state="pending")
+        update_status(
+            workspace, document_id, analysis_validity_state="stale", search_index_state="pending",
+            **({"planning_candidate_current": False} if reading_profile(workspace) == ANNUAL_PLANNING else {}),
+        )
     else:
         update_status(workspace, document_id, search_index_state="pending")
     if not preserve_for_reextract:
@@ -2234,6 +2284,7 @@ def current_section_notes(workspace: Workspace, document_id: str) -> list[dict]:
         note
         for note in list_section_notes(workspace, document_id)
         if str(note.get("source_sha1") or "") == source_sha1
+        and compatible_reading(workspace, note)
     ]
 
 
@@ -2250,6 +2301,7 @@ def section_notes_index_sha(workspace: Workspace, document_id: str) -> str:
     digest_items = []
     for note in sorted(notes, key=lambda item: str(item.get("unit_text_sha") or "")):
         material = {
+            **({"planning_reading": note["planning_reading"]} if note.get("planning_reading") else {}),
             "purpose": note.get("purpose") or "",
             "requirements": note.get("requirements") or [],
             "defined_terms": note.get("defined_terms") or [],

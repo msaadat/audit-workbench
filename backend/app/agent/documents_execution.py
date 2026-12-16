@@ -59,6 +59,7 @@ from .capabilities.documents import (
     evidence_read_supplied_pages,
     evidence_read_text,
     has_generated_analysis,
+    has_usable_analysis,
     page_limit,
     requirement_for_unit,
     requirement_mapping_model_turns,
@@ -141,7 +142,7 @@ from .runtime import (
     fold_terminal_status,
     unsettled_capabilities,
 )
-from .workers import WORKERS
+from .workers import WORKERS, plan_documents
 from .workers.checklist_scope import CHECKLIST_SCOPE_WORKER_ID
 from .workers.documents import (
     CATEGORY_WORKER_ID,
@@ -202,6 +203,11 @@ class DocumentWorkflowExecution(BaseRunner):
     ):
         super().__init__(workspace, run, handle, runtime=runtime, state_lock=state_lock)
         self.context_resolver = context_resolver or ContextResolver()
+        self.reading_workers = (
+            plan_documents.WORKER_OVERRIDES
+            if document_analysis.reading_profile(workspace) == document_analysis.ANNUAL_PLANNING
+            else {}
+        )
         self.sidecars = UnitSidecarStore(workspace, run["id"])
         self.unit_pipeline: UnitPipeline | None = None
         self.scheduler: WorkflowRunner | None = None
@@ -350,9 +356,12 @@ class DocumentWorkflowExecution(BaseRunner):
         # drafted from. They are notes this stage wrote, so they are counted
         # here, against the analyses that hold them.
         noted: list[str] = []
+        planning = subject.kind == AUDIT_PLAN_WORKSPACE_KIND
+        note_label = "planning implication" if planning else "observation"
+        has_reading = has_usable_analysis if planning else has_generated_analysis
         observations = 0
         for document_id in scope.document_ids:
-            if not has_generated_analysis(subject, document_id):
+            if not has_reading(subject, document_id):
                 continue
             analyzed.append(document_id)
             recorded = len(document_analysis.audit_observations(subject, document_id))
@@ -369,6 +378,8 @@ class DocumentWorkflowExecution(BaseRunner):
             # `envelope["coverage"]` yields None for every document and reports
             # a fully covered run as entirely partial.
             record = envelope.get("effective") or envelope.get("generated") or {}
+            if planning and envelope.get("candidate"):
+                record = envelope["candidate"]
             state = str((record.get("coverage") or {}).get("state") or "")
             # Only an explicit non-complete state is partial. An artifact with no
             # coverage block at all is unknown, and "only part of this document
@@ -386,7 +397,7 @@ class DocumentWorkflowExecution(BaseRunner):
                 f"{counted(len(scope.document_ids), 'scoped document')}. "
                 f"{len(partial)} have partial coverage and {skipped} were not analyzed. "
                 + (
-                    f"They record {counted(observations, 'observation')} across "
+                    f"They record {counted(observations, note_label)} across "
                     f"{counted(len(noted), 'document')}. "
                     if observations else ""
                 )
@@ -395,7 +406,7 @@ class DocumentWorkflowExecution(BaseRunner):
             "metrics": [
                 {"label": "Documents in scope", "value": len(scope.document_ids)},
                 {"label": "Analyses generated", "value": len(analyzed)},
-                {"label": "Observations recorded", "value": observations},
+                {"label": "Planning implications" if planning else "Observations recorded", "value": observations},
                 {"label": "Partial coverage", "value": len(partial)},
                 {"label": "Not analyzed", "value": skipped},
             ],
@@ -814,6 +825,10 @@ class DocumentWorkflowExecution(BaseRunner):
         )
         return str((document or {}).get("sha1") or "")
 
+    def _reading_worker_id(self, worker_id: str) -> str:
+        worker = self.reading_workers.get(worker_id)
+        return worker.worker_id if worker else worker_id
+
     def _section_note_identity(
         self, chunk: Mapping[str, object]
     ) -> tuple[str, str, str, str, str]:
@@ -824,11 +839,12 @@ class DocumentWorkflowExecution(BaseRunner):
         )
         model_profile_hash = str(text_profile.get("profile_hash") or "")
         model_name = str(text_profile.get("model") or "")
-        worker_hash = CHUNK_WORKER.definition_hash
-        prompt_hash = CHUNK_WORKER.prompt_hash
+        worker = self.reading_workers.get(CHUNK_WORKER_ID, CHUNK_WORKER)
+        worker_hash = worker.definition_hash
+        prompt_hash = worker.prompt_hash
         cache_key = document_analysis.section_note_cache_key(
             unit_text_sha=unit_text_sha,
-            worker_id=CHUNK_WORKER_ID,
+            worker_id=worker.worker_id,
             worker_hash=worker_hash,
             prompt_hash=prompt_hash,
             model_profile_hash=model_profile_hash,
@@ -1000,7 +1016,7 @@ class DocumentWorkflowExecution(BaseRunner):
                     chunk_id=chunk_id,
                     cache_key=cache_key,
                     source_sha1=source_sha1,
-                    worker_id=CHUNK_WORKER_ID,
+                    worker_id=self._reading_worker_id(CHUNK_WORKER_ID),
                     worker_hash=worker_hash,
                     prompt_hash=prompt_hash,
                     model_profile_hash=model_profile_hash,
@@ -1157,7 +1173,7 @@ class DocumentWorkflowExecution(BaseRunner):
             request=UnitPipelineRequest(
                 capability_id=capability.id,
                 unit_id=unit["id"],
-                worker_id=(
+                worker_id=self._reading_worker_id(
                     VISUAL_WORKER_ID
                     if visual
                     else _TEXT_MAP_WORKERS[str(chunk["kind"])]
@@ -2197,7 +2213,7 @@ class DocumentWorkflowExecution(BaseRunner):
             request=UnitPipelineRequest(
                 capability_id=capability.id,
                 unit_id=unit["id"],
-                worker_id=GROUP_MERGE_WORKER_ID,
+                worker_id=self._reading_worker_id(GROUP_MERGE_WORKER_ID),
                 executor_id=None,
                 unit_input={
                     "kind": unit.get("kind"),
@@ -2321,7 +2337,7 @@ class DocumentWorkflowExecution(BaseRunner):
         request = UnitPipelineRequest(
             capability_id=capability.id,
             unit_id=unit["id"],
-            worker_id=REDUCTION_WORKER_ID,
+            worker_id=self._reading_worker_id(REDUCTION_WORKER_ID),
             executor_id="documents.analysis",
             unit_input={
                 "kind": unit.get("kind"),
@@ -3493,10 +3509,13 @@ class DocumentWorkflowExecution(BaseRunner):
             in {"blocked", "awaiting_input", "awaiting_confirmation"}
             for unit in units
         )
+        has_reading = (
+            has_usable_analysis if subject.kind == AUDIT_PLAN_WORKSPACE_KIND else has_generated_analysis
+        )
         analyzed = [
             document_id
             for document_id in document_scope.document_ids
-            if has_generated_analysis(subject, document_id)
+            if has_reading(subject, document_id)
         ]
         next_outcomes = list(unsettled_capabilities(stages))
         self.run["workflow"]["workspace_revision"] = subject.revision
@@ -3532,8 +3551,9 @@ class DocumentWorkflowExecution(BaseRunner):
                 ("Failed or conflicting units", failed),
                 ("Open workflow units", open_units),
             ],
-            "Generated content is awaiting auditor review and is not evidence that "
-            "controls operated.",
+            ("Review the planning implications. Risk assessments remain unchanged."
+             if subject.kind == AUDIT_PLAN_WORKSPACE_KIND else
+             "Generated content is awaiting auditor review and is not evidence that controls operated."),
         )
         if skipped_evidence:
             message = (
@@ -3695,6 +3715,12 @@ def build_document_capability_executions(
         pipeline_binding = _PIPELINE_BINDERS.get(capability.id)
         if pipeline_binding is not None:
             binder, identity = pipeline_binding
+            if adapter.reading_workers and binder in {"_bind_chunk", "_bind_group", "_bind_reduction"}:
+                identity = {
+                    **identity,
+                    "reading_profile": document_analysis.reading_profile(adapter.ws),
+                    "reading_profile_version": document_analysis.prompt_version(adapter.ws),
+                }
             executions.register(
                 CapabilityExecution(
                     capability_id=capability.id,

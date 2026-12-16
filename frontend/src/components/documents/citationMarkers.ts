@@ -7,9 +7,9 @@ import type { DocumentAnalysisCitation } from '../../types'
  * statement reads "… not stated. p.1" and the chip opens that page.
  */
 
-const MARKER = /\[(ac\d+-c\d+)\]/g
+const MARKER = /\[((?:ac|v)\d+-c\d+)\]/g
 /** One or more markers, with the spaces between them. */
-const RUN = /(?:\[ac\d+-c\d+\][ \t]*)+/g
+const RUN = /(?:\[(?:ac|v)\d+-c\d+\][ \t]*)+/g
 
 export const CITE_HREF_PREFIX = '#cite-'
 

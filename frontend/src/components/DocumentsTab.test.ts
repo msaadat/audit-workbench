@@ -24,12 +24,12 @@ vi.mock('../composables/useAgentRun', () => ({
 const policy = { id: 'D1', file: 'D1.txt', source: 'Policy.txt', title: 'Policy', category: 'policy', text_state: 'extracted', pages: 1 }
 const receipt = { ...policy, id: 'D2', file: 'D2.txt', category: 'evidence', source: 'Receipt.txt', title: 'Receipt' }
 
-async function render(doc?: string) {
+async function render(doc?: string, detail = {}, status = {}) {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   vi.spyOn(api, 'get').mockImplementation(async url => {
-    if (url.endsWith('/documents')) return { items: [policy, receipt] } as never
-    if (url.endsWith('/analysis')) return { document_id: doc, review: {}, status: {} } as never
+    if (url.endsWith('/documents')) return { items: [{ ...policy, ...status }, receipt] } as never
+    if (url.endsWith('/analysis')) return { document_id: doc, review: {}, status, ...detail } as never
     return { pages: [], items: [] } as never
   })
   const router = createRouter({
@@ -43,7 +43,7 @@ async function render(doc?: string) {
       plugins: [router, PrimeVue, ConfirmationService, ToastService],
       directives: { tooltip: Tooltip },
       stubs: {
-        Select: true, VisionSettingsDrawer: true, MarkdownView: true, MarkdownEditor: true,
+        Select: true, VisionSettingsDrawer: true, MarkdownEditor: true,
         DocumentControls: true, UiOverflowMenu: true,
       },
     },
@@ -68,6 +68,52 @@ describe('Annual Plan document readings', () => {
       runContext: { document_ids: ['D1'], action: 'analyze' },
     })
     expect(api.get).not.toHaveBeenCalledWith(expect.stringContaining('/documents/vocabulary'))
+    wrapper.unmount()
+  })
+
+  const reading = {
+    id: 'plan', reading_profile: 'annual_planning',
+    summary_markdown: '## Outlook and indicators',
+    audit_notes_markdown: '- If imports are material, costs could rise. Which units import inputs?',
+    citations: [], coverage: { state: 'complete' },
+  }
+
+  it('presents planning implications and the questions editor', async () => {
+    const wrapper = await render('D1', { effective: reading, generated: reading })
+    expect(wrapper.text()).toContain('1 planning implication')
+    expect(wrapper.text()).toContain('Which units import inputs?')
+    expect(wrapper.text()).not.toContain('AI noted')
+    await wrapper.get('.observations-head button').trigger('click')
+    expect(wrapper.text()).toContain('Planning implications')
+    expect(wrapper.text()).not.toContain('control-test evidence')
+    wrapper.unmount()
+  })
+
+  it('keeps a no-implications response out of the count', async () => {
+    const quiet = { ...reading, audit_notes_markdown: 'No specific planning implications identified.' }
+    const wrapper = await render('D1', { effective: quiet, generated: quiet })
+    expect(wrapper.find('.observations-card').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('can compare an annual planning candidate while the earlier reading is stale', async () => {
+    const old = { ...reading, id: 'old', reading_profile: undefined, audit_notes_markdown: 'Earlier observation' }
+    const candidate = {
+      ...reading, summary_markdown: 'Higher import prices. [ac01-c1]',
+      citations: [{ id: 'ac01-c1', page: 1, excerpt: 'Prices increased.' }],
+    }
+    const wrapper = await render('D1', { effective: old, generated: old, candidate }, {
+      analysis_validity_state: 'stale', candidate_analysis_id: reading.id, planning_candidate_current: true,
+    })
+    expect(wrapper.text()).toContain('A planning reading is ready')
+    await wrapper.get('.strip.info button').trigger('click')
+    const comparison = wrapper.get('.candidate-compare')
+    expect(comparison.text()).toContain('Planning implications')
+    expect(comparison.text()).toContain('Which units import inputs?')
+    expect(comparison.text()).toContain('Accept it as the reading')
+    expect(comparison.text()).not.toContain('Earlier observation')
+    await comparison.get('a[href="#cite-ac01-c1"]').trigger('click')
+    expect(comparison.get('blockquote').text()).toContain('Prices increased.')
     wrapper.unmount()
   })
 

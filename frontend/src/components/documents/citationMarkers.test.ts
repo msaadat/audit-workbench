@@ -12,6 +12,11 @@ describe('chipCitationsInMarkdown', () => {
     expect(out).toBe('Stated. [p.1](#cite-ac01-c1,ac01-c2) [p.2](#cite-ac01-c3) Next.')
   })
 
+  it('links a planning implication to its visual source', () => {
+    expect(chipCitationsInMarkdown('Chart [v002-c1]', [cite('v002-c1', 2)]))
+      .toBe('Chart [p.2](#cite-v002-c1)')
+  })
+
   it('leaves a marker the analysis does not hold as written', () => {
     expect(chipCitationsInMarkdown('Said. [ac09-c9]', citations)).toBe('Said. [ac09-c9]')
   })

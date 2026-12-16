@@ -793,8 +793,10 @@ def has_generated_analysis(workspace: Workspace, document_id: str) -> bool:
 def has_usable_analysis(workspace: Workspace, document_id: str) -> bool:
     """Whether a generated analysis exists that can still be used as evidence.
 
-    A stale source or an older prompt leaves an analysis that is merely out of
-    date, and the auditor decides what to do about it. A structured extraction
+    Annual planning requires a current reading under the planning profile.
+    A compatible candidate already awaiting review counts as generated.
+    In an engagement, a stale source or an older prompt leaves an analysis
+    that is merely out of date, and the auditor decides what to do about it. A structured extraction
     whose ``schema_ref`` no longer matches the live schema is not out of date —
     it is excluded from evidence outright, because reinterpreting values under
     fields they were never read against is exactly what the stamp prevents.
@@ -827,6 +829,12 @@ def has_usable_analysis(workspace: Workspace, document_id: str) -> bool:
     auditor correction half-applied.
     """
 
+    if workspace.kind == AUDIT_PLAN_WORKSPACE_KIND:
+        status = document_analysis.status_catalog(workspace)["entries"].get(document_id, {})
+        return bool(
+            status.get("planning_candidate_current")
+            or status.get("analysis_validity_state") == "current"
+        )
     record = document_analysis.generated_record(workspace, document_id)
     if record is None:
         return False

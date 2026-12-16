@@ -41,6 +41,13 @@ engagement values.
   questions, and navigate immutable typed evidence anchors. AI-activity logs retain provider,
   model, page, source-hash, and artifact provenance without duplicating raw
   content into the ledger.
+- **Annual Plan readings** — analyse policies, regulations, minutes and
+  background material from Documents. The planning profile separates reported
+  developments and forecasts from possible exposures and questions to pursue.
+  Each implication links to the source. Refresh an earlier reading and choose
+  **Compare** to review its replacement. Accepting a reading leaves risk
+  assessments unchanged. Audit engagements retain their audit notes and
+  transaction evidence workflow.
 - **Document tests and working papers** — perform vouching/tracing, attribute
   testing, document/minutes review, and cited document Q&A. Comparisons remain
   explainable through exact, normalized, fuzzy-similarity, numeric-tolerance,

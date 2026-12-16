@@ -137,6 +137,23 @@ class DocumentAnalysisExecutorTarget:
             raise ValueError("Document analysis target requires an extraction payload.")
 
 
+def _reading_fields(workspace: Workspace, proposal: Mapping) -> dict:
+    profile = document_analysis.reading_profile(workspace)
+    fields = {
+        "reading_profile": profile,
+        "reading_profile_version": document_analysis.prompt_version(workspace),
+    }
+    reading = proposal.get("planning_reading")
+    if profile == document_analysis.ANNUAL_PLANNING:
+        if not isinstance(reading, Mapping) or not reading:
+            raise WorkspaceError("An annual planning reading is required in this workspace.")
+        fields["planning_reading"] = _plain_json(reading)
+        fields["abstract_markdown"] = str(proposal.get("abstract_markdown") or "")
+    elif reading:
+        raise WorkspaceError("A planning reading cannot replace an engagement analysis.")
+    return fields
+
+
 def _validated_analysis(
     request: ExecutorRequest, target: object
 ) -> tuple[DocumentAnalysisExecutorTarget, dict]:
@@ -157,6 +174,7 @@ def _validated_analysis(
     if not isinstance(coverage, Mapping) or not str(coverage.get("state") or ""):
         raise WorkspaceError("The accepted document analysis declares no coverage.")
     payload = {
+        **_reading_fields(target.workspace, request.proposal),
         "derived_text_markdown": str(
             request.proposal.get("derived_text_markdown")
             or request.proposal.get("transcription_markdown")
@@ -1740,6 +1758,7 @@ def _validated_section_note(
         if isinstance(cit, Mapping)
     )
     record: dict[str, object] = {
+        **_reading_fields(target.workspace, request.proposal),
         "schema_version": document_analysis.SECTION_NOTE_SCHEMA_VERSION,
         "document_id": target.document_id,
         "source_sha1": target.source_sha1,

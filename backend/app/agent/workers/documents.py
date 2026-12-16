@@ -1089,6 +1089,19 @@ def _rewrite_citation_id_list(
     return rewritten
 
 
+def planning_points(reading):
+    yield reading["executive_summary"]
+    for key in ("developments", "outlook", "risk_drivers", "uncertainties"):
+        yield from reading[key]
+
+
+def remap_planning_citations(reading, aliases):
+    updated = _plain_json(reading)
+    for point in planning_points(updated):
+        point["citation_ids"] = [aliases.get(cid, cid) for cid in point["citation_ids"]]
+    return updated
+
+
 def _prefix_chunk_citations(result: Mapping[str, Any], prefix: str) -> dict[str, Any]:
     """Prefix citation ids and rewrite matching markers and typed references deterministically."""
     aliases: dict[str, str] = {}
@@ -1132,6 +1145,11 @@ def _prefix_chunk_citations(result: Mapping[str, Any], prefix: str) -> dict[str,
         "audit_notes_markdown": audit_notes,
         "citations": rewritten,
     }
+    if "planning_reading" in updated:
+        updated["planning_reading"] = remap_planning_citations(updated["planning_reading"], aliases)
+        updated["abstract_markdown"] = _replace_citation_markers(
+            str(updated.get("abstract_markdown") or ""), aliases
+        )
     if "purpose" in updated:
         updated["purpose"] = _replace_citation_markers(
             str(updated.get("purpose") or ""), aliases
@@ -1425,6 +1443,8 @@ def run_chunk_worker(
     request: WorkerRequest,
     gateway: ModelGateway,
     attempt: WorkerAttempt,
+    *,
+    system: str = CHUNK_SYSTEM,
 ) -> str:
     """Transform only the supplied chunk and metadata into one model request."""
 
@@ -1499,7 +1519,7 @@ def run_chunk_worker(
         },
     )
     return gateway.complete(
-        CHUNK_SYSTEM,
+        system,
         user,
         activity,
         attempt=attempt.number,
@@ -1784,6 +1804,8 @@ def run_visual_worker(
     request: WorkerRequest,
     gateway: ModelGateway,
     attempt: WorkerAttempt,
+    *,
+    system: str = VISUAL_SYSTEM,
 ) -> str:
     handles = _supplied_media(request)
     document = _resolved_item(request, DOCUMENT_METADATA_SOURCE_ID)
@@ -1832,7 +1854,7 @@ def run_visual_worker(
         },
     )
     return gateway.complete(
-        VISUAL_SYSTEM,
+        system,
         user,
         activity,
         attempt=attempt.number,
@@ -1997,6 +2019,8 @@ def run_group_merge_worker(
     request: WorkerRequest,
     gateway: ModelGateway,
     attempt: WorkerAttempt,
+    *,
+    system: str = GROUP_MERGE_SYSTEM,
 ) -> str:
     """Transform one outline-aligned range of chunk analyses into a group-merge request."""
 
@@ -2057,7 +2081,7 @@ def run_group_merge_worker(
         },
     )
     return gateway.complete(
-        GROUP_MERGE_SYSTEM, user, activity, attempt=attempt.number
+        system, user, activity, attempt=attempt.number
     )
 
 
@@ -2065,6 +2089,8 @@ def run_reduction_worker(
     request: WorkerRequest,
     gateway: ModelGateway,
     attempt: WorkerAttempt,
+    *,
+    system: str = REDUCTION_SYSTEM,
 ) -> str:
     """Transform only the supplied chunk analyses into one model request."""
 
@@ -2098,7 +2124,7 @@ def run_reduction_worker(
             "selected_items": request.context.supplied_size.items,
         },
     )
-    return gateway.complete(REDUCTION_SYSTEM, user, activity, attempt=attempt.number)
+    return gateway.complete(system, user, activity, attempt=attempt.number)
 
 
 CHUNK_RESPONSE_SCHEMA = WorkerResponseSchema(

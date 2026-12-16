@@ -435,6 +435,7 @@ export interface AuditDocument {
   analysis_review_state: 'not_applicable' | 'needs_review' | 'reviewed'
   has_analysis_overrides: boolean
   candidate_analysis_id: string | null
+  planning_candidate_current?: boolean
   analysis_resumable_run_id: string | null
   search_index_state: DocumentSearchIndexState
   analysis_vision_used: boolean
@@ -503,7 +504,26 @@ export interface DocumentHighlightsPayload {
   notes?: DocumentNoteMarker[]
 }
 
+interface PlanningPoint {
+  text: string
+  citation_ids: string[]
+}
+
 export interface GeneratedDocumentAnalysis {
+  reading_profile?: 'audit_engagement' | 'annual_planning'
+  reading_profile_version?: string
+  planning_reading?: {
+    executive_summary: PlanningPoint
+    developments: PlanningPoint[]
+    outlook: PlanningPoint[]
+    uncertainties: PlanningPoint[]
+    risk_drivers: Array<{
+      driver: string
+      possible_exposure: string
+      planning_question: string
+      citation_ids: string[]
+    }>
+  }
   id: string
   document_id: string
   source_sha1: string

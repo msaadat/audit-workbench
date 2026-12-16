@@ -482,6 +482,23 @@ const selectedClassification = computed(() => {
   }
 })
 
+const planCandidate = computed(() => isPlan.value && selected.value?.planning_candidate_current
+  ? analysis.value?.candidate : null)
+const planReading = computed(() => isPlan.value && analysis.value?.effective?.reading_profile === 'annual_planning')
+const notesTitle = computed(() => planReading.value ? 'Planning implications' : isPlan.value ? 'Notes' : 'Audit notes')
+const candidatePassages = ref<DocumentAnalysisCitation[]>([])
+
+// The two readings can use the same marker for different excerpts. Keep the
+// preview local to the candidate until its own highlights become active.
+function previewCandidateCitation(event: MouseEvent) {
+  const link = (event.target as HTMLElement | null)?.closest?.('a')
+  const ids = citeIdsFromHref(link?.getAttribute('href'))
+  if (!ids) return
+  event.preventDefault()
+  candidatePassages.value = analysis.value?.candidate?.citations.filter(item => ids.includes(item.id)) ?? []
+}
+watch(() => analysis.value?.candidate?.id, () => { candidatePassages.value = [] })
+
 /** Parse the AI's audit notes into individual scannable observations for the Reading pane. */
 const showAllObservations = ref(false)
 const auditObservations = computed<string[]>(() => {
@@ -521,7 +538,9 @@ const auditObservations = computed<string[]>(() => {
  */
 const QUIET_NOTE = /^(nothing|no)\b[^.]*\b(irregular|exception|issue|concern|anomal)/i
 const quietObservation = computed(() => (
-  auditObservations.value.length === 1 && QUIET_NOTE.test(auditObservations.value[0]) ? auditObservations.value[0] : ''
+  auditObservations.value.length === 1 && (planReading.value
+    ? auditObservations.value[0] === 'No specific planning implications identified.'
+    : QUIET_NOTE.test(auditObservations.value[0])) ? auditObservations.value[0] : ''
 ))
 const findings = computed(() => (quietObservation.value ? [] : auditObservations.value))
 const visibleObservations = computed(() => (
@@ -706,7 +725,7 @@ const readingActions = computed<MenuItem[]>(() => {
   if (isEvidence.value && !isPlan.value) {
     items.push({ label: 'Revise schema', icon: 'aw-icon aw-icon-list-checks', disabled: analysisBusy.value, command: () => void startAnalysis('revise_vocabulary') })
   }
-  if (analysis.value?.candidate) {
+  if (isPlan.value ? planCandidate.value : analysis.value?.candidate) {
     items.push({ label: 'Compare reading', icon: 'aw-icon aw-icon-git-compare', command: () => { compareCandidate.value = !compareCandidate.value } })
   }
   if (analysis.value?.review.summary_override != null) {
@@ -717,7 +736,7 @@ const readingActions = computed<MenuItem[]>(() => {
   // from it, so they are here.
   items.push({ separator: true })
   if (analysis.value?.effective) {
-    items.push({ label: 'Audit notes', icon: 'aw-icon aw-icon-pencil', command: () => { readingTab.value = 'notes' } })
+    items.push({ label: notesTitle.value, icon: 'aw-icon aw-icon-pencil', command: () => { readingTab.value = 'notes' } })
   }
   items.push({
     label: activity.value.length ? `Activity (${activity.value.length})` : 'Activity',
@@ -748,7 +767,8 @@ async function saveReadingEdit() {
 
 const eligibleDocuments = computed(() => readableDocuments.value.filter(document =>
   ['extracted', 'partial', 'image_only'].includes(document.text_state)
-  && document.analysis_validity_state !== 'current'))
+  && document.analysis_validity_state !== 'current'
+  && !(isPlan.value && document.planning_candidate_current)))
 
 function groupValue(doc: AuditDocument): string {
   if (groupBy.value === 'folder') {
@@ -2136,7 +2156,7 @@ onUnmounted(() => {
             <button type="button" @click="readingTab = 'reading'">
               <i class="aw-icon aw-icon-chevron-left" aria-hidden="true" />Reading
             </button>
-            <span class="reading-where">{{ readingTab === 'notes' ? 'Audit notes' : 'Model activity' }}</span>
+            <span class="reading-where">{{ readingTab === 'notes' ? notesTitle : 'Model activity' }}</span>
           </nav>
 
           <p v-if="readingChanged" class="strip warn" role="alert">
@@ -2147,14 +2167,16 @@ onUnmounted(() => {
             <span>Unsaved edits</span>
             <button type="button" :disabled="analysisBusy" @click="discardDraft">Discard edits</button>
           </p>
-          <p v-if="selected.analysis_validity_state === 'stale'" class="strip warn">
+          <p v-if="selected.analysis_validity_state === 'stale' && !planCandidate" class="strip warn">
             <i class="aw-icon aw-icon-history" aria-hidden="true" />
-            <span>This reading was made against an earlier version of the file. Refresh it before relying on it.</span>
+            <span v-if="isPlan">The source or planning instructions have changed. Refresh this reading before relying on it.</span>
+            <span v-else>This reading was made against an earlier version of the file. Refresh it before relying on it.</span>
             <button v-if="!planEvidence" type="button" :disabled="analysisBusy" @click="startAnalysis('refresh')">Refresh</button>
           </p>
-          <p v-else-if="selected.candidate_analysis_id" class="strip info">
+          <p v-else-if="isPlan ? planCandidate : selected.candidate_analysis_id" class="strip info">
             <i class="aw-icon aw-icon-git-compare" aria-hidden="true" />
-            <span>A refreshed reading is waiting.</span>
+            <span v-if="isPlan && !planReading">The current reading uses the earlier audit format. A planning reading is ready to compare.</span>
+            <span v-else>A refreshed reading is waiting.</span>
             <button type="button" @click="readingTab = 'reading'; compareCandidate = true">Compare</button>
           </p>
 
@@ -2320,12 +2342,37 @@ onUnmounted(() => {
                 <Button v-if="!planEvidence" label="Analyse document" icon="aw-icon aw-icon-sparkles" :loading="analysisBusy" @click="startAnalysis('analyze')" />
               </UiEmptyState>
               <template v-else>
+                <section v-if="compareCandidate && planCandidate" class="candidate-compare">
+                  <h4>Refreshed planning reading</h4>
+                  <MarkdownView
+                    :markdown="chipCitationsInMarkdown(planCandidate.summary_markdown, planCandidate.citations)"
+                    @click="previewCandidateCitation"
+                  />
+                  <h4>Planning implications</h4>
+                  <MarkdownView
+                    :markdown="chipCitationsInMarkdown(planCandidate.audit_notes_markdown, planCandidate.citations)"
+                    @click="previewCandidateCitation"
+                  />
+                  <div v-if="candidatePassages.length" class="candidate-passages" aria-live="polite">
+                    <blockquote v-for="passage in candidatePassages" :key="passage.id">
+                      p.{{ passage.page }} · {{ passage.excerpt || passage.description }}
+                    </blockquote>
+                  </div>
+                  <p v-if="planCandidate.coverage?.state === 'partial'" class="coverage-warning">Partial source coverage</p>
+                  <div class="candidate-actions">
+                    <Button label="Accept it as the reading" icon="aw-icon aw-icon-check" size="small" severity="secondary" outlined @click="acceptCandidate" />
+                    <Button label="Close comparison" text size="small" @click="compareCandidate = false" />
+                  </div>
+                </section>
+                <h4 v-if="compareCandidate && planCandidate">Current reading</h4>
                 <!-- What the AI noticed that a person should weigh. -->
                 <section v-if="findings.length" class="observations-card">
                   <header class="observations-head">
                     <span class="observations-title">
-                      <i class="aw-icon aw-icon-triangle-alert" aria-hidden="true" />
-                      <strong>AI noted {{ plural(findings.length, 'observation') }}</strong>
+                      <i class="aw-icon" :class="isPlan ? 'aw-icon-sparkles' : 'aw-icon-triangle-alert'" aria-hidden="true" />
+                      <strong v-if="planReading">{{ plural(findings.length, 'planning implication') }}</strong>
+                      <strong v-else-if="isPlan">Earlier notes</strong>
+                      <strong v-else>AI noted {{ plural(findings.length, 'observation') }}</strong>
                     </span>
                     <button type="button" class="obs-link" @click="readingTab = 'notes'">Edit</button>
                   </header>
@@ -2359,7 +2406,7 @@ onUnmounted(() => {
                     class="obs-more"
                     @click="showAllObservations = !showAllObservations"
                   >
-                    {{ showAllObservations ? 'Show fewer' : `Show all ${findings.length} observations` }}
+                    {{ showAllObservations ? 'Show fewer' : `Show all ${findings.length} ${planReading ? 'implications' : 'observations'}` }}
                   </button>
                 </section>
 
@@ -2414,7 +2461,7 @@ onUnmounted(() => {
                   />
                 </section>
 
-                <section v-if="compareCandidate && analysis.candidate" class="candidate-compare">
+                <section v-if="!isPlan && compareCandidate && analysis.candidate" class="candidate-compare">
                   <h4>The refreshed reading</h4>
                   <MarkdownView :markdown="analysis.candidate.summary_markdown" />
                   <div class="candidate-actions">
@@ -2466,7 +2513,8 @@ onUnmounted(() => {
             </template>
 
             <template v-else-if="readingTab === 'notes'">
-              <p class="aw-type-meta notes-hint">Auditor notes (not control-test evidence).</p>
+              <p v-if="isPlan" class="aw-type-meta notes-hint">Record possible exposures and questions for planning. Editing these notes leaves risk assessments unchanged.</p>
+              <p v-else class="aw-type-meta notes-hint">Auditor notes (not control-test evidence).</p>
               <MarkdownEditor ref="notesEditor" v-model="notesDraft" class="reading-editor" />
               <div class="notes-actions">
                 <Button v-if="analysis?.review.audit_notes_override != null" label="Revert to generated" text size="small" severity="secondary" @click="revertAnalysisField('notes')" />
@@ -3105,6 +3153,7 @@ onUnmounted(() => {
 .visual-tag { padding: 0 .375rem; border-radius: var(--aw-radius-pill); background: var(--aw-accent-soft); color: var(--aw-accent); font-size: var(--aw-text-2xs); font-weight: 600; }
 .candidate-compare { display: grid; gap: .625rem; padding: .75rem; border: 1px solid var(--aw-info-line); border-radius: var(--aw-radius-control); background: var(--aw-info-soft); }
 .candidate-compare h4 { margin: 0; font-size: var(--aw-text-sm); }
+.candidate-passages blockquote { margin: .5rem 0; padding-left: .75rem; border-left: 2px solid var(--aw-teal-line); }
 .candidate-actions { display: flex; flex-wrap: wrap; gap: .375rem; }
 
 .technical-details, .timeline details { padding: .65rem .75rem; border: 1px solid var(--aw-border); border-radius: var(--aw-radius-control); background: var(--aw-canvas); color: var(--aw-muted); font-size: var(--aw-text-xs); }
