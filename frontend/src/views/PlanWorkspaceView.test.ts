@@ -13,11 +13,20 @@ import type { RailSection } from '../components/shell/binderRail'
 // The plan keeps its section in `?tab=`; the route is reactive so the page
 // follows a navigation the way it does under the real router.
 const mockRoute = reactive({ fullPath: '/plan/ws_plan1', path: '/plan/ws_plan1', query: {} as Record<string, string> })
+let navTicket = 0
+let asyncNav = false
 function navigate(to: { query?: Record<string, unknown> }) {
-  mockRoute.query = Object.fromEntries(
+  const nextQuery = Object.fromEntries(
     Object.entries(to.query ?? {}).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]),
   )
-  return Promise.resolve()
+  if (!asyncNav) {
+    mockRoute.query = nextQuery
+    return Promise.resolve()
+  }
+  const ticket = ++navTicket
+  return Promise.resolve().then(() => {
+    if (ticket === navTicket) mockRoute.query = nextQuery
+  })
 }
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: navigate, replace: navigate }),
@@ -163,6 +172,7 @@ const SAMPLE_ASSESSMENT: PlanAssessment = {
 describe('PlanWorkspaceView', () => {
   beforeEach(() => {
     mockRoute.query = {}
+    asyncNav = false
     vi.restoreAllMocks()
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -361,5 +371,74 @@ describe('PlanWorkspaceView', () => {
     })
     await flushPromises()
     expect(w2.find('button[data-tab="grid"]').classes()).toContain('plan-tab--active')
+  })
+
+  it('opens a referenced driver document directly without dropping the doc query', async () => {
+    asyncNav = true
+    const assessmentWithDriver: PlanAssessment = {
+      ...SAMPLE_ASSESSMENT,
+      drivers: [
+        {
+          id: 'drv_1',
+          area: 'Monetary policy',
+          risk_factors: 'Rate repricing',
+          assessment: 'Elevated earnings sensitivity',
+          indicators: [],
+          impacted_units: [],
+          sources: ['doc_sbp'],
+          external_sources: [],
+        },
+      ],
+    }
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/workspaces/ws_plan1') {
+        return { id: 'ws_plan1', revision: 1, name: 'FM Audit Plan', description: '', created: '2026-01-01', kind: 'audit_plan', tables: [] }
+      }
+      if (url === '/api/workspaces/ws_plan1/documents') {
+        return { items: [{ id: 'doc_sbp', title: 'SBP Monetary Policy Statement', source: 'sbp.pdf', pages: 4 }] }
+      }
+      if (url === '/api/plan/ws_plan1/methodology') return SAMPLE_METH
+      if (url === '/api/plan/ws_plan1/assessments') {
+        return {
+          assessments: [
+            { year: 2026, as_of: '2025-12-15', methodology_version: 1, carried_from_year: null, locked: false, locked_at: null, summary: SAMPLE_ASSESSMENT.summary },
+          ],
+        }
+      }
+      if (url === '/api/plan/ws_plan1/assessments/2026') return assessmentWithDriver
+      if (url === '/api/plan/ws_plan1/assessments/2026/dashboard') return null
+      if (url === '/api/plan/ws_plan1/assessments/2026/scenarios') return { scenarios: [] }
+      if (url === '/api/plan/ws_plan1/assessments/2026/changes') return { changes: [] }
+      if (url.startsWith('/api/workspaces/ws_plan1/agent/')) return { runs: [] }
+      if (url.startsWith('/api/workspaces/ws_plan1/assistant/')) return { chats: [] }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    const DocumentsTabStub = defineComponent({
+      name: 'DocumentsTab',
+      setup() {
+        return () => h('div', { class: 'docs-stub', 'data-doc': mockRoute.query.doc || '' })
+      },
+    })
+
+    const wrapper = mount(PlanWorkspaceView, {
+      props: { id: 'ws_plan1' },
+      global: {
+        ...globalMount,
+        stubs: { ...globalMount.stubs, DocumentsTab: DocumentsTabStub },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.find('button[data-tab="drivers"]').trigger('click')
+    await flushPromises()
+
+    const docBtn = wrapper.findAll('button.ext-source-link').find(b => b.text().includes('SBP Monetary Policy Statement'))
+    expect(docBtn).toBeDefined()
+    await docBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mockRoute.query).toEqual({ tab: 'documents', doc: 'doc_sbp' })
+    expect(wrapper.find('.docs-stub').attributes('data-doc')).toBe('doc_sbp')
   })
 })

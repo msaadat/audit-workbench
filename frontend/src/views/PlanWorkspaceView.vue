@@ -65,7 +65,9 @@ function tabInQuery(): PlanTab | null {
   return route.query.doc ? 'documents' : null
 }
 function openDocuments(docId?: string) {
-  activeTab.value = 'documents'
+  // Let the router navigation update `activeTab` via the route watcher; setting
+  // `activeTab` synchronously would trigger `syncTabQuery` before `router.push`
+  // settles and replace the navigation without `doc`.
   void router.push({ query: { ...route.query, tab: 'documents', doc: docId || undefined, page: undefined } })
 }
 watch(() => [route.query.tab, route.query.doc], () => {
