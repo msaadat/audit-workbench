@@ -2,7 +2,8 @@
 
 Accounts are admin-provisioned, so the first administrator has to be created
 outside the request path — there is no self-service registration route to reach
-for.  Run from the repository root:
+for.  Either set ``WORKBENCH_ADMIN_EMAIL`` and ``WORKBENCH_ADMIN_PASSWORD`` in
+``.env`` (see ``.env.example``), or run from the repository root:
 
     uv run --no-project python backend/manage.py bootstrap-admin --email a@b.com
     uv run --no-project python backend/manage.py list-users

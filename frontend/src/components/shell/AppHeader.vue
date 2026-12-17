@@ -87,9 +87,16 @@ const kebabItems = computed<MenuItem[]>(() => {
   }
   items.push({ label: 'About', icon: 'aw-icon aw-icon-info', url: '/about.html' })
   if (showAccount.value) {
+    items.push({ separator: true }, { label: session.state.user?.email ?? '', disabled: true })
+    // Accounts exist only on a multi-user server, so that is where they are run.
+    if (session.state.user?.is_admin) {
+      items.push({
+        label: 'Administration',
+        icon: 'aw-icon aw-icon-users',
+        command: () => { void router.push('/admin') },
+      })
+    }
     items.push(
-      { separator: true },
-      { label: session.state.user?.email ?? '', disabled: true },
       { label: 'Sign out', icon: 'aw-icon aw-icon-log-out', command: () => { void signOut() } },
     )
   }

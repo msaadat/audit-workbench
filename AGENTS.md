@@ -729,6 +729,12 @@ frontend/src/
 |  |                             audit file. Tables and Query mount on first
 |  |                             visit and then stay mounted: both hold
 |  |                             in-memory state
+|  |- AdminView.vue            - administration (`/admin`, administrators
+|  |                             only, reached from the header menu on a
+|  |                             multi-user server): users (add, reset
+|  |                             password, role, disable), invitations, model
+|  |                             usage by account, and the account activity
+|  |                             log, all over `/api/admin/*`
 |  `- DebugView.vue            - local telemetry console
 |- composables/
 |  |- useAgentRun.ts           - shared run store, SSE connection, live refresh
@@ -860,8 +866,11 @@ frontend/src/
   `/api/**` request without a principal, except `/api/auth/*`. A route cannot
   accidentally be public by forgetting a check.
 - Accounts are admin-provisioned. There is no self-service registration route;
-  `backend/manage.py` creates the first administrator, and `/api/admin/*`
-  creates the rest or issues invitations.
+  `backend/manage.py` creates the first administrator, or the environment
+  names one (`WORKBENCH_ADMIN_EMAIL` / `WORKBENCH_ADMIN_PASSWORD`, applied on
+  the first request in multi-user mode, authoritative for that account and
+  promoting the anonymous `local` account in place when it can), and
+  `/api/admin/*` creates the rest or issues invitations.
 
 ### Sandboxed execution
 

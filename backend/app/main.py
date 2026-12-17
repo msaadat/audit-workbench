@@ -267,6 +267,8 @@ def create_app() -> FastAPI:
         # runs at import, before a data root is settled.  Both calls are
         # idempotent and memoised, so this costs a set lookup per request.
         registry.ensure_reconciled()
+        if not auth.single_user_mode():
+            accounts.ensure_env_admin()
         path = request.url.path
         if request.method in UNSAFE_METHODS and not _origin_is_trusted(request):
             return JSONResponse(
