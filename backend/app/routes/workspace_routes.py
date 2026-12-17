@@ -8,6 +8,25 @@ from .. import uploads, workspaces
 
 WORKSPACE_KIND = "any"
 router = APIRouter(prefix="/api/workspaces", tags=["workspaces"])
+# Outside ``/api/workspaces/{id}``: a trashed workspace has no live revision,
+# and the revision middleware reads one for every path under that prefix.
+trash_router = APIRouter(prefix="/api/workspace-trash", tags=["workspaces"])
+
+
+@trash_router.get("")
+def list_trash():
+    return workspaces.list_trashed_workspaces()
+
+
+@trash_router.post("/{workspace_id}/restore")
+def restore_workspace(workspace_id: str):
+    return workspaces.restore_workspace(workspace_id).identity()
+
+
+@trash_router.delete("/{workspace_id}")
+def purge_workspace(workspace_id: str):
+    workspaces.purge_workspace(workspace_id)
+    return {"ok": True}
 
 
 def _audit_ws(workspace_id: str):
@@ -36,9 +55,24 @@ def get_workspace(workspace_id: str):
     return workspaces.load_workspace(workspace_id).summary()
 
 
+@router.patch("/{workspace_id}")
+def update_workspace(workspace_id: str, payload: dict = Body(...)):
+    """Rename, or change the description, entity or period."""
+    return workspaces.update_workspace_details(workspace_id, payload).identity()
+
+
+@router.post("/{workspace_id}/duplicate")
+def duplicate_workspace(workspace_id: str, payload: dict = Body(...)):
+    return workspaces.duplicate_workspace(workspace_id, payload.get("name", "")).identity()
+
+
 @router.delete("/{workspace_id}")
-def delete_workspace(workspace_id: str):
-    workspaces.delete_workspace(workspace_id)
+def delete_workspace(workspace_id: str, permanent: bool = Query(default=False)):
+    """Move to the trash; ``permanent`` deletes for good at once."""
+    if permanent:
+        workspaces.delete_workspace(workspace_id)
+    else:
+        workspaces.trash_workspace(workspace_id)
     return {"ok": True}
 
 

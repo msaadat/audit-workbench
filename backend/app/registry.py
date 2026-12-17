@@ -126,6 +126,57 @@ def unregister(uid: str) -> None:
     db.execute("DELETE FROM workspaces WHERE uid = ?", (str(uid),))
 
 
+# ---------------------------------------------------------------------- trash
+# A deleted workspace keeps its row and its folder, with ``deleted_at`` set.
+# Every resolver above filters on ``deleted_at IS NULL``, so a trashed
+# workspace cannot be opened, listed or reached by link until it is restored;
+# only the trash functions below see it. ``purge`` is the real delete.
+
+def trash(uid: str, when: str | None = None) -> None:
+    db.execute(
+        "UPDATE workspaces SET deleted_at = ? WHERE uid = ?",
+        (when or utcnow(), str(uid)),
+    )
+
+
+def restore(uid: str) -> None:
+    db.execute("UPDATE workspaces SET deleted_at = NULL WHERE uid = ?", (str(uid),))
+
+
+def find_trashed(uid: str) -> dict | None:
+    row = db.query_one(
+        "SELECT * FROM workspaces WHERE uid = ? AND deleted_at IS NOT NULL", (str(uid),)
+    )
+    return _project_trashed(row) if row is not None else None
+
+
+def list_trashed(owner_id: str) -> list[dict]:
+    """The owner's trashed workspaces, most recently deleted first.
+
+    Owner only, not members: restoring or purging is the owner's decision.
+    """
+    return [
+        _project_trashed(row)
+        for row in db.query(
+            "SELECT * FROM workspaces WHERE owner_id = ? AND deleted_at IS NOT NULL"
+            " ORDER BY deleted_at DESC, dir_name",
+            (str(owner_id),),
+        )
+    ]
+
+
+def _project_trashed(row) -> dict:
+    return {**_project(row), "deleted_at": row["deleted_at"]}
+
+
+def dir_name_taken(owner_id: str, dir_name: str) -> bool:
+    """Whether any registration, trashed ones included, holds this folder name."""
+    return db.query_one(
+        "SELECT 1 FROM workspaces WHERE owner_id = ? AND dir_name = ?",
+        (str(owner_id), str(dir_name)),
+    ) is not None
+
+
 def find(uid: str) -> dict | None:
     row = db.query_one(
         "SELECT * FROM workspaces WHERE uid = ? AND deleted_at IS NULL", (str(uid),)
@@ -349,6 +400,10 @@ def reconcile() -> dict:
                     created_at=str(definition.get("created") or "") or None,
                     kind=str(definition.get("kind") or "audit"),
                 )
+                # The manifest records the trash too, so a rebuilt registry
+                # does not bring a deleted workspace back.
+                if definition.get("trashed_at"):
+                    trash(uid, str(definition["trashed_at"]))
                 known.add(uid)
                 summary["registered"] += 1
     return summary

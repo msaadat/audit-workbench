@@ -37,6 +37,11 @@ export interface WorkspaceListItem {
   name: string
   description: string
   created: string
+  /** Last manifest save (UTC ISO); `created` where none is recorded. */
+  modified?: string
+  /** The engagement's brief, as planning context holds it. */
+  entity?: string
+  period?: string
   table_count: number
   /** Absent where the engagement's status could not be derived. */
   progress?: WorkspaceProgress | null
@@ -44,6 +49,16 @@ export interface WorkspaceListItem {
   overview_progress?: WorkspaceOverviewProgress | null
   /** Present on `audit_plan` workspaces. */
   plan_summary?: AuditPlanCardSummary | null
+}
+
+/** A workspace in the owner's trash (`/api/workspace-trash`). */
+export interface TrashedWorkspace {
+  id: string
+  kind?: 'audit' | 'audit_plan'
+  name: string
+  description: string
+  created: string
+  deleted_at: string
 }
 
 export interface JoinSpec {
