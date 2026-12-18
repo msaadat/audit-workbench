@@ -28,21 +28,49 @@ function report(issues: ReportQualityIssue[], overrides: Partial<AuditReport> = 
 }
 
 describe('report issues', () => {
-  it('splits what an editor fixes from what fieldwork owes', () => {
+  it('splits report issues, excluded findings, and finding warnings', () => {
     const split = reportIssues(report([
       issue('preliminary_label_missing'),
+      issue('duplicate_finding', { refs: ['finding:F-3', 'finding:F-4'], severity: 'warning' }),
+      issue('finding_missing_from_report', { refs: ['finding:F-5'], severity: 'warning' }),
+      issue('broken_report_citation', { refs: ['finding:F-999'], severity: 'error' }),
       issue('finding_draft', { refs: ['finding:F-1'] }),
       issue('unsupported_finding', { refs: ['finding:F-1'] }),
+      issue('stale_evidence', { refs: ['finding:F-1', 'EV-1'], severity: 'warning' }),
       issue('stale_evidence', { refs: ['finding:F-2', 'EV-9'], severity: 'warning' }),
     ]))
 
-    expect(split.aboutReport.map(item => item.code)).toEqual(['preliminary_label_missing'])
-    // Three issues over two findings is two rows, because it is two facts.
-    expect([...split.byFinding.keys()]).toEqual(['F-1', 'F-2'])
-    expect(split.byFinding.get('F-1')).toHaveLength(2)
+    expect(split.aboutReport.map(item => item.code)).toEqual([
+      'preliminary_label_missing',
+      'duplicate_finding',
+      'finding_missing_from_report',
+      'broken_report_citation',
+    ])
+    // Only F-1 is excluded; F-1's stale_evidence folds into F-1 rather than duplicating it.
+    expect([...split.byFinding.keys()]).toEqual(['F-1'])
+    expect(split.byFinding.get('F-1')).toHaveLength(3)
+    // F-2 is included with an advisory warning, not excluded.
+    expect([...split.findingWarnings.keys()]).toEqual(['F-2'])
+    expect(split.findingWarnings.get('F-2')).toHaveLength(1)
   })
 
-  it('counts the two kinds separately in the verdict line', () => {
+  it('keeps editorial notes in aboutReport even when they reference a finding', () => {
+    const split = reportIssues(report([], {
+      quality: {
+        checked_at: '2026-09-05T06:47:00Z',
+        issues: [],
+        editorial: [issue('editorial_note', { refs: ['finding:F-1'], severity: 'info', source: 'editorial' })],
+        ok: true,
+        counts: { error: 0, warning: 0, info: 1 },
+      },
+    } as Partial<AuditReport>))
+
+    expect(split.aboutReport.map(item => item.code)).toEqual(['editorial_note'])
+    expect(split.byFinding.size).toBe(0)
+    expect(split.findingWarnings.size).toBe(0)
+  })
+
+  it('counts the kinds separately in the verdict line', () => {
     const split = reportIssues(report([
       issue('preliminary_label_missing'),
       issue('report_rating_unsupported'),
@@ -51,6 +79,13 @@ describe('report issues', () => {
 
     expect(verdictLine(split)).toContain('2 issues with the report and 1 finding it cannot include')
     expect(verdictTone(split)).toBe('bad')
+
+    const warned = reportIssues(report([
+      issue('duplicate_finding', { refs: ['finding:F-1', 'finding:F-2'], severity: 'warning' }),
+      issue('stale_evidence', { refs: ['finding:F-3'], severity: 'warning' }),
+    ]))
+    expect(verdictLine(warned)).toContain('1 issue with the report and 1 finding with warnings')
+    expect(verdictTone(warned)).toBe('warn')
   })
 
   it('says so plainly when the report has never been checked', () => {
@@ -68,16 +103,22 @@ describe('placing an issue in the document', () => {
     '# Internal Audit Report\n## A. Executive Summary\n### 3. Audit Conclusion\n## B. Detailed Findings\n',
   )
 
-  it('attaches a fact about the whole draft to the title, and a rating to the conclusion', () => {
+  it('attaches a fact about the whole draft to the title, rating to conclusion, and duplicates to detailed findings', () => {
     const placed = placeIssues(entries, [
       issue('preliminary_label_missing'),
       issue('report_rating_unsupported'),
+      issue('duplicate_finding', { refs: ['finding:F-1', 'finding:F-2'], severity: 'warning' }),
     ])
 
     expect(placed.title.map(item => item.code)).toEqual(['preliminary_label_missing'])
     expect(placed.bySection.get('3-audit-conclusion')?.map(item => item.code))
       .toEqual(['report_rating_unsupported'])
-    expect(outlineMarks(placed.bySection)).toEqual({ '3-audit-conclusion': 'bad' })
+    expect(placed.bySection.get('b-detailed-findings')?.map(item => item.code))
+      .toEqual(['duplicate_finding'])
+    expect(outlineMarks(placed.bySection)).toEqual({
+      '3-audit-conclusion': 'bad',
+      'b-detailed-findings': 'warn',
+    })
   })
 
   it('falls back to the title when the report has no heading the issue is about', () => {

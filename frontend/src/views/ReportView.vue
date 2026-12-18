@@ -23,7 +23,7 @@ import UiOverflowMenu from '../components/ui/UiOverflowMenu.vue'
 import { markdownOutline } from '../components/ui/markdownOutline'
 import { openItems } from '../components/findings/findingsStatus'
 import {
-  collapseFindings, issueHeading, outlineMarks, placeIssues, RATINGS, ratingClaim,
+  collapseFindings, issueFindingRefs, issueHeading, outlineMarks, placeIssues, RATINGS, ratingClaim,
   reportIssues, severityCounts, stamp, staleSentence,
 } from '../components/report/reportStatus'
 import { documentDate } from '../components/ui/documentSheet'
@@ -97,15 +97,31 @@ const badges = computed(() => {
  * words come from `openItems`, which is what the register's own rows say, so
  * the two pages cannot describe the same finding differently.
  */
-const blockedFindings = computed(() => [...issues.value.byFinding.keys()].map(id => {
+const blockedFindings = computed(() => [...issues.value.byFinding.entries()].map(([id, findingIssues]) => {
   const record = findings.value.find(item => item.id === id)
+  const owed = record ? openItems(record).map(item => item.short) : []
+  if (findingIssues.some(item => item.code === 'finding_draft') && !owed.includes('unconfirmed')) {
+    owed.unshift('unconfirmed')
+  }
+  if (!owed.length) {
+    owed.push(...new Set(findingIssues.map(item => issueHeading(item.code).toLowerCase())))
+  }
   return {
     id,
-    title: record?.title ?? '',
-    owed: record ? openItems(record).map(item => item.short) : [],
+    title: findingIssues.map(item => item.message).join('\n') || record?.title || '',
+    owed,
   }
 }))
-const issueCount = computed(() => issues.value.aboutReport.length + blockedFindings.value.length)
+const warningFindings = computed(() => [...issues.value.findingWarnings.entries()].map(([id, findingIssues]) => ({
+  id,
+  title: findingIssues.map(item => item.message).join('\n'),
+  reasons: [...new Set(findingIssues.map(item =>
+    item.code === 'stale_evidence' ? 'evidence moved' : issueHeading(item.code).toLowerCase(),
+  ))],
+})))
+const issueCount = computed(() =>
+  issues.value.aboutReport.length + blockedFindings.value.length + warningFindings.value.length,
+)
 const issueTone = computed<'bad' | 'warn' | 'neutral'>(() => {
   if (!issueCount.value) return 'neutral'
   return issues.value.all.some(issue => issue.severity === 'error') ? 'bad' : 'warn'
@@ -532,12 +548,15 @@ function runStrip(issue: ReportQualityIssue) {
         >
           <template #after-heading="{ entry }">
             <!-- A remark about the draft, not part of it: on screen, never on paper. -->
-            <template v-for="issue in (entry && entry.id !== titleAnchor ? placed.bySection.get(entry.id) : placed.title) ?? []" :key="issue.code">
-              <p class="issue-strip aw-screen-only" :data-tone="issue.severity">
-                <span><b>{{ issueHeading(issue.code) }}.</b> {{ issue.message }}</span>
-                <button v-if="stripAction(issue)" type="button" @click="runStrip(issue)">{{ stripAction(issue) }}</button>
-              </p>
-            </template>
+            <p
+              v-for="(issue, index) in (entry && entry.id !== titleAnchor ? placed.bySection.get(entry.id) : placed.title) ?? []"
+              :key="`${issue.code}:${index}`"
+              class="issue-strip aw-screen-only"
+              :data-tone="issue.severity"
+            >
+              <span><b>{{ issueHeading(issue.code) }}.</b> {{ issue.message }}</span>
+              <button v-if="stripAction(issue)" type="button" @click="runStrip(issue)">{{ stripAction(issue) }}</button>
+            </p>
             <!-- The rating the report asserts, on the scale the template
                  allows it — or none, which is what an open file asserts. -->
             <div v-if="isConclusion(entry)" class="conclusion">
@@ -592,7 +611,7 @@ function runStrip(issue: ReportQualityIssue) {
               <h3 class="aw-label">Issues</h3>
               <span class="count aw-figure">{{ issueCount }}<template v-if="issues.checkedAt"> · checked {{ stamp(issues.checkedAt) }}</template></span>
             </header>
-            <p v-if="!issues.aboutReport.length && !blockedFindings.length" class="none">Nothing outstanding.</p>
+            <p v-if="!issues.aboutReport.length && !blockedFindings.length && !warningFindings.length" class="none">Nothing outstanding.</p>
 
             <template v-if="issues.aboutReport.length">
               <p class="group">About the report · <b class="aw-figure">{{ issues.aboutReport.length }}</b></p>
@@ -601,10 +620,13 @@ function runStrip(issue: ReportQualityIssue) {
                 :key="`${issue.code}:${index}`"
                 type="button"
                 class="issue-row"
+                :title="issue.message"
                 @click="issue.refs.length ? openRef(issue.refs[0]) : undefined"
               >
                 <span class="dot" :data-tone="issue.severity" aria-hidden="true" />
-                <span>{{ issueHeading(issue.code) }}</span>
+                <span>
+                  {{ issueHeading(issue.code) }}<template v-if="issueFindingRefs(issue).length"> · <b class="ref-ids">{{ issueFindingRefs(issue).join(', ') }}</b></template>
+                </span>
               </button>
             </template>
 
@@ -615,10 +637,26 @@ function runStrip(issue: ReportQualityIssue) {
                 :key="item.id"
                 type="button"
                 class="issue-row finding"
+                :title="item.title"
                 @click="openRef(`finding:${item.id}`)"
               >
                 <span class="dot" data-tone="error" aria-hidden="true" />
                 <span class="aw-figure"><b>{{ item.id }}</b><template v-if="item.owed.length"> · {{ item.owed.join(' · ') }}</template></span>
+              </button>
+            </template>
+
+            <template v-if="warningFindings.length">
+              <p class="group">Finding warnings · <b class="aw-figure">{{ warningFindings.length }}</b></p>
+              <button
+                v-for="item in warningFindings"
+                :key="item.id"
+                type="button"
+                class="issue-row finding"
+                :title="item.title"
+                @click="openRef(`finding:${item.id}`)"
+              >
+                <span class="dot" data-tone="warning" aria-hidden="true" />
+                <span class="aw-figure"><b>{{ item.id }}</b><template v-if="item.reasons.length"> · {{ item.reasons.join(' · ') }}</template></span>
               </button>
             </template>
           </section>
@@ -767,7 +805,8 @@ function runStrip(issue: ReportQualityIssue) {
   font: inherit; font-size: var(--aw-text-xs); line-height: 1.4; text-align: left; cursor: pointer;
 }
 .issue-row:hover { background: var(--aw-panel); color: var(--aw-ink-strong); }
-.issue-row.finding b { color: var(--aw-teal); font-family: var(--aw-font-mono); }
+.issue-row.finding b,
+.issue-row .ref-ids { color: var(--aw-teal); font-family: var(--aw-font-mono); }
 .issue-row .dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--aw-warn); transform: translateY(-1px); }
 .issue-row .dot[data-tone='error'] { background: var(--aw-danger); }
 .issue-row .dot[data-tone='info'] { background: var(--aw-border-strong); }

@@ -20,6 +20,7 @@ import { plural } from '../../format'
  * not name the problem. Anything unmapped still degrades to the humanised code.
  */
 export const ISSUE_HEADINGS: Record<string, string> = {
+  absorbed_finding_confirmed: 'Confirmed absorbed finding',
   broken_evidence: 'Unresolved evidence reference',
   broken_rcm_ref: 'Missing RCM row reference',
   broken_criteria_ref: 'Missing criterion reference',
@@ -36,6 +37,7 @@ export const ISSUE_HEADINGS: Record<string, string> = {
   report_rating_unsupported: 'Unsupported rating',
   report_risk_arithmetic: 'Risk count mismatch',
   stale_evidence: 'Stale evidence',
+  unreviewed_consolidation: 'Unreviewed consolidation',
   unresolved_exception: 'Unresolved exception',
   unsupported_finding: 'Unsupported finding',
 }
@@ -50,11 +52,44 @@ export function issueFinding(issue: ReportQualityIssue): string | null {
   return ref ? ref.slice('finding:'.length) : null
 }
 
+/** Every finding id referenced by an issue (e.g. both sides of a duplicate pair). */
+export function issueFindingRefs(issue: ReportQualityIssue): string[] {
+  return issue.refs
+    .filter(value => value.startsWith('finding:'))
+    .map(value => value.slice('finding:'.length))
+}
+
+/**
+ * Finding-level blockers that keep a finding out of the report or break its
+ * formal support chain. Other issues that mention a finding (duplicate titles,
+ * uncited confirmed findings, broken citations, editorial notes) are about the
+ * report document itself, not excluded findings.
+ */
+const EXCLUDED_FINDING_CODES = new Set([
+  'absorbed_finding_confirmed',
+  'broken_criteria_ref',
+  'broken_evidence',
+  'broken_rcm_ref',
+  'broken_test_ref',
+  'finding_draft',
+  'unsupported_finding',
+])
+
+/**
+ * Finding-scoped advisory warnings: the finding is still included in the
+ * report, so it must not be grouped under "Excluded findings".
+ */
+const FINDING_WARNING_CODES = new Set([
+  'stale_evidence',
+])
+
 export interface ReportIssues {
   /** Problems with the document itself — the ones an editor fixes. */
   aboutReport: ReportQualityIssue[]
-  /** Finding id → the issues raised about it, in the order they were raised. */
+  /** Finding id → blocking issues keeping the finding out of the report. */
   byFinding: Map<string, ReportQualityIssue[]>
+  /** Finding id → advisory warnings on included findings (not in `byFinding`). */
+  findingWarnings: Map<string, ReportQualityIssue[]>
   all: ReportQualityIssue[]
   checkedAt: string
 }
@@ -63,14 +98,33 @@ export function reportIssues(report: AuditReport | null): ReportIssues {
   const all = [...(report?.quality.issues ?? []), ...(report?.quality.editorial ?? [])]
   const aboutReport: ReportQualityIssue[] = []
   const byFinding = new Map<string, ReportQualityIssue[]>()
+  const pendingWarnings: Array<{ id: string; issue: ReportQualityIssue }> = []
   for (const issue of all) {
-    const finding = issueFinding(issue)
-    if (!finding) { aboutReport.push(issue); continue }
-    const existing = byFinding.get(finding)
-    if (existing) existing.push(issue)
-    else byFinding.set(finding, [issue])
+    const finding = issue.source === 'editorial' ? null : issueFinding(issue)
+    if (finding && EXCLUDED_FINDING_CODES.has(issue.code)) {
+      const existing = byFinding.get(finding)
+      if (existing) existing.push(issue)
+      else byFinding.set(finding, [issue])
+      continue
+    }
+    if (finding && FINDING_WARNING_CODES.has(issue.code)) {
+      pendingWarnings.push({ id: finding, issue })
+      continue
+    }
+    aboutReport.push(issue)
   }
-  return { aboutReport, byFinding, all, checkedAt: report?.quality.checked_at ?? '' }
+  const findingWarnings = new Map<string, ReportQualityIssue[]>()
+  for (const { id, issue } of pendingWarnings) {
+    const blocked = byFinding.get(id)
+    if (blocked) {
+      blocked.push(issue)
+      continue
+    }
+    const existing = findingWarnings.get(id)
+    if (existing) existing.push(issue)
+    else findingWarnings.set(id, [issue])
+  }
+  return { aboutReport, byFinding, findingWarnings, all, checkedAt: report?.quality.checked_at ?? '' }
 }
 
 /**
@@ -89,6 +143,8 @@ const ISSUE_SECTION: Record<string, RegExp> = {
   report_arithmetic: /summary|overview|results/i,
   report_risk_arithmetic: /summary|overview|risk/i,
   missing_limitations: /scope|limitation|approach/i,
+  duplicate_finding: /detailed finding|findings/i,
+  unreviewed_consolidation: /detailed finding|findings/i,
   finding_missing_from_report: /detailed finding|findings/i,
   broken_report_citation: /detailed finding|findings/i,
 }
@@ -146,11 +202,16 @@ export function verdictLine(issues: ReportIssues): string {
   if (!issues.checkedAt) return 'Not yet checked against the register'
   const report = issues.aboutReport.length
   const findings = issues.byFinding.size
-  if (!report && !findings) return `No issues · checked ${stamp(issues.checkedAt)}`
+  const warned = issues.findingWarnings.size
+  if (!report && !findings && !warned) return `No issues · checked ${stamp(issues.checkedAt)}`
   const parts: string[] = []
   if (report) parts.push(`${plural(report, 'issue')} with the report`)
   if (findings) parts.push(`${plural(findings, 'finding')} it cannot include`)
-  return `${parts.join(' and ')} · checked ${stamp(issues.checkedAt)}`
+  if (warned) parts.push(`${plural(warned, 'finding')} with warnings`)
+  const summary = parts.length <= 2
+    ? parts.join(' and ')
+    : `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}`
+  return `${summary} · checked ${stamp(issues.checkedAt)}`
 }
 
 export function verdictTone(issues: ReportIssues): 'ok' | 'warn' | 'bad' | 'neutral' {
