@@ -920,6 +920,35 @@ def load_stored_test(workspace: Workspace, test_id: str) -> dict:
     return result
 
 
+def test_ids(workspace: Workspace) -> set[str]:
+    """IDs of every readable document test without hydrating or resolving populations."""
+    cache = _cache.get()
+    if cache is not None:
+        cached = cache.get("test_ids")
+        if cached is not None:
+            return set(cached)
+        stored = cache.get("stored_tests")
+        if stored is not None:
+            ids = {str(item.get("id")) for item in stored if item.get("id")}
+            cache["test_ids"] = ids
+            return set(ids)
+    directory = workspace.root / "DocTests"
+    ids: set[str] = set()
+    if directory.is_dir():
+        for path in directory.glob("*.json"):
+            if not _ID_RE.fullmatch(path.stem):
+                continue
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(raw, dict) and raw.get("id"):
+                ids.add(str(raw["id"]))
+    if cache is not None:
+        cache["test_ids"] = ids
+    return set(ids)
+
+
 def stored_tests(workspace: Workspace) -> list[dict]:
     """Every document test as it is stored, without materializing its items.
 

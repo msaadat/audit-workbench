@@ -282,19 +282,25 @@ async function reload(preferred?: string) {
 const consolidationCandidates = computed(() => items.value)
 
 async function refreshConsolidation() {
+  if ((consolidation.value?.groupable ?? 0) < 2) return
   consolidating.value = true
   try {
+    const force = Boolean(consolidation.value?.current)
     await assistantChat.createChat()
     await assistantChat.send(
       'Review the exceptions for consolidation.',
       'act', launchMode.value,
-      { command: 'consolidate_findings', source: 'tab_button' },
+      {
+        source: 'tab_button',
+        requestedOutcomes: ['findings.consolidated'],
+        ...(force ? { runContext: { generation_mode: 'force', requested_only: true } } : {}),
+      },
     )
     agent.openPanel()
     toast.add({
       severity: 'success',
       summary: 'Reviewing exceptions for consolidation',
-      detail: 'Suggestions appear above the register when the review lands. An accepted group is drafted as one finding.',
+      detail: 'Suggestions appear in Review consolidations when the review lands.',
       life: 4000,
     })
   } catch (error) { fail('Could not start the consolidation review', error) }
@@ -536,24 +542,23 @@ function confirmAll() {
     rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
     accept: async () => {
       confirmingAll.value = true
-      let confirmed = 0
-      const skipped: string[] = []
       try {
-        for (const item of targets) {
-          try {
-            await api.patch<AuditFinding>(`/api/workspaces/${props.workspace.id}/findings/${item.id}`, { auditor_confirmed: true })
-            confirmed += 1
-          } catch (error) {
-            skipped.push(`${item.id}: ${error instanceof ApiError ? error.message : String(error)}`)
-          }
-        }
+        const result = await api.post<{
+          confirmed: string[]
+          skipped: Array<{ id: string; reason: string }>
+        }>(`/api/workspaces/${props.workspace.id}/findings/confirm`, {
+          finding_ids: targets.map(item => item.id),
+        })
+        const confirmed = result.confirmed.length
+        const skipped = result.skipped.map(item => `${item.id}: ${item.reason}`)
         await reload(selectedId.value ?? undefined)
         emit('changed')
         if (confirmed) toast.add({ severity: 'success', summary: `${plural(confirmed, 'finding')} confirmed`, life: 2500 })
         if (skipped.length) {
           toast.add({ severity: 'warn', summary: `${plural(skipped.length, 'finding')} could not be confirmed`, detail: skipped.join(' · '), life: 9000 })
         }
-      } finally { confirmingAll.value = false }
+      } catch (error) { fail('Could not confirm findings', error) }
+      finally { confirmingAll.value = false }
     },
   })
 }

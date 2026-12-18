@@ -497,5 +497,58 @@ describe('FindingsTab', () => {
 
     expect(wrapper.find('.drawer-stub[data-header="Finding consolidations"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="consolidation-group"]').exists()).toBe(true)
+
+    // Clicking "Review again" when a current suggestion already exists forces a fresh pass.
+    await wrapper.findAll('.drawer-stub button').find(node => node.text() === 'Review again')!.trigger('click')
+    await flushPromises()
+    expect(assistant.send).toHaveBeenCalledWith(
+      'Review the exceptions for consolidation.',
+      'act', expect.anything(),
+      expect.objectContaining({
+        requestedOutcomes: ['findings.consolidated'],
+        runContext: { generation_mode: 'force', requested_only: true },
+      }),
+    )
+  })
+
+  it('confirms all unconfirmed findings in one batch call after confirmation', async () => {
+    const requireConfirm = vi.fn((options: { accept?: () => Promise<void> }) => {
+      void options.accept?.()
+    })
+    const toastAdd = vi.fn()
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      confirmed: ['F-1'],
+      skipped: [{ id: 'F-2', reason: 'A finding cannot be confirmed: no evidence.' }],
+    })
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/findings/consolidation')) return { basis_sha1: 'abc', current: false, candidates: 0, groupable: 0, drafts: 2, suggestion: null, stale_suggestion: null, undecided: 0 }
+      return payload([
+        finding('F-1', { auditor_confirmed: false }),
+        finding('F-2', { auditor_confirmed: false }),
+      ])
+    })
+    const wrapper = mount(FindingsTab, {
+      props: { workspace },
+      global: {
+        plugins: [PrimeVue],
+        provide: {
+          [PrimeVueToastSymbol]: { add: toastAdd },
+          [PrimeVueConfirmSymbol]: { require: requireConfirm, close: vi.fn() },
+        },
+        stubs: { EvidenceAnchorDialog: true, ProvenanceRail: true, MarkdownEditor: true, Drawer: true },
+      },
+    })
+    await flushPromises()
+
+    const button = wrapper.findAll('.page-head button').find(node => node.text() === 'Confirm 2')
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(requireConfirm).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/api/workspaces/WS-1/findings/confirm', {
+      finding_ids: ['F-1', 'F-2'],
+    })
+    expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ severity: 'success', summary: '1 finding confirmed' }))
+    expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ severity: 'warn', summary: '1 finding could not be confirmed' }))
   })
 })

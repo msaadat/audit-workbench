@@ -58,11 +58,30 @@ export function findingCriteria(item: Pick<AuditFinding, 'rcm_refs' | 'criteria_
   return item.criteria_refs ?? (item.rcm_refs ?? []).map(id => `rcm:${id}`)
 }
 
+/**
+ * Results that are their own procedure's — a requirement's answer (`answer:...`)
+ * or a matrix row showing a risk with no control (`control_gap:...`). Mirrors
+ * `findings.answered_only` in `backend/app/findings.py`.
+ */
+const RESULTS_WITHOUT_TEST = new Set(['answer', 'control_gap'])
+
+export function answeredOnly(executionRefs: readonly string[] | null | undefined): boolean {
+  const values = (executionRefs ?? []).filter(Boolean)
+  return values.length > 0 && values.every(value => {
+    const colon = value.indexOf(':')
+    return colon > 0 && RESULTS_WITHOUT_TEST.has(value.slice(0, colon))
+  })
+}
+
+function missingTest(item: AuditFinding): boolean {
+  return !item.test_refs.length && !answeredOnly(item.execution_refs)
+}
+
 /** A finding nothing in the file stands behind is not reportable. */
 function unsupported(item: AuditFinding): boolean {
   return !item.evidence_refs.length
     || !findingCriteria(item).length
-    || !item.test_refs.length
+    || missingTest(item)
     || Boolean(item.evidence_warnings?.length)
 }
 
@@ -95,7 +114,7 @@ function tally(items: AuditFinding[]): Counts {
     else counts.unconfirmed.push(item.id)
     if (!item.evidence_refs.length) counts.noEvidence += 1
     if (!findingCriteria(item).length) counts.noRcmLink += 1
-    if (!item.test_refs.length) counts.noTestLink += 1
+    if (missingTest(item)) counts.noTestLink += 1
     if (item.evidence_warnings?.length) counts.evidenceWarnings += 1
     if (unsupported(item)) counts.unsupported += 1
     if (item.cause_pending) counts.causePending += 1
@@ -354,7 +373,7 @@ export function openItems(item: AuditFinding): FindingOpenItem[] {
       label: 'evidence changed since drafting', tone: 'bad',
     })
   }
-  if (!item.test_refs.length) {
+  if (missingTest(item)) {
     items.push({ key: 'no_test_link', short: 'no test', label: 'not linked to a test', tone: 'warn' })
   }
   if (item.cause_pending) {
@@ -389,7 +408,7 @@ export function filterFindings(
       case 'unconfirmed': return !item.auditor_confirmed
       case 'no_evidence': return !item.evidence_refs.length
       case 'no_rcm_link': return !findingCriteria(item).length
-      case 'no_test_link': return !item.test_refs.length
+      case 'no_test_link': return missingTest(item)
       case 'evidence_warning': return Boolean(item.evidence_warnings?.length)
       case 'cause_pending': return item.cause_pending
       case 'no_response': return !hasText(item.management_response)

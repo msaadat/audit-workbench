@@ -45,6 +45,7 @@ from .routes.report_routes import router as report_router
 from .routes.skill_routes import router as skill_router
 from .routes.validation_routes import router as validation_router
 from .routes.workspace_routes import router as workspace_router
+from .routes.workspace_routes import trash_router as workspace_trash_router
 from .assistant_settings import SettingsError
 from .document_analysis import AnalysisConflict
 from .sandbox import SandboxError
@@ -266,6 +267,8 @@ def create_app() -> FastAPI:
         # runs at import, before a data root is settled.  Both calls are
         # idempotent and memoised, so this costs a set lookup per request.
         registry.ensure_reconciled()
+        if not auth.single_user_mode():
+            accounts.ensure_env_admin()
         path = request.url.path
         if request.method in UNSAFE_METHODS and not _origin_is_trusted(request):
             return JSONResponse(
@@ -343,6 +346,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(workspace_router)
+    app.include_router(workspace_trash_router)
     app.include_router(analysis_router)
     app.include_router(engagement_router)
     app.include_router(provenance_router)

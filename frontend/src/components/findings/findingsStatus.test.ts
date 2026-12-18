@@ -60,6 +60,21 @@ describe('findings status', () => {
     expect(lane.actions).toEqual([])
   })
 
+  it('counts control-gap and requirement-answer findings as supported without a test', () => {
+    const controlGap = finding('F-GAP', { test_refs: [], execution_refs: ['control_gap:RCM-1'] })
+    const answer = finding('F-ANS', { test_refs: [], execution_refs: ['answer:REG-1/REQ-1/col'] })
+    const mixed = finding('F-MIX', { test_refs: [], execution_refs: ['control_gap:RCM-1', 'datatest:DAT-1'] })
+
+    const lane = lanes([controlGap, answer]).support
+    expect(lane.state).toBe('done')
+    expect(lane.value).toBe('2')
+    expect(lane.chips).toEqual([])
+    expect(openItems(controlGap)).toEqual([])
+    expect(openItems(answer)).toEqual([])
+    expect(filterFindings([controlGap, answer, mixed], 'no_test_link').map(item => item.id))
+      .toEqual(['F-MIX'])
+  })
+
   it('treats a confirmed, fully supported finding as unfinished while follow-up is open', () => {
     // The live shape of the procurement file: everything agreed and evidenced,
     // every root cause still open. Two lanes rest and the third does not.

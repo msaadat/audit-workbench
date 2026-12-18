@@ -103,9 +103,14 @@ describe('ConsolidationPanel', () => {
     expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
 
-  it('has nothing to ask once every exception is drafted or grouped', () => {
+  it('has nothing to ask and disables refresh once every exception is confirmed or grouped', async () => {
     const wrapper = mountPanel({ payload: payload([], { current: false, suggestion: null, groupable: 0, drafts: 4 }) })
     expect(wrapper.find('.state').text()).toContain('Nothing left to review')
+    expect(wrapper.find('.state').text()).toContain('Consolidate selected')
+    const button = wrapper.find('button')
+    expect((button.element as HTMLButtonElement).disabled).toBe(true)
+    await button.trigger('click')
+    expect(wrapper.emitted('refresh')).toBeUndefined()
   })
 
   it('stays closed with fewer than two exceptions', () => {

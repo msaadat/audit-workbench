@@ -470,6 +470,7 @@ def test_direct_consolidation_request_reviews_unconfirmed_drafts_and_skips_confi
     direct_scope = {"requested_outcomes": ["findings.consolidated"]}
 
     assert len(finding_consolidation.groupable_observations(ws, include_unconfirmed_drafts=True)) == 2
+    assert finding_consolidation.summary(ws)["groupable"] == 2
     assert capability.readiness(ws, direct_scope).state == "missing"
     units = capability.expand_units(ws, direct_scope)
     assert len(units) == 1
@@ -482,6 +483,7 @@ def test_direct_consolidation_request_reviews_unconfirmed_drafts_and_skips_confi
     ws.save()
     ws = workspaces.load_workspace(ws.id)
     assert len(finding_consolidation.groupable_observations(ws, include_unconfirmed_drafts=True)) == 1
+    assert finding_consolidation.summary(ws)["groupable"] == 1
     assert capability.readiness(ws, direct_scope).state == "satisfied"
     assert capability.expand_units(ws, direct_scope) == []
 

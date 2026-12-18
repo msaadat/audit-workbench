@@ -630,3 +630,31 @@ def test_a_merge_receipt_says_the_absorbed_findings_are_kept(workspace_with_data
 
     assert len(receipt["result"]["absorbed"]) == 1
     assert "not deleted" in receipt["result"]["next"]
+
+
+def test_confirm_many_endpoint_confirms_eligible_in_one_save_and_skips_incomplete(workspace_with_data):
+    ws = _two_drafts(workspace_with_data)
+    valid_ids = [item["id"] for item in ws.findings]
+    incomplete = findings.add(ws, {"title": "Missing links"})
+    revision_before = workspaces.load_workspace(ws.id).revision
+
+    client = TestClient(create_app())
+    response = client.post(
+        f"/api/workspaces/{ws.id}/findings/confirm",
+        json={"finding_ids": [*valid_ids, incomplete["id"]]},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["confirmed"] == valid_ids
+    assert [item["id"] for item in body["skipped"]] == [incomplete["id"]]
+    assert "cannot be confirmed" in body["skipped"][0]["reason"]
+
+    reloaded = workspaces.load_workspace(ws.id)
+    # One workspace save for the whole batch, not one per finding.
+    assert reloaded.revision == revision_before + 1
+    by_id = {item["id"]: item for item in reloaded.findings}
+    for fid in valid_ids:
+        assert by_id[fid]["auditor_confirmed"] is True
+        assert by_id[fid]["confirmed_by_kind"] == "auditor"
+        assert by_id[fid]["created_by"] == "agent"
+    assert by_id[incomplete["id"]]["auditor_confirmed"] is False

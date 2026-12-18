@@ -682,7 +682,10 @@ def summary(workspace: Workspace) -> dict:
     """The current basis, its suggestion set, and each group's members in the
     shape the panel renders."""
     candidates = candidate_observations(workspace)
-    groupable = groupable_observations(workspace)
+    # Explicit consolidation runs from the Findings panel review unconfirmed
+    # standalone drafts as well as undrafted exceptions, so report the same
+    # groupable count here; confirmed and already-grouped findings stay out.
+    groupable = groupable_observations(workspace, include_unconfirmed_drafts=True)
     basis = basis_sha1(workspace)
     suggestion = load(workspace, basis)
     view = None

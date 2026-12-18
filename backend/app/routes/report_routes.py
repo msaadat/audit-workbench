@@ -114,20 +114,34 @@ def promote_finding(workspace_id: str, payload: dict = Body(...)):
     ))
 
 
+@router.post("/findings/confirm")
+def confirm_findings(workspace_id: str, payload: dict = Body(default={})):
+    ws = _ws(workspace_id)
+    raw_ids = payload.get("finding_ids")
+    if raw_ids is not None and (
+        not isinstance(raw_ids, list)
+        or any(not isinstance(value, str) or not value.strip() for value in raw_ids)
+    ):
+        raise WorkspaceError("finding_ids must be a list of finding IDs.")
+    return findings.confirm_many(ws, raw_ids)
+
+
 @router.patch("/findings/{finding_id}")
 def patch_finding(workspace_id: str, finding_id: str, payload: dict = Body(...)):
     ws = _ws(workspace_id)
-    item = findings.update(ws, finding_id, payload)
-    return _finding_payload(ws, item)
+    with doc_tests.request_cache_scope():
+        item = findings.update(ws, finding_id, payload)
+        return _finding_payload(ws, item)
 
 
 @router.post("/findings/{finding_id}/evidence/reaffirm")
 def reaffirm_finding_evidence(workspace_id: str, finding_id: str, payload: dict = Body(default={})):
     ws = _ws(workspace_id)
-    item = findings.reaffirm_evidence(
-        ws, finding_id, str(payload.get("evidence_id") or "") or None
-    )
-    return _finding_payload(ws, item)
+    with doc_tests.request_cache_scope():
+        item = findings.reaffirm_evidence(
+            ws, finding_id, str(payload.get("evidence_id") or "") or None
+        )
+        return _finding_payload(ws, item)
 
 
 @router.delete("/findings/{finding_id}")

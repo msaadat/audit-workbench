@@ -10,11 +10,13 @@ const RcmRowView = () => import('./views/RcmRowView.vue')
 const WorkbenchView = () => import('./views/WorkbenchView.vue')
 const DebugView = () => import('./views/DebugView.vue')
 const PlanWorkspaceView = () => import('./views/PlanWorkspaceView.vue')
+const AdminView = () => import('./views/AdminView.vue')
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'home', component: HomeView },
+    { path: '/admin', name: 'admin', component: AdminView, meta: { admin: true } },
     { path: '/login', name: 'login', component: LoginView, meta: { anonymous: true } },
     {
       path: '/invite/:token',
@@ -98,6 +100,8 @@ router.beforeEach(async to => {
   if (!session.state.user) {
     return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
   }
+  // The API refuses a non-admin anyway; this keeps them off an empty page.
+  if (to.meta.admin && !session.state.user.is_admin) return '/'
   return true
 })
 

@@ -426,6 +426,52 @@ def create(root: Path | str, manifest: dict) -> None:
     os.replace(staged, base / MANIFEST_DB_FILENAME)
 
 
+def last_written(root: Path | str) -> str | None:
+    """When the workspace database was last written (UTC, ISO seconds).
+
+    A stand-in for the manifest's own ``modified`` on a workspace not saved
+    since that was recorded: derived state is written here too, but only after
+    something changed, so it is close to the last change.
+    """
+
+    try:
+        stamp = (Path(root) / MANIFEST_DB_FILENAME).stat().st_mtime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds")
+
+
+def is_manifest_file(name: str) -> bool:
+    """Whether a file name at a workspace's top level belongs to the manifest,
+    so a copy of the folder can leave it to :func:`copy_to`."""
+
+    return name in {
+        MANIFEST_DB_FILENAME, LEGACY_JSON_FILENAME, LEGACY_BACKUP_FILENAME,
+    } or name.startswith((f"{MANIFEST_DB_FILENAME}-", f".{MANIFEST_DB_FILENAME}."))
+
+
+def copy_to(source: Path | str, target: Path | str, **overrides) -> dict:
+    """Write a new workspace database at ``target`` holding ``source``'s manifest
+    and file rows, with ``overrides`` applied (``None`` drops a key).
+
+    Derived state is not copied: it is recomputed against the copy. Returns the
+    manifest written.
+    """
+
+    with _connect(_database(source)) as connection:
+        manifest = _load(connection)
+        rows = _load_files(connection)
+    for key, value in overrides.items():
+        if value is None:
+            manifest.pop(key, None)
+        else:
+            manifest[key] = value
+    create(target, manifest)
+    if rows:
+        write_files(target, rows)
+    return manifest
+
+
 def remove(root: Path | str) -> None:
     """Delete the manifest — first, so a half-deleted folder is no workspace."""
 

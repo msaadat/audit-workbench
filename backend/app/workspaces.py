@@ -57,6 +57,10 @@ JOIN_TYPES = ("inner", "left", "full", "semi", "anti", "cross")
 DEFAULT_JOIN_SUFFIX = "_right"
 
 
+def _utc_now_seconds() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def slugify(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
     return slug or "item"
@@ -1535,6 +1539,10 @@ class Workspace:
         self.name: str = definition.get("name") or self.dir_name
         self.description: str = definition.get("description") or ""
         self.created: str = definition.get("created") or ""
+        # When the manifest was last saved (UTC, ISO seconds). Absent on a
+        # workspace not saved since it was recorded; readers fall back to
+        # ``created``.
+        self.modified: str = str(definition.get("modified") or "")
         self.tables: list[dict] = list(definition.get("tables") or [])
         self.joins: list[dict] = list(definition.get("joins") or [])
         # The criteria files the findings register and the report draw on
@@ -1646,6 +1654,12 @@ class Workspace:
 
     # ------------------------------------------------------------- persistence
     @property
+    def last_modified(self) -> str:
+        """``modified``, else when the database was last written, else the
+        creation date: older workspaces were never stamped."""
+        return self.modified or workspace_manifest.last_written(self.root) or self.created
+
+    @property
     def data_dir(self) -> Path:
         return self.root / "Data"
 
@@ -1728,6 +1742,7 @@ class Workspace:
             "name": self.name,
             "description": self.description,
             "created": self.created,
+            "modified": _utc_now_seconds(),
             "tables": self.tables,
             "joins": self.joins,
             **({"criteria_sources": list(self.criteria_sources)} if self.criteria_sources else {}),
@@ -1768,6 +1783,7 @@ class Workspace:
             complete_artifact_writes(transaction)
         _prune_emptied(self.root, [target for target, kind, _ in writes if kind == "delete"])
         self.revision = current + 1
+        self.modified = definition["modified"]
         self.schema_version = SCHEMA_VERSION
         self._artifact_snapshot = after_artifacts
         self._manifest_snapshot = self._manifest_state()
@@ -3276,6 +3292,18 @@ class Workspace:
         return profile
 
     # ----------------------------------------------------------------- summary
+    def identity(self) -> dict:
+        """Who and what this workspace is, without reading any table."""
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "revision": self.revision,
+            "name": self.name,
+            "description": self.description,
+            "created": self.created,
+            "modified": self.last_modified,
+        }
+
     def summary(self) -> dict:
         tables = []
         for entry in self.tables:
@@ -3306,6 +3334,7 @@ class Workspace:
             "name": self.name,
             "description": self.description,
             "created": self.created,
+            "modified": self.last_modified,
             "tables": tables,
             "document_count": len(self.documents),
             "finding_count": len(self.findings),
@@ -3430,6 +3459,7 @@ def list_workspaces(actor=None, *, kind: str | None = None) -> list[dict]:
                     "name": ws.name,
                     "description": ws.description,
                     "created": ws.created,
+                    "modified": ws.last_modified,
                     "revision": ws.revision,
                     "table_count": 0,
                     "progress": None,
@@ -3444,7 +3474,9 @@ def list_workspaces(actor=None, *, kind: str | None = None) -> list[dict]:
                 "name": ws.name,
                 "description": ws.description,
                 "created": ws.created,
+                "modified": ws.last_modified,
                 "revision": ws.revision,
+                **_listed_brief(ws),
                 "table_count": len(ws.tables) + len(ws.joins),
                 # Where the engagement stands, for the index card's phase
                 # strip. Same rule as the folder above: a workspace whose
@@ -3454,6 +3486,18 @@ def list_workspaces(actor=None, *, kind: str | None = None) -> list[dict]:
             }
         )
     return items
+
+
+def _listed_brief(workspace: "Workspace") -> dict:
+    """The engagement's entity and period, as the brief recorded them."""
+    try:
+        context = workspace.planning.get("context") or {}
+    except Exception:
+        context = {}
+    return {
+        "entity": str(context.get("entity") or ""),
+        "period": str(context.get("period") or ""),
+    }
 
 
 def _listed_plan_summary(workspace: "Workspace") -> dict | None:
@@ -3536,21 +3580,11 @@ def create_workspace(
 
     principal = _actor(actor)
     workspace_kind = normalize_workspace_kind(kind)
-    name = str(name).strip()
-    if not name:
-        raise WorkspaceError("Workspace name is required.")
-    dir_name = slugify(name)
+    name = _require_free_name(principal.user_id, name)
     user_workspaces_dir(principal.user_id).mkdir(parents=True, exist_ok=True)
+    dir_name = _free_dir_name(principal.user_id, slugify(name))
     root = workspace_root(principal.user_id, dir_name)
-    if root.exists():
-        if workspace_manifest.exists(root):
-            raise WorkspaceError(f"A workspace named '{dir_name}' already exists.")
-        # No manifest means no workspace: the remains of an earlier delete that
-        # could not finish.  Clear them rather than blocking the name forever.
-        from . import telemetry_db
-
-        telemetry_db.close_workspace(root)
-        _remove_tree(root)
+    _clear_leftover(root)
     uid = new_workspace_uid()
     if workspace_kind == AUDIT_PLAN_WORKSPACE_KIND:
         (root / "Plan").mkdir(parents=True)
@@ -3568,6 +3602,7 @@ def create_workspace(
             "name": name,
             "description": str(description).strip(),
             "created": date.today().isoformat(),
+            "modified": _utc_now_seconds(),
             "tables": [],
             "joins": [],
             **(
@@ -3581,19 +3616,272 @@ def create_workspace(
     return Workspace(root)
 
 
+def _require_free_name(owner_id: str, name: str, *, except_uid: str | None = None) -> str:
+    """The name, stripped, if no other live workspace of this owner uses it.
+
+    Names compare without case: two engagements a person can only tell apart
+    by capitalisation are one too many. Trashed workspaces do not count, so a
+    deleted name can be reused at once.
+    """
+    from .registry import list_for_owner
+
+    name = str(name or "").strip()
+    if not name:
+        raise WorkspaceError("Workspace name is required.")
+    if len(name) > 200:
+        raise WorkspaceError("Workspace name is too long (200 characters at most).")
+    wanted = name.casefold()
+    for row in list_for_owner(owner_id):
+        if row["uid"] != except_uid and str(row["name"] or "").strip().casefold() == wanted:
+            raise WorkspaceError(f"A workspace named '{name}' already exists.")
+    return name
+
+
+def _free_dir_name(owner_id: str, base: str) -> str:
+    """A folder name for a new workspace that no registration, trashed ones
+    included, holds and no manifest occupies: ``base``, else ``base-2``, ...
+
+    A folder holding no manifest is not counted: it is the remains of a
+    delete that could not finish, and :func:`_clear_leftover` takes it.
+    """
+    from .registry import dir_name_taken, workspace_root
+
+    base = (base or "workspace")[:56].strip("-") or "workspace"
+    candidate, suffix = base, 2
+    while dir_name_taken(owner_id, candidate) or workspace_manifest.exists(
+        workspace_root(owner_id, candidate)
+    ):
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _clear_leftover(root: Path) -> None:
+    if not root.exists():
+        return
+    # No manifest means no workspace: the remains of an earlier delete that
+    # could not finish.  Clear them rather than blocking the name forever.
+    from . import telemetry_db
+
+    telemetry_db.close_workspace(root)
+    _remove_tree(root)
+
+
+#: Brief fields the engagement's details can set, kept in planning context.
+DETAIL_BRIEF_FIELDS = ("entity", "period")
+
+
+def update_workspace_details(workspace_id: str, changes: dict, actor=None) -> Workspace:
+    """Rename a workspace, or change its description, entity or period.
+
+    The name is held twice — in the manifest and in the registry the listing
+    reads — and both change here. The folder keeps its name: links carry the
+    uid, never the folder. Entity and period are planning context, as the
+    brief recorded them, and only an engagement has them.
+    """
+    from .registry import rename
+
+    if not isinstance(changes, dict):
+        raise WorkspaceError("Workspace details must be an object.")
+    allowed = {"name", "description", *DETAIL_BRIEF_FIELDS}
+    unknown = set(changes) - allowed
+    if unknown:
+        raise WorkspaceError(f"Unknown workspace field: {sorted(unknown)[0]}.")
+    ws = open_workspace(_actor(actor), workspace_id)
+    renamed = False
+    if "name" in changes:
+        name = _require_free_name(ws.owner_id, changes["name"], except_uid=ws.uid)
+        renamed = name != ws.name
+        ws.name = name
+    if "description" in changes:
+        ws.description = str(changes.get("description") or "").strip()
+    context_changes: dict[str, str] = {}
+    if ws.kind == DEFAULT_WORKSPACE_KIND:
+        context = ws.planning.get("context") or {}
+        for field in DETAIL_BRIEF_FIELDS:
+            if field in changes:
+                value = str(changes.get(field) or "").strip()
+                if value != str(context.get(field) or ""):
+                    context_changes[field] = value
+    # One save, so a request carrying If-Match commits exactly one revision.
+    if context_changes:
+        ws.update_planning({"context": context_changes})
+    else:
+        ws.save()
+    if renamed:
+        rename(ws.uid, ws.name)
+    return ws
+
+
+#: Top-level folders and files a duplicate leaves behind: the source's history
+#: (agent runs, chats, telemetry, restore points), work in flight (staged
+#: imports, write journals), none of which describes the engagement's content.
+DUPLICATE_EXCLUDED = frozenset({
+    "AgentRuns", "AssistantChats", ".Checkpoints", ".Transactions", "Imports",
+    "telemetry.db", "telemetry.db-shm", "telemetry.db-wal", "telemetry.db-journal",
+})
+
+
+def _duplicate_ignore(source_root: Path):
+    top = str(source_root)
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        if directory != top:
+            return set()
+        return {
+            name for name in names
+            if name in DUPLICATE_EXCLUDED or workspace_manifest.is_manifest_file(name)
+        }
+
+    return ignore
+
+
+def duplicate_workspace(workspace_id: str, name: str, actor=None) -> Workspace:
+    """Copy a workspace under a new identity, owned by the actor.
+
+    Everything that is the engagement comes along — data, documents, planning,
+    the matrices, tests and their results, findings, the report, files and
+    skills. Its history does not (see :data:`DUPLICATE_EXCLUDED`), and derived
+    state is recomputed against the copy. The copy is taken under the
+    source's write lock, so no commit lands halfway through it.
+    """
+    from .registry import new_workspace_uid, register, user_workspaces_dir, workspace_root
+
+    principal = _actor(actor)
+    source = open_workspace(principal, workspace_id)
+    name = _require_free_name(principal.user_id, name)
+    user_workspaces_dir(principal.user_id).mkdir(parents=True, exist_ok=True)
+    dir_name = _free_dir_name(principal.user_id, slugify(name))
+    root = workspace_root(principal.user_id, dir_name)
+    _clear_leftover(root)
+    uid = new_workspace_uid()
+    try:
+        with workspace_write_lock(source.root):
+            shutil.copytree(source.root, root, ignore=_duplicate_ignore(source.root))
+            workspace_manifest.copy_to(
+                source.root,
+                root,
+                id=uid,
+                uid=uid,
+                owner_id=principal.user_id,
+                legacy_slug=None,
+                trashed_at=None,
+                name=name,
+                created=date.today().isoformat(),
+                modified=_utc_now_seconds(),
+                revision=0,
+            )
+    except Exception as error:
+        shutil.rmtree(root, ignore_errors=True)
+        if isinstance(error, WorkspaceError):
+            raise
+        raise WorkspaceError(f"Could not duplicate workspace: {error}") from error
+    register(principal.user_id, uid, dir_name, name=name, kind=source.kind)
+    return Workspace(root)
+
+
+def trash_workspace(workspace_id: str, actor=None) -> None:
+    """Move a workspace to the trash: unlisted and unopenable, folder kept.
+
+    A plan line linked to an engagement is released now, as a delete would
+    release it, so the plan never points at something nobody can open;
+    restoring does not re-link it.
+    """
+    from .registry import trash
+
+    principal = _actor(actor)
+    ws = open_workspace(principal, workspace_id)
+    _release_plan_link(ws, principal)
+    when = _utc_now_seconds()
+    workspace_manifest.update(ws.root, trashed_at=when)
+    trash(ws.uid, when)
+
+
+def _trashed_row(workspace_id: str, actor=None) -> dict:
+    from .registry import find_trashed
+
+    principal = _actor(actor)
+    row = find_trashed(str(workspace_id or ""))
+    if row is None or row["owner_id"] != principal.user_id:
+        raise WorkspaceError(f"Workspace '{workspace_id}' is not in the trash.")
+    return row
+
+
+def list_trashed_workspaces(actor=None) -> list[dict]:
+    from .registry import list_trashed, workspace_root
+
+    items = []
+    for row in list_trashed(_actor(actor).user_id):
+        description = ""
+        created = ""
+        try:
+            definition = workspace_manifest.read(workspace_root(row["owner_id"], row["dir_name"]))
+            description = str(definition.get("description") or "")
+            created = str(definition.get("created") or "")
+        except Exception:
+            pass
+        items.append({
+            "id": row["uid"],
+            "kind": row["kind"],
+            "name": row["name"],
+            "description": description,
+            "created": created,
+            "deleted_at": row["deleted_at"],
+        })
+    return items
+
+
+def restore_workspace(workspace_id: str, actor=None) -> Workspace:
+    from .registry import restore, unregister, workspace_root
+
+    row = _trashed_row(workspace_id, actor)
+    root = workspace_root(row["owner_id"], row["dir_name"])
+    if not workspace_manifest.exists(root):
+        # The folder went while it sat in the trash: nothing to restore.
+        unregister(row["uid"])
+        raise WorkspaceError("This workspace's folder is gone; it cannot be restored.")
+    workspace_manifest.update(root, trashed_at=None)
+    restore(row["uid"])
+    return Workspace(root)
+
+
+def purge_workspace(workspace_id: str, actor=None) -> None:
+    """Delete a trashed workspace for good."""
+    from .registry import unregister, workspace_root
+
+    row = _trashed_row(workspace_id, actor)
+    root = workspace_root(row["owner_id"], row["dir_name"])
+    if workspace_manifest.exists(root):
+        _destroy(Workspace(root))
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+        unregister(row["uid"])
+
+
 def delete_workspace(workspace_id: str, actor=None) -> None:
+    """Delete a live workspace for good, without passing through the trash."""
+    principal = _actor(actor)
+    ws = open_workspace(principal, workspace_id)
+    _release_plan_link(ws, principal)
+    _destroy(ws)
+
+
+def _release_plan_link(ws: Workspace, principal) -> None:
+    if ws.kind != DEFAULT_WORKSPACE_KIND:
+        return
+    try:
+        from .audit_plan import engagements as plan_engagements
+
+        plan_engagements.on_audit_workspace_deleted(ws, actor=principal)
+    except Exception:
+        pass
+
+
+def _destroy(ws: Workspace) -> None:
     from .registry import unregister
 
     from . import telemetry_db
 
-    ws = open_workspace(_actor(actor), workspace_id)
-    if ws.kind == DEFAULT_WORKSPACE_KIND:
-        try:
-            from .audit_plan import engagements as plan_engagements
-
-            plan_engagements.on_audit_workspace_deleted(ws, actor=_actor(actor))
-        except Exception:
-            pass
     for entry in ws.tables:
         path = ws.data_dir / entry["file"]
         if path.exists():

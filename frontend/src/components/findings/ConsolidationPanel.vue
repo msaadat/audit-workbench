@@ -113,6 +113,9 @@ function consolidate() {
   manualChoice.title = ''
 }
 
+/** Whether an automatic consolidation review has at least two eligible exceptions. */
+const canRefresh = computed(() => (props.payload?.groupable ?? 0) >= 2)
+
 /** What the header says about the suggestion set the page is looking at. */
 const basisState = computed(() => {
   const payload = props.payload
@@ -123,7 +126,14 @@ const basisState = computed(() => {
       ? { tone: 'warn', text: `${plural(groups.value.length, 'suggestion')} awaiting review.` }
       : { tone: 'ok', text: decided.value.length ? 'All suggestions reviewed.' : 'No overlaps found.' }
   }
-  if ((payload.groupable ?? 0) < 2) return { tone: 'ok', text: 'Nothing left to review.' }
+  if ((payload.groupable ?? 0) < 2) {
+    return {
+      tone: 'ok',
+      text: (payload.drafts ?? 0) > 0
+        ? 'Nothing left to review — confirmed or grouped findings can be merged with Consolidate selected.'
+        : 'Nothing left to review.',
+    }
+  }
   return {
     tone: 'warn',
     text: payload.stale_suggestion
@@ -151,7 +161,8 @@ const basisState = computed(() => {
         size="small"
         outlined
         severity="secondary"
-        :disabled="busy || agentBusy"
+        :title="canRefresh ? undefined : 'Needs at least two unconfirmed, ungrouped exceptions to review automatically.'"
+        :disabled="busy || agentBusy || !canRefresh"
         @click="emit('refresh')"
       />
     </header>

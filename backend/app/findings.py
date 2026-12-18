@@ -217,9 +217,7 @@ def rcm_semantic_refs(
 
 
 def _known_test_ids(workspace: Workspace) -> set[str]:
-    return {str(item.get("id")) for item in workspace.data_tests} | {
-        str(summary.get("id")) for summary in doc_tests.stored_tests(workspace)
-    }
+    return {str(item.get("id")) for item in workspace.data_tests} | doc_tests.test_ids(workspace)
 
 
 def _test_criterion(workspace: Workspace, test_id: str) -> str | None:
@@ -994,6 +992,48 @@ def confirm(
     if persist:
         workspace.save()
     return item
+
+
+def confirm_many(
+    workspace: Workspace,
+    finding_ids: list[str] | None = None,
+    *,
+    confirmed_by: str | None = None,
+    confirmed_by_kind: str = "auditor",
+) -> dict:
+    """Confirm multiple findings in one pass with a single workspace save.
+
+    Incomplete or absorbed findings are skipped with their deterministic
+    reason rather than aborting the batch, matching the UI's Confirm-all rule.
+    """
+    if finding_ids is None:
+        targets = [
+            str(item.get("id") or "")
+            for item in workspace.findings
+            if not item.get("auditor_confirmed")
+            and str((item.get("consolidation") or {}).get("role") or "") != "absorbed"
+        ]
+    else:
+        targets = list(dict.fromkeys(str(value).strip() for value in finding_ids if str(value).strip()))
+    actor = _editor_id() if confirmed_by is None else str(confirmed_by)
+    confirmed: list[str] = []
+    skipped: list[dict[str, str]] = []
+    with doc_tests.request_cache_scope():
+        for finding_id in targets:
+            try:
+                confirm(
+                    workspace,
+                    finding_id,
+                    confirmed_by=actor,
+                    confirmed_by_kind=confirmed_by_kind,
+                    persist=False,
+                )
+                confirmed.append(finding_id)
+            except WorkspaceError as error:
+                skipped.append({"id": finding_id, "reason": str(error)})
+        if confirmed:
+            workspace.save()
+    return {"confirmed": confirmed, "skipped": skipped}
 
 
 def reaffirm_evidence(

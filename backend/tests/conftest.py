@@ -90,6 +90,10 @@ def isolated_workspaces(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_ROOT", tmp_path)
     monkeypatch.delenv("WORKBENCH_DB", raising=False)
     monkeypatch.delenv("AUTH_MODE", raising=False)
+    # A developer's own .env must not hand the suite an administrator.
+    for name in (accounts.ADMIN_EMAIL_ENV, accounts.ADMIN_PASSWORD_ENV, accounts.ADMIN_NAME_ENV):
+        monkeypatch.delenv(name, raising=False)
+    accounts.forget_env_admin()
     monkeypatch.setattr(assistant_settings, "SETTINGS_PATH", tmp_path / "settings.json")
 
     real_db_connect = db.connect

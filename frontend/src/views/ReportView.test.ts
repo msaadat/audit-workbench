@@ -46,6 +46,7 @@ const MARKDOWN = [
 const ISSUES = [
   { code: 'preliminary_label_missing', severity: 'error', message: 'Open fieldwork remains.', refs: [], source: 'deterministic' },
   { code: 'report_rating_unsupported', severity: 'error', message: 'No rating can be assigned.', refs: [], source: 'deterministic' },
+  { code: 'duplicate_finding', severity: 'warning', message: 'F-43AEAB and F-999999 report near-identical findings.', refs: ['finding:F-43AEAB', 'finding:F-999999'], source: 'deterministic' },
   { code: 'finding_draft', severity: 'error', message: 'F-0571DE remains a draft.', refs: ['finding:F-0571DE'], source: 'deterministic' },
   { code: 'unsupported_finding', severity: 'error', message: 'F-0571DE lacks support.', refs: ['finding:F-0571DE'], source: 'deterministic' },
   { code: 'stale_evidence', severity: 'warning', message: 'F-43AEAB evidence moved.', refs: ['finding:F-43AEAB'], source: 'deterministic' },
@@ -57,7 +58,7 @@ function reportPayload(): AuditReport {
     generated_by_run: null, edited: false, updated: null, generation_warnings: ['One note.'],
     quality: {
       checked_at: '2026-09-05T06:47:00Z', issues: ISSUES, ok: false,
-      counts: { error: 4, warning: 1, info: 0 },
+      counts: { error: 4, warning: 2, info: 0 },
     },
   } as unknown as AuditReport
 }
@@ -120,25 +121,32 @@ describe('ReportView', () => {
     const wrapper = await mountView()
     const strips = wrapper.findAll('.issue-strip')
 
-    expect(strips).toHaveLength(2)
-    // The whole-draft fact sits under the title; the rating under the conclusion.
+    expect(strips).toHaveLength(3)
+    // The whole-draft fact sits under the title; the rating under the conclusion;
+    // the duplicate-finding advisory under Detailed Findings.
     const title = wrapper.find('#internal-audit-report').element.parentElement
     expect(title?.querySelector('.issue-strip')?.textContent)
       .toContain('Missing preliminary label')
     expect(strips[1].text()).toContain('Unsupported rating')
+    expect(strips[2].text()).toContain('Possible duplicate finding')
+    expect(strips[2].text()).toContain('F-43AEAB and F-999999')
   })
 
-  it('lists one row per finding, not one per issue, inside the Issues drawer', async () => {
+  it('lists excluded findings separately from finding warnings and duplicate-finding advisories', async () => {
     const wrapper = await mountView()
     await wrapper.find('.rail-trigger').trigger('click')
     const rows = wrapper.findAll('.issue-row.finding')
 
-    // Three finding-scoped issues over two findings.
+    // One excluded finding (F-0571DE) and one included finding with stale evidence (F-43AEAB).
     expect(rows).toHaveLength(2)
     expect(rows[0].text()).toContain('F-0571DE')
     // The words are the register's own.
+    expect(rows[0].text()).toContain('unconfirmed')
     expect(rows[0].text()).toContain('no risk')
+    expect(rows[1].text()).toContain('F-43AEAB')
     expect(rows[1].text()).toContain('evidence moved')
+    // Duplicate-finding warning stays under About the report and shows both finding ids.
+    expect(wrapper.text()).toContain('Possible duplicate finding · F-43AEAB, F-999999')
   })
 
   it('shows the preliminary banner above the sheet and issue counts in the drawer', async () => {
@@ -147,11 +155,12 @@ describe('ReportView', () => {
     expect(wrapper.find('.verdict-bar').exists()).toBe(false)
     expect(wrapper.find('.preliminary').text()).toContain('2 untested risks')
     expect(wrapper.find('.rail-trigger').text()).toContain('Issues')
-    expect(wrapper.find('.rail-trigger .rail-badge').text()).toBe('4')
+    expect(wrapper.find('.rail-trigger .rail-badge').text()).toBe('5')
 
     await wrapper.find('.rail-trigger').trigger('click')
-    expect(wrapper.text()).toContain('About the report · 2')
-    expect(wrapper.text()).toContain('Excluded findings · 2')
+    expect(wrapper.text()).toContain('About the report · 3')
+    expect(wrapper.text()).toContain('Excluded findings · 1')
+    expect(wrapper.text()).toContain('Finding warnings · 1')
   })
 
   it('shows authorship on the cover without duplicating a Written rail card', async () => {
