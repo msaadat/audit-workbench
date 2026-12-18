@@ -1,8 +1,8 @@
 # Backend capability review and modularization roadmap
 
-**16 December 2026 · Current baseline `56bc995` · Original review `115c438`**
+**16 December 2026, revised 18 December 2026 · Current baseline `56bc995` · Original review `115c438`**
 
-**Keep the existing execution engine and lean into the steering loop.** Reuse is strongest inside a workflow. Annual Plan already shares document analysis with Audit; the next high-value step is letting risk revision consume a cited planning reading without repeating the analysis.
+**Keep the existing execution engine and lean into the steering loop.** Reuse is strongest inside a workflow. Annual Plan already shares document analysis with Audit; the next high-value step is letting risk revision consume a cited planning reading without repeating the analysis. **That step alone is the P1 milestone:** it is built for its one consumer and measured against today's raw-page path, and the shared abstractions it suggests are extracted only when a second consumer arrives.
 
 **The primary target is pragmatic [Level 3 orchestration](#5c-agent-driven-orchestration-over-the-steering-loop).** A user describes a result in ordinary language, the steering loop discovers allowed goals and actions from one unified registry, previews work, and either runs a tested static recipe or chains bounded existing runs while checking receipts between steps. **Do not build a general dynamic cross-graph DAG compiler** unless loop-level chaining and a small set of static recipes prove insufficient. Keep the application as a local-first modular monolith, and decompose existing monolithic glue modules as they are touched rather than wrapping new registries around them.
 
@@ -100,8 +100,8 @@ The original review recorded 229 passing focused backend tests. These figures de
 
 | Constraint | Evidence at `56bc995` | Roadmap response |
 | --- | --- | --- |
-| Consumers assemble document context differently | APM retrieves readings and excerpts via [adapters.py](../backend/app/agent/context/adapters.py). Risk revision still uses raw attachment pages via [risk_scope.py](../backend/app/agent/context/risk_scope.py). | [1. Shared document intelligence](#1-shared-document-intelligence) and [2. Risk integration](#2-annual-plan-risk-integration) |
-| Target vs. output conflation blocks clean discovery | [File types](../backend/app/file_types.py#L364) record 16 `PRODUCES_MISMATCHES` because `Capability.produces` is overloaded for both action targets ([operations.py](../backend/app/agent/operations.py#L64)) and file outputs. | [3. Public goal registry](#3-public-goal-registry) (split `targets` vs `outputs` first) |
+| Consumers assemble document context differently | APM retrieves readings and excerpts via [adapters.py](../backend/app/agent/context/adapters.py). Risk revision still uses raw attachment pages via [risk_scope.py](../backend/app/agent/context/risk_scope.py). | [2. Risk integration](#2-annual-plan-risk-integration) first, then [1. Shared document intelligence](#1-shared-document-intelligence) when a second consumer moves over |
+| `produces` declarations disagree with what capabilities write | [File types](../backend/app/file_types.py#L364) record 16 `PRODUCES_MISMATCHES`. `Capability` already separates outputs (`produces`) from targets (`accepts_refs`), but [operations.py](../backend/app/agent/operations.py#L64) asks `produces` which outcomes apply to an artifact, so nine capabilities list a kind they only act on. The other seven are under-declared outputs, auditor sign-off acts and the plan-only `audit_plan` kind. | [3. Public goal registry](#3-public-goal-registry) (reconcile the declarations first) |
 | Availability rules span several entry points | [Operations](../backend/app/agent/operations.py), [routing](../backend/app/agent/routing.py), commands, tool schemas and the UI all participate in discovery. | [3. Public goal registry](#3-public-goal-registry) |
 | Monolithic glue modules resist clean extension | [adapters.py](../backend/app/agent/context/adapters.py) (5,928 LOC), [audit_execution.py](../backend/app/agent/audit_execution.py) (3,927 LOC), [documents_execution.py](../backend/app/agent/documents_execution.py) (3,825 LOC), [capabilities/documents.py](../backend/app/agent/capabilities/documents.py) (3,173 LOC) and [document_analysis.py](../backend/app/document_analysis.py) (2,430 LOC) concentrate domain coupling. | Decompose modules incrementally inside [1](#1-shared-document-intelligence), [4](#4-analysis-profile-registry) and [5a](#5a-workflow-registration-and-glue-decomposition) |
 | Cross-workflow runs lack shared recipes and handoff rules | The steering loop can chain runs, but untyped `scope: dict` contracts and candidate-acceptance pauses make single-run multi-workflow recipes ad hoc. | [5. Loop-driven orchestration and static recipes](#5-loop-driven-orchestration-and-static-recipes) |
@@ -118,7 +118,7 @@ The [resolver](../backend/app/agent/capabilities/__init__.py#L482) selects the s
 | Reading and `skills.ran` | No single matching graph |
 | Reading and `risk.revised` | No single matching graph |
 
-This distinction lets [item 2](#2-annual-plan-risk-integration) ship immediately on top of [item 1](#1-shared-document-intelligence): risk revision consumes an existing reading through a context provider. Where a reading is missing, the steering loop can already run `documents.analysis_generated` and then `risk.revised` (or pause for candidate acceptance); only recurring multi-step flows that genuinely need a single resumable run ID need a static recipe in [item 5b](#5b-static-recipes-and-explicit-handoff-contracts).
+This distinction lets [item 2](#2-annual-plan-risk-integration) ship on its own: risk revision consumes an existing reading through its own context source, with no new graph. Where a reading is missing, the steering loop can already run `documents.analysis_generated` and then `risk.revised` (or pause for candidate acceptance); only recurring multi-step flows that genuinely need a single resumable run ID need a static recipe in [item 5b](#5b-static-recipes-and-explicit-handoff-contracts).
 
 ## Target architecture
 
@@ -161,19 +161,21 @@ Split a capability only when another task can reuse its result, when it needs in
 
 ## Implementation backlog
 
-**Start with [item 1](#1-shared-document-intelligence) and [item 2](#2-annual-plan-risk-integration).** Items 1–4 form the P1 milestone: ship a clean document-context provider with read-side profile descriptors, wire it into Annual Plan risk revision with source-grounded validation, unify public goal discovery (after splitting targets from outputs), and consolidate write-side reading profiles while decomposing `documents_execution.py`.
+**Start with [item 2](#2-annual-plan-risk-integration).** It is the whole P1 milestone: Annual Plan risk revision reads the current planning reading of each attached document, validates figures against the source text on disk, and is measured against today's raw-page path. It needs no shared provider, no goal registry and no profile registry. Each of those waits until its first consumer is real.
 
-Items 8 and 9 are explicitly **gated on concrete demand** rather than scheduled speculatively. Effort estimates are relative and assume the existing runtime stays in place. Mark an item complete after its acceptance checks pass.
+The same demand rule applies to every abstraction here, not only to items 8 and 9: a shared provider, a descriptor, a registry or a static recipe is extracted when a **second** concrete consumer or a named user need exists, and not before. Item 1 is gated on a second document-context consumer, [5b](#5b-static-recipes-and-explicit-handoff-contracts) on a chain that needs one resumable run ID, and items 8 and 9 as before.
+
+**Effort** is relative and assumes the existing runtime stays in place. **Small** is one module and its tests. **Medium** is several modules in one layer, with no persisted-format change. **High** crosses storage, API and frontend, or needs a migration of persisted state. Mark an item complete after its acceptance checks pass.
 
 | Done | Item | Priority | Effort | Depends on | First useful result |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | [1. Shared document intelligence](#1-shared-document-intelligence) | P1 | Medium | Existing readings | Any authorized consumer requests cited material and paired excerpts via read-side profile descriptors without generating it |
-| [ ] | [2. Annual Plan risk integration](#2-annual-plan-risk-integration) | P1 | Medium | 1 | Risk revision consumes the SBP reading and validates figures against cited source passages |
-| [ ] | [3. Public goal registry](#3-public-goal-registry) | P1 | Medium | Target/output split | UI, chat, API and agent tools agree on available goals and actions without `PRODUCES_MISMATCHES` workarounds |
-| [ ] | [4. Analysis profile registry](#4-analysis-profile-registry) | P1 | Medium | 1 (read descriptors) | A third perspective can be registered without editing execution glue; `documents_execution.py` begins splitting |
-| [ ] | [5. Loop-driven orchestration and static recipes](#5-loop-driven-orchestration-and-static-recipes) | P2 | Medium–High | 3 | Steering loop orchestrates multi-step prompts over two clean surfaces; one static recipe prepares notes and runs a skill |
+| [ ] | [1. Shared document intelligence](#1-shared-document-intelligence) | P2 (Gated) | Medium | 2, and a second consumer (APM or `over_notes` skills) | Two consumers read cited material through one provider and one read-side descriptor, without generating it |
+| [ ] | [2. Annual Plan risk integration](#2-annual-plan-risk-integration) | **P1** | Medium | Existing readings | Risk revision consumes the SBP reading, validates figures against cited source text, and beats the raw-page baseline on the measures below |
+| [ ] | [3. Public goal registry](#3-public-goal-registry) | P2 | Medium (High with UI) | Reconciled `produces` declarations; a list of today's discovery disagreements | UI, chat, API and agent tools agree on available goals and actions, and every listed disagreement is fixed |
+| [ ] | [4. Analysis profile registry](#4-analysis-profile-registry) | P2 | Medium–High | 1 (read descriptors) | A third perspective can be registered without editing execution glue; `documents_execution.py` begins splitting |
+| [ ] | [5. Loop-driven orchestration and static recipes](#5-loop-driven-orchestration-and-static-recipes) | P2 (5b gated) | Medium–High | 3 | Steering loop orchestrates multi-step prompts over two clean surfaces and stops cleanly on a pending acceptance or an exhausted budget |
 | [ ] | [6. Extensible skills](#6-extensible-skills) | P2 | Medium | 1, 3, 4 | Auditors extract profile-typed fields into reusable files, including bounded Annual Plan extractions |
-| [ ] | [7. Reusable artifact providers](#7-reusable-artifact-providers) | P2 | High | 3 (target/output split) | New register-style deliverables reuse storage, review and provenance conventions incrementally |
+| [ ] | [7. Reusable artifact providers](#7-reusable-artifact-providers) | P2 | High | 3 (reconciled declarations) | New register-style deliverables reuse storage, review and provenance conventions incrementally |
 | [ ] | [8. Smaller planning capabilities](#8-smaller-planning-capabilities) | P3 (Gated) | High | Two concrete consumers | Deferred until a second consumer needs an independent planning result without harming APM/RCM coherence |
 | [ ] | [9. Workspace definitions](#9-workspace-definitions) | P3 (Gated) | Medium | A 3rd workspace kind | Deferred until a third workspace kind is committed; avoids premature abstraction over `n = 2` |
 
@@ -181,9 +183,11 @@ Multiple simultaneous readings per document remain a separate follow-up to item 
 
 ## 1. Shared document intelligence
 
-**First increment.** Add a read-only provider in its **own focused module** (for example `backend/app/agent/context/document_intelligence.py`) rather than appending to the 5,928-line [adapters.py](../backend/app/agent/context/adapters.py). Reuse [document context](../backend/app/document_context.py), [search](../backend/app/document_search.py) and the existing [resolver](../backend/app/agent/context/resolver.py). Start with one named document, then support a bounded selection.
+**P2, gated on a second consumer.** [Item 2](#2-annual-plan-risk-integration) builds a reading source for risk revision alone. A shared provider and descriptor designed around that one use would fix their shape by guesswork, as items 8 and 9 already warn. Extract them here when a second consumer moves over, most likely APM planning context (today in [adapters.py](../backend/app/agent/context/adapters.py)) or `over_notes` skills ([item 6](#6-extensible-skills)). With two real call sites, the descriptor's shape is read from what both use.
 
-Define a lightweight **read-side profile descriptor** here (profile ID, version, exposed field names, citation extraction, Markdown/structured projection) for `audit_engagement` and `annual_planning` so consumers never introduce `if profile == ...` branching that item 4 would immediately rewrite.
+**The extraction.** Move item 2's reading source into its **own focused module** (for example `backend/app/agent/context/document_intelligence.py`) rather than appending to the 5,928-line [adapters.py](../backend/app/agent/context/adapters.py). Reuse [document context](../backend/app/document_context.py), [search](../backend/app/document_search.py) and the existing [resolver](../backend/app/agent/context/resolver.py). Both consumers must pass their existing tests unchanged after the move.
+
+Define a lightweight **read-side profile descriptor** here (profile ID, version, exposed field names, citation extraction, Markdown/structured projection) for `audit_engagement` and `annual_planning` so consumers never introduce `if profile == ...` branching that item 4 would immediately rewrite. Until then, item 2's `annual_planning`-only field selection is a single consumer's choice, not a branch.
 
 The following YAML illustrates a consumer contract. All YAML in this document is design notation; the implementation should use typed Python declarations.
 
@@ -205,12 +209,12 @@ document_context:
 
 The caller specifies permitted document IDs, profile, requested fields, budget and fallback. The provider returns selected material, source and reading identities, profile version, citation IDs and pages, review state, coverage, omissions and reasons for fallback. Keep source quotations, model interpretations and human edits structurally separate.
 
-**Citation-pairing invariant.** Never supply a derived claim containing cited figures while silently dropping its supporting source excerpt under budget pressure. Either bundle each included reading item atomically with its cited source passages, or expose the full resolved citation-passage map for downstream validators (see [item 2](#2-annual-plan-risk-integration)) so budget truncation cannot cause valid figures to fail source verification.
+**Validate against the source, not the bundle.** A validator that checks figures against the supplied context rejects a valid figure whenever the budget trims its passage. [Item 2](#2-annual-plan-risk-integration) fixes this by validating against the cited source text on disk. The provider therefore owes validators the resolved citation-passage map (citation ID → page and passage), not an atomic pairing of every claim with its excerpt. It may trim context freely, provided it reports what it left out.
 
 | State | Proposed default for downstream use |
 | --- | --- |
 | Current active reading | Supply requested fields and paired supporting excerpts. Include review state. Allow a consumer to require reviewed material. |
-| New candidate awaiting acceptance | Continue using the compatible active reading. If none exists, follow the fallback policy. Candidate availability may satisfy generation readiness without authorizing downstream use. |
+| New candidate awaiting acceptance | Continue using the compatible active reading. If none exists, follow the fallback policy **and report `candidate_pending_acceptance` as a distinct blocker**. A candidate satisfies generation readiness without authorizing downstream use, so without that blocker the loop sees `documents.analysis_generated` as done, sees the consumer still without a reading, and either reruns generation or silently falls back. The loop turns the blocker into one question to the auditor. |
 | Human-edited summary or notes | Use the effective edited text. Never restore superseded structured claims from the original generated object. Retrieve source passages if structured fields are unavailable. |
 | Missing, stale or incompatible reading | Use allowed excerpts or raw pages, or report missing input. Generating a replacement requires an explicit preparation step. |
 | Partial coverage or budget truncation | State what was supplied and omitted. Block consumers requiring complete coverage. |
@@ -221,16 +225,18 @@ The caller specifies permitted document IDs, profile, requested fields, budget a
 - [ ] A read request makes no generation calls and changes no readings, reviews or assessments.
 - [ ] Read-side field selection goes through the profile descriptor rather than consumer-side profile `if/elif` branches.
 - [ ] The same source can supply a short summary to one consumer and cited details to another. Neither receives unrelated documents.
-- [ ] Tests cover each state above, citation-pairing under tight budgets, moved citations, visual evidence, missing pages and bounded inputs.
-- [ ] Existing APM, RCM and Q&A paths remain unchanged until each consumer has a parity test.
+- [ ] Tests cover each state above, the citation-passage map under tight budgets, moved citations, visual evidence, missing pages and bounded inputs.
+- [ ] At least two consumers use the provider, and each passes a parity test against its path before the move. Existing APM, RCM and Q&A paths remain unchanged until then.
 
 ## 2. Annual Plan risk integration
 
-Use item 1 in [risk scope](../backend/app/agent/context/risk_scope.py). Retain the [risk worker](../backend/app/agent/workers/risk_revision.py), [approval and execution flow](../backend/app/agent/risk_execution.py) and deterministic assessment calculations.
+**The P1 milestone.** Add a reading source for the `risk.universe` preset beside [risk scope](../backend/app/agent/context/risk_scope.py), built for this one consumer. Follow the states table in [item 1](#1-shared-document-intelligence) for what to supply when a reading is current, pending, edited, missing or truncated. Item 1 extracts this source into a shared provider later. Retain the [risk worker](../backend/app/agent/workers/risk_revision.py), [approval and execution flow](../backend/app/agent/risk_execution.py) and deterministic assessment calculations.
+
+**Measure first.** Before changing the context, run the FM Plan scenario below on today's raw-page path and record: prompt tokens per revision, the number of indicator figures the validator rejects, how many of the three implications become drivers with source links, and whether any proposed driver is unsupported. Run the same measures after the change. Using the reading has to be shown better on these measures, not only made possible.
 
 ```mermaid
 flowchart LR
-    A[Selected documents] --> B[Get current readings and paired source excerpts]
+    A[Selected documents] --> B[Get current readings and their citations]
     B --> C[Identify possible drivers]
     C --> D[Map to in-scope units]
     D --> E[Project proposed changes]
@@ -239,8 +245,8 @@ flowchart LR
 ```
 
 1. Supply only explicitly attached documents. Keep existing raw-page behavior available when a suitable reading is unavailable.
-2. **Separate source evidence from generated analysis in the context manifest.** The current validator in [risk_revision.py](../backend/app/agent/workers/risk_revision.py#L292) collects `numbers_in` across document text. Adding generated prose to that collection would let a model-generated number validate itself.
-3. **Avoid truncation-induced false rejections.** Validate indicator figures strictly against cited source passages (or explicit user instruction), and ensure every reading item supplied to the model carries its cited source passages—or validate against the resolved source passages on disk for the reading's citations—so budget trimming never rejects a figure the model legitimately read.
+2. **Separate source evidence from generated analysis in the context manifest.** The current validator in [risk_revision.py](../backend/app/agent/workers/risk_revision.py#L292) collects `numbers_in` across document text. Adding generated prose to that collection would let a model-generated number validate itself. Reading content goes in its own source, and the validator never reads it.
+3. **Validate against the source on disk, not the bundle.** Today the validator builds its evidence from the supplied bundle (`doc_text`, [risk_revision.py](../backend/app/agent/workers/risk_revision.py#L230)), so a figure whose page the budget trimmed is already rejected, raw pages or not. Validate indicator figures against the cited documents' extracted text on disk, or the reading's resolved citation passages, plus the explicit user instruction. Context assembly is then free to trim, and a trimmed passage can no longer reject a figure the model legitimately read.
 4. Require attached source IDs for new drivers and keep links to the particular excerpts that support each proposal.
 5. Treat potential exposure as a hypothesis. Check relevance against the actual universe, methodology and instructions. Preserve omitted-unit reporting, preview calculations, approval mode, conflict checks and atomic commits.
 6. Include the consumed reading version, effective edits and source hashes in dependencies. Recheck before committing a proposal if inputs have changed.
@@ -255,7 +261,8 @@ Use a fixture or disposable copy of **FM Plan → PR-10-August-2026-1**, the SBP
 | El Niño and flooding | Which facilities, suppliers or routes could be interrupted? |
 | Delays to structural reforms | Which plans depend on export growth or productivity assumptions? |
 
-- [ ] With only a pending replacement and a stale active reading, verify fallback and no silent acceptance. Accept the candidate in the fixture and repeat.
+- [ ] The before-and-after measures are recorded here with the commit. The reading path uses fewer prompt tokens or recovers more implications with source links, and does not reject more valid figures.
+- [ ] With only a pending replacement and a stale active reading, verify fallback, no silent acceptance, and a `candidate_pending_acceptance` blocker the loop turns into a question. Accept the candidate in the fixture and repeat.
 - [ ] A revision can use all three implications with source links and zero repeated document-analysis calls. Risk revision itself may still require a model call.
 - [ ] Reject an indicator figure present only in generated prose, while accepting every valid figure backed by a cited source passage even under tight context budgets. Preserve dates, ranges, units and forecast qualifications.
 - [ ] Without a methodology or eligible units, report missing inputs. Use a separate seeded fixture for the complete revision test.
@@ -263,9 +270,21 @@ Use a fixture or disposable copy of **FM Plan → PR-10-August-2026-1**, the SBP
 
 ## 3. Public goal registry
 
-**Prerequisite: split `targets` from `outputs` on `Capability`.** Today [operations.py](../backend/app/agent/operations.py#L64) checks `wanted in capability.produces`, which forces `Capability.produces` to serve both as action target discovery and as file-output declaration—producing the 16 `PRODUCES_MISMATCHES` in [file_types.py](../backend/app/file_types.py#L364). Separating `target_kinds` (what a user acts on) from `output_kinds` (what a capability writes) is a small, localized change that should land **before** building the goal registry so the new registry does not codify those mismatches.
+**Prerequisite 1: reconcile the `produces` declarations.** `Capability` ([workflow.py](../backend/app/agent/workflow.py#L164)) already keeps outputs (`produces`) apart from targets (`accepts_refs`) and inputs (`invalidate_on`). The overload is in [operations.py](../backend/app/agent/operations.py#L64), which asks `produces` which outcomes apply to an artifact. The 16 `PRODUCES_MISMATCHES` in [file_types.py](../backend/app/file_types.py#L364) are four problems, and only the first is that overload:
 
-Once targets and outputs are distinct, consolidate goal policy across [capabilities](../backend/app/agent/capabilities/__init__.py), [operations](../backend/app/agent/operations.py), [routing](../backend/app/agent/routing.py) (`GOAL_TEMPLATES`), [commands](../backend/app/agent/commands.py), [file operations](../backend/app/agent/file_graph.py), [agent tools](../backend/app/agent/loop_tools.py), [API routes](../backend/app/routes/document_routes.py) and UI availability into **one Public Goal Registry**.
+| Mismatch | Entries | Fix |
+| --- | --- | --- |
+| Lists a kind it only reads or reports on (`sources.imported`, `data.relationships_inferred`, `data.join_utility_ready`, `analysis.inputs_ready`) | 4 | Have operations consult `accepts_refs` (or a new acts-on field where no ref applies), then remove the kind from `produces` |
+| Lists the kind it acts on in place of the kind it writes (`data.joins_ready`, `documents.analysis_generated`, `analysis.summarized`, `tests.cycle_ruleset_approved`, `working_papers.generated`) | 5 | As above, and declare the kind actually written |
+| An auditor's act no unit performs (`documents.analysis_reviewed`, `doc_tests.dispositioned`) | 2 | Model sign-off acts separately; they are neither outputs nor ordinary targets |
+| `produces` omits a kind it writes (`planning.cycle_ready`, `tests.specified`, `fieldwork.executed`, `doc_tests.definitions_ready`) | 4 | Add the missing kinds; no new field needed |
+| Writes a kind that is not a file type (`risk.revised` → `audit_plan`) | 1 | Decide whether plan artifacts join the file graph; until then it stays a recorded exception |
+
+This is a Small change and should land **before** the registry so the registry does not codify the mismatches. Expect the list to shrink, not to empty.
+
+**Prerequisite 2: list today's disagreements.** Much discovery is already derived from the registries: [operations.py](../backend/app/agent/operations.py), `accepted_ref_forms` in [loop_tools.py](../backend/app/agent/loop_tools.py#L176), and the `workspace_kinds` filter on actions and commands. Before building anything, record each concrete case where the API, slash commands, file actions, preview, the loop and the UI disagree about what a request may do, with a failing test for each. If the list is short, fix those cases directly and stop there. Build the registry only if the disagreements share a cause that local fixes would keep reintroducing.
+
+**If the list justifies it,** consolidate goal policy across [capabilities](../backend/app/agent/capabilities/__init__.py), [operations](../backend/app/agent/operations.py), [routing](../backend/app/agent/routing.py) (`GOAL_TEMPLATES`), [commands](../backend/app/agent/commands.py), [file operations](../backend/app/agent/file_graph.py), [agent tools](../backend/app/agent/loop_tools.py), [API routes](../backend/app/routes/document_routes.py) and UI availability into **one Public Goal Registry**.
 
 ```yaml
 id: analyze_documents
@@ -295,14 +314,15 @@ options: [full_visual_coverage]
 
 **Acceptance checks**
 
-- [ ] `Capability` distinguishes `target_kinds` from `output_kinds`, eliminating target-conflation entries from `PRODUCES_MISMATCHES`.
-- [ ] API, slash command, file action, preview, steering loop and UI produce the same goal and scope for the same request.
+- [ ] Operations finds outcomes for an artifact through targets, not `produces`. The nine acted-on entries and the four omissions leave `PRODUCES_MISMATCHES`, and each remaining entry carries a reason.
+- [ ] Every disagreement listed under prerequisite 2 has a passing test. API, slash command, file action, preview, steering loop and UI produce the same goal and scope for the same request.
+- [ ] The UI reads availability and unavailability reasons from the backend. That frontend change is part of this item, and the reason its effort is High once the UI is included.
 - [ ] Plan cannot request APM, RCM, evidence-schema generation or register writes through document analysis. Mixed unauthorized requests fail closed before scheduling work.
 - [ ] Internal prerequisites stay private unless separately exposed. Existing Audit actions and approval behavior remain available.
 
 ## 4. Analysis profile registry
 
-The write-side profile decision currently spans [document analysis](../backend/app/document_analysis.py) (2,430 LOC), [documents execution](../backend/app/agent/documents_execution.py) (3,825 LOC), [workers](../backend/app/agent/workers/plan_documents.py), [persistence](../backend/app/agent/executors/documents.py), search and the [reader](../frontend/src/components/DocumentsTab.vue). Because touching all six layers while preserving cache/hash equivalence is non-trivial, treat this as a **Medium** effort and use the migration to pull profile-specific execution hooks out of `documents_execution.py` into focused per-profile modules.
+The write-side profile decision currently spans [document analysis](../backend/app/document_analysis.py) (2,430 LOC), [documents execution](../backend/app/agent/documents_execution.py) (3,825 LOC), [workers](../backend/app/agent/workers/plan_documents.py), [persistence](../backend/app/agent/executors/documents.py), search and the [reader](../frontend/src/components/DocumentsTab.vue). Because touching all six layers, the reader included, while preserving cache/hash equivalence is non-trivial, treat this as **Medium–High** effort and use the migration to pull profile-specific execution hooks out of `documents_execution.py` into focused per-profile modules.
 
 Extend the read-side descriptor from [item 1](#1-shared-document-intelligence) into a full profile registration carrying ID, version, supported categories and modalities, stage workers, output schema, validators, Markdown rendering, search projection and reader labels. Keep workspace defaults separate from the profile definition; preserve the independent `standard` and `structured` capture modes.
 
@@ -326,7 +346,7 @@ Extend the read-side descriptor from [item 1](#1-shared-document-intelligence) i
 
 ## 5. Loop-driven orchestration and static recipes
 
-Keep the orchestration design honest about what already works: [agent_loop.py](../backend/app/agent/agent_loop.py) already inspects artifacts, previews runs via `run_outcomes(plan_only=True)`, executes bounded workflows, and reconciles deterministic `run_account` receipts. Rather than building a general dynamic cross-graph DAG compiler upfront, deliver Level 3 behavior in three grounded steps: clean up workflow registration/glue, prove one or two **static recipes** where single-run resumption genuinely matters, and make the steering loop a reliable multi-step orchestrator over the unified Goal + Action catalog.
+Keep the orchestration design honest about what already works: [agent_loop.py](../backend/app/agent/agent_loop.py) already inspects artifacts, previews runs via `run_outcomes(plan_only=True)`, executes bounded workflows, and reconciles deterministic `run_account` receipts. Rather than building a general dynamic cross-graph DAG compiler upfront, deliver Level 3 behavior in three grounded steps: clean up workflow registration/glue, make the steering loop a reliable multi-step orchestrator over the unified Goal + Action catalog, and add a **static recipe** only where a named chain needs single-run resumption. Order them 5a, 5c, then 5b: the loop already chains bounded runs, so a recipe is justified only by a chain the loop handles badly.
 
 ### 5a. Workflow registration and glue decomposition
 
@@ -336,12 +356,14 @@ Give each workflow one registration bundle (ID, graph, registry, scope normalize
 
 ### 5b. Static recipes and explicit handoff contracts
 
+**Gated on a named need.** Build a recipe only when a recurring chain is shown to need one resumable run ID: a chain the 5c loop drops across an approval pause, or one an auditor runs often enough that a single command and receipt matter. Record that evidence (a loop-spike run or a user request) with the recipe. The example below is the likeliest first candidate, not a scheduled deliverable.
+
 Before writing any cross-workflow recipe, settle two runtime mechanics explicitly instead of hiding them behind YAML:
 
 1. **Scope and inter-step handoff contract:** Today capabilities take an untyped `scope: dict` and read ambient workspace state (e.g., [AuditAnalysisGroup](../backend/app/agent/capabilities/__init__.py#L80) injecting `_legacy_analysis`, or [skills.py](../backend/app/agent/capabilities/skills.py#L125) parsing `skill:<name>` from `target_refs`). For static recipes, start with **normalized typed scope structs + ambient workspace state narrowed by explicit `target_refs`** (keeping full typed artifact-passing only if a concrete recipe cannot express its handoff through refs).
 2. **Mid-run approval and candidate-acceptance pauses:** When step 1 writes a pending candidate that requires human acceptance before downstream consumption (e.g., a refreshed `annual_planning` reading before `risk.revised`), the recipe must **pause cleanly at the approval/acceptance boundary** rather than silently falling back to raw pages or auto-accepting the candidate.
 
-**Prove static composition with one concrete recipe first:** in Audit, run a named `over_notes` skill over selected policies, explicitly preparing missing compatible section notes when needed while keeping ordinary `skills.ran` free of implicit preparation.
+**If the gate is met, prove static composition with one concrete recipe first:** in Audit, run a named `over_notes` skill over selected policies, explicitly preparing missing compatible section notes when needed while keeping ordinary `skills.ran` free of implicit preparation.
 
 ```yaml
 id: run_skill_over_policy_notes
@@ -410,7 +432,12 @@ flowchart TD
 
 #### Prompt-based acceptance scenarios
 
-Use these scenarios as a **frozen prompt-to-plan evaluation suite** (15–20 golden prompts checked against expected goals, targets, and forbidden writes) so edits to `use_when`/`avoid_when` catalog text cannot silently regress unrelated prompts.
+Goal selection is a model decision, so it cannot be tested deterministically in CI except by replaying recorded answers, which tests the recording rather than the model. Split the evaluation in two:
+
+- **In CI, deterministic:** what the catalog offers in each workspace kind, that a forbidden write is refused whatever the model asks for, that an unknown ID or cross-workspace ref fails closed, and replayed runs (`LLM_REPLAY=on`) for regressions in the code around the model.
+- **Offline, scored:** 15–20 golden prompts (near-matches and read-only/write-intent pairs included) run against the live model with the existing [loop spike harness](../backend/scripts/loop_spike/harness.py), scored pass/partial/fail with prompt tokens per request, as the step 6d and step 7 evaluations were. Rerun it whenever `use_when`/`avoid_when` catalog text or the loop prompt changes.
+
+The scenarios below seed the golden set.
 
 - **Annual Plan — recommendations only:** *"Review the latest SBP monetary policy report and identify which business units may require increased audit attention."* Resolve the latest applicable release, reuse its active reading or retrieve cited passages, inspect the audit universe and assessments, and recommend units—with **zero** `risk.revised` writes. If only the FM Plan release is present or the universe is missing, disclose those limits without inventing units.
 - **Audit — procurement program:** *"Review procurement policies, identify control weaknesses and prepare an audit program."* Scope selected policies, reuse or prepare readings, extract requirements, reuse a relevant approved matrix where present, preserve manual rows/tests, and leave execution and sign-off separate.
@@ -419,13 +446,15 @@ Use these scenarios as a **frozen prompt-to-plan evaluation suite** (15–20 gol
 **Acceptance checks (5c)**
 
 - [ ] **Two-surface catalog:** The steering loop discovers only **Actions** and **Goals** (including static recipes and skills), generated from the [item 3](#3-public-goal-registry) registry. Adding a new eligible goal makes it discoverable without editing prompt routing branches.
-- [ ] **Frozen eval suite:** At least 15 prompt-to-plan test cases (including near-matches and read-only vs. write-intent pairs) run deterministically in CI and catch regressions in goal selection or forbidden writes.
-- [ ] **Chained execution and recovery:** Demonstrate the loop chaining `documents.analysis_chunks_ready` → `skills.ran` (and running the 5b static recipe directly), stopping on missing required fields, rejecting unknown IDs or cross-workspace refs, bounding retries on repeated plans without progress, and preserving completed work across approval pauses.
+- [ ] **Evaluation:** The deterministic catalog and refusal checks run in CI. The scored golden set (at least 15 prompts) has a recorded baseline, and a change to catalog text or the loop prompt does not lower its pass count.
+- [ ] **Budgets for chains:** The loop's defaults (`max_child_runs` 6, `max_loop_turns` 24, `max_tool_calls` 60 in [store.py](../backend/app/agent/store.py#L80)) are checked against the golden set's multi-step prompts. Either they suffice, or a multi-step request gets a larger, declared budget. A loop that hits a limit says what its runs committed and which steps remain.
+- [ ] **Pending acceptance:** A chain that meets `candidate_pending_acceptance` asks the auditor once and resumes after acceptance, without rerunning generation or falling back silently.
+- [ ] **Chained execution and recovery:** Demonstrate the loop chaining `documents.analysis_chunks_ready` → `skills.ran` (and, if one was built, running the 5b static recipe directly), stopping on missing required fields, rejecting unknown IDs or cross-workspace refs, bounding retries on repeated plans without progress, and preserving completed work across approval pauses.
 - [ ] **Preserve explicit workflows:** Direct commands and established APM, RCM and risk workflows remain independently runnable.
 
 ## 6. Extensible skills
 
-Extend [skill definitions](../backend/app/skills.py), [skill workflow](../backend/app/agent/workflows/skills.py) and [free files](../backend/app/free_files.py) using the profile descriptors from [item 1](#1-shared-document-intelligence) and [item 4](#4-analysis-profile-registry).
+Extend [skill definitions](../backend/app/skills.py), [skill workflow](../backend/app/agent/workflows/skills.py) and [free files](../backend/app/free_files.py) using the profile descriptors from [item 1](#1-shared-document-intelligence) and [item 4](#4-analysis-profile-registry). If `over_notes` skills are item 1's second consumer, item 1's extraction lands as the first part of this item rather than ahead of it.
 
 1. Let each profile expose a typed set of fields that `over_notes` skills may request. Retain existing field names for older Audit skills.
 2. Validate field names, accepted skill version, supported input kinds and output schema before running. Distinguish an empty field from unavailable input.
@@ -453,7 +482,7 @@ Build incrementally on [artifact kinds](../backend/app/artifact_kinds.py), [file
 
 Each provider declares identity, storage, validation, material hash, parents, indexing, review, viewer, editing, generation and export support while preserving domain invariants (RCM matrix membership, cycle relationships, test references, content-bound sign-offs, and the [live APM reference](../backend/app/artifact_kinds.py#L425)).
 
-Keep **target** (what the user acts on), **input** (what a capability consumes for freshness) and **output** (what it writes) strictly separate—building directly on the split introduced in [item 3](#3-public-goal-registry).
+Keep **target** (what the user acts on), **input** (what a capability consumes for freshness) and **output** (what it writes) strictly separate—building on the existing `accepts_refs` / `produces` / `invalidate_on` fields and the declarations reconciled in [item 3](#3-public-goal-registry).
 
 **Acceptance checks**
 
@@ -504,11 +533,13 @@ Start with the lightest mechanism that fits: an existing action, skill or ordina
 Apply these checks to each increment. Keep changes small enough to revert independently, and decompose oversized glue modules as you touch them.
 
 - [ ] Record the current behavior and a failing example before changing a boundary. Compare Audit and Plan on the same narrative source.
+- [ ] State the measure the increment should move (prompt tokens, model calls, rejected valid figures, golden-set pass count, coverage) and record it before and after, as the rest of the codebase's decisions are recorded. An increment that only makes something possible says so.
+- [ ] Before extracting a shared provider, registry, descriptor or recipe, name its second consumer or the user need it serves.
 - [ ] Run tabular computations locally in Polars. Preserve the existing context permissions, caps and withheld counts. Reuse the resolver for every new model input.
 - [ ] Keep model workers separate from persistence. Guard commits with workspace revisions and parent hashes. Preserve provenance, review decisions, retry limits and replay.
 - [ ] Test empty input, partial input, stale material, a pending candidate, human edits, budget-truncated citations, unauthorized requests and interruption during approval where applicable.
 - [ ] Keep a compatible path for existing workspaces and persisted runs. Any incompatible change needs a versioned migration and explicit recovery behavior.
-- [ ] Update the relevant architecture notes and mark completed items here with their tests and commit.
+- [ ] Update the relevant architecture notes and mark completed items here with their tests and commit. AGENTS.md and [audit-workflow-graph.md](audit-workflow-graph.md) describe the system as it is and stay authoritative; this document is the plan and supersedes neither.
 
 ### Where to verify changes
 
