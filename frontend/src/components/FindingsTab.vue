@@ -542,24 +542,23 @@ function confirmAll() {
     rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
     accept: async () => {
       confirmingAll.value = true
-      let confirmed = 0
-      const skipped: string[] = []
       try {
-        for (const item of targets) {
-          try {
-            await api.patch<AuditFinding>(`/api/workspaces/${props.workspace.id}/findings/${item.id}`, { auditor_confirmed: true })
-            confirmed += 1
-          } catch (error) {
-            skipped.push(`${item.id}: ${error instanceof ApiError ? error.message : String(error)}`)
-          }
-        }
+        const result = await api.post<{
+          confirmed: string[]
+          skipped: Array<{ id: string; reason: string }>
+        }>(`/api/workspaces/${props.workspace.id}/findings/confirm`, {
+          finding_ids: targets.map(item => item.id),
+        })
+        const confirmed = result.confirmed.length
+        const skipped = result.skipped.map(item => `${item.id}: ${item.reason}`)
         await reload(selectedId.value ?? undefined)
         emit('changed')
         if (confirmed) toast.add({ severity: 'success', summary: `${plural(confirmed, 'finding')} confirmed`, life: 2500 })
         if (skipped.length) {
           toast.add({ severity: 'warn', summary: `${plural(skipped.length, 'finding')} could not be confirmed`, detail: skipped.join(' · '), life: 9000 })
         }
-      } finally { confirmingAll.value = false }
+      } catch (error) { fail('Could not confirm findings', error) }
+      finally { confirmingAll.value = false }
     },
   })
 }
