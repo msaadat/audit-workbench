@@ -497,5 +497,17 @@ describe('FindingsTab', () => {
 
     expect(wrapper.find('.drawer-stub[data-header="Finding consolidations"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="consolidation-group"]').exists()).toBe(true)
+
+    // Clicking "Review again" when a current suggestion already exists forces a fresh pass.
+    await wrapper.findAll('.drawer-stub button').find(node => node.text() === 'Review again')!.trigger('click')
+    await flushPromises()
+    expect(assistant.send).toHaveBeenCalledWith(
+      'Review the exceptions for consolidation.',
+      'act', expect.anything(),
+      expect.objectContaining({
+        requestedOutcomes: ['findings.consolidated'],
+        runContext: { generation_mode: 'force', requested_only: true },
+      }),
+    )
   })
 })

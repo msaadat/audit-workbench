@@ -282,19 +282,25 @@ async function reload(preferred?: string) {
 const consolidationCandidates = computed(() => items.value)
 
 async function refreshConsolidation() {
+  if ((consolidation.value?.groupable ?? 0) < 2) return
   consolidating.value = true
   try {
+    const force = Boolean(consolidation.value?.current)
     await assistantChat.createChat()
     await assistantChat.send(
       'Review the exceptions for consolidation.',
       'act', launchMode.value,
-      { command: 'consolidate_findings', source: 'tab_button' },
+      {
+        source: 'tab_button',
+        requestedOutcomes: ['findings.consolidated'],
+        ...(force ? { runContext: { generation_mode: 'force', requested_only: true } } : {}),
+      },
     )
     agent.openPanel()
     toast.add({
       severity: 'success',
       summary: 'Reviewing exceptions for consolidation',
-      detail: 'Suggestions appear above the register when the review lands. An accepted group is drafted as one finding.',
+      detail: 'Suggestions appear in Review consolidations when the review lands.',
       life: 4000,
     })
   } catch (error) { fail('Could not start the consolidation review', error) }
