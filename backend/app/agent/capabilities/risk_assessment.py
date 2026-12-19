@@ -36,10 +36,11 @@ class RiskRevisionRequest:
 
     @property
     def parent_refs(self) -> tuple[str, ...]:
-        return (
-            self.assessment_ref,
-            *(f"document:{doc_id}" for doc_id in self.document_ids),
-        )
+        refs: list[str] = [self.assessment_ref]
+        for doc_id in self.document_ids:
+            refs.append(f"document:{doc_id}")
+            refs.append(f"document_analysis:{doc_id}:effective")
+        return tuple(refs)
 
 
 def resolve_revision_request(workspace: Workspace, scope: dict) -> RiskRevisionRequest:
@@ -94,7 +95,14 @@ def resolve_revision_request(workspace: Workspace, scope: dict) -> RiskRevisionR
                 if cid not in doc_ids:
                     doc_ids.append(cid)
 
-    refs = [f"audit_plan:assessment.{year}", *(f"document:{d}" for d in doc_ids)]
+    refs = [
+        f"audit_plan:assessment.{year}",
+        *(
+            ref
+            for d in doc_ids
+            for ref in (f"document:{d}", f"document_analysis:{d}:effective")
+        ),
+    ]
     hashes = parent_hashes(workspace, refs)
     run_key = canonical_sha1({
         "year": year,

@@ -195,8 +195,11 @@ def _document_analysis(workspace: Workspace, item_id: str, ref: str) -> object:
     # receipt proves is that sidecar's material content, not a workspace
     # collection entry. The import is local because ``document_analysis``
     # depends on ``workspaces`` rather than the other way round.
-    from .document_analysis import generated_projection
+    from .document_analysis import effective_analysis_projection, generated_projection
 
+    if item_id.endswith(":effective"):
+        doc_id = item_id[: -len(":effective")]
+        return material_projection(effective_analysis_projection(workspace, doc_id))
     return material_projection(generated_projection(workspace, item_id))
 
 

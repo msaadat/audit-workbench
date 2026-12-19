@@ -10,18 +10,33 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from ... import document_analysis
 from ...audit_plan import store as plan_store
 from ...workspaces import Workspace
 from .adapters import instruction_candidates
+from .document_intelligence import (
+    DocumentIntelligenceRequest,
+    DocumentIntelligenceResult,
+    document_intelligence_candidates,
+)
 from .model import ContextManifest
 from .resolver import ContextCandidate, ContextScope
-from .skill_scope import skill_document_candidates
 
 RISK_METHODOLOGY_SOURCE_ID = "methodology"
 RISK_UNIVERSE_SOURCE_ID = "universe"
 RISK_DRIVERS_SOURCE_ID = "drivers"
+RISK_DOCUMENT_READINGS_SOURCE_ID = "document_readings"
 RISK_DOCUMENTS_SOURCE_ID = "documents"
 RISK_INSTRUCTION_SOURCE_ID = "instruction"
+
+RISK_READING_FIELDS: tuple[str, ...] = (
+    "executive_summary",
+    "developments",
+    "outlook",
+    "uncertainties",
+    "risk_drivers",
+    "supporting_excerpts",
+)
 
 
 def _compact_methodology(methodology: dict) -> dict:
@@ -119,14 +134,14 @@ def _unit_lexical_text(unit: dict) -> str:
     )
 
 
-def risk_universe_scope(
+def risk_universe_scope_with_intelligence(
     workspace: Workspace,
     *,
     year: int,
     instruction: str,
     document_ids: Iterable[str] = (),
-) -> tuple[ContextScope, list[dict]]:
-    """Build the ``risk.universe`` context scope and return ``(scope, in_scope_units)``."""
+) -> tuple[ContextScope, list[dict], DocumentIntelligenceResult]:
+    """Build the ``risk.universe`` context scope and return ``(scope, in_scope_units, intelligence)``."""
     data = plan_store.get_assessment(workspace, int(year))
     meth = data["methodology"]
     in_scope_units = [u for u in data["units"] if u.get("in_scope", True)]
@@ -176,11 +191,28 @@ def risk_universe_scope(
         for drv in data.get("drivers") or []
     )
 
-    doc_candidates: list[ContextCandidate] = []
-    for doc_id in document_ids:
-        clean_id = str(doc_id or "").strip()
-        if clean_id:
-            doc_candidates.extend(skill_document_candidates(workspace, clean_id))
+    clean_doc_ids = tuple(
+        dict.fromkeys(str(doc_id or "").strip() for doc_id in document_ids if str(doc_id or "").strip())
+    )
+    if clean_doc_ids:
+        reading_candidates, doc_candidates, doc_intel = document_intelligence_candidates(
+            workspace,
+            DocumentIntelligenceRequest(
+                document_ids=clean_doc_ids,
+                profile=document_analysis.ANNUAL_PLANNING,
+                include=RISK_READING_FIELDS,
+                fallback="raw_pages",
+                excerpt_query=str(instruction or "").strip() or None,
+                purpose="risk_revision",
+            ),
+        )
+    else:
+        reading_candidates = ()
+        doc_candidates = ()
+        doc_intel = DocumentIntelligenceResult(
+            profile=document_analysis.ANNUAL_PLANNING,
+            items=(),
+        )
 
     instr_candidates = instruction_candidates(instruction)
 
@@ -189,10 +221,28 @@ def risk_universe_scope(
             RISK_METHODOLOGY_SOURCE_ID: meth_candidates,
             RISK_UNIVERSE_SOURCE_ID: unit_candidates,
             RISK_DRIVERS_SOURCE_ID: driver_candidates,
-            RISK_DOCUMENTS_SOURCE_ID: tuple(doc_candidates),
+            RISK_DOCUMENT_READINGS_SOURCE_ID: reading_candidates,
+            RISK_DOCUMENTS_SOURCE_ID: doc_candidates,
             RISK_INSTRUCTION_SOURCE_ID: instr_candidates,
         },
         selector_context={"instruction": str(instruction or "").strip()},
+    )
+    return scope, in_scope_units, doc_intel
+
+
+def risk_universe_scope(
+    workspace: Workspace,
+    *,
+    year: int,
+    instruction: str,
+    document_ids: Iterable[str] = (),
+) -> tuple[ContextScope, list[dict]]:
+    """Build the ``risk.universe`` context scope and return ``(scope, in_scope_units)``."""
+    scope, in_scope_units, _ = risk_universe_scope_with_intelligence(
+        workspace,
+        year=year,
+        instruction=instruction,
+        document_ids=document_ids,
     )
     return scope, in_scope_units
 

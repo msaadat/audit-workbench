@@ -43,6 +43,19 @@ from .resolver import (
     LocalEmbeddingQuery,
     RESOLVER_HASH,
 )
+from .document_intelligence import (
+    CANDIDATE_PENDING_ACCEPTANCE,
+    DocumentIntelligenceItem,
+    DocumentIntelligenceRequest,
+    DocumentIntelligenceResult,
+    READ_PROFILES,
+    ReadProfileDescriptor,
+    ReadProfileExtraction,
+    ReadProfileRegistry,
+    SupportingExcerpt,
+    document_intelligence_candidates,
+    read_document_intelligence,
+)
 from .adapters import (
     ANALYSIS_CURRENT_SOURCE_ID,
     ANALYSIS_WORKFLOW_EXCLUDED_TEST_IDS,
@@ -250,6 +263,17 @@ __all__ = [
     "rcm_current_row_candidates",
     "cycle_scope",
     "apm_revision_scope",
+    "CANDIDATE_PENDING_ACCEPTANCE",
+    "DocumentIntelligenceItem",
+    "DocumentIntelligenceRequest",
+    "DocumentIntelligenceResult",
+    "READ_PROFILES",
+    "ReadProfileDescriptor",
+    "ReadProfileExtraction",
+    "ReadProfileRegistry",
+    "SupportingExcerpt",
+    "document_intelligence_candidates",
+    "read_document_intelligence",
     "rcm_revision_scope",
     "rcm_scope",
 ]

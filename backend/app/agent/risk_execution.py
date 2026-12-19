@@ -32,7 +32,10 @@ from .base import BaseRunner
 from .capabilities import RISK_ASSESSMENT_REGISTRY
 from .capabilities.risk_assessment import RiskRevisionRequest, resolve_revision_request
 from .context import ContextResolver
-from .context.risk_scope import omitted_units, risk_universe_scope
+from .context.risk_scope import (
+    omitted_units,
+    risk_universe_scope_with_intelligence,
+)
 from .executors import EXECUTORS
 from .executors.risk_revision import (
     RISK_REVISION_EXECUTOR_ID,
@@ -135,16 +138,19 @@ class RiskWorkflowExecution(BaseRunner):
             instruction=req.instruction,
         )
         not_seen_holder: dict[str, list[dict]] = {"units": []}
+        scope_obj, in_scope_units, doc_intel = risk_universe_scope_with_intelligence(
+            self.ws,
+            year=req.year,
+            instruction=req.instruction,
+            document_ids=req.document_ids,
+        )
+        verified_excerpts = doc_intel.verified_excerpts_by_document()
+        doc_dependencies = doc_intel.dependency_fingerprint()
+        doc_blockers = doc_intel.blockers()
 
         def context_provider():
-            scope, in_scope_units = risk_universe_scope(
-                self.ws,
-                year=req.year,
-                instruction=req.instruction,
-                document_ids=req.document_ids,
-            )
             manifest, bundle = resolve_context(
-                self, self.context_resolver, capability, unit, scope
+                self, self.context_resolver, capability, unit, scope_obj
             )
             missing = omitted_units(in_scope_units, manifest)
             not_seen_holder["units"] = missing
@@ -168,6 +174,8 @@ class RiskWorkflowExecution(BaseRunner):
                 "year": req.year,
                 "instruction": req.instruction,
                 "document_ids": list(req.document_ids),
+                "document_dependencies": doc_dependencies,
+                **({"document_blockers": doc_blockers} if doc_blockers else {}),
                 "preview": projected,
             })
             self.save()
@@ -264,6 +272,11 @@ class RiskWorkflowExecution(BaseRunner):
                     "run_key": req.run_key,
                     "instruction": req.instruction,
                     "document_ids": list(req.document_ids),
+                    **(
+                        {"verified_citation_excerpts": verified_excerpts}
+                        if verified_excerpts
+                        else {}
+                    ),
                 },
                 activity={
                     "artifact_refs": list(req.parent_refs),

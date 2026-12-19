@@ -453,6 +453,35 @@ def generated_projection(workspace: Workspace, document_id: str) -> dict | None:
     return {key: artifact.get(key) for key in _GENERATED_PROJECTION_FIELDS}
 
 
+def effective_analysis_projection(workspace: Workspace, document_id: str) -> dict | None:
+    """Material projection of the *active* reading and its effective auditor overrides.
+
+    Unlike :func:`generated_projection`, this reads ``active_analysis_id`` only
+    (ignoring unaccepted refresh candidates) and includes ``summary_override``
+    and ``audit_notes_override``. Downstream consumers that commit against an
+    active reading guard on this projection so accepting a candidate, replacing
+    the active reading, or editing its overrides triggers a conflict before
+    commit without colliding on an unaccepted background candidate.
+    """
+    index = load_index(workspace, document_id)
+    review = load_review(workspace, document_id)
+    active = _load_generated(workspace, document_id, index.get("active_analysis_id"))
+    if active is None:
+        return None
+    return {
+        "id": active.get("id"),
+        "document_id": active.get("document_id"),
+        "source_sha1": active.get("source_sha1"),
+        "content_sha1": active.get("content_sha1"),
+        "reading_profile": active.get("reading_profile", AUDIT_ENGAGEMENT),
+        "reading_profile_version": active.get("reading_profile_version")
+        or active.get("prompt_version")
+        or "",
+        "summary_override": review.get("summary_override"),
+        "audit_notes_override": review.get("audit_notes_override"),
+    }
+
+
 def _authoritative_status(workspace: Workspace, document: dict) -> dict:
     result = default_status()
     index = load_index(workspace, document["id"])
@@ -1777,6 +1806,32 @@ def stamp_schema_ref(
         return artifact
 
 
+def has_material_override(
+    generated: Mapping[str, object] | None,
+    review: Mapping[str, object] | None,
+) -> bool:
+    """Whether ``review`` carries an override that actually differs from ``generated``.
+
+    Saving a review form can persist ``summary_override`` / ``audit_notes_override``
+    verbatim from the generated Markdown without any human edit. Those unchanged
+    copies must not discard structured ``planning_reading`` fields, while any
+    actual edit continues to supersede them.
+    """
+    if not generated or not review:
+        return False
+    if not structured_summary(generated) and review.get("summary_override") is not None:
+        if str(review.get("summary_override") or "").strip() != str(
+            generated.get("summary_markdown") or ""
+        ).strip():
+            return True
+    if review.get("audit_notes_override") is not None:
+        if str(review.get("audit_notes_override") or "").strip() != str(
+            generated.get("audit_notes_markdown") or ""
+        ).strip():
+            return True
+    return False
+
+
 def load_analysis(
     workspace: Workspace,
     document_id: str,
@@ -1819,7 +1874,7 @@ def load_analysis(
         }
         # Edited Markdown can supersede any of the model's structured points.
         # The unchanged original remains available on the generated record.
-        if review.get("summary_override") is not None or review.get("audit_notes_override") is not None:
+        if has_material_override(generated, review):
             effective.pop("planning_reading", None)
     return {"document_id": document_id, "index_revision": index["revision"],
             "review_revision": review["revision"], "generated": generated,

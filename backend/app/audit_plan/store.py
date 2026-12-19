@@ -1833,6 +1833,44 @@ def _normalize_sources(raw_sources: Any, workspace: Workspace) -> list[str]:
     return out
 
 
+def _normalize_source_excerpts(raw_items: Any, workspace: Workspace) -> list[dict]:
+    if not raw_items:
+        return []
+    if not isinstance(raw_items, list):
+        raise WorkspaceError("Driver source_excerpts must be a list.")
+    known_docs = {str(d.get("id")) for d in workspace.documents}
+    out: list[dict] = []
+    seen: set[tuple[str, str, int | None]] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        doc_id = str(item.get("document_id") or "").strip()
+        if not doc_id or doc_id not in known_docs:
+            continue
+        cid = str(item.get("citation_id") or "").strip()
+        raw_page = item.get("page")
+        page: int | None = None
+        if raw_page is not None and not isinstance(raw_page, bool):
+            try:
+                page = int(raw_page)
+            except (TypeError, ValueError):
+                page = None
+        key = (doc_id, cid, page)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry: dict[str, Any] = {"document_id": doc_id}
+        if cid:
+            entry["citation_id"] = cid
+        if page is not None:
+            entry["page"] = page
+        excerpt = str(item.get("excerpt") or "").strip()
+        if excerpt:
+            entry["excerpt"] = excerpt
+        out.append(entry)
+    return out
+
+
 def _normalize_external_sources(raw_items: Any) -> list[dict]:
     if not raw_items:
         return []
@@ -2109,6 +2147,7 @@ def apply_revision_commit(
             impacted = _normalize_impacted_units(drv.get("impacted_units"), unit_ids)
             indicators = _normalize_indicators(drv.get("indicators"))
             sources = _normalize_sources(drv.get("sources"), workspace)
+            source_excerpts = _normalize_source_excerpts(drv.get("source_excerpts"), workspace)
             ref_key = str(drv.get("ref") or drv.get("id") or f"driver_{idx}")
 
             if action == "update" and drv.get("id"):
@@ -2128,6 +2167,8 @@ def apply_revision_commit(
                     target["impacted_units"] = impacted
                 if sources:
                     target["sources"] = sources
+                if source_excerpts:
+                    target["source_excerpts"] = source_excerpts
                 target["updated_at"] = _utcnow()
                 if provenance:
                     target["provenance"] = dict(provenance)
@@ -2155,6 +2196,7 @@ def apply_revision_commit(
                     "indicators": indicators,
                     "impacted_units": impacted,
                     "sources": sources,
+                    **({"source_excerpts": source_excerpts} if source_excerpts else {}),
                     "linked_changes": [],
                     "created_at": _utcnow(),
                     "updated_at": _utcnow(),

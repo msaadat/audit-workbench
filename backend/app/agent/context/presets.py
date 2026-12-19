@@ -2862,11 +2862,22 @@ PRESETS.register(
                     budget=ContextBudget(max_items=40, max_characters=16_000),
                 ),
                 ContextSource(
+                    id="document_readings",
+                    source_type="documents",
+                    required=False,
+                    selector=ContextSelector(selector_id="documents.all"),
+                    representations=(ContextRepresentation("summary"),),
+                    budget=ContextBudget(max_items=20, max_characters=24_000),
+                ),
+                ContextSource(
                     id="documents",
                     source_type="documents",
                     required=False,
                     selector=ContextSelector(selector_id="documents.all"),
-                    representations=(ContextRepresentation("raw_pages"),),
+                    representations=(
+                        ContextRepresentation("excerpt"),
+                        ContextRepresentation("raw_pages"),
+                    ),
                     budget=ContextBudget(max_items=120, max_characters=30_000),
                     contiguous=True,
                 ),
@@ -2879,7 +2890,7 @@ PRESETS.register(
                     budget=ContextBudget(max_items=1, max_characters=4_000),
                 ),
             ),
-            budget=ContextBudget(max_items=362, max_characters=130_000),
+            budget=ContextBudget(max_items=382, max_characters=154_000),
             privacy=ContextPrivacy(
                 allow_universe_records=True,
                 allow_document_text=True,
