@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
+import Button from 'primevue/button'
 import Menu from 'primevue/menu'
 import type { MenuItem } from 'primevue/menuitem'
+
+import { plural } from '../../format'
 
 import type { BinderCreate } from '../../composables/useBinderCreate'
 import { workspaceRoute } from '../../composables/useWorkspaceNavigation'
@@ -10,10 +13,10 @@ import type { AgentRun } from '../../types'
 import { createOptions } from '../shell/binderCreate'
 import type { CreatableHeading } from '../shell/binderCreate'
 import type { RailLink } from '../shell/binderRail'
-import { GROUP_TITLE } from '../review/reviewQueue'
+import { GROUP_TITLE, GROUP_UNIT } from '../review/reviewQueue'
 import type { QueueKind } from '../review/reviewQueue'
 import UiStateIcon from '../ui/UiStateIcon.vue'
-import { barSegments, reviewGroupLink } from './overviewStatus'
+import { barSegments, nextRow, reviewGroupLink } from './overviewStatus'
 import type { OverviewPayload, OverviewReviewItem, OverviewRow, OverviewSection } from './overviewStatus'
 
 /**
@@ -144,8 +147,89 @@ function reviewGroupSubtitle(item: OverviewReviewItem): string {
   return item.title
 }
 
+/** The act as the verb of a button: "Confirm 29 findings". */
+const ACT_BUTTON_VERB: Record<string, string> = {
+  reviewed: 'Review',
+  confirmed: 'Confirm',
+  approved: 'Approve',
+  signed_off: 'Sign off',
+  accepted: 'Accept',
+}
+
+/** At most this many titles are named under a review group. */
+const REVIEW_TITLES_SHOWN = 2
+
 const metaParts = computed(() => [props.payload.entity, props.payload.period].filter(Boolean))
 const queue = computed(() => props.payload.needs_a_person)
+
+interface ReviewGroup {
+  key: string
+  kind: string
+  act: string
+  label: string
+  count: number
+  /** Whether `count` is the group's whole size, as the backend counted it. */
+  counted: boolean
+  titles: string[]
+  changed: boolean
+  link: RailLink
+}
+
+/**
+ * The queue as one row per kind and act. The backend already sends groups;
+ * an item per record (a projection stored before it did) folds the same way,
+ * so four findings never read as four rows saying "Findings".
+ */
+const reviewGroups = computed<ReviewGroup[]>(() => {
+  const groups = new Map<string, { items: OverviewReviewItem[]; count: number }>()
+  for (const item of queue.value.items) {
+    const key = `${item.kind}:${item.act}`
+    const group = groups.get(key) ?? { items: [], count: 0 }
+    group.items.push(item)
+    group.count += item.count ?? 1
+    groups.set(key, group)
+  }
+  return [...groups.entries()].map(([key, { items, count }]) => {
+    const first = items[0]
+    return {
+      key,
+      kind: first.kind,
+      act: first.act,
+      label: reviewGroupTitle(first),
+      count,
+      counted: items.every(item => item.count != null),
+      titles: items.map(reviewGroupSubtitle).filter(Boolean),
+      changed: items.some(item => item.state === 'changed_since'),
+      link: reviewGroupLink(items.length === 1 ? first : { ...first, count }),
+    }
+  })
+})
+
+/** Owed sign-offs the payload counts but does not list. */
+const reviewUnlisted = computed(() =>
+  Math.max(0, queue.value.count - reviewGroups.value.reduce((sum, group) => sum + group.count, 0)),
+)
+
+/**
+ * The screen's one filled button. A sign-off owed comes first — only a person
+ * can give it, as the chat's suggestions order it — and the step the files
+ * imply otherwise.
+ */
+const primaryReview = computed(() => {
+  if (!queue.value.count) return null
+  const groups = reviewGroups.value
+  const only = groups.length === 1 && groups[0].counted && !reviewUnlisted.value ? groups[0] : null
+  if (!only) return { label: `Review all ${queue.value.count}`, link: { destination: 'review' } as RailLink }
+  const unit = GROUP_UNIT[only.kind as QueueKind]
+  const noun = unit ? plural(only.count, unit[0], unit[1]) : String(only.count)
+  return { label: `${ACT_BUTTON_VERB[only.act] ?? 'Review'} ${noun}`, link: only.link }
+})
+
+const nextStep = computed(() => {
+  if (queue.value.count) return null
+  const row = nextRow(props.sections)
+  return row?.link ? row : null
+})
 
 const rowById = computed(() => {
   const map = new Map<string, OverviewRow>()
@@ -213,16 +297,26 @@ const testingStats = computed(() => {
   }
 })
 
-/** Parse `18 · 18 confirmed · 0 draft` into a clean hero figure without `0 draft`. */
+/** `29 · 0 confirmed · 29 draft` as numbers. */
 const findingsStats = computed(() => {
   const figs = findingsRow.value?.figures ?? []
   if (!figs.length) return null
-  const total = figs[0] ?? ''
-  const detail = figs
-    .slice(1)
-    .filter(part => !/^0\s+draft$/.test(part))
-    .join(' · ')
-  return { total, detail }
+  const total = Number.parseInt(figs[0] ?? '', 10) || 0
+  const confirmedFigure = figs.find(part => /^\d+\s+confirmed$/.test(part))
+  const confirmed = confirmedFigure ? Number.parseInt(confirmedFigure, 10) : 0
+  return { total, confirmed, unconfirmed: Math.max(0, total - confirmed) }
+})
+
+/** Why the report is locked, or what it is, in words beside its icon. */
+const reportText = computed(() => {
+  const row = reportRow.value
+  if (!row) return ''
+  if (row.state === 'done') return 'Drafted'
+  if (row.state === 'next') return 'Ready to draft'
+  if (row.state !== 'waiting') return ''
+  const stats = findingsStats.value
+  if (!stats?.total) return 'Waits on findings'
+  return stats.confirmed ? '' : 'Needs a confirmed finding'
 })
 
 const addMenu = ref<InstanceType<typeof Menu> | null>(null)
@@ -269,13 +363,14 @@ function rowText(row: OverviewRow): string {
           <i class="aw-icon aw-icon-history" aria-hidden="true" />
           <span>All runs</span>
         </button>
+        <!-- With sign-offs owed, the review box below says so; the pill would say it twice. -->
         <RouterLink
-          class="review-pill"
-          :class="queue.count ? 'review-pill--warn' : 'review-pill--ok'"
+          v-if="!queue.count"
+          class="review-pill review-pill--ok"
           :to="to({ destination: 'review' })"
         >
-          <UiStateIcon :state="queue.count ? 'attention' : 'done'" />
-          <span>{{ queue.count ? `${queue.count} awaiting review` : 'No pending reviews' }}</span>
+          <UiStateIcon state="done" />
+          <span>No pending reviews</span>
         </RouterLink>
         <button
           v-if="recentChatTitle"
@@ -359,27 +454,72 @@ function rowText(row: OverviewRow): string {
     <section v-if="queue.count" class="callout" aria-labelledby="needs-a-person">
       <div class="callout-head">
         <h2 id="needs-a-person" class="aw-label">
-          <i class="aw-icon aw-icon-clipboard-check" aria-hidden="true" /> Needs your review
+          <i class="aw-icon aw-icon-clipboard-check" aria-hidden="true" />
+          Needs your review
+          <span class="callout-head__count aw-figure">{{ queue.count }}</span>
         </h2>
-        <RouterLink class="card-link" :to="to({ destination: 'review' })">
-          Review all <i class="aw-icon aw-icon-arrow-right" aria-hidden="true" />
-        </RouterLink>
+        <Button
+          v-if="primaryReview"
+          :as="RouterLink"
+          :to="to(primaryReview.link)"
+          class="primary-action"
+          :label="primaryReview.label"
+          icon="aw-icon aw-icon-arrow-right"
+          icon-pos="right"
+        />
       </div>
       <ul class="callout-rows">
-        <li v-for="item in queue.items" :key="`${item.kind}:${item.id}`">
-          <RouterLink class="callout-row" :to="to(reviewGroupLink(item))">
-            <span class="callout-row__title" :title="reviewGroupSubtitle(item) || reviewGroupTitle(item)">
-              <span class="callout-row__name">{{ reviewGroupTitle(item) }}</span>
-              <span v-if="item.count" class="callout-row__count">{{ item.count }}</span>
-              <span v-if="reviewGroupSubtitle(item)" class="callout-row__sub">{{ reviewGroupSubtitle(item) }}</span>
+        <li v-for="group in reviewGroups" :key="group.key">
+          <RouterLink class="callout-row" :to="to(group.link)">
+            <span class="callout-row__title">
+              <span class="callout-row__name">{{ group.label }}</span>
+              <span v-if="group.counted" class="callout-row__count aw-figure">{{ group.count }}</span>
             </span>
             <span class="callout-row__meta">
-              <strong v-if="item.state === 'changed_since'">Changed · </strong>{{ ACT_VERB[item.act] ?? item.act }}
+              <strong v-if="group.changed">Changed · </strong>{{ ACT_VERB[group.act] ?? group.act }}
             </span>
+            <i class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
+            <span v-if="group.titles.length" class="callout-row__titles">
+              <span
+                v-for="title in group.titles.slice(0, REVIEW_TITLES_SHOWN)"
+                :key="title"
+                class="callout-row__sub"
+                :title="title"
+              >{{ title }}</span>
+              <span v-if="group.titles.length > REVIEW_TITLES_SHOWN" class="callout-row__more">
+                and {{ group.titles.length - REVIEW_TITLES_SHOWN }} more
+              </span>
+            </span>
+          </RouterLink>
+        </li>
+        <li v-if="reviewUnlisted">
+          <RouterLink class="callout-row callout-row--more" :to="to({ destination: 'review' })">
+            <span class="callout-row__title">
+              <span class="callout-row__more">{{ plural(reviewUnlisted, 'more item') }} on the review page</span>
+            </span>
+            <span />
             <i class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
           </RouterLink>
         </li>
       </ul>
+    </section>
+
+    <!-- Nothing owed a sign-off: the step the files imply is the one filled button. -->
+    <section v-else-if="nextStep" class="next-step" aria-label="Next step">
+      <UiStateIcon state="next" />
+      <span class="next-step__copy">
+        <span class="next-step__label">Next: {{ nextStep.label }}</span>
+        <span v-if="nextStep.figures.length" class="next-step__meta">{{ nextStep.figures.join(' · ') }}</span>
+      </span>
+      <Button
+        v-if="nextStep.link"
+        :as="RouterLink"
+        :to="to(nextStep.link)"
+        class="primary-action"
+        :label="`Open ${nextStep.label.toLowerCase()}`"
+        icon="aw-icon aw-icon-arrow-right"
+        icon-pos="right"
+      />
     </section>
 
     <!-- Criteria hero card(s): RCMs and Requirement Registers -->
@@ -401,6 +541,7 @@ function rowText(row: OverviewRow): string {
           <span class="card-title">
             <UiStateIcon v-if="row.state" :state="row.state" />
             <strong :title="row.label">{{ row.label }}</strong>
+            <span v-if="row.state === 'next'" class="next-tag">Next</span>
           </span>
           <span class="card-meta">
             {{ row.figures.join(' · ') }}
@@ -495,6 +636,7 @@ function rowText(row: OverviewRow): string {
           <span class="card-eyebrow">
             <UiStateIcon v-if="testingRow.state" :state="testingRow.state" />
             Testing
+            <span v-if="testingRow.state === 'next'" class="next-tag">Next</span>
           </span>
           <button
             v-if="testingRow.create"
@@ -575,12 +717,15 @@ function rowText(row: OverviewRow): string {
           v-bind="findingsRow.link && !findingsRow.create ? { to: to(findingsRow.link) } : {}"
         >
           <div class="outcome-top">
-            <UiStateIcon v-if="findingsRow.state" :state="findingsRow.state" />
             <div v-if="findingsStats" class="stat-hero">
               <strong class="aw-figure">{{ findingsStats.total }}</strong>
-              <span>{{ Number(findingsStats.total) === 1 ? 'finding' : 'findings' }}</span>
+              <span>{{ findingsStats.total === 1 ? 'finding' : 'findings' }}</span>
             </div>
-            <span v-else class="mini-row__label muted">Findings</span>
+            <template v-else>
+              <UiStateIcon v-if="findingsRow.state" :state="findingsRow.state" />
+              <span class="mini-row__label muted">Findings</span>
+            </template>
+            <span v-if="findingsRow.state === 'next'" class="next-tag">Next</span>
             <span class="grow" />
             <button
               v-if="findingsRow.create"
@@ -591,7 +736,18 @@ function rowText(row: OverviewRow): string {
             ><i class="aw-icon aw-icon-plus" aria-hidden="true" /></button>
             <i v-else-if="findingsRow.link" class="aw-icon aw-icon-arrow-right go" aria-hidden="true" />
           </div>
-          <span v-if="findingsStats?.detail" class="outcome-sub">{{ findingsStats.detail }}</span>
+          <div v-if="findingsStats?.total" class="confirm-progress">
+            <div
+              class="confirm-bar"
+              role="img"
+              :aria-label="`${findingsStats.confirmed} of ${findingsStats.total} confirmed`"
+            >
+              <span :style="{ width: `${(findingsStats.confirmed / findingsStats.total) * 100}%` }" />
+            </div>
+            <span class="outcome-sub">
+              <strong>{{ findingsStats.confirmed }}</strong> of {{ findingsStats.total }} confirmed
+            </span>
+          </div>
         </component>
 
         <div class="outcome-divider" />
@@ -599,13 +755,13 @@ function rowText(row: OverviewRow): string {
         <component
           :is="reportRow?.link && !reportRow?.create ? RouterLink : 'div'"
           v-if="reportRow"
-          class="mini-row"
+          class="mini-row mini-row--stacked"
           :class="{ clickable: Boolean(reportRow.link && !reportRow.create), empty: reportRow.empty, next: reportRow.state === 'next' }"
           v-bind="reportRow.link && !reportRow.create ? { to: to(reportRow.link) } : {}"
         >
           <UiStateIcon v-if="reportRow.state" :state="reportRow.state" class="mini-row__icon" />
           <span class="mini-row__label">{{ reportRow.label }}</span>
-          <span v-if="reportRow.state === 'done'" class="mini-row__meta">Drafted</span>
+          <span v-if="reportText" class="mini-row__meta">{{ reportText }}</span>
           <button
             v-if="reportRow.create"
             type="button"
@@ -703,11 +859,6 @@ function rowText(row: OverviewRow): string {
   background: var(--aw-ok-soft);
   border: 1px solid var(--aw-ok-line);
   color: var(--aw-ok);
-}
-.review-pill--warn {
-  background: var(--aw-warn-soft);
-  border: 1px solid var(--aw-warn-line);
-  color: var(--aw-warn-ink);
 }
 .chat-pill {
   min-width: 0;
@@ -858,28 +1009,86 @@ function rowText(row: OverviewRow): string {
 }
 
 /* --- Needs a person callout ---------------------------------------------- */
+/* A card like the others, marked by its edge: owed, not alarming. */
 .callout {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.625rem 1rem;
-  border: 1px solid var(--aw-warn-line);
+  gap: 0.375rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--aw-border);
+  border-left: 3px solid var(--aw-warn);
   border-radius: var(--aw-radius-surface);
-  background: color-mix(in srgb, var(--aw-warn-soft) 45%, var(--aw-panel));
+  background: var(--aw-panel);
+  box-shadow: var(--aw-shadow-sm);
 }
 .callout-head {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.5rem 0.75rem;
 }
 .callout-head h2 {
   display: flex;
   align-items: center;
   gap: 0.4rem;
   margin: 0;
-  color: var(--aw-warn-ink);
+  color: var(--aw-ink-strong);
   font-size: var(--aw-text-sm);
+}
+.callout-head h2 > .aw-icon { color: var(--aw-warn); }
+.callout-head__count {
+  color: var(--aw-muted);
+  font-weight: 500;
+}
+
+/* The screen's one filled button: the next step. */
+.primary-action {
+  flex: none;
+  text-decoration: none;
+}
+
+/* --- Next step (nothing owed a sign-off) --------------------------------- */
+.next-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.625rem 1rem;
+  border: 1px solid var(--aw-border);
+  border-left: 3px solid var(--aw-teal);
+  border-radius: var(--aw-radius-surface);
+  background: var(--aw-panel);
+  box-shadow: var(--aw-shadow-sm);
+}
+.next-step__copy {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.6rem;
+  min-width: 0;
+}
+.next-step__label {
+  color: var(--aw-ink-strong);
+  font-size: var(--aw-text-sm);
+  font-weight: 600;
+}
+.next-step__meta {
+  color: var(--aw-muted);
+  font-size: var(--aw-text-xs);
+}
+.next-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--aw-teal-line);
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-teal-soft);
+  color: var(--aw-teal-strong);
+  font-size: var(--aw-text-2xs);
+  font-weight: 600;
+  line-height: 1.4;
 }
 .callout-rows {
   list-style: none;
@@ -901,7 +1110,20 @@ function rowText(row: OverviewRow): string {
   font-size: var(--aw-text-sm);
   text-decoration: none;
 }
-.callout-row:hover { background: var(--aw-warn-soft); }
+.callout-row:hover { background: var(--aw-raised); }
+.callout-row__titles {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  min-width: 0;
+  padding-bottom: 0.15rem;
+}
+.callout-row__more {
+  color: var(--aw-muted);
+  font-size: var(--aw-text-xs);
+  font-weight: 400;
+}
 .callout-row__title {
   display: inline-flex;
   align-items: center;
@@ -921,8 +1143,7 @@ function rowText(row: OverviewRow): string {
   min-width: 1.35rem;
   padding: 0.05rem 0.4rem;
   border-radius: var(--aw-radius-pill);
-  background: var(--aw-panel);
-  border: 1px solid var(--aw-warn-line);
+  background: var(--aw-warn-soft);
   color: var(--aw-warn-ink);
   font-size: var(--aw-text-xs);
   font-weight: 600;
@@ -1153,6 +1374,14 @@ function rowText(row: OverviewRow): string {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The report's note is a reason, not a figure: it reads on its own line. */
+.mini-row--stacked { flex-wrap: wrap; row-gap: 0; }
+.mini-row--stacked .mini-row__meta {
+  order: 1;
+  flex-basis: 100%;
+  padding-left: calc(var(--aw-text-sm) + 0.45rem);
+  text-align: left;
+}
 .mini-row__meta {
   color: var(--aw-muted);
   font-size: var(--aw-text-xs);
@@ -1288,9 +1517,27 @@ function rowText(row: OverviewRow): string {
   gap: 0.45rem;
 }
 .outcome-sub {
-  padding-left: calc(var(--aw-text-sm) + 0.45rem);
   color: var(--aw-muted);
   font-size: var(--aw-text-xs);
+}
+.outcome-sub strong { color: var(--aw-ink); font-weight: 600; }
+.confirm-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.2rem;
+}
+.confirm-bar {
+  height: 0.375rem;
+  border-radius: var(--aw-radius-pill);
+  background: var(--aw-raised);
+  overflow: hidden;
+}
+.confirm-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--aw-ok);
 }
 .outcome-divider {
   height: 1px;
@@ -1341,6 +1588,8 @@ function rowText(row: OverviewRow): string {
   .callout-row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 0.5rem; padding-block: 0.35rem; }
   .callout-row .go { grid-column: 2; grid-row: 1 / 3; }
   .callout-row__meta { grid-column: 1; }
+  .callout-row__titles { grid-column: 1; }
+  .primary-action { width: 100%; }
 }
 @container (max-width: 29rem) {
   .workstream-grid { grid-template-columns: minmax(0, 1fr); }

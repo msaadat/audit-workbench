@@ -24,7 +24,11 @@ its database (``derived_state``, row ``projection:<name>``) beside the
 signature it was drawn under, so a restarted process — every ``--reload`` —
 reads it back rather than drawing it again. The signature decides currency
 exactly as it does in memory, and writing the row moves no signature (the
-database is signed by its manifest content). Only a value that comes back from
+database is signed by its manifest content). A stored row also carries the
+fingerprint of the code that drew it (:func:`code_fingerprint`): the files say
+whether the inputs moved, not whether the function over them did, and a
+projection drawn before its shape changed was otherwise served after a
+restart until something in the workspace happened to be written. Only a value that comes back from
 JSON equal to what was drawn is stored: one holding a tuple, a non-string key
 or a float NaN would come back different from the one memory serves, so it is
 left to memory alone.
@@ -149,6 +153,33 @@ def workspace_signature(root: Path | str) -> str:
 
 #: The ``derived_state`` row a projection is stored under.
 _ROW_PREFIX = "projection:"
+#: The package whose source a stored projection was drawn by.
+_CODE_ROOT = Path(__file__).resolve().parent
+_code_fingerprint: str | None = None
+
+
+def code_fingerprint() -> str:
+    """The backend's source as this process loaded it: every module under
+    ``app`` by path, size and modification time, taken once per process.
+
+    A process runs the code it imported, so one reading at first use is the
+    code every projection it stores was drawn by. Any edit, checkout or
+    upgrade — which is what restarts a process — changes it, and every stored
+    projection is then drawn again once: the cost of a cold start, never a
+    projection of the wrong shape.
+    """
+    global _code_fingerprint
+    if _code_fingerprint is None:
+        digest = hashlib.sha1()
+        for path in sorted(_CODE_ROOT.rglob("*.py")):
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            relative = path.relative_to(_CODE_ROOT).as_posix()
+            digest.update(f"{relative}|{info.st_size}|{info.st_mtime_ns}\n".encode("utf-8"))
+        _code_fingerprint = digest.hexdigest()
+    return _code_fingerprint
 _STORE_ERRORS = (OSError, ValueError, TypeError, sqlite3.Error)
 #: Every (root, name) this process read a stored projection for or stored
 #: one under, so :func:`clear` can forget those too.
@@ -165,7 +196,12 @@ def _stored(root: Path | str, name: str, signature: str) -> tuple[bool, object]:
         payload = workspace_manifest.read_derived(root, _ROW_PREFIX + name).payload
     except _STORE_ERRORS:
         return False, None
-    if isinstance(payload, dict) and payload.get("signature") == signature and "value" in payload:
+    if (
+        isinstance(payload, dict)
+        and payload.get("signature") == signature
+        and payload.get("code") == code_fingerprint()
+        and "value" in payload
+    ):
         return True, payload["value"]
     return False, None
 
@@ -182,7 +218,10 @@ def _store(root: Path | str, name: str, signature: str, value: object) -> None:
         # The generation stamp is not what decides currency here; the
         # signature in the payload is.
         workspace_manifest.write_derived(
-            root, _ROW_PREFIX + name, {"signature": signature, "value": value}, generation=0
+            root,
+            _ROW_PREFIX + name,
+            {"signature": signature, "code": code_fingerprint(), "value": value},
+            generation=0,
         )
     except _STORE_ERRORS:
         log.debug("Projection %s not stored for %s", name, root, exc_info=True)

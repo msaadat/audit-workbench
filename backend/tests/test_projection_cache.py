@@ -197,6 +197,38 @@ def test_a_drawn_projection_outlives_the_process(tmp_path):
     assert projection_cache.cached(tmp_path, "record", draw)["drawn"] == 2
 
 
+def test_a_stored_projection_drawn_by_other_code_is_drawn_again(tmp_path, monkeypatch):
+    # A restart onto changed code: the files are as they were, but the
+    # function over them is not, so what it stored may have another shape.
+    _database(tmp_path)
+    calls = {"n": 0}
+
+    def draw():
+        calls["n"] += 1
+        return {"drawn": calls["n"]}
+
+    projection_cache.cached(tmp_path, "overview", draw)
+    _forget_memory()
+    monkeypatch.setattr(projection_cache, "_code_fingerprint", "another build")
+
+    assert projection_cache.cached(tmp_path, "overview", draw) == {"drawn": 2}
+    _forget_memory()
+    assert projection_cache.cached(tmp_path, "overview", draw) == {"drawn": 2}
+    assert calls["n"] == 2
+
+
+def test_a_row_stored_without_a_code_fingerprint_is_drawn_again(tmp_path):
+    # Rows stored before the fingerprint existed are exactly the stale ones.
+    from app import workspace_manifest
+
+    _database(tmp_path)
+    signature = projection_cache._shared_signature(tmp_path)
+    workspace_manifest.write_derived(
+        tmp_path, "projection:overview", {"signature": signature, "value": {"old": True}}, generation=0,
+    )
+    assert projection_cache.cached(tmp_path, "overview", lambda: {"old": False}) == {"old": False}
+
+
 def test_a_value_json_would_change_is_left_to_memory(tmp_path):
     _database(tmp_path)
     calls = {"n": 0}
